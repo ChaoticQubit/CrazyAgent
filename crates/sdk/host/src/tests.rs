@@ -1167,6 +1167,30 @@ fn each_none_provider_answers_provider_absent() {
         )
         .map(drop),
     );
+    seen(sdk::generated::agents::Provide::finished(none.agents, "plugin", String::new()).map(drop));
+    seen(sdk::generated::agents::Provide::remove(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::cleanup(none.agents, "plugin").map(drop));
+    seen(sdk::generated::agents::Provide::save_cleanup(
+        none.agents,
+        "plugin",
+        sdk::generated::agents::CleanupSettings {
+            mode: sdk::generated::agents::CleanupMode::Manual,
+            days: 1,
+        },
+    ));
+    seen(
+        sdk::generated::agents::Provide::leftovers(none.agents, "plugin", String::new()).map(drop),
+    );
+    seen(sdk::generated::agents::Provide::remove_leftover(
+        none.agents,
+        "plugin",
+        String::new(),
+        String::new(),
+    ));
     seen(sdk::generated::agents::Provide::stop(
         none.agents,
         "plugin",
@@ -1503,5 +1527,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 73);
+    assert_eq!(kernel, 79);
 }

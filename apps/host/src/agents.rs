@@ -16,12 +16,14 @@ use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList,
+    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings,
+    LeftoverList,
 };
 
 use crate::layout::{HostLayout, agent_sandbox_running};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
+mod finished;
 mod git;
 mod land;
 mod records;
@@ -440,6 +442,7 @@ impl agents::Provide for AgentCaps {
     fn list(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
+        self.expire(&held);
         let items = held
             .records
             .all()
@@ -572,6 +575,54 @@ impl agents::Provide for AgentCaps {
         let _held = self.held();
         self.owner_committed(&root, message)
     }
+
+    fn finished(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        self.expire(&held);
+        let items = held
+            .records
+            .all()
+            .filter(|record| record.project == project)
+            .filter(|record| !matches!(record.state, State::Running | State::Stopped))
+            .take(LIST_MAX)
+            .map(Self::view)
+            .collect();
+        Ok(AgentList { items })
+    }
+
+    fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        let held = self.held();
+        let record = Self::record(&held, &id)?;
+        if !matches!(record.state, State::Accepted | State::Discarded) {
+            return Err(rejected("agents_still_open"));
+        }
+        self.remove_copy(&record).map_err(failed)
+    }
+
+    fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
+        Ok(Self::cleanup_settings(&self.held()))
+    }
+
+    fn save_cleanup(&self, _: &'static str, settings: CleanupSettings) -> Result<(), Refusal> {
+        Self::save_cleanup_settings(&self.held(), settings)
+    }
+
+    fn leftovers(&self, _: &'static str, project: String) -> Result<LeftoverList, Refusal> {
+        let root = self.project_root(&project)?;
+        let items = Self::orphans(&self.held(), &root);
+        Ok(LeftoverList { items })
+    }
+
+    fn remove_leftover(
+        &self,
+        _: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<(), Refusal> {
+        let root = self.project_root(&project)?;
+        self.removed_orphan(&self.held(), &root, &name)
+    }
 }
 
 impl AgentCaps {
@@ -589,9 +640,7 @@ impl AgentCaps {
         git.worktrees_folder().map_err(failed)?;
         let base = git.id(&Verb::Head).map_err(failed)?;
         let target = git.current_branch().map_err(failed)?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis());
+        let now = now_ms();
         let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let mut record = Record {
             branch: format!("agent/{id}"),
@@ -606,6 +655,7 @@ impl AgentCaps {
             account: picked.id,
             kept: None,
             accepted: None,
+            accepted_at_ms: 0,
         };
         Self::put(held, record.clone())?;
         self.checkout(&record, &Self::worktree(&record))
@@ -625,6 +675,15 @@ impl Drop for AgentCaps {
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }
     }
+}
+
+/// The wall clock in milliseconds since the epoch, 0 before it.
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 /// The kernel's account of a launch's account and the address it reaches, if it names one.

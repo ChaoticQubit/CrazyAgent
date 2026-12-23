@@ -579,4 +579,28 @@ impl agents::Provide for Absent {
     ) -> Result<agents::Accepted, Refusal> {
         Err(absent())
     }
+
+    fn finished(&self, _: &'static str, _: String) -> Result<agents::AgentList, Refusal> {
+        Err(absent())
+    }
+
+    fn remove(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn cleanup(&self, _: &'static str) -> Result<agents::CleanupSettings, Refusal> {
+        Err(absent())
+    }
+
+    fn save_cleanup(&self, _: &'static str, _: agents::CleanupSettings) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn leftovers(&self, _: &'static str, _: String) -> Result<agents::LeftoverList, Refusal> {
+        Err(absent())
+    }
+
+    fn remove_leftover(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }

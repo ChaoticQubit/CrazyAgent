@@ -126,6 +126,37 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agents::CommitOwnerFilesOutput::from),
             )
         }
+        "agents.finished" => {
+            let (p0,) = crate::wire::call_input::<agents::FinishedInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_finished(p0).map(agents::FinishedOutput::from))
+        }
+        "agents.remove" => {
+            let (p0,) = crate::wire::call_input::<agents::RemoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_remove(p0).map(agents::RemoveOutput::from))
+        }
+        "agents.cleanup" => {
+            crate::wire::call_input::<agents::CleanupInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_cleanup().map(agents::CleanupOutput::from))
+        }
+        "agents.save_cleanup" => {
+            let (p0,) = crate::wire::call_input::<agents::SaveCleanupInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_save_cleanup(p0)
+                    .map(agents::SaveCleanupOutput::from),
+            )
+        }
+        "agents.leftovers" => {
+            let (p0,) = crate::wire::call_input::<agents::LeftoversInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_leftovers(p0).map(agents::LeftoversOutput::from))
+        }
+        "agents.remove_leftover" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agents::RemoveLeftoverInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_remove_leftover(p0, p1)
+                    .map(agents::RemoveLeftoverOutput::from),
+            )
+        }
         "context.bundle" => {
             let (p0, p1, p2) = crate::wire::call_input::<context::BundleInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -579,6 +610,12 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.update" => Some(&super::agents::UPDATE),
         "agents.branches" => Some(&super::agents::BRANCHES),
         "agents.commit_owner_files" => Some(&super::agents::COMMIT_OWNER_FILES),
+        "agents.finished" => Some(&super::agents::FINISHED),
+        "agents.remove" => Some(&super::agents::REMOVE),
+        "agents.cleanup" => Some(&super::agents::CLEANUP),
+        "agents.save_cleanup" => Some(&super::agents::SAVE_CLEANUP),
+        "agents.leftovers" => Some(&super::agents::LEFTOVERS),
+        "agents.remove_leftover" => Some(&super::agents::REMOVE_LEFTOVER),
         "context.bundle" => Some(&super::context::BUNDLE),
         "context.save_settings" => Some(&super::context::SAVE_SETTINGS),
         "context.register_source" => Some(&super::context::REGISTER_SOURCE),

@@ -16,6 +16,12 @@ interface sdk-types {
 }
 
 interface agents-types {
+  enum cleanup-mode {
+    after-days,
+    once-landed,
+    manual,
+  }
+
   record agent {
     id: string,
     project: string,
@@ -50,6 +56,15 @@ interface agents-types {
     items: list<string>,
   }
 
+  record cleanup-settings {
+    mode: cleanup-mode,
+    days: u16,
+  }
+
+  record leftover-list {
+    items: list<string>,
+  }
+
   record agent-output {
     data: list<u8>,
     next: u64,
@@ -60,7 +75,16 @@ interface agents-types {
 
 interface agents {
   use sdk-types.{refusal};
-  use agents-types.{accepted, agent, agent-list, agent-output, branch-list, change-list};
+  use agents-types.{
+    accepted,
+    agent,
+    agent-list,
+    agent-output,
+    branch-list,
+    change-list,
+    cleanup-settings,
+    leftover-list,
+  };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
 
@@ -91,6 +115,18 @@ interface agents {
   branches: func(project: string) -> result<branch-list, refusal>;
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
+
+  finished: func(project: string) -> result<agent-list, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  cleanup: func() -> result<cleanup-settings, refusal>;
+
+  save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
+
+  leftovers: func(project: string) -> result<leftover-list, refusal>;
+
+  remove-leftover: func(project: string, name: string) -> result<_, refusal>;
 }
 
 interface context-types {

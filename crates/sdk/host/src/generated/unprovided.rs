@@ -117,6 +117,50 @@ impl agents::Provide for Unprovided {
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         Err(unprovided())
     }
+
+    fn finished(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::AgentList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn remove(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn cleanup(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::agents::CleanupSettings, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_cleanup(
+        &self,
+        _caller: &'static str,
+        _settings: sdk::generated::agents::CleanupSettings,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn leftovers(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::LeftoverList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn remove_leftover(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {

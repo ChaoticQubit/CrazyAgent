@@ -13,7 +13,7 @@ use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::settings::{LinuxSockets, LinuxSupervisor};
 use rusqlite::Connection;
 use sdk::Refusal;
-use sdk::generated::agents::{Agent, Provide};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide};
 use sdk::generated::sandbox;
 
 use super::{Accounts, AgentCaps, Picked, Projects};
@@ -536,4 +536,66 @@ fn accept_waits_for_the_owners_own_git() {
     );
     assert_eq!(head(&case), before);
     assert!(case.project.join(".git/index.lock").exists());
+}
+
+#[test]
+fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
+    let case = Case::new();
+    let kept = finished(&case);
+    let defaults = case.caps.cleanup(PLUGIN).expect("cleanup");
+    assert_eq!((defaults.mode, defaults.days), (CleanupMode::AfterDays, 1));
+    assert!(
+        case.caps
+            .finished(PLUGIN, "p1".into())
+            .expect("list")
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        case.caps.remove(PLUGIN, kept.id.clone()).expect_err("open"),
+        Refusal::Rejected {
+            code: "agents_still_open".into()
+        }
+    );
+    case.caps
+        .save_cleanup(
+            PLUGIN,
+            CleanupSettings {
+                mode: CleanupMode::OnceLanded,
+                days: 1,
+            },
+        )
+        .expect("saved");
+    case.caps.accept(PLUGIN, kept.id.clone()).expect("accepted");
+    assert!(!case.worktree(&kept).exists());
+    let done = case.caps.finished(PLUGIN, "p1".into()).expect("list").items;
+    assert_eq!(done[0].state, "accepted");
+    case.caps.undo(PLUGIN, kept.id.clone()).expect("undone");
+    case.caps
+        .restore(PLUGIN, kept.id.clone())
+        .expect("restored");
+    assert_eq!(read(case.worktree(&kept).join("added.txt")), "new\n");
+}
+
+#[test]
+fn only_an_agent_folder_without_a_record_is_a_leftover() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let folder = case.project.join(".crazyagent/worktrees");
+    fs::create_dir(folder.join("ag-lost")).expect("a leftover");
+    fs::create_dir(folder.join("other")).expect("another tool's folder");
+    let found = case.caps.leftovers(PLUGIN, "p1".into()).expect("leftovers");
+    assert_eq!(found.items, ["ag-lost"]);
+    for name in [agent.id.clone(), "other".into(), "../..".into()] {
+        assert!(
+            case.caps
+                .remove_leftover(PLUGIN, "p1".into(), name)
+                .is_err()
+        );
+    }
+    case.caps
+        .remove_leftover(PLUGIN, "p1".into(), "ag-lost".into())
+        .expect("removed");
+    assert!(!folder.join("ag-lost").exists());
+    assert!(case.worktree(&agent).exists());
 }

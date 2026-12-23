@@ -56,6 +56,9 @@ pub(crate) struct Record {
     /// The branch's commit before and after an accept, while it can be undone.
     #[serde(default)]
     pub(crate) accepted: Option<(String, String)>,
+    /// When the changes were accepted, in milliseconds since the epoch.
+    #[serde(default)]
+    pub(crate) accepted_at_ms: u64,
 }
 
 /// The records of one host, one file each, in a folder only the host's user can read.
@@ -108,6 +111,11 @@ impl Records {
     /// Every record, in id order. Output: the records.
     pub(crate) fn all(&self) -> impl Iterator<Item = &Record> {
         self.held.values()
+    }
+
+    /// The folder the records are in. Output: the folder.
+    pub(crate) fn folder(&self) -> &Path {
+        &self.folder
     }
 
     /// Writes a record through a temporary file and a rename, then keeps it.

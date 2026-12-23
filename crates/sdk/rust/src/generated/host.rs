@@ -78,6 +78,32 @@ pub trait Host {
         message: alloc::string::String,
     ) -> Result<agents::Accepted, Refusal>;
 
+    /// Calls agents.finished (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_finished(&self, project: alloc::string::String)
+    -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.remove (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;
+
+    /// Calls agents.save_cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_cleanup(&self, settings: agents::CleanupSettings) -> Result<(), Refusal>;
+
+    /// Calls agents.leftovers (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_leftovers(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::LeftoverList, Refusal>;
+
+    /// Calls agents.remove_leftover (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove_leftover(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,

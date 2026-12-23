@@ -4,12 +4,12 @@ use std::sync::atomic::Ordering;
 
 use landing::diff::{FileStatus, patch};
 use landing::{Lease, RefKind, Verb, Why};
-use sdk::generated::agents::{Accepted, ChangeList, ChangedFile};
+use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
-use super::{AgentCaps, Held, SEQ, failed, rejected};
+use super::{AgentCaps, Held, SEQ, failed, now_ms, rejected};
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -244,7 +244,11 @@ impl AgentCaps {
         record.state = State::Accepted;
         record.kept = Some(snapshot);
         record.accepted = Some((old, new.clone()));
-        Self::put(held, record)?;
+        record.accepted_at_ms = now_ms();
+        Self::put(held, record.clone())?;
+        if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
+            self.remove_copy(&record).map_err(failed)?;
+        }
         Ok(Accepted { commit: new })
     }
 
@@ -262,8 +266,22 @@ impl AgentCaps {
         }
         Self::land(&git, &record.target, &new, &old, Why::Undo, id).map_err(failed)?;
         record.accepted = None;
-        record.kept = None;
-        record.state = State::Stopped;
+        if Self::worktree(&record).exists() {
+            record.kept = None;
+            record.state = State::Stopped;
+        } else {
+            let kept = record
+                .kept
+                .clone()
+                .ok_or_else(|| failed("agents_changes_lost"))?;
+            git.output(&Verb::KeepRef {
+                kind: RefKind::Discarded,
+                id: change_id(id),
+                new: kept,
+            })
+            .map_err(failed)?;
+            record.state = State::Discarded;
+        }
         Self::put(held, record)
     }
 
@@ -418,7 +436,7 @@ impl AgentCaps {
 }
 
 /// Removes a folder that is a real folder at exactly its path; an absent one is done.
-fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
+pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     const UNSAFE: &str = "agents_project_folder_unsafe";
     if fs::symlink_metadata(folder).is_err() {
         return Ok(());

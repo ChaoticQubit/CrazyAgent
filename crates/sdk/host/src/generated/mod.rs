@@ -518,6 +518,107 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.finished (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_finished(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::AgentList, Refusal> {
+        self.caller.call(
+            &agents::FINISHED,
+            project,
+            |project| agents::check_finished_input(project),
+            |project| {
+                self.providers
+                    .agents
+                    .finished(self.caller.plugin(), project)
+            },
+            agents::check_finished_output,
+        )
+    }
+
+    /// Calls agents.remove (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::REMOVE,
+            id,
+            |id| agents::check_remove_input(id),
+            |id| self.providers.agents.remove(self.caller.plugin(), id),
+            agents::check_remove_output,
+        )
+    }
+
+    /// Calls agents.cleanup (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_cleanup(&self) -> Result<sdk::generated::agents::CleanupSettings, Refusal> {
+        self.caller.call(
+            &agents::CLEANUP,
+            (),
+            |_| agents::check_cleanup_input(),
+            |_| self.providers.agents.cleanup(self.caller.plugin()),
+            agents::check_cleanup_output,
+        )
+    }
+
+    /// Calls agents.save_cleanup (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_cleanup(
+        &self,
+        settings: sdk::generated::agents::CleanupSettings,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SAVE_CLEANUP,
+            settings,
+            agents::check_save_cleanup_input,
+            |settings| {
+                self.providers
+                    .agents
+                    .save_cleanup(self.caller.plugin(), settings)
+            },
+            agents::check_save_cleanup_output,
+        )
+    }
+
+    /// Calls agents.leftovers (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_leftovers(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::LeftoverList, Refusal> {
+        self.caller.call(
+            &agents::LEFTOVERS,
+            project,
+            |project| agents::check_leftovers_input(project),
+            |project| {
+                self.providers
+                    .agents
+                    .leftovers(self.caller.plugin(), project)
+            },
+            agents::check_leftovers_output,
+        )
+    }
+
+    /// Calls agents.remove_leftover (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove_leftover(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::REMOVE_LEFTOVER,
+            (project, name),
+            |(project, name)| agents::check_remove_leftover_input(project, name),
+            |(project, name)| {
+                self.providers
+                    .agents
+                    .remove_leftover(self.caller.plugin(), project, name)
+            },
+            agents::check_remove_leftover_output,
+        )
+    }
+
     /// Calls context.bundle (context.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(

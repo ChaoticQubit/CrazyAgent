@@ -4,6 +4,9 @@ type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }
+enum CleanupMode { after_days, once_landed, manual }
+type CleanupSettings { mode: CleanupMode, days: u16 }
+type LeftoverList { items: list<text> }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 capability agents.start(project: text, harness: text, task: text) -> Agent
   tier: kernel
@@ -80,3 +83,33 @@ capability agents.commit_owner_files(project: text, message: text) -> Accepted
   needs: agents.manage
   access: write
   words: "Commit your own uncommitted files"
+capability agents.finished(project: text) -> AgentList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read your finished agents"
+capability agents.remove(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Remove a finished agent's copy of your project"
+capability agents.cleanup() -> CleanupSettings
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read when finished agents' copies are removed"
+capability agents.save_cleanup(settings: CleanupSettings) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Choose when finished agents' copies are removed"
+capability agents.leftovers(project: text) -> LeftoverList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Find agent copies no agent owns any more"
+capability agents.remove_leftover(project: text, name: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Remove an agent copy no agent owns any more"
