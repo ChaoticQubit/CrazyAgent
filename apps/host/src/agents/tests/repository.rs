@@ -1,0 +1,99 @@
+use std::fs;
+
+use sdk::Refusal;
+use sdk::generated::agents::Provide;
+
+use super::{Case, PLUGIN, git};
+
+/// The case's project with its repository taken away and some files in it.
+fn bare_folder() -> Case {
+    let case = Case::new();
+    let root = &case.project;
+    fs::remove_dir_all(root.join(".git")).expect("no repository");
+    fs::create_dir_all(root.join("src")).expect("a folder");
+    fs::create_dir_all(root.join("build")).expect("a folder");
+    for (path, text) in [
+        (".gitignore", "build/\n"),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/a file [1].txt", "x\n"),
+        ("build/out.bin", "x\n"),
+        (".env", "TOKEN=value\n"),
+        ("src/deploy", "-----BEGIN OPENSSH PRIVATE KEY-----\n"),
+    ] {
+        fs::write(root.join(path), text).expect("a file");
+    }
+    case
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, Refusal>) -> String {
+    match result {
+        Err(Refusal::Rejected { code } | Refusal::Failed { code }) => code,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+#[test]
+fn a_folder_becomes_a_repository_only_with_the_files_the_owner_was_shown() {
+    let case = bare_folder();
+    assert_eq!(code(case.start()), "agents_project_not_a_repo");
+    let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    assert_eq!(seen.state, "no_repository");
+    assert_eq!(seen.commit, [".gitignore", "kept.txt", "src/ (2 files)"]);
+    assert_eq!(seen.left_out, [".env", "src/deploy"]);
+    assert!(
+        !case.project.join(".git").exists(),
+        "looking writes nothing"
+    );
+    fs::write(case.project.join("late.txt"), "x\n").expect("a file");
+    let confirmed = |seen: &sdk::generated::agents::Repository| {
+        case.caps.create_repository(
+            PLUGIN,
+            "p1".into(),
+            seen.commit.clone(),
+            seen.left_out.clone(),
+            seen.digest.clone(),
+        )
+    };
+    assert_eq!(code(confirmed(&seen)), "agents_repository_changed");
+    assert!(!case.project.join(".git").exists());
+    let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    confirmed(&seen).expect("made");
+    let files = git(&case.project, &["ls-tree", "-r", "--name-only", "main"]);
+    assert_eq!(
+        files,
+        ".gitignore\nkept.txt\nlate.txt\nsrc/a file [1].txt\nsrc/main.rs"
+    );
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    let now = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    assert_eq!(now.state, "ready");
+    case.start().expect("an agent starts");
+}
+
+#[test]
+fn a_repository_with_no_commit_and_an_empty_folder_get_a_first_commit() {
+    let case = Case::new();
+    let root = &case.project;
+    fs::remove_dir_all(root.join(".git")).expect("no repository");
+    fs::remove_file(root.join("kept.txt")).expect("an empty folder");
+    git(root, &["init", "-q", "-b", "trunk"]);
+    assert_eq!(code(case.start()), "agents_project_no_commit");
+    let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    assert_eq!((seen.state.as_str(), seen.files), ("no_commit", 0));
+    case.caps
+        .create_repository(PLUGIN, "p1".into(), seen.commit, seen.left_out, seen.digest)
+        .expect("made");
+    assert_eq!(git(root, &["log", "--format=%s", "trunk"]), "Start project");
+    case.start().expect("an agent starts");
+}
+
+#[test]
+fn a_secret_the_ignore_file_takes_back_stops_the_commit() {
+    let case = bare_folder();
+    fs::write(case.project.join(".gitignore"), "build/\n!.env\n").expect("a file");
+    let seen = case.caps.repository(PLUGIN, "p1".into()).expect("seen");
+    let made =
+        case.caps
+            .create_repository(PLUGIN, "p1".into(), seen.commit, seen.left_out, seen.digest);
+    assert_eq!(code(made), "agents_repository_changed");
+    assert!(!case.project.join(".git").exists());
+}

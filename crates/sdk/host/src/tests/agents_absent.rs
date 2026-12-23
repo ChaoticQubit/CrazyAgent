@@ -2,6 +2,20 @@ use sdk::Refusal;
 
 /// Calls every `agents` capability of a provider set, each answer handed to `seen`.
 pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result<(), Refusal>)) {
+    seen(
+        sdk::generated::agents::Provide::repository(none.agents, "plugin", String::new()).map(drop),
+    );
+    seen(
+        sdk::generated::agents::Provide::create_repository(
+            none.agents,
+            "plugin",
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
     seen(sdk::generated::agents::Provide::accept(none.agents, "plugin", String::new()).map(drop));
     seen(sdk::generated::agents::Provide::discard(
         none.agents,

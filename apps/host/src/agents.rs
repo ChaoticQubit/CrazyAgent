@@ -34,6 +34,7 @@ mod land;
 mod own_branch;
 mod reach;
 mod records;
+mod repository;
 mod sign_in;
 pub(crate) mod terminal;
 #[cfg(test)]
@@ -632,6 +633,21 @@ impl AgentCaps {
 }
 
 impl agents::Provide for AgentCaps {
+    fn repository(&self, _: &'static str, project: String) -> Result<agents::Repository, Refusal> {
+        self.repository_of(&project)
+    }
+
+    fn create_repository(
+        &self,
+        _: &'static str,
+        project: String,
+        commit: Vec<String>,
+        left_out: Vec<String>,
+        digest: String,
+    ) -> Result<agents::Accepted, Refusal> {
+        self.created_repository(&project, &commit, &left_out, &digest)
+    }
+
     fn start(
         &self,
         _: &'static str,
@@ -923,7 +939,9 @@ impl AgentCaps {
         let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
-        let base = git.id(&Verb::Head).map_err(failed)?;
+        let base = git
+            .id(&Verb::Head)
+            .map_err(|_| failed("agents_project_no_commit"))?;
         let target = git.current_branch().map_err(failed)?;
         let now = now_ms();
         let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));

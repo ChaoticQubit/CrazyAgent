@@ -95,11 +95,43 @@ impl Git<'_> {
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
+        self.run_in(|_| Ok(verb.clone()))
+    }
+
+    /// The files git would add to the root, read with a throwaway repository in the run's
+    /// own home, so nothing under the root is written. The root's exclude file is heeded
+    /// when it has a repository. Output: the paths, each ended by NUL, or the failure code.
+    pub(crate) fn untracked(&self) -> Result<Vec<u8>, &'static str> {
+        let exclude = self.root.join(".git/info/exclude");
+        let ran = self.run_in(|home| {
+            let gitdir = home.join("plan.git");
+            for folder in ["objects", "refs", "info"] {
+                fs::create_dir_all(gitdir.join(folder)).map_err(|_| FAILED)?;
+            }
+            fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").map_err(|_| FAILED)?;
+            if fs::symlink_metadata(&exclude).is_ok_and(|found| found.is_file()) {
+                fs::copy(&exclude, gitdir.join("info/exclude")).map_err(|_| FAILED)?;
+            }
+            Ok(Verb::Untracked {
+                lease: Lease {
+                    gitdir,
+                    path: self.root.to_path_buf(),
+                },
+            })
+        })?;
+        ran.ok()
+    }
+
+    /// [`Git::run`] for a verb that names a folder of the run's own home. Input: what
+    /// makes the verb from that home. Output: the run's code and output, or the failure.
+    fn run_in(
+        &self,
+        verb: impl FnOnce(&Path) -> Result<Verb, &'static str>,
+    ) -> Result<Ran, &'static str> {
         let prefix = Prefix {
             repo: self.root.to_path_buf(),
             none: "/dev/null".to_owned(),
         };
-        let words = landing::argv(&prefix, verb)?;
         let program = self
             .exec
             .git
@@ -112,7 +144,9 @@ impl Git<'_> {
             super::SEQ.fetch_add(1, Ordering::Relaxed),
         );
         let leaves = self.exec.reserve(&key, owner)?;
-        let ran = self.confined(&leaves, program, words);
+        let ran = verb(&leaves.home)
+            .and_then(|verb| landing::argv(&prefix, &verb))
+            .and_then(|words| self.confined(&leaves, program, words));
         torn_down(&leaves.folder, &leaves.profile);
         ran
     }
@@ -325,6 +359,16 @@ impl OwnerIndex {
         Lease {
             gitdir: self.folder.clone(),
             path: self.root.clone(),
+        }
+    }
+
+    /// Drops what the private index was copied with, so only what is staged next is in it.
+    pub(crate) fn emptied(&self) -> Result<(), &'static str> {
+        match fs::remove_file(self.folder.join("index")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err("agents_index_write_failed")
+            }
+            _ => Ok(()),
         }
     }
 

@@ -1208,6 +1208,53 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.repository (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Repository, Refusal> {
+        self.caller.call(
+            &agents::REPOSITORY,
+            project,
+            |project| agents::check_repository_input(project),
+            |project| {
+                self.providers
+                    .agents
+                    .repository(self.caller.plugin(), project)
+            },
+            agents::check_repository_output,
+        )
+    }
+
+    /// Calls agents.create_repository (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        self.caller.call(
+            &agents::CREATE_REPOSITORY,
+            (project, commit, left_out, digest),
+            |(project, commit, left_out, digest)| {
+                agents::check_create_repository_input(project, commit, left_out, digest)
+            },
+            |(project, commit, left_out, digest)| {
+                self.providers.agents.create_repository(
+                    self.caller.plugin(),
+                    project,
+                    commit,
+                    left_out,
+                    digest,
+                )
+            },
+            agents::check_create_repository_output,
+        )
+    }
+
     /// Calls agents.commit_owner_files (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_commit_owner_files(

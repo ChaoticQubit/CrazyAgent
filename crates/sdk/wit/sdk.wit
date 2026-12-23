@@ -87,6 +87,14 @@ interface agents-types {
     wants-code: bool,
     error: string,
   }
+
+  record repository {
+    state: string,
+    files: u32,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  }
 }
 
 interface agents {
@@ -100,6 +108,7 @@ interface agents {
     change-list,
     cleanup-settings,
     leftover-list,
+    repository as agents-repository,
     sign-in as agents-sign-in,
   };
 
@@ -130,6 +139,15 @@ interface agents {
   update: func(id: string) -> result<_, refusal>;
 
   branches: func(project: string) -> result<branch-list, refusal>;
+
+  repository: func(project: string) -> result<agents-repository, refusal>;
+
+  create-repository: func(
+    project: string,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  ) -> result<accepted, refusal>;
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 

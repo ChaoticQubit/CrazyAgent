@@ -128,6 +128,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<agents::BranchesInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_branches(p0).map(agents::BranchesOutput::from))
         }
+        "agents.repository" => {
+            let (p0,) = crate::wire::call_input::<agents::RepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_repository(p0)
+                    .map(agents::RepositoryOutput::from),
+            )
+        }
+        "agents.create_repository" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<agents::CreateRepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_create_repository(p0, p1, p2, p3)
+                    .map(agents::CreateRepositoryOutput::from),
+            )
+        }
         "agents.commit_owner_files" => {
             let (p0, p1) =
                 crate::wire::call_input::<agents::CommitOwnerFilesInput>(input)?.into_parts();
@@ -1125,6 +1140,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.undo" => Some(&super::agents::UNDO),
         "agents.update" => Some(&super::agents::UPDATE),
         "agents.branches" => Some(&super::agents::BRANCHES),
+        "agents.repository" => Some(&super::agents::REPOSITORY),
+        "agents.create_repository" => Some(&super::agents::CREATE_REPOSITORY),
         "agents.commit_owner_files" => Some(&super::agents::COMMIT_OWNER_FILES),
         "agents.finished" => Some(&super::agents::FINISHED),
         "agents.remove" => Some(&super::agents::REMOVE),

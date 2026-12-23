@@ -80,6 +80,8 @@ export const CAPABILITIES: readonly Capability[] = [
   agents.UNDO,
   agents.UPDATE,
   agents.BRANCHES,
+  agents.REPOSITORY,
+  agents.CREATE_REPOSITORY,
   agents.COMMIT_OWNER_FILES,
   agents.FINISHED,
   agents.REMOVE,
