@@ -13,7 +13,9 @@ const printed = lines(
   { type: "result", result: "Done." },
   { type: "result", result: "half \ud800 pair" },
 );
+const ready = ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" });
 const fixtures = (over = {}) => ({
+  "agent_desk.repository": ready,
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
   "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
@@ -204,6 +206,7 @@ test("a task over the bus bound says how long it may be", async () => {
 test("each long list turns its own page", async () => {
   const items = [agent("ag-1", "accepted")];
   const plugin = await loadPlugin("agents-ui", {
+    "agent_desk.repository": ready,
     "agent_desk.list": ok({ items: [], more: false }),
     "agent_desk.finished": ({ after }) => ok({ items, more: after === 0 }),
     "agent_desk.leftovers": ({ after }) => ok({ items: ["ag-9"], more: after === 0 }),
@@ -229,4 +232,21 @@ test("the desktop opens a terminal of a harness session or of an agent that is n
   assert.deepEqual([boxes(desktop.page), boxes(tui.page)], [1, 0]);
   await plugin.act("start", { harness: "codex", "task.0": "x" });
   assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
+});
+
+test("a project with no commit shows what goes in and why the rest stays out, then asks", async () => {
+  const held = { state: "no_repository", files: 3, commit: ["src/ (2 files)", "a\u202eb"], left_out: [".env", "vendor/lib/", "and 2 more"], digest: "d1" };
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.repository": ok(held),
+    "agent_desk.create_repository": ok({ done: true }),
+  }));
+  const page = await draw(plugin);
+  for (const want of ["src/ (2 files)", "a b", ".env (looks like it holds a secret)", "vendor/lib/ (a git repository of its own)",
+    "and 2 more", "Files your .gitignore lists stay out too."]) assert.ok(texts(page).includes(want), want);
+  assert.ok(actions(page).includes("git"));
+  assert.ok(!actions(page).includes("start"), "nothing can start yet");
+  assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.create_repository"));
+  await plugin.act("git");
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository",
+    { project: "p1", commit: held.commit, left_out: held.left_out, digest: "d1" }]);
 });
