@@ -49,7 +49,8 @@ pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 5] = [
+const OUTSIDE_THE_STORE: [&str; 6] = [
+    "app_settings.check_update",
     "exec.",
     "model.check",
     "model.local_models",
