@@ -68,6 +68,28 @@ enum ApplyWhen { always_ask, when_unedited }
 type RefreshSettings { overview: RefreshWhen, apply: ApplyWhen, roadmap: RefreshWhen }
 type OverviewTab { tab: OverviewTabId, text: bytes, version: u64, edited: bool, proposal: option<bytes>, proposal_version: u64 }
 type Overview { tabs: list<OverviewTab>, refresh: RefreshSettings }
+type Roadmap { text: bytes, version: u64, edited: bool, proposal: option<bytes>, proposal_version: u64 }
+capability projects.roadmap(project: text) -> Roadmap
+  tier: t1
+  needs: projects.read
+  access: read
+  words: "See your projects' overview pages"
+capability projects.roadmap_accept(project: text, version: u64, proposal_version: u64) -> u64
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.roadmap_reject(project: text) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.overview_refresh(project: text) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  confirm: owner
+  words: "Add your projects and change how they are set up"
 capability projects.overview(project: text) -> Overview
   tier: t1
   needs: projects.read

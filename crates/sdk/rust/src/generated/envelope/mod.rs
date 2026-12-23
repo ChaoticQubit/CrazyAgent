@@ -843,6 +843,34 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(projects::MoveHomeOutput::from),
             )
         }
+        "projects.roadmap" => {
+            let (p0,) = crate::wire::call_input::<projects::RoadmapInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_roadmap(p0).map(projects::RoadmapOutput::from))
+        }
+        "projects.roadmap_accept" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<projects::RoadmapAcceptInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_accept(p0, p1, p2)
+                    .map(projects::RoadmapAcceptOutput::from),
+            )
+        }
+        "projects.roadmap_reject" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::RoadmapRejectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_reject(p0)
+                    .map(projects::RoadmapRejectOutput::from),
+            )
+        }
+        "projects.overview_refresh" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::OverviewRefreshInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_refresh(p0)
+                    .map(projects::OverviewRefreshOutput::from),
+            )
+        }
         "projects.overview" => {
             let (p0,) = crate::wire::call_input::<projects::OverviewInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1210,6 +1238,10 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.remove" => Some(&super::projects::REMOVE),
         "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
         "projects.move_home" => Some(&super::projects::MOVE_HOME),
+        "projects.roadmap" => Some(&super::projects::ROADMAP),
+        "projects.roadmap_accept" => Some(&super::projects::ROADMAP_ACCEPT),
+        "projects.roadmap_reject" => Some(&super::projects::ROADMAP_REJECT),
+        "projects.overview_refresh" => Some(&super::projects::OVERVIEW_REFRESH),
         "projects.overview" => Some(&super::projects::OVERVIEW),
         "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),
         "projects.overview_accept" => Some(&super::projects::OVERVIEW_ACCEPT),

@@ -29,6 +29,8 @@ use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
+#[cfg(unix)]
+use crate::workflow_agents;
 
 mod background;
 pub(crate) mod dispatch;
@@ -191,12 +193,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .with_exec(exec_provider(layout));
         #[cfg(unix)]
-        let dispatch = match agent_provider(layout) {
-            Ok(agents) => dispatch.with_agents(agents),
-            Err(error) => {
-                eprintln!("host_agents_unavailable {error}");
-                dispatch
-            }
+        let agents = agent_provider(layout)
+            .map(Arc::new)
+            .inspect_err(|error| eprintln!("host_agents_unavailable {error}"))
+            .ok();
+        #[cfg(unix)]
+        let dispatch = match &agents {
+            Some(agents) => dispatch.with_agents(Arc::clone(agents)),
+            None => dispatch,
         };
         let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
         let parent = match stop_with_stdin.then(stdin_end).transpose() {
@@ -223,6 +227,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             let running = Arc::clone(&running);
             async move { jobs.serve(running).await }
         });
+        #[cfg(unix)]
+        let working =
+            agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
@@ -238,6 +245,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         let served = until(parent, serve).await;
         running.stop();
         let _ = ticking.await;
+        #[cfg(unix)]
+        if let Some(working) = working {
+            let _ = working.await;
+        }
         unlink(&root, &created);
         match served {
             None => "host_stdin_closed".to_owned(),

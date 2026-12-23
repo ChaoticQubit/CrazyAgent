@@ -108,7 +108,7 @@ pub struct Dispatch {
     security: Security,
     exec: Option<ExecCaps>,
     #[cfg(unix)]
-    agents: Option<AgentCaps>,
+    agents: Option<Arc<AgentCaps>>,
     moving: Mutex<Option<Moving>>,
 }
 
@@ -150,9 +150,9 @@ impl Dispatch {
     /// The dispatcher serving `agents` from the process's one provider, which holds the
     /// running agents. Without it `agents` answers its absent refusal.
     #[cfg(unix)]
-    pub(crate) fn with_agents(self, agents: AgentCaps) -> Self {
+    pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
         Self {
-            agents: Some(agents),
+            agents: Some(agents.into()),
             ..self
         }
     }
@@ -329,7 +329,7 @@ impl Dispatch {
         let agents = self
             .agents
             .as_ref()
-            .map_or(Providers::NONE.agents, |agents| agents);
+            .map_or(Providers::NONE.agents, |agents| agents.as_ref());
         #[cfg(not(unix))]
         let agents = Providers::NONE.agents;
         let providers = Providers {

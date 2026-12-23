@@ -138,6 +138,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "project_policy.save",
         "projects.move_home",
         "projects.move_project",
+        "projects.overview_refresh",
         "projects.remove",
         "questions.answer",
         "questions.dismiss",

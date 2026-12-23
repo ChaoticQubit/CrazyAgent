@@ -8,21 +8,22 @@ use sdk::generated::questions::{self, NewQuestion, QuestionKind};
 
 /// Asks the owner the question of the run's live block, when that block is an `ask_owner`,
 /// under the key `<run>.<step>`, so asking again for the same step adds nothing. Inputs:
-/// the host, the graph, the run and its head. Output: Ok, or the refusal of the ask.
+/// the host, the graph, the run and its head. Output: the open question's id, none for
+/// another block, or the refusal of the ask.
 pub(crate) fn question(
     host: &dyn sdk::Host,
     graph: &Graph,
     run: u64,
     head: &Head,
-) -> Result<(), Refusal> {
+) -> Result<Option<u64>, Refusal> {
     let Some(live) = head.live else {
-        return Ok(());
+        return Ok(None);
     };
     let BlockKind::AskOwner {
         question, options, ..
     } = &graph.blocks[usize::from(live)].kind
     else {
-        return Ok(());
+        return Ok(None);
     };
     let new = NewQuestion {
         project: head.project.clone(),
@@ -35,7 +36,22 @@ pub(crate) fn question(
         recommended: None,
         context: None,
     };
-    questions::ask(host, new).map(drop)
+    questions::ask(host, new).map(Some)
+}
+
+/// Takes back the open question of a run's live block. Asking again for the same step
+/// names that question, which is withdrawn at its first version. Inputs: the host, the
+/// graph, the run and its head. Output: Ok, or the bus refusal.
+pub(crate) fn withdraw(
+    host: &dyn sdk::Host,
+    graph: &Graph,
+    run: u64,
+    head: &Head,
+) -> Result<(), Refusal> {
+    if let Some(id) = question(host, graph, run, head)? {
+        questions::withdraw(host, id, 1)?;
+    }
+    Ok(())
 }
 
 /// Asks the question a finished step landed on. A rejected ask fails that block, so the run
@@ -52,7 +68,7 @@ pub(crate) fn raise(
 ) -> Result<(), Refusal> {
     while let Some(head) = next {
         let refusal = match question(host, graph, run, head) {
-            Ok(()) => break,
+            Ok(_) => break,
             Err(refusal @ Refusal::Rejected { .. }) => refusal,
             Err(other) => return Err(other),
         };

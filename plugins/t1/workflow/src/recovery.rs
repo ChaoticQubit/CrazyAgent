@@ -1,6 +1,7 @@
 //! Recovery of stopped runs: the record the banner reads, and the owner's retry and
 //! dismiss. A run whose last block failed is kept, paused, instead of ended.
 
+use crate::ask;
 use crate::codec::{Reader, decode_delta, put_text};
 use crate::graph::{BlockKind, Graph};
 use crate::head::{
@@ -22,6 +23,9 @@ pub const RUN_FAILED: &str = "workflow_run_failed";
 
 /// The reason a dismissed run ends with.
 pub const DISMISSED: &str = "workflow_dismissed";
+
+/// The reason a run the owner cancelled ends with.
+pub const CANCELLED: &str = "workflow_cancelled";
 
 /// The most runs the recovery record holds. A run that fails while it is full ends.
 pub const RECOVERY_MAX: usize = sdk::LIST_ITEMS_MAX;
@@ -345,18 +349,50 @@ pub fn recovery_dismiss(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
         return Err(rejected("workflow_run_unknown"));
     };
     if let Some(bytes) = storage::get(host, run_key(run))? {
-        let gaps = head_identity(&bytes).map_err(failed)?.gaps;
-        workflow::emit_batch(
-            host,
-            &[Emitted::WorkflowRunEnded(WorkflowRunEnded {
-                run,
-                reason: DISMISSED.into(),
-                gaps,
-            })],
-        )?;
-        end(host, run)?;
+        close(host, run, &bytes, DISMISSED)?;
     }
     keep_tried(host, run, Tried::NONE)?;
     items.remove(at);
     write(host, &items)
+}
+
+/// Stops a run: ends it, takes back its open question and takes it off the banner, all or
+/// nothing. The run ends first, so taking the question back delivers nothing to it. A run whose graph changed keeps any question, which it can no longer name.
+/// Inputs: the host and the run. Output: Ok, `workflow_run_unknown`, or the bus refusal.
+pub fn cancel(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
+    let Some(bytes) = storage::get(host, run_key(run))? else {
+        return Err(rejected("workflow_run_unknown"));
+    };
+    let identity = head_identity(&bytes).map_err(failed)?;
+    let loaded = load(host, &identity.workflow)?;
+    close(host, run, &bytes, CANCELLED)?;
+    if let Some(loaded) = loaded.filter(|loaded| loaded.hash == identity.graph_hash) {
+        let head = decode_head(&loaded.graph, &bytes).map_err(failed)?;
+        if head.paused.is_none() {
+            ask::withdraw(host, &loaded.graph, run, &head)?;
+        }
+    }
+    keep_tried(host, run, Tried::NONE)?;
+    let mut items = read(host)?;
+    let held = items.len();
+    items.retain(|item| item.run != run);
+    if items.len() == held {
+        return Ok(());
+    }
+    write(host, &items)
+}
+
+/// Emits a run's end with a reason of the owner's and frees it. Inputs: the host, the run,
+/// its head's bytes and the reason.
+fn close(host: &dyn sdk::Host, run: u64, bytes: &[u8], reason: &str) -> Result<(), Refusal> {
+    let gaps = head_identity(bytes).map_err(failed)?.gaps;
+    workflow::emit_batch(
+        host,
+        &[Emitted::WorkflowRunEnded(WorkflowRunEnded {
+            run,
+            reason: reason.into(),
+            gaps,
+        })],
+    )?;
+    end(host, run)
 }

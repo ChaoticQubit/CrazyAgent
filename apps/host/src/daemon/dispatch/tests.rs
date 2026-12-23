@@ -396,7 +396,7 @@ fn a_guarded_call_needs_the_owners_token() {
         Some(confirmed),
     ))
     .unwrap();
-    assert_eq!(reply["refusal"]["code"], "capability_unserved", "{reply}");
+    assert_eq!(reply["refusal"]["code"], "workflow_run_unknown", "{reply}");
 }
 
 /// A saved home is paged from the host's live watch, which follows the saved home when it
