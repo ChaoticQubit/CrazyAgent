@@ -152,3 +152,30 @@ test("no agents, a refused list, a refused side read and no project each show th
   assert.ok(texts(page).includes("Couldn't load left over copies."));
   assert.ok(texts((await none.render({ page: "agents" })).page).includes("No project is open."));
 });
+
+const settings = async (plugin) => (await plugin.render({ page: "cleanup" })).page;
+const saved = ok({ mode: "once_landed", days: 3 });
+
+test("the finished agents setting shows the saved pick and saves a change", async () => {
+  const plugin = await loadPlugin("agents-ui", { "agent_desk.cleanup": saved, "agent_desk.save_cleanup": ok(null) });
+  const { desktop, tui } = await plugin.renderBoth({ page: "cleanup" });
+  for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("3 days after the agent finishes"));
+  const select = desktop.page.nodes.find((node) => node.component.kind === "select").component;
+  assert.equal(select.choices[select.selected].value, "once_landed");
+  await plugin.act("cleanup", { mode: "after_days", days: "7" });
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.save_cleanup", { settings: { mode: "after_days", days: 7 } }]);
+  assert.ok(texts(await settings(plugin)).includes("Finished agents setting saved."));
+});
+
+test("bad days save nothing, and a refused read or save says so", async () => {
+  const plugin = await loadPlugin("agents-ui", {
+    "agent_desk.cleanup": saved, "agent_desk.save_cleanup": refused("agents_record_write_failed"),
+  });
+  for (const days of ["0", "366", "1.5", ""]) await plugin.act("cleanup", { mode: "manual", days });
+  assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.save_cleanup"));
+  assert.ok(texts(await settings(plugin)).includes("Enter a whole number of days from 1 to 365."));
+  await plugin.act("cleanup", { mode: "manual", days: "2" });
+  assert.ok(texts(await settings(plugin)).includes("That didn't work (agents_record_write_failed)."));
+  const down = await loadPlugin("agents-ui", { "agent_desk.cleanup": refused() });
+  assert.ok(texts(await settings(down)).includes("Couldn't load the finished agents setting."));
+});

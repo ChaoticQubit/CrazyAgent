@@ -6,6 +6,7 @@ import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.t
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { save, settingsPage } from "./cleanup.ts";
 import { follow, shown, transcript } from "./output.ts";
 import type { Transcript } from "./output.ts";
 import { failed, words } from "./words.ts";
@@ -123,10 +124,12 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
   );
 }
 
-/** Draws a project's agents: the start form, the agents at work with their output, the
- * finished ones and the copies nothing owns. Inputs: the bound host and the render input.
+/** Draws the Settings area for finished agents for the page "cleanup", else a project's agents:
+ * the start form, the agents at work with their output, the finished ones and the copies
+ * nothing owns. Inputs: the bound host and the render input.
  * Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
+  if (input.page === "cleanup") return reply(await settingsPage(host));
   if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }));
   if (input.target.id !== page.project) {
     page.project = input.target.id;
@@ -172,6 +175,7 @@ export async function act(
   if (verb === "show") page.open = id;
   else if (verb === "hide") page.open = null;
   else if (verb === "refresh") page.problem = "";
+  else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
   else if (verb === "send") {
     const message = action.inputs?.[`message.${page.turn}`] ?? "";

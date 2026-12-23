@@ -433,6 +433,107 @@ return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
 
 const __m3 = (() => {
+const { button, el, stack, text } = __m2;
+const WORDS                                      = {
+  agents_harness_unserved: "This build can't run that harness yet.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_task_invalid: "Write what the agent should do, in 32 KB or less.",
+  agents_message_invalid: "Write a message of 32 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 32 KB or less.",
+  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
+  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  agents_project_missing: "The project folder is missing.",
+  agents_project_unknown: "This project is no longer listed.",
+  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_unknown: "That agent is no longer listed.",
+  agents_not_running: "That agent is not running.",
+  agents_already_closed: "Those changes were already accepted or discarded.",
+  agents_still_open: "Accept or discard this agent's changes first.",
+  agents_leftover_unknown: "That copy is no longer there.",
+  agents_nothing_to_accept: "This agent changed nothing.",
+  agents_still_running: "Stop the agent first.",
+  agents_nothing_to_commit: "You have no uncommitted files.",
+  agents_nothing_to_restore: "There is nothing to restore.",
+  agents_nothing_to_undo: "There is nothing to undo.",
+  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
+  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_changes_lost: "These changes can no longer be read.",
+  capability_needs_owner: "Nothing was done. This needs your confirmation.",
+};
+
+function words(refusal         )         {
+  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
+  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
+  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+function failed(what        , refusal         )       {
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
+    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
+}
+return { words, failed };
+})();
+
+const __m4 = (() => {
+const { cleanup, saveCleanup } = __m1;
+const { el, heading, stack, text } = __m2;
+const { failed, words } = __m3;
+const DAYS_MIN = 1;
+const DAYS_MAX = 365;
+const MODES                         = ["after_days", "once_landed", "manual"];
+
+const said = { problem: "", note: "" };
+
+const isMode = (value        )                       => (MODES                     ).includes(value);
+
+function title(mode             , days        )         {
+  if (mode === "after_days") return `${days} ${days === 1 ? "day" : "days"} after the agent finishes`;
+  return mode === "once_landed" ? "Once its work lands" : "Only when I click Remove copy";
+}
+
+async function settingsPage(host      )                {
+  const read = await cleanup(host);
+  const top = [heading("Finished agents"), text("What CrazyAgent removes once an agent finishes.", "muted")];
+  if (!read.ok) return stack(...top, failed("the finished agents setting", read.refusal));
+  const { mode, days } = read.value;
+  return stack(
+    ...top,
+    ...(said.problem === "" ? [] : [el({ kind: "notice", text: said.problem, tone: "danger" })]),
+    ...(said.note === "" ? [] : [el({ kind: "notice", text: said.note, tone: "success" })]),
+    el(
+      { kind: "form", id: "cleanup", label: "Save changes", submit: { id: "cleanup", inputs: ["mode", "days"] } },
+      el({
+        kind: "select", id: "mode", label: "Remove finished agents' copies",
+        choices: MODES.map((value) => ({ value, label: title(value, days) })),
+        selected: Math.max(0, MODES.indexOf(mode)),
+      }),
+      el({ kind: "field", id: "days", label: "Days after the agent finishes", value: String(days), multiline: false }),
+    ),
+    text("Only the agent's copy of your project goes: the code checkout and its build files. An agent whose work has not landed stays.", "muted"),
+  );
+}
+
+async function save(host      , inputs                                   )                {
+  said.note = "";
+  const mode = inputs["mode"] ?? "";
+  const typed = (inputs["days"] ?? "").trim();
+  const days = /^\d{1,3}$/u.test(typed) ? Number(typed) : 0;
+  if (!isMode(mode) || days < DAYS_MIN || days > DAYS_MAX) {
+    said.problem = words({ kind: "rejected", code: "agents_cleanup_days_invalid" });
+    return;
+  }
+  const saved = await saveCleanup(host, { mode, days });
+  said.problem = saved.ok ? "" : words(saved.refusal);
+  said.note = saved.ok ? "Finished agents setting saved." : "";
+}
+return { settingsPage, save };
+})();
+
+const __m5 = (() => {
 const { output } = __m1;
 const { el, stack, text } = __m2;
 const ENTRIES_MAX = 40;
@@ -523,56 +624,11 @@ function shown(held                        )       {
 return { transcript, entries, follow, shown };
 })();
 
-const __m4 = (() => {
-const { button, el, stack, text } = __m2;
-const WORDS                                      = {
-  agents_harness_unserved: "This build can't run that harness yet.",
-  agents_running_full: "Too many agents are running. Stop one and try again.",
-  agents_task_invalid: "Write what the agent should do, in 32 KB or less.",
-  agents_message_invalid: "Write a message of 32 KB or less.",
-  agents_commit_message_invalid: "Write a commit message of 32 KB or less.",
-  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
-  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
-  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
-  agents_project_missing: "The project folder is missing.",
-  agents_project_unknown: "This project is no longer listed.",
-  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
-  agents_unknown: "That agent is no longer listed.",
-  agents_not_running: "That agent is not running.",
-  agents_already_closed: "Those changes were already accepted or discarded.",
-  agents_still_open: "Accept or discard this agent's changes first.",
-  agents_leftover_unknown: "That copy is no longer there.",
-  agents_nothing_to_accept: "This agent changed nothing.",
-  agents_still_running: "Stop the agent first.",
-  agents_nothing_to_commit: "You have no uncommitted files.",
-  agents_nothing_to_restore: "There is nothing to restore.",
-  agents_nothing_to_undo: "There is nothing to undo.",
-  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
-  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
-  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
-  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
-  agents_branch_moved: "Your branch moved since then, so nothing changed.",
-  agents_changes_lost: "These changes can no longer be read.",
-  capability_needs_owner: "Nothing was done. This needs your confirmation.",
-};
-
-function words(refusal         )         {
-  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
-  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
-  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
-}
-
-function failed(what        , refusal         )       {
-  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
-    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
-}
-return { words, failed };
-})();
-
 const { finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { follow, shown, transcript } = __m3;
-const { failed, words } = __m4;
+const { save, settingsPage } = __m4;
+const { follow, shown, transcript } = __m5;
+const { failed, words } = __m3;
 
 const HARNESSES = [
   { value: "claude-code", label: "Claude Code" },
@@ -688,6 +744,7 @@ async function agentsPage(host      , project        )                {
 }
 
 async function render(host      , input             )                       {
+  if (input.page === "cleanup") return reply(await settingsPage(host));
   if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }));
   if (input.target.id !== page.project) {
     page.project = input.target.id;
@@ -728,6 +785,7 @@ async function act(
   if (verb === "show") page.open = id;
   else if (verb === "hide") page.open = null;
   else if (verb === "refresh") page.problem = "";
+  else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
   else if (verb === "send") {
     const message = action.inputs?.[`message.${page.turn}`] ?? "";
