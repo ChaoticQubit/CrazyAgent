@@ -67,3 +67,10 @@ test("hidden words stay inside the scrolling page, so they cannot make the windo
   assert.match(css, /\.visually-hidden \{[^}]*position: absolute/u);
   assert.match(css, /\.frame-main \{[^}]*position: relative/u, "the page holds what is placed inside it");
 });
+
+test("a narrow window wraps the tab bar and the settings areas instead of cutting them off", () => {
+  const narrow = css.slice(css.indexOf("@media (max-width: 760px)"), css.indexOf(".settings-theme, .settings-later"));
+  assert.match(narrow, /\.frame-tabs \{ flex-wrap: wrap; \}/u);
+  assert.match(narrow, /\.settings-nav \{[^}]*flex-wrap: wrap;/u);
+  assert.match(narrow, /\.settings-nav > div \{[^}]*flex-wrap: wrap;/u);
+});
