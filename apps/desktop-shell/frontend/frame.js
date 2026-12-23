@@ -11,6 +11,7 @@ export const LAST_PROJECT_KEY = "crazyagent.last-project";
 const PROJECT_ID_MAX = 256;
 const LINKS = Object.freeze([
   { label: "Home", route: { name: "home" } },
+  { label: "Metrics", route: { name: "metrics" } },
   { label: "Settings", route: { name: "settings", area: "accounts" } },
 ]);
 

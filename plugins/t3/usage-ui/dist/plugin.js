@@ -1,0 +1,1053 @@
+const __m0 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (label        , id        , inputs                    = [])       =>
+  el({ kind: "button", label, action: { id, inputs } });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [])              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m1 = (() => {
+const TEXT_BYTES_MAX = 8_192;
+const BYTES_MAX = 4_194_304;
+const LIST_ITEMS_MAX = 64;
+
+const U64_LIMIT = 1n << 64n;
+const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+async function call   (
+  host      ,
+  capability            ,
+  input                                  ,
+  decode                    ,
+)                     {
+  let reply           ;
+  try {
+    reply = await host.call(capability.name, input);
+  } catch {
+    return { ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } };
+  }
+  if ("refused" in reply) {
+    return { ok: false, refusal: reply.refused };
+  }
+  return { ok: true, value: decode(reply.ok) };
+}
+
+function subscribe   (
+  host      ,
+  kinds                   ,
+  decode                                        ,
+  after               ,
+  handler                                                                      ,
+)              {
+  if (kinds.length === 0 || kinds.length > LIST_ITEMS_MAX) {
+    throw new RangeError("sdk_subscribe_kinds");
+  }
+  const start = after === null ? null : encodeU64(after);
+  const wanted = new Set(kinds);
+  const undecodable = () =>
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_event_undecodable" } });
+  let last = after;
+  let open = true;
+  const onRecord = (record             )       => {
+    if (!open) {
+      return;
+    }
+    let seq        ;
+    try {
+      seq = decodeU64(record.seq);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (last !== null && seq <= last) {
+      return;
+    }
+    last = seq;
+    if (!wanted.has(record.kind)) {
+      return;
+    }
+    let event          ;
+    try {
+      event = decode(record.kind, record.body);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (event !== null) {
+      handler({ ok: true, value: { seq, event } });
+    }
+  };
+  let stop             ;
+  try {
+    stop = host.subscribe(kinds, start, onRecord);
+  } catch {
+    open = false;
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } });
+    return () => {};
+  }
+  return () => {
+    if (open) {
+      open = false;
+      stop();
+    }
+  };
+}
+
+function encodeU64(value        )         {
+  if (value < 0n || value >= U64_LIMIT) {
+    throw new RangeError("sdk_u64_out_of_range");
+  }
+  return value.toString(10);
+}
+
+function decodeU64(value      )         {
+  if (typeof value !== "string" || !DECIMAL.test(value)) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  const parsed = BigInt(value);
+  if (parsed >= U64_LIMIT) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  return parsed;
+}
+
+function encodeBytes(value            )         {
+  let text = "";
+  for (let index = 0; index < value.length; index += 3) {
+    const a = value[index] ;
+    const b = value[index + 1];
+    const c = value[index + 2];
+    text += ALPHABET[a >> 2] ;
+    text += ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)] ;
+    text += b === undefined ? "=" : ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)] ;
+    text += c === undefined ? "=" : ALPHABET[c & 63] ;
+  }
+  return text;
+}
+
+function decodeBytes(value      )             {
+  if (typeof value !== "string" || value.length % 4 !== 0) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  let at = 0;
+  for (let index = 0; index < value.length; index += 4) {
+    const quad = [0, 1, 2, 3].map((offset) => {
+      const char = value[index + offset] ;
+      return char === "=" && index + offset >= value.length - pad ? 0 : ALPHABET.indexOf(char);
+    });
+    if (quad.some((sextet) => sextet < 0)) {
+      throw new TypeError("sdk_wire_bytes");
+    }
+    const triple = (quad[0]  << 18) | (quad[1]  << 12) | (quad[2]  << 6) | quad[3] ;
+    for (const shift of [16, 8, 0]) {
+      if (at < out.length) {
+        out[at++] = (triple >> shift) & 255;
+      }
+    }
+  }
+  if (encodeBytes(out) !== value) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  return out;
+}
+return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
+})();
+
+const __m2 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeAccount(value         )       {
+  return {
+    id: encodeU64(value.id),
+    provider: value.provider,
+    label: value.label,
+    limited: value.limited,
+    signed_in: value.signed_in,
+  };
+}
+
+function decodeAccount(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    provider: record.provider          ,
+    label: record.label          ,
+    limited: record.limited           ,
+    signed_in: record.signed_in           ,
+  };
+}
+
+function encodeAccountPage(value             )       {
+  return {
+    items: value.items.map(encodeAccount),
+    more: value.more,
+  };
+}
+
+function decodeAccountPage(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAccount),
+    more: record.more           ,
+  };
+}
+
+function encodePick(value      )       {
+  return {
+    account: encodeU64(value.account),
+    model: value.model,
+  };
+}
+
+function decodePick(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pick");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    model: record.model          ,
+  };
+}
+
+function encodeUsage(value       )       {
+  return {
+    account: encodeU64(value.account),
+    input_tokens: encodeU64(value.input_tokens),
+    output_tokens: encodeU64(value.output_tokens),
+    cents: encodeU64(value.cents),
+  };
+}
+
+function decodeUsage(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_usage");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    input_tokens: decodeU64(record.input_tokens),
+    output_tokens: decodeU64(record.output_tokens),
+    cents: decodeU64(record.cents),
+  };
+}
+
+function encodeAccountProfile(value                )       {
+  return {
+    account: encodeU64(value.account),
+    provider: value.provider,
+    provider_name: value.provider_name,
+    method: value.method,
+    method_label: value.method_label,
+    name: value.name,
+    url: value.url,
+    model: value.model,
+    keyed: value.keyed,
+    signed_in: value.signed_in,
+  };
+}
+
+function decodeAccountProfile(value      )                 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_profile");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    provider: record.provider          ,
+    provider_name: record.provider_name          ,
+    method: record.method          ,
+    method_label: record.method_label          ,
+    name: record.name          ,
+    url: record.url                 ,
+    model: record.model          ,
+    keyed: record.keyed           ,
+    signed_in: record.signed_in           ,
+  };
+}
+
+function encodePool(value      )       {
+  return {
+    id: value.id,
+    name: value.name,
+    members: value.members.map(encodeU64),
+    projects: value.projects,
+    strategy: value.strategy,
+    fallback_allowed: value.fallback_allowed,
+  };
+}
+
+function decodePool(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    name: record.name          ,
+    members: (record.members                   ).map(decodeU64),
+    projects: record.projects                     ,
+    strategy: record.strategy                 ,
+    fallback_allowed: record.fallback_allowed           ,
+  };
+}
+
+function encodePoolList(value          )       {
+  return {
+    pools: value.pools.map(encodePool),
+  };
+}
+
+function decodePoolList(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool_list");
+  }
+  const record = value                                    ;
+  return {
+    pools: (record.pools                   ).map(decodePool),
+  };
+}
+
+function encodeAccountPlan(value             )       {
+  return {
+    account: encodeU64(value.account),
+    rank: value.rank,
+    reserve_percent: value.reserve_percent,
+    pin: value.pin,
+  };
+}
+
+function decodeAccountPlan(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_plan");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    rank: record.rank                 ,
+    reserve_percent: record.reserve_percent          ,
+    pin: record.pin                 ,
+  };
+}
+
+function encodeScheduleView(value              )       {
+  return {
+    strategy: value.strategy,
+    live_master: value.live_master,
+    projects: value.projects,
+    accounts: value.accounts.map(encodeAccountPlan),
+  };
+}
+
+function decodeScheduleView(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_schedule_view");
+  }
+  const record = value                                    ;
+  return {
+    strategy: record.strategy          ,
+    live_master: record.live_master          ,
+    projects: record.projects                              ,
+    accounts: (record.accounts                   ).map(decodeAccountPlan),
+  };
+}
+
+function encodeHeld(value      )       {
+  return {
+    account: encodeU64(value.account),
+    reason: value.reason,
+    resets_at_ms: value.resets_at_ms === null ? null : encodeU64(value.resets_at_ms),
+  };
+}
+
+function decodeHeld(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_held");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    reason: record.reason          ,
+    resets_at_ms: record.resets_at_ms === null ? null : decodeU64(record.resets_at_ms),
+  };
+}
+
+function encodePoolRanking(value             )       {
+  return {
+    pool: value.pool,
+    strategy: value.strategy,
+    ready: value.ready.map(encodeU64),
+    held: value.held.map(encodeHeld),
+  };
+}
+
+function decodePoolRanking(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool_ranking");
+  }
+  const record = value                                    ;
+  return {
+    pool: record.pool          ,
+    strategy: record.strategy          ,
+    ready: (record.ready                   ).map(decodeU64),
+    held: (record.held                   ).map(decodeHeld),
+  };
+}
+
+function encodeRankings(value          )       {
+  return {
+    pools: value.pools.map(encodePoolRanking),
+  };
+}
+
+function decodeRankings(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_rankings");
+  }
+  const record = value                                    ;
+  return {
+    pools: (record.pools                   ).map(decodePoolRanking),
+  };
+}
+
+function encodeModelUsage(value            )       {
+  return {
+    account: encodeU64(value.account),
+    model: value.model,
+    input_tokens: encodeU64(value.input_tokens),
+    output_tokens: encodeU64(value.output_tokens),
+    cents: encodeU64(value.cents),
+  };
+}
+
+function decodeModelUsage(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_model_usage");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    model: record.model          ,
+    input_tokens: decodeU64(record.input_tokens),
+    output_tokens: decodeU64(record.output_tokens),
+    cents: decodeU64(record.cents),
+  };
+}
+
+function encodeUsageTable(value            )       {
+  return {
+    rows: value.rows.map(encodeModelUsage),
+    more: value.more,
+  };
+}
+
+function decodeUsageTable(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_usage_table");
+  }
+  const record = value                                    ;
+  return {
+    rows: (record.rows                   ).map(decodeModelUsage),
+    more: record.more           ,
+  };
+}
+
+const ACCOUNTS             = {
+  name: "model.accounts",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function accounts(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(
+    host,
+    ACCOUNTS,
+    {
+      after: after === null ? null : encodeU64(after),
+      limit,
+    },
+    decodeAccountPage,
+  );
+}
+
+const PICK             = {
+  name: "model.pick",
+  tier: "t1",
+  needs: "model.pick",
+};
+
+function pick(
+  host      ,
+  harness        ,
+  role               ,
+  project               ,
+  task        ,
+)                        {
+  return call(host, PICK, { harness, role, project, task }, decodePick);
+}
+
+const USAGE             = {
+  name: "model.usage",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function usage(host      , account        , since_ms        )                         {
+  return call(
+    host,
+    USAGE,
+    {
+      account: encodeU64(account),
+      since_ms: encodeU64(since_ms),
+    },
+    decodeUsage,
+  );
+}
+
+const CATALOG             = {
+  name: "model.catalog",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function catalog(host      )                           {
+  return call(host, CATALOG, {}, (value) => value           );
+}
+
+const PROFILE             = {
+  name: "model.profile",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function profile(host      , account        )                                  {
+  return call(host, PROFILE, { account: encodeU64(account) }, decodeAccountProfile);
+}
+
+const ADD             = {
+  name: "model.add",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function add(host      , draft              )                          {
+  return call(host, ADD, { draft }, decodeU64);
+}
+
+const RENAME             = {
+  name: "model.rename",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function rename(host      , account        , name        )                        {
+  return call(host, RENAME, { account: encodeU64(account), name }, () => null);
+}
+
+const REMOVE             = {
+  name: "model.remove",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function remove(host      , account        )                        {
+  return call(host, REMOVE, { account: encodeU64(account) }, () => null);
+}
+
+const CHECK             = {
+  name: "model.check",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function check(host      , account        )                               {
+  return call(host, CHECK, { account: encodeU64(account) }, (value) => value               );
+}
+
+const LOCAL_MODELS             = {
+  name: "model.local_models",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function localModels(host      , url        )                              {
+  return call(host, LOCAL_MODELS, { url }, (value) => value              );
+}
+
+const POOLS             = {
+  name: "model.pools",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function pools(host      )                            {
+  return call(host, POOLS, {}, decodePoolList);
+}
+
+const SAVE_POOL             = {
+  name: "model.save_pool",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function savePool(host      , pool      )                        {
+  return call(host, SAVE_POOL, { pool: encodePool(pool) }, () => null);
+}
+
+const REMOVE_POOL             = {
+  name: "model.remove_pool",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function removePool(host      , id        )                        {
+  return call(host, REMOVE_POOL, { id }, () => null);
+}
+
+const SCHEDULE             = {
+  name: "model.schedule",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function schedule(host      )                                {
+  return call(host, SCHEDULE, {}, decodeScheduleView);
+}
+
+const SET_STRATEGY             = {
+  name: "model.set_strategy",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setStrategy(
+  host      ,
+  project               ,
+  strategy               ,
+)                        {
+  return call(host, SET_STRATEGY, { project, strategy }, () => null);
+}
+
+const SET_LIVE_MASTER             = {
+  name: "model.set_live_master",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setLiveMaster(host      , choice        )                        {
+  return call(host, SET_LIVE_MASTER, { choice }, () => null);
+}
+
+const SET_PLAN             = {
+  name: "model.set_plan",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setPlan(host      , plan             )                        {
+  return call(host, SET_PLAN, { plan: encodeAccountPlan(plan) }, () => null);
+}
+
+const RANKING             = {
+  name: "model.ranking",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function ranking(host      )                            {
+  return call(host, RANKING, {}, decodeRankings);
+}
+
+const PROVIDER_RETRY             = {
+  name: "model.provider_retry",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function providerRetry(host      )                          {
+  return call(host, PROVIDER_RETRY, {}, (value) => value          );
+}
+
+const SET_PROVIDER_RETRY             = {
+  name: "model.set_provider_retry",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setProviderRetry(host      , choice        )                        {
+  return call(host, SET_PROVIDER_RETRY, { choice }, () => null);
+}
+
+const MONEY             = {
+  name: "model.money",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function money(host      )                                 {
+  return call(host, MONEY, {}, (value) => value                 );
+}
+
+const SET_MONEY             = {
+  name: "model.set_money",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setMoney(host      , field        , value        )                        {
+  return call(host, SET_MONEY, { field, value }, () => null);
+}
+
+const USAGE_TABLE             = {
+  name: "model.usage_table",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function usageTable(host      , since_ms        )                              {
+  return call(host, USAGE_TABLE, { since_ms: encodeU64(since_ms) }, decodeUsageTable);
+}
+
+const SET_RESET             = {
+  name: "model.set_reset",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setReset(
+  host      ,
+  account        ,
+  window        ,
+  at_ms               ,
+)                        {
+  return call(
+    host,
+    SET_RESET,
+    {
+      account: encodeU64(account),
+      window,
+      at_ms: at_ms === null ? null : encodeU64(at_ms),
+    },
+    () => null,
+  );
+}
+return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
+})();
+
+const __m3 = (() => {
+const { money, setMoney } = __m2;
+const { button, el, row, stack, text } = __m0;
+let refusedSave = "";
+
+async function stored(host      )                                {
+  const read = await money(host);
+  return read.ok ? read.value : null;
+}
+
+function choice(field       , label        , options                   , value        , help = "")       {
+  const picks = options.map(([option, words]) => option === value
+    ? el({ kind: "status_chip", text: words, tone: "accent" })
+    : button(words, `money:${field}:${option}`));
+  return stack(text(label), row(...picks), ...(help === "" ? [] : [text(help, "muted")]));
+}
+
+function saveNotice()         {
+  return refusedSave === "" ? [] : [el({ kind: "notice", text: refusedSave, tone: "danger" })];
+}
+
+async function save(host      , id        )                {
+  const [, field = "", value = ""] = id.split(":");
+  const saved = await setMoney(host, field, value);
+  refusedSave = saved.ok ? "" : "Couldn't save that choice.";
+}
+return { stored, choice, saveNotice, save };
+})();
+
+const __m4 = (() => {
+const { accounts, setReset, usageTable } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { choice, saveNotice, stored } = __m3;
+const ACCOUNTS_PER_READ = 32;
+const ACCOUNT_READS = 4;
+const BARS_MAX = 64;
+const ROWS_MAX = 128;
+const VALUE_MAX = 4_294_967_295n;
+const DAY_MS = 86_400_000;
+
+const RANGES                    = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
+const DAYS_BACK                                   = { today: 0, "7d": 6, "30d": 29 };
+const MAIN                    = [["dollars", "Dollars"], ["tokens", "Tokens"]];
+const PRICES                    = [["bundled", "Bundled"], ["off", "Off"]];
+const WINDOWS                                         = [["five_hour", "5-hour"], ["weekly", "Weekly"]];
+const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
+const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+let range = "7d";
+let editing                                                               = null;
+let notice                                                                         = null;
+
+function rangeStart(now        )         {
+  const back = DAYS_BACK[range];
+  if (back === undefined) return 0n;
+  const today = new Date(now).setHours(0, 0, 0, 0);
+  return BigInt(Math.max(0, today - back * DAY_MS));
+}
+
+const dollars = (cents        )         => `$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}`;
+const tokens = (count        )         => COMPACT.format(count);
+const desc = (a        , b        )         => (a > b ? -1 : a < b ? 1 : 0);
+
+async function allAccounts(host      )                                     {
+  const found            = [];
+  let after                = null;
+  for (let read = 0; read < ACCOUNT_READS; read += 1) {
+    const page                                       = await accounts(host, after, ACCOUNTS_PER_READ);
+    if (!page.ok) return null;
+    found.push(...page.value.items);
+    after = page.value.items.at(-1)?.id ?? null;
+    if (!page.value.more || after === null) break;
+  }
+  return found;
+}
+
+const named = (all                    , id        )         =>
+  clean(all.find((account) => account.id === id)?.label ?? `Removed account ${id}`);
+
+function chart(rows                       , all                    , inDollars         )       {
+  const size = (row            )         => (inDollars ? row.cents : row.input_tokens + row.output_tokens);
+  const top = [...rows].sort((a, b) => desc(size(a), size(b))).slice(0, BARS_MAX);
+  const scale = (top[0] === undefined ? 0n : size(top[0])) / VALUE_MAX + 1n;
+  const scaled = (value        )         => Number(value / scale);
+  return el({
+    kind: "chart",
+    title: inDollars ? "Spend by account and model" : "Tokens by account and model",
+    series: inDollars ? ["Dollars"] : ["Input", "Output"],
+    bars: top.map((row) => ({
+      label: clean(`${named(all, row.account)}, ${row.model || "unnamed model"}`),
+      values: inDollars ? [scaled(row.cents)] : [scaled(row.input_tokens), scaled(row.output_tokens)],
+      texts: inDollars ? [dollars(row.cents)] : [tokens(row.input_tokens), tokens(row.output_tokens)],
+    })),
+  });
+}
+
+function table(usage            , all                    , priced         )       {
+  const columns = ["Account", "Model", "Input tokens, cache included", "Output tokens", ...(priced ? ["Cost"] : [])];
+  return el({
+    kind: "table",
+    columns: columns.map((label) => ({ label })),
+    rows: usage.rows.slice(0, ROWS_MAX).map((row) => ({
+      cells: [
+        named(all, row.account), clean(row.model || "unnamed model"),
+        tokens(row.input_tokens), tokens(row.output_tokens), ...(priced ? [dollars(row.cents)] : []),
+      ],
+    })),
+  });
+}
+
+function usageSection(usage            , all                    , priced         , inDollars         )         {
+  if (usage.rows.length === 0) {
+    return [
+      el({ kind: "empty", text: "No usage in this range" }),
+      text("Runs show up here a few seconds after an agent works.", "muted"),
+    ];
+  }
+  const cents = usage.rows.reduce((sum, row) => sum + row.cents, 0n);
+  const all_tokens = usage.rows.reduce((sum, row) => sum + row.input_tokens + row.output_tokens, 0n);
+  const cut = usage.more || usage.rows.length > ROWS_MAX;
+  return [
+    heading(inDollars ? dollars(cents) : `${tokens(all_tokens)} tokens`),
+    chart(usage.rows, all, inDollars),
+    table(usage, all, priced),
+    ...(cut ? [text("There are more rows than this page shows, so the total is partial.", "muted")] : []),
+  ];
+}
+
+function editor(account        , window        )       {
+  const field = `at-${account}-${window}`;
+  return row(
+    el({ kind: "field", id: field, label: "Resets at (YYYY-MM-DD HH:MM)", value: "", multiline: false }),
+    button("Save", `save:${account}:${window}`, [field]),
+    button("Use provider's time", `clear:${account}:${window}`),
+    button("Cancel", "cancel"),
+  );
+}
+
+function accountCard(account         )       {
+  const id = String(account.id);
+  const lines = WINDOWS.map(([window, label]) => editing?.account === id && editing.window === window
+    ? editor(id, window)
+    : row(text(`${label} reset`), button("Set reset time", `edit:${id}:${window}`)));
+  const chips = [
+    ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
+    ...(account.signed_in ? [] : [el({ kind: "status_chip", text: "Not signed in", tone: "muted" })]),
+  ];
+  return el({ kind: "card" }, row(heading(clean(account.label)), ...chips), ...(actionable(id) ? lines : []));
+}
+
+async function metricsPage(host      )                {
+  const settings = await stored(host);
+  const usage = await usageTable(host, rangeStart(Date.now()));
+  const all = await allAccounts(host);
+  const picks = RANGES.map(([value, label]) => value === range
+    ? el({ kind: "status_chip", text: label, tone: "accent" })
+    : button(label, `range:${value}`));
+  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), row(...picks)];
+  if (settings === null || !usage.ok || all === null) {
+    return stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry"));
+  }
+  const priced = settings.prices !== "off";
+  const inDollars = priced && settings.main_number === "dollars";
+  return stack(
+    ...head,
+    ...(priced ? [choice("main_number", "Main number", MAIN, settings.main_number)] : []),
+    choice("prices", "Prices", PRICES, settings.prices),
+    ...saveNotice(),
+    ...usageSection(usage.value, all, priced, inDollars),
+    heading("Account limits"),
+    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map(accountCard)),
+  );
+}
+
+function typedTime(value        , now        )                                                     {
+  const parts = RESET_TEXT.exec(value.trim());
+  if (parts === null) return { why: "Pick a date and time." };
+  const [year, month, day, hour, minute] = parts.slice(1).map(Number)                                            ;
+  const at = new Date(year, month - 1, day, hour, minute);
+  if (at.getMonth() !== month - 1 || at.getDate() !== day || hour > 23 || minute > 59) {
+    return { why: "Pick a date and time." };
+  }
+  return at.getTime() > now ? { at: at.getTime() } : { why: "Pick a time in the future." };
+}
+
+async function store(host      , account        , window        , at               )                {
+  const saved = await setReset(host, BigInt(account), window, at);
+  if (!saved.ok) {
+    notice = { words: "Couldn't save the reset time.", tone: "danger" };
+    return;
+  }
+  editing = null;
+  notice = { words: at === null ? "Using the provider's reset time." : "Reset time saved.", tone: "success" };
+}
+
+async function metricsAct(host      , id        , inputs                                   )                {
+  const [verb, first = "", window = ""] = id.split(":");
+  notice = null;
+  if (verb === "range") range = first;
+  else if (verb === "edit") editing = { account: first, window };
+  else if (verb === "cancel") editing = null;
+  else if (verb === "clear") await store(host, first, window, null);
+  else if (verb === "save") {
+    const typed = typedTime(String(inputs[`at-${first}-${window}`] ?? ""), Date.now());
+    if ("why" in typed) notice = { words: typed.why, tone: "danger" };
+    else await store(host, first, window, BigInt(typed.at));
+  }
+}
+return { metricsPage, metricsAct };
+})();
+
+const __m5 = (() => {
+const { button, el, heading, stack, text } = __m0;
+const { choice, saveNotice, stored } = __m3;
+const CONFIRM                    = [["confirm_each", "Confirm each"], ["one_click", "One click"], ["off", "Off"]];
+const ALL_LIMITED                    = [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]];
+const SOURCES                    = [
+  ["off", "Don't read"], ["through_claude_code", "Through Claude Code"], ["as_claude_code", "As Claude Code"],
+];
+
+const CONFIRM_HELP                                   = {
+  confirm_each: "Each free reset asks you before CrazyAgent uses it.",
+  one_click: "A free reset is used as soon as you click.",
+  off: "CrazyAgent never uses a free reset. Use them in the provider's own app.",
+};
+const ALL_LIMITED_HELP                                   = {
+  notice: "When every account in a pool is at its limit, Pools names the accounts that hold a free reset.",
+  no_hint: "Nothing is shown when every account in a pool is at its limit.",
+  auto_spend: "When every account in a pool is at its limit, CrazyAgent uses one free reset on its own: at most once an hour per pool, once per limit window per account, and only on a fresh count.",
+};
+const TERMS = "Anthropic may treat this as against its terms, and the risk falls on your Claude accounts.";
+const SOURCE_HELP                                   = {
+  off: "CrazyAgent never asks for Claude free resets, and Claude accounts say off in Settings. Don't read is the default.",
+  through_claude_code: `Until Claude Code can report free resets itself, CrazyAgent asks Anthropic as Claude Code, the same as As Claude Code. ${TERMS}`,
+  as_claude_code: `CrazyAgent asks Anthropic for free resets as Claude Code, the way Claude Code itself asks. ${TERMS}`,
+};
+
+async function spendPage(host      )                {
+  const settings = await stored(host);
+  if (settings === null) {
+    return stack(el({ kind: "load_error", text: "Couldn't load your free resets settings." }), button("Try again", "retry"));
+  }
+  const spendingOff = settings.spend_confirm === "off" && settings.all_limited === "auto_spend";
+  const limitedHelp = spendingOff
+    ? "Spending is off, so CrazyAgent never uses a free reset on its own."
+    : ALL_LIMITED_HELP[settings.all_limited];
+  return stack(
+    heading("Free resets"),
+    text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
+    choice("spend_confirm", "Spend confirmation", CONFIRM, settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
+    choice("all_limited", "When every pool account is limited", ALL_LIMITED, settings.all_limited, limitedHelp),
+    choice("resets_source", "Claude free resets", SOURCES, settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    ...saveNotice(),
+  );
+}
+return { spendPage };
+})();
+
+const { reply } = __m0;
+const { metricsAct, metricsPage } = __m4;
+const { save } = __m3;
+const { spendPage } = __m5;
+
+async function render(host      , input             )                       {
+  return reply(input.page === "spend" ? await spendPage(host) : await metricsPage(host));
+}
+
+async function act(host      , action                                                                             )                {
+  if (action.id.startsWith("money:")) await save(host, action.id);
+  else await metricsAct(host, action.id, action.inputs);
+}
+
+export { render, act };
