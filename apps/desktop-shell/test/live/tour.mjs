@@ -1,0 +1,139 @@
+import { mkdirSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { close, dispose, home, start } from "./harness.mjs";
+
+/** Walks every screen of the real app on a throwaway home and keeps a picture of each, dark and
+ * light, plus a narrow and a wide window, and prints the frame's measured boxes. A step that
+ * finds nothing is printed and skipped. macOS only:
+ * `node apps/desktop-shell/test/live/tour.mjs <folder>`. */
+const shots = resolve(process.argv[2]);
+const LONG = "an-unusually-long-project-folder-name-that-keeps-going-past-the-sidebar";
+const NAMES = ["demo", "second", LONG, ...Array.from({ length: 9 }, (_, at) => `project-${at + 1}`)];
+
+mkdirSync(shots, { recursive: true });
+for (const name of NAMES) mkdirSync(join(home, "CrazyAgent", name), { recursive: true });
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+let app = null;
+
+const go = async (hash) => {
+  await app.page(`location.hash = ${JSON.stringify(hash)}; return null`);
+  await pause(1200);
+};
+const theme = (name) => app.page(`document.documentElement.setAttribute("data-theme", "${name}"); return null`);
+const shot = async (name, themes = ["dark", "light"]) => {
+  for (const each of themes) {
+    await theme(each);
+    await pause(250);
+    await app.snapshot(`${name}-${each}`);
+  }
+  await theme("dark");
+};
+const measure = async (label) => console.log(label, JSON.stringify(await app.page(`
+  const box = (query) => {
+    const found = document.querySelector(query);
+    if (!found) return null;
+    const { top, bottom, left, right } = found.getBoundingClientRect();
+    return [Math.round(left), Math.round(top), Math.round(right), Math.round(bottom)];
+  };
+  const main = document.querySelector(".frame-main");
+  return { inner: [innerWidth, innerHeight], link: box("#link"), frame: box(".frame"), main: box(".frame-main"),
+    scroll: main && [main.scrollHeight, main.clientHeight, main.scrollWidth, main.clientWidth],
+    root: [document.getElementById("root").scrollHeight, document.getElementById("root").clientHeight] };`)));
+const step = async (what, run) => {
+  try {
+    await run();
+  } catch (error) {
+    console.log(`skipped ${what}: ${error.message.split("\n")[0]}`);
+  }
+};
+const press = async (label, within) => {
+  await app.tap(label, within);
+  await pause(900);
+};
+
+const firstProject = () => app.page(`
+  return [...document.querySelectorAll(".frame-nav-pages button")].length`);
+
+try {
+  app = await start(shots);
+  await go("#/home");
+  await shot("home-empty");
+  await step("leaving the first run", () => press("Skip for now", ".frame-main"));
+  await shot("home-after-skip");
+  await step("adding projects", async () => {
+    for (let at = 0; at < NAMES.length; at += 1) {
+      await press("Add project", ".frame-main");
+      await step("an owner sheet", async () => {
+        const asked = await app.page(`return document.querySelector(".ask-panel") !== null`);
+        if (asked) await press("Allow", ".ask-panel");
+      });
+    }
+  });
+  await go("#/metrics");
+  await go("#/home");
+  console.log("sidebar rows", await firstProject());
+  await shot("home");
+  await measure("home");
+  await app.size(640, 480);
+  await pause(800);
+  await shot("home-narrow", ["dark"]);
+  await measure("home-narrow");
+  await app.size(1600, 900);
+  await pause(800);
+  await shot("home-wide", ["dark"]);
+  await app.size(900, 640);
+  await pause(800);
+  await step("opening a project", () => press("demo", ".frame-nav"));
+  await shot("project-first");
+  const id = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
+  if (id !== null) {
+    for (const tab of ["overview", "questions", "context", "process", "settings"]) {
+      await go(`#/project/${id}/${tab}`);
+      await shot(`project-${tab}`);
+    }
+    await measure("project-settings");
+    await app.page(`const main = document.querySelector(".frame-main"); main.scrollTop = main.scrollHeight; return null`);
+    await pause(300);
+    await shot("project-settings-end", ["dark"]);
+    await app.size(640, 480);
+    await pause(800);
+    await shot("project-settings-narrow", ["dark"]);
+    await app.size(1600, 900);
+    await pause(800);
+    await shot("project-settings-wide", ["dark"]);
+    await app.size(900, 640);
+    await pause(800);
+  }
+  await go("#/metrics");
+  await shot("metrics");
+  for (const area of ["accounts", "pools", "harnesses", "process", "quit", "sandbox", "service", "theme", "updates", "later"]) {
+    await go(`#/settings/${area}`);
+    await shot(`settings-${area}`);
+  }
+  await app.size(640, 480);
+  await pause(800);
+  await go("#/settings/pools");
+  await shot("settings-pools-narrow", ["dark"]);
+  await measure("settings-narrow");
+  await app.size(900, 640);
+  await pause(800);
+  await go("#/settings/accounts");
+  await step("add account", async () => {
+    await press("Add account", ".frame-main");
+    await shot("add-account");
+  });
+  await go("#/settings/pools");
+  await step("new pool", async () => {
+    await press("New pool", ".frame-main");
+    await shot("new-pool");
+  });
+  await go("#/home");
+  await app.page(`document.querySelector(".frame-nav-pages button")?.focus({ focusVisible: true }); return null`);
+  await pause(300);
+  await shot("focus-sidebar", ["dark", "light"]);
+  await step("closing", () => close(app));
+  app = null;
+} finally {
+  await dispose(app);
+}
