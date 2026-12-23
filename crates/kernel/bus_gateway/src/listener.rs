@@ -367,9 +367,11 @@ pub async fn exchange(path: &Path, body: &[u8], timeout: Duration) -> io::Result
     let asking = async {
         let mut stream = endpoint::owner_connect(path).await?;
         endpoint::verify_server(&stream)?;
-        let mut frame = length.to_be_bytes().to_vec();
+        let mut frame = Vec::with_capacity(body.len() + 4);
+        frame.extend_from_slice(&length.to_be_bytes());
         frame.extend_from_slice(body);
-        match stream.write_all(&frame).await {
+        let mut frame = endpoint::Wiping::new(&mut frame);
+        match stream.write_all(frame.buffer()).await {
             Ok(()) => {}
             Err(error) if peer_closed(&error) => {
                 return Err(io::Error::new(

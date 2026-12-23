@@ -15,7 +15,7 @@ export function createSession(invoke) {
     }).catch(() => UNREACHED),
     close: (plugin, release) => invoke("session_close", { plugin, release }).catch(() => undefined),
     pull: (watches) => invoke("session_feed", { watches }),
-    settle: (ticket, approve) => invoke("owner_answer", { ticket, approve }).catch(() => UNREACHED),
+    settle: (ticket, approve, key) => invoke("owner_answer", { ticket, approve, key }).catch(() => UNREACHED),
   });
 }
 

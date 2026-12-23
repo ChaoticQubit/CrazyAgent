@@ -83,7 +83,7 @@ export function createFrame(env) {
         choice = await ask.open(answer.ask, plugin);
         resume();
       }
-      answer = await env.session.settle(ticket, choice.approve);
+      answer = await env.session.settle(ticket, choice.approve, choice.key);
     }
     return answer;
   }

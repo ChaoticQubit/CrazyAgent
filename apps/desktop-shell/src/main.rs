@@ -48,8 +48,10 @@ async fn owner_answer(
     session: tauri::State<'_, Session>,
     ticket: u64,
     approve: bool,
+    key: Option<String>,
 ) -> Result<Value, String> {
-    Ok(session.settle(ticket, approve).await)
+    let key = key.map(zeroize::Zeroizing::new);
+    Ok(session.settle(ticket, approve, key).await)
 }
 
 /// Ends a plugin's waiting calls and, with `release`, its session.

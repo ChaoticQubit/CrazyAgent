@@ -1,5 +1,6 @@
 export const ARM_MS = 500;
 export const ASK_MS_MAX = 300_000;
+export const KEY_BYTES_MAX = 1024;
 const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 /** Text safe to show the owner: every control, format and direction character is written out
@@ -36,7 +37,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
   }
 
   function close(choice) {
-    const { backdrop, opener, entry, timer } = sheet;
+    const { backdrop, field, opener, entry, timer } = sheet;
+    if (field !== null) field.value = "";
     timers.clear(timer);
     root.removeChild(backdrop);
     sheet = null;
@@ -79,43 +81,71 @@ export function createAsk({ document: doc, root, timers, changed }) {
     if (sheet !== null || queue.length === 0) return;
     const entry = queue.shift();
     const { ask } = entry;
+    const wantsKey = ask.kind === "secret";
     const backdrop = el("div", "overlay-backdrop ask-backdrop");
     const panel = el("div", "overlay-panel ask-panel");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "ask-title");
     panel.setAttribute("aria-describedby", "ask-words");
-    const title = el("h2", "ask-title", `${shown(ask.plugin)} asks you to confirm`);
+    const title = el("h2", "ask-title", wantsKey
+      ? `${shown(ask.asker)} asks for a key` : `${shown(ask.plugin)} asks you to confirm`);
     title.setAttribute("id", "ask-title");
     const words = el("p", "ask-words", shown(ask.words));
     words.setAttribute("id", "ask-words");
-    const name = el("p", "ask-capability", shown(ask.capability));
+    const name = el("p", "ask-capability", shown(wantsKey ? `for ${ask.capability}, called by ${ask.plugin}` : ask.capability));
     const detail = el("pre", "ask-detail", shown(ask.detail));
     detail.setAttribute("tabindex", "0");
     detail.setAttribute("aria-label", "What will be sent");
     const cancel = button("Cancel", "btn");
-    const approve = button("Confirm", "btn primary");
+    const approve = button(wantsKey ? "Save key" : "Confirm", "btn primary");
     approve.setAttribute("disabled", "");
     const bar = el("div", "ask-bar");
     bar.append(cancel, approve);
-    panel.append(title, words, name, detail, bar);
+    let field = null;
+    const extra = [];
+    if (wantsKey) {
+      const to = ask.hosts.length === 0 ? "No address is allowed to receive this key."
+        : `This key can only be sent to ${ask.hosts.map(shown).join(", ")}.`;
+      const label = el("label", "ask-label", "Key");
+      label.setAttribute("for", "ask-key");
+      field = el("input", "input ask-key");
+      for (const [attr, value] of [["id", "ask-key"], ["type", "password"], ["autocomplete", "off"],
+        ["spellcheck", "false"], ["maxlength", String(KEY_BYTES_MAX)]]) field.setAttribute(attr, value);
+      extra.push(el("p", "ask-hosts", to), label, field);
+    }
+    panel.append(title, words, name, detail, ...extra, bar);
     backdrop.append(panel);
     let armed = false;
     cancel.addEventListener("click", (event) => {
       if (event.isTrusted === true) close(DECLINED);
     });
+    const agree = () => {
+      if (!armed) return;
+      if (field === null) return close({ approve: true });
+      const key = field.value;
+      if (key === "") return;
+      field.value = "";
+      close({ approve: true, key });
+    };
     approve.addEventListener("click", (event) => {
-      if (event.isTrusted === true && armed) close({ approve: true });
+      if (event.isTrusted === true) agree();
+    });
+    field?.addEventListener("keydown", (event) => {
+      if (event.isTrusted !== true || event.key !== "Enter") return;
+      event.preventDefault();
+      agree();
     });
     backdrop.addEventListener("keydown", keys);
     const timer = timers.set(() => {
       armed = true;
       approve.removeAttribute("disabled");
     }, ARM_MS);
-    sheet = { entry, backdrop, timer, stops: [detail, cancel, approve], opener: doc.activeElement ?? null };
+    const stops = [detail, field, cancel, approve].filter((node) => node !== null);
+    sheet = { entry, backdrop, field, timer, stops, opener: doc.activeElement ?? null };
     root.append(backdrop);
     changed();
-    cancel.focus();
+    (field ?? cancel).focus();
   }
 
   return Object.freeze({

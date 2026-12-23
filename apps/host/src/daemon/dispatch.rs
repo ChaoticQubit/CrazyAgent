@@ -1,3 +1,5 @@
+use kernel_security::secrets::OwnerEntry;
+use paste::{Asking, Turn};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -39,8 +41,11 @@ use crate::workflow_graphs::Graphs;
 use super::requests::refused;
 use security::Security;
 
+mod paste;
 mod security;
 
+#[cfg(test)]
+mod paste_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -144,6 +149,41 @@ impl Dispatch {
         input: &[u8],
         confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
+        self.take(
+            plugin,
+            phase,
+            capability,
+            input,
+            confirmed,
+            &Turn::default(),
+        )
+    }
+
+    /// Runs an `act` call that carries the owner's paste of a key, which only the plugin it
+    /// names may save. Inputs: the session's plugin, the capability, its input and the paste.
+    /// Output: as [`Self::call`].
+    pub fn paste(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        entry: OwnerEntry,
+    ) -> Vec<u8> {
+        let turn = Turn::pasting(entry);
+        self.take(plugin, Phase::Act, capability, input, None, &turn)
+    }
+
+    /// Serves one call of [`Self::call`] or [`Self::paste`], adding to the reply what a
+    /// refused call asks of the owner.
+    fn take(
+        &self,
+        plugin: &'static str,
+        phase: Phase,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+        turn: &Turn,
+    ) -> Vec<u8> {
         let writes = CAPABILITIES
             .iter()
             .any(|known| known.name == capability && known.access == Access::Write);
@@ -154,16 +194,19 @@ impl Dispatch {
                     .iter()
                     .any(|stem| capability.starts_with(stem)) =>
             {
-                self.write(plugin, capability, input, confirmed)
+                self.write(plugin, capability, input, confirmed, turn)
             }
-            _ => self.read(plugin, capability, input),
+            _ => self.read(plugin, capability, input, turn),
         };
         self.log_refusals();
-        reply
+        match turn.asked() {
+            Some(asker) => asking(reply, asker, &paste::hosts_of(capability, input)),
+            None => reply,
+        }
     }
 
     /// Runs a call that may not write. Inputs: as [`Self::call`]. Output: the reply.
-    fn read(&self, plugin: &'static str, capability: &str, input: &[u8]) -> Vec<u8> {
+    fn read(&self, plugin: &'static str, capability: &str, input: &[u8], turn: &Turn) -> Vec<u8> {
         let Ok(mut db) = store::reader(&self.state_root) else {
             return refused(STORE_FAILED);
         };
@@ -171,7 +214,7 @@ impl Dispatch {
             return refused(STORE_FAILED);
         };
         let log = HostLog::reading(&tx);
-        let result = self.run(&log, plugin, capability, input, None);
+        let result = self.run(&log, plugin, capability, input, None, turn);
         reply(result, log.healthy().is_ok())
     }
 
@@ -183,6 +226,7 @@ impl Dispatch {
         capability: &str,
         input: &[u8],
         confirmed: Option<Confirmed>,
+        turn: &Turn,
     ) -> Vec<u8> {
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
@@ -190,7 +234,7 @@ impl Dispatch {
         };
         let (result, healthy) = {
             let log = serving::writing(&tx, &self.serving);
-            let result = self.run(&log, plugin, capability, input, confirmed);
+            let result = self.run(&log, plugin, capability, input, confirmed, turn);
             (result, log.healthy().is_ok())
         };
         if result.is_ok() && healthy && tx.commit().is_err() {
@@ -209,12 +253,17 @@ impl Dispatch {
         capability: &str,
         input: &[u8],
         confirmed: Option<Confirmed>,
+        turn: &Turn,
     ) -> Result<Vec<u8>, Refusal> {
         let at_ms = now_ms();
         let storage = StorageCaps::new(log, at_ms);
         let watch = self.live_watch(log.tx(), capability);
         let fs = FsCaps::new(log.tx(), watch.as_deref(), &TICKETS);
-        let secrets = SecretsCaps(self.security.secrets());
+        let secrets = SecretsCaps(self.security.secrets(turn.take_paste()));
+        let asking = Asking {
+            inner: &secrets,
+            turn,
+        };
         let net = NetCaps(Requests::new(
             &secrets.0,
             self.security.egress(),
@@ -253,7 +302,7 @@ impl Dispatch {
             sandbox: &settings,
             service: &service,
             update: &update,
-            secrets: &secrets,
+            secrets: &asking,
             net: &net,
             exec: self.exec.as_ref().map_or(Providers::NONE.exec, |exec| exec),
             ..Providers::NONE
@@ -313,6 +362,20 @@ impl Dispatch {
             eprintln!("host_refusal_log_failed {}", error.0);
         }
     }
+}
+
+/// A refused call's reply with what it asks of the owner: the plugin that wants a key and the
+/// hosts the key could be sent to. Inputs: the reply, the plugin and the hosts. Output: the
+/// reply, unchanged when it is no refusal.
+fn asking(reply: Vec<u8>, plugin: &str, hosts: &[String]) -> Vec<u8> {
+    let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&reply) else {
+        return reply;
+    };
+    if !value["refusal"].is_object() {
+        return reply;
+    }
+    value["ask"] = serde_json::json!({ "plugin": plugin, "hosts": hosts });
+    value.to_string().into_bytes()
 }
 
 /// The reply of a call that reached the gateway. Inputs: its result and whether its log is

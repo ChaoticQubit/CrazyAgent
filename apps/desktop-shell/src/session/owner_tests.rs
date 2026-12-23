@@ -1,7 +1,8 @@
-use super::{ASKS_MAX, Phase, Session};
+use super::{ASKS_MAX, KEY_BYTES_MAX, Phase, Session};
 use crate::link::tests::block_on;
 use crate::session::tests::{Reply, Stub};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 const NEEDS: &str = r#"{"refusal":{"kind":"rejected","code":"capability_needs_owner"}}"#;
 
@@ -41,7 +42,7 @@ fn an_approved_ask_mints_for_the_held_input_and_spends_once() {
         let stub = Stub::start(confirming).await;
         let session = stub.session();
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
-        let done = session.settle(ticket, true).await;
+        let done = session.settle(ticket, true, None).await;
         assert_eq!(done["reply"]["ok"], 1, "{done}");
         assert!(
             !done.to_string().contains(&"7".repeat(64)),
@@ -62,7 +63,7 @@ fn an_approved_ask_mints_for_the_held_input_and_spends_once() {
         assert_eq!(mint["input"], calls[0]["input"]);
         assert_eq!(mint["session"], calls[0]["session"]);
         drop(seen);
-        let again = session.settle(ticket, true).await;
+        let again = session.settle(ticket, true, None).await;
         assert_eq!(again["reply"]["refused"]["code"], "owner_ask_gone");
         assert_eq!(stub.count("confirm"), 1);
     });
@@ -74,11 +75,11 @@ fn a_declined_ask_and_a_released_plugin_send_nothing() {
         let stub = Stub::start(confirming).await;
         let session = stub.session();
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
-        let declined = session.settle(ticket, false).await;
+        let declined = session.settle(ticket, false, None).await;
         assert_eq!(declined["reply"]["refused"]["code"], "owner_declined");
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
         session.close("projects-ui", true).await;
-        let released = session.settle(ticket, true).await;
+        let released = session.settle(ticket, true, None).await;
         assert_eq!(released["reply"]["refused"]["code"], "owner_ask_gone");
         assert_eq!(stub.count("confirm"), 0);
         assert_eq!(stub.count("call"), 2);
@@ -103,5 +104,66 @@ fn a_render_never_asks_and_the_held_asks_are_bounded() {
             assert!(remove(&session).await.get("ask").is_some());
         }
         assert!(remove(&session).await.get("ask").is_none());
+    });
+}
+
+const WANTS_KEY: &str = r#"{"refusal":{"kind":"rejected","code":"secret_owner_entry_missing"},"ask":{"plugin":"model-access","hosts":["openrouter.ai"]}}"#;
+
+#[test]
+fn a_typed_key_goes_once_on_its_own_request_and_comes_back_nowhere() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("call") => Reply::Say(WANTS_KEY),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        let input = json!({ "draft": {} });
+        let answer = session
+            .call("models-ui", Phase::Act, "model.add", &input)
+            .await;
+        assert_eq!(answer["ask"]["kind"], "secret");
+        assert_eq!(answer["ask"]["asker"], "model-access");
+        assert_eq!(answer["ask"]["hosts"], json!(["openrouter.ai"]));
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        let key = Zeroizing::new("sk\"canary".to_owned());
+        let done = session.settle(ticket, true, Some(key)).await;
+        assert!(!done.to_string().contains("canary"), "{done}");
+        let seen = stub.seen.lock().unwrap().clone();
+        let paste = seen
+            .iter()
+            .find(|request| request["op"] == "paste")
+            .unwrap();
+        assert_eq!(paste["secret"], "736b2263616e617279");
+        assert_eq!(paste["plugin"], "model-access");
+        assert_eq!(paste["hosts"], json!(["openrouter.ai"]));
+        assert_eq!(paste["input"], seen[2]["input"]);
+        let carried = seen
+            .iter()
+            .filter(|request| request.get("secret").is_some());
+        assert_eq!(carried.count(), 1);
+    });
+}
+
+#[test]
+fn an_empty_or_long_key_sends_nothing() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("call") => Reply::Say(WANTS_KEY),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        for key in [String::new(), "k".repeat(KEY_BYTES_MAX + 1)] {
+            let answer = session
+                .call("models-ui", Phase::Act, "model.add", &json!({}))
+                .await;
+            let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+            let done = session
+                .settle(ticket, true, Some(Zeroizing::new(key)))
+                .await;
+            assert_eq!(done["reply"]["refused"]["code"], "owner_key_invalid");
+        }
+        assert_eq!(stub.count("paste"), 0);
     });
 }

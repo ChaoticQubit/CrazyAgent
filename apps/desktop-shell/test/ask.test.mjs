@@ -69,6 +69,30 @@ test("Escape declines, Tab stays inside and a dropped asker is declined", async 
   assert.equal(ask.active(), false);
 });
 
+test("a key is typed into a masked field, sent once by Enter or the button and cleared", async () => {
+  const { doc, root, ask, armed } = sheetOver();
+  const answer = ask.open({
+    ...ASK, kind: "secret", plugin: "models-ui", asker: "model-access",
+    capability: "model.add", hosts: ["openrouter.ai"],
+  }, "one");
+  const [field] = where(root, (node) => node.tag === "input");
+  assert.equal(field.attrs.get("type"), "password");
+  assert.equal(field.attrs.get("autocomplete"), "off");
+  assert.equal(doc.activeElement, field);
+  const drawn = texts(root).join("\n");
+  assert.ok(drawn.includes("model-access asks for a key"), drawn);
+  assert.ok(drawn.includes("can only be sent to openrouter.ai"), drawn);
+  const enter = () => field.listeners.get("keydown")(keyPress("Enter"));
+  field.value = "sk-canary";
+  enter();
+  assert.equal(ask.active(), true);
+  armed.find((timer) => timer.ms === ARM_MS).run();
+  enter();
+  assert.deepEqual(await answer, { approve: true, key: "sk-canary" });
+  assert.equal(field.value, "");
+  assert.ok(!texts(root).join("").includes("sk-canary"));
+});
+
 test("direction and control characters are written out", () => {
   assert.equal(shown("a‮b\u0007c\nd"), "a\\u{202e}b\\u{7}c\nd");
 });
@@ -126,7 +150,7 @@ test("a slow owner does not stop the page, and the cap starts again when the she
   confirm().click(trusted());
   await tick();
   assert.equal(caps(), 1);
-  assert.deepEqual(settled, [[1, true]]);
+  assert.deepEqual(settled, [[1, true, undefined]]);
   assert.deepEqual(worker.posted.at(-1), { type: "host_reply", id: 7, reply: { ok: 1 } });
   assert.equal(shell.attrs.has("inert"), false);
 });
@@ -147,7 +171,7 @@ test("a prompt left open is cancelled at its own bound", async () => {
   fire(ASK_MS_MAX);
   await tick();
   assert.equal(caps(), 1);
-  assert.deepEqual(settled, [[1, false]]);
+  assert.deepEqual(settled, [[1, false, undefined]]);
   assert.equal(confirm(), undefined);
 });
 
