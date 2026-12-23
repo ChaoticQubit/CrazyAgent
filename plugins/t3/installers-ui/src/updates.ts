@@ -5,6 +5,8 @@ import { button, el, heading, stack, text } from "../../../../crates/sdk/ts/src/
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { refusalWords } from "./jobs.ts";
 
+export const SAVED = "Settings saved.";
+
 type Field = keyof UpdateSettings;
 
 const FIELDS: readonly { id: Field; label: string; choices: readonly (readonly [string, string])[] }[] = [
@@ -36,5 +38,5 @@ export async function save(host: Host, inputs: { readonly [name: string]: string
   }
   const next = { mode: inputs.mode, when: inputs.when, online: inputs.online, install: inputs.install } as UpdateSettings;
   const done = await saveSettings(host, next);
-  return done.ok ? "Settings saved." : refusalWords(done.refusal);
+  return done.ok ? SAVED : refusalWords(done.refusal);
 }

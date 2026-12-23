@@ -673,6 +673,8 @@ const __m8 = (() => {
 const { saveSettings, settings } = __m3;
 const { button, el, heading, stack, text } = __m0;
 const { refusalWords } = __m4;
+const SAVED = "Settings saved.";
+
 const FIELDS                                                                                           = [
   { id: "mode", label: "Harness updates", choices: [["check_and_update", "Check and update"], ["check_only", "Check only"], ["off", "Off"]] },
   { id: "when", label: "Check for harness updates", choices: [["on_button", "Only when I choose Check for updates"], ["on_open", "Each time this page opens"]] },
@@ -700,15 +702,15 @@ async function save(host      , inputs                                     )    
   }
   const next = { mode: inputs.mode, when: inputs.when, online: inputs.online, install: inputs.install }                  ;
   const done = await saveSettings(host, next);
-  return done.ok ? "Settings saved." : refusalWords(done.refusal);
+  return done.ok ? SAVED : refusalWords(done.refusal);
 }
-return { updateSection, save };
+return { SAVED, updateSection, save };
 })();
 
 const { button, clean, heading, reply, stack, text } = __m0;
 const { harnessAct, harnessSection } = __m5;
 const { installTool, toolSection } = __m7;
-const { save, updateSection } = __m8;
+const { SAVED, save, updateSection } = __m8;
 
 let note = "";
 
@@ -716,7 +718,7 @@ async function render(host      , _input             )                       {
   return reply(stack(
     heading("Harnesses"),
     button("Check again", "check"),
-    ...(note === "" ? [] : [text(clean(note), "warning")]),
+    ...(note === "" ? [] : [text(clean(note), note === SAVED ? "success" : "warning")]),
     await harnessSection(host),
     await toolSection(host),
     await updateSection(host),

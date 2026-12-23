@@ -124,3 +124,8 @@ test("a refused read says so and a refused write explains", async () => {
   assert.ok(texts(await second.draw()).includes("An install of this one is already waiting or running."));
   assert.equal(plugin.calls.filter(([name]) => name.startsWith("installer.install")).length, 0);
 });
+
+test("no harnesses and no tools draws the page with only its own controls", async () => {
+  const { draw } = await open({ rows: [] }, { "setup.status": ok([]) });
+  assert.deepEqual(actions(await draw()).sort(), ["check", "save"]);
+});

@@ -73,3 +73,14 @@ test("a refused read hides what it cannot show", async () => {
   const seen = texts(await partial.draw());
   assert.ok(seen.includes("Choose your harnesses") && !seen.includes("Tools") && !seen.includes("Accounts"));
 });
+
+test("a failed install offers Try again for that harness", async () => {
+  const failed = { id: "codex", ok: false, code: "installer_exit_1", output: "", ended_ms: "4" };
+  const { plugin, draw } = await open({
+    fixtures: { "installer.last": ({ id }) => ok(id === "codex" ? failed : null) },
+  });
+  await plugin.act("skip:tools");
+  assert.ok(actions(await draw()).includes("install:codex"));
+  await plugin.act("install:codex");
+  assert.deepEqual(plugin.calls.at(-1), ["installer.install", { id: "codex" }]);
+});

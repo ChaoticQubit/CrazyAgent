@@ -3,7 +3,7 @@ import { button, clean, heading, reply, stack, text } from "../../../../crates/s
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { harnessAct, harnessSection } from "./harnesses.ts";
 import { installTool, toolSection } from "./tools.ts";
-import { save, updateSection } from "./updates.ts";
+import { SAVED, save, updateSection } from "./updates.ts";
 
 let note = "";
 
@@ -13,7 +13,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   return reply(stack(
     heading("Harnesses"),
     button("Check again", "check"),
-    ...(note === "" ? [] : [text(clean(note), "warning")]),
+    ...(note === "" ? [] : [text(clean(note), note === SAVED ? "success" : "warning")]),
     await harnessSection(host),
     await toolSection(host),
     await updateSection(host),
