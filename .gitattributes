@@ -21,3 +21,4 @@ plugins/t3/projects-ui/dist/** linguist-generated
 plugins/t3/questions-ui/dist/** linguist-generated
 plugins/t3/project-ui/dist/** linguist-generated
 plugins/t3/usage-ui/dist/** linguist-generated
+plugins/t3/models-ui/dist/** linguist-generated
