@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
@@ -23,6 +23,7 @@ use sdk::generated::agents::{
 use crate::layout::{HostLayout, agent_sandbox_running};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
+mod codex;
 mod finished;
 mod git;
 mod land;
@@ -53,6 +54,17 @@ const EMPTY_TREES: [&str; 2] = [
 
 /// The endpoint a harness with its own sign-in or key and no address of its own reaches.
 const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
+
+/// The endpoints Codex's model traffic goes to with its own sign-in: ChatGPT and the OpenAI
+/// API.
+const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
+
+/// How the host talks to a live harness: Claude Code takes stream-json lines, Codex holds an
+/// app-server conversation.
+enum Driver {
+    Claude,
+    Codex(codex::Session),
+}
 
 /// The number of the next run this process makes, for its folder and profile names.
 pub(crate) static SEQ: AtomicU64 = AtomicU64::new(1 << 32);
@@ -87,6 +99,7 @@ pub trait Accounts: Send + Sync {
 struct Live {
     account: Option<u64>,
     run: RunId,
+    driver: Driver,
     leaves: Leaves,
     _installed: InstalledSandbox,
 }
@@ -104,7 +117,7 @@ struct Held {
 pub struct AgentCaps {
     layout: HostLayout,
     exec: ExecCaps,
-    runs: Runs,
+    runs: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Box<dyn Accounts>,
     held: Mutex<Held>,
@@ -124,7 +137,7 @@ impl AgentCaps {
         Ok(Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
-            runs: Runs::default(),
+            runs: Arc::default(),
             projects,
             accounts,
             held: Mutex::new(Held {
@@ -198,9 +211,6 @@ impl AgentCaps {
     /// Starts the harness of an agent in its sandbox and sends it its task.
     fn launch(&self, held: &mut Held, record: &Record, picked: &Picked) -> Result<(), Refusal> {
         let spec = known_harness(&record.harness).map_err(rejected)?;
-        if spec.id != "claude-code" {
-            return Err(rejected("agents_harness_unserved"));
-        }
         if held
             .live
             .values()
@@ -225,12 +235,13 @@ impl AgentCaps {
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
         match self.spawn(record, picked, start, &leaves) {
-            Ok((run, installed)) => {
+            Ok((run, driver, installed)) => {
                 held.live.insert(
                     record.id.clone(),
                     Live {
                         account: Some(picked.id),
                         run,
+                        driver,
                         leaves,
                         _installed: installed,
                     },
@@ -250,7 +261,7 @@ impl AgentCaps {
         picked: &Picked,
         start: Vec<String>,
         leaves: &Leaves,
-    ) -> Result<(RunId, InstalledSandbox), Refusal> {
+    ) -> Result<(RunId, Driver, InstalledSandbox), Refusal> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -278,8 +289,12 @@ impl AgentCaps {
             },
         })
         .map_err(rejected)?;
-        let (account, endpoint) = claude_account(&picked.account, picked.model.as_deref());
-        let remote = SandboxRemote::for_endpoint(endpoint.unwrap_or(CLAUDE_ENDPOINT))
+        let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
+        let (harness, endpoints) = harness_of(codex, &picked.account, picked.model.as_deref());
+        let remotes = endpoints
+            .into_iter()
+            .map(SandboxRemote::for_endpoint)
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|_| rejected("agents_endpoint_refused"))?;
         let (program, words) = built.argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
@@ -288,7 +303,7 @@ impl AgentCaps {
             &worktree,
             &leaves.home,
             &leaves.folder.join("tmp"),
-            SandboxNetwork::Only(vec![remote]),
+            SandboxNetwork::Only(remotes),
             &leaves.profile,
             Some(Path::new(program)),
         )
@@ -299,7 +314,7 @@ impl AgentCaps {
         let mut command = Command::new(program);
         command.args(words).current_dir(&worktree);
         let values = HarnessValues {
-            harness: Harness::Claude(account),
+            harness,
             tools: true,
             identity_name: &identity.name,
             identity_email: &identity.email,
@@ -307,16 +322,38 @@ impl AgentCaps {
         let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
             .map_err(failed)?;
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
-        if let Err(code) = self.say(leaves.owner, run, &record.task) {
-            let _ = self.runs.stop(leaves.owner, run);
-            return Err(failed(code));
+        match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
+            Ok(driver) => Ok((run, driver, installed)),
+            Err(code) => {
+                let _ = self.runs.stop(leaves.owner, run);
+                Err(failed(code))
+            }
         }
-        Ok((run, installed))
     }
 
-    /// Writes one user message to a harness in its stream-json shape.
+    /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
+    /// the worktree and the task. Output: the driver, or the refusal code.
+    fn drive(
+        &self,
+        codex: bool,
+        owner: Owner,
+        run: RunId,
+        worktree: String,
+        task: &str,
+    ) -> Result<Driver, &'static str> {
+        if codex {
+            let runs = Arc::clone(&self.runs);
+            return codex::Session::start(runs, owner, run, worktree, task.to_owned())
+                .map(Driver::Codex);
+        }
+        self.say(owner, run, task)?;
+        Ok(Driver::Claude)
+    }
+
+    /// Writes one user message to Claude Code in its stream-json shape.
     fn say(&self, owner: Owner, run: RunId, text: &str) -> Result<(), &'static str> {
-        self.line(
+        write_line(
+            &self.runs,
             owner,
             run,
             &serde_json::json!({
@@ -324,21 +361,6 @@ impl AgentCaps {
                 "message": { "role": "user", "content": text },
             }),
         )
-    }
-
-    /// Writes one JSON line to a harness.
-    fn line(
-        &self,
-        owner: Owner,
-        run: RunId,
-        value: &serde_json::Value,
-    ) -> Result<(), &'static str> {
-        let mut line = value.to_string().into_bytes();
-        line.push(b'\n');
-        for chunk in line.chunks(WRITE_BYTES_MAX) {
-            self.runs.write(owner, run, chunk)?;
-        }
-        Ok(())
     }
 
     /// A record as the caller sees it.
@@ -480,7 +502,11 @@ impl agents::Provide for AgentCaps {
             .live
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
-        self.say(live.leaves.owner, live.run, &text).map_err(failed)
+        match &live.driver {
+            Driver::Claude => self.say(live.leaves.owner, live.run, &text),
+            Driver::Codex(session) => session.say(&text),
+        }
+        .map_err(failed)
     }
 
     fn stop(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -493,16 +519,22 @@ impl agents::Provide for AgentCaps {
             .live
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
-        let request = SEQ.fetch_add(1, Ordering::Relaxed);
-        self.line(
-            live.leaves.owner,
-            live.run,
-            &serde_json::json!({
-                "type": "control_request",
-                "request_id": format!("interrupt-{request}"),
-                "request": { "subtype": "interrupt" },
-            }),
-        )
+        match &live.driver {
+            Driver::Claude => {
+                let request = SEQ.fetch_add(1, Ordering::Relaxed);
+                write_line(
+                    &self.runs,
+                    live.leaves.owner,
+                    live.run,
+                    &serde_json::json!({
+                        "type": "control_request",
+                        "request_id": format!("interrupt-{request}"),
+                        "request": { "subtype": "interrupt" },
+                    }),
+                )
+            }
+            Driver::Codex(session) => session.interrupt(),
+        }
         .map_err(failed)
     }
 
@@ -686,30 +718,58 @@ fn now_ms() -> u64 {
         })
 }
 
-/// The kernel's account of a launch's account and the address it reaches, if it names one.
-fn claude_account<'a>(
+/// Writes one JSON line to a harness.
+fn write_line(
+    runs: &Runs,
+    owner: Owner,
+    run: RunId,
+    value: &serde_json::Value,
+) -> Result<(), &'static str> {
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    for chunk in line.chunks(WRITE_BYTES_MAX) {
+        runs.write(owner, run, chunk)?;
+    }
+    Ok(())
+}
+
+/// The kernel's harness of a launch and the addresses it may reach. Inputs: whether it is
+/// Codex, the account and the model. Output: the harness and the endpoints.
+fn harness_of<'a>(
+    codex: bool,
     account: &'a Account,
     model: Option<&'a str>,
-) -> (ClaudeAccount<'a>, Option<&'a str>) {
-    match account {
-        Account::Subscription => (ClaudeAccount::Subscription, None),
-        Account::Keyed { base_url, .. } => (
-            ClaudeAccount::Keyed {
-                key_file: true,
-                base_url: base_url.as_deref(),
-                model,
-            },
-            base_url.as_deref(),
-        ),
-        Account::Endpoint { base_url, key_file } => (
-            ClaudeAccount::Keyed {
-                key_file: key_file.is_some(),
-                base_url: Some(base_url),
-                model,
-            },
-            Some(base_url),
-        ),
+) -> (Harness<'a>, Vec<&'a str>) {
+    let endpoint = match account {
+        Account::Subscription => None,
+        Account::Keyed { base_url, .. } => base_url.as_deref(),
+        Account::Endpoint { base_url, .. } => Some(base_url.as_str()),
+    };
+    if codex {
+        let endpoints = match (endpoint, account) {
+            (Some(endpoint), _) => vec![endpoint],
+            (None, Account::Subscription) => CODEX_ENDPOINTS.to_vec(),
+            (None, _) => vec![CODEX_ENDPOINTS[1]],
+        };
+        return (Harness::Codex, endpoints);
     }
+    let claude = match account {
+        Account::Subscription => ClaudeAccount::Subscription,
+        Account::Keyed { .. } => ClaudeAccount::Keyed {
+            key_file: true,
+            base_url: endpoint,
+            model,
+        },
+        Account::Endpoint { key_file, .. } => ClaudeAccount::Keyed {
+            key_file: key_file.is_some(),
+            base_url: endpoint,
+            model,
+        },
+    };
+    (
+        Harness::Claude(claude),
+        vec![endpoint.unwrap_or(CLAUDE_ENDPOINT)],
+    )
 }
 
 fn rejected(code: &str) -> Refusal {

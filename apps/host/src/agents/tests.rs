@@ -22,6 +22,8 @@ use crate::poll_support::poll_until;
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::HostLog;
 
+mod codex;
+
 const WAIT: Duration = Duration::from_secs(60);
 pub(super) const PLUGIN: &str = "agents-ui";
 
@@ -136,6 +138,13 @@ impl Case {
             _scope: scope,
             _root: root,
         }
+    }
+
+    /// Puts a fake program of a name where the harness is found.
+    pub(super) fn fake(&self, name: &str, script: &str) {
+        fs::write(self.bin.join(name), script).expect("the fake harness");
+        fs::set_permissions(self.bin.join(name), fs::Permissions::from_mode(0o755))
+            .expect("executable");
     }
 
     /// The provider a restarted host would build.
@@ -276,15 +285,8 @@ fn start_refuses_what_it_must_not_run() {
         start("p2", "claude-code", "t"),
         rejected("agents_project_unknown")
     );
-    assert_eq!(
-        start("p1", "codex", "t"),
-        rejected("agents_harness_unserved")
-    );
     assert_eq!(start("p1", "nope", "t"), rejected("harness_unknown"));
-    assert_eq!(
-        case.accounts.0.lock().expect("log").as_slice(),
-        ["pick codex", "release 7"]
-    );
+    assert!(case.accounts.0.lock().expect("log").is_empty());
 }
 
 #[test]
