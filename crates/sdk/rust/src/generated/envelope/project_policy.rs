@@ -136,7 +136,7 @@ impl core::convert::From<u64> for SaveOutput {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SaveFullAccessInput {
-    pub warning: alloc::string::String,
+    pub access_warning: alloc::string::String,
     pub project: alloc::string::String,
     pub policy: alloc::string::String,
     pub read_paths: alloc::vec::Vec<alloc::string::String>,
@@ -158,7 +158,7 @@ impl SaveFullAccessInput {
         u64,
     ) {
         (
-            self.warning,
+            self.access_warning,
             self.project,
             self.policy,
             self.read_paths,

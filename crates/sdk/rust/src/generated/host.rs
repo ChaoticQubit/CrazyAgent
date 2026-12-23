@@ -893,7 +893,7 @@ pub trait Host {
     /// Calls project_policy.save_full_access (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_save_full_access(
         &self,
-        warning: alloc::string::String,
+        access_warning: alloc::string::String,
         project: alloc::string::String,
         policy: alloc::string::String,
         read_paths: alloc::vec::Vec<alloc::string::String>,

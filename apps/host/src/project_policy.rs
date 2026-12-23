@@ -481,14 +481,14 @@ impl project_policy::Provide for PolicyCaps<'_> {
     fn save_full_access(
         &self,
         _: &'static str,
-        warning: String,
+        access_warning: String,
         project: String,
         policy: String,
         read_paths: Vec<String>,
         hidden_paths: Vec<String>,
         version: u64,
     ) -> Result<u64, Refusal> {
-        if warning != FULL_ACCESS_WARNING {
+        if access_warning != FULL_ACCESS_WARNING {
             return Err(rejected("project_policy_warning_missing"));
         }
         if !full(Some(&policy)) {

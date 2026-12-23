@@ -694,7 +694,7 @@ impl project_policy::Provide for Unprovided {
     fn save_full_access(
         &self,
         _caller: &'static str,
-        _warning: alloc::string::String,
+        _access_warning: alloc::string::String,
         _project: alloc::string::String,
         _policy: alloc::string::String,
         _read_paths: alloc::vec::Vec<alloc::string::String>,

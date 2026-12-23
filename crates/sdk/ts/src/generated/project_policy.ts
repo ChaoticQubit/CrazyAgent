@@ -138,7 +138,7 @@ export const SAVE_FULL_ACCESS: Capability = {
  * Output: the call's result, or the bus refusal. */
 export function saveFullAccess(
   host: Host,
-  warning: string,
+  access_warning: string,
   project: string,
   policy: string,
   read_paths: readonly string[],
@@ -149,7 +149,7 @@ export function saveFullAccess(
     host,
     SAVE_FULL_ACCESS,
     {
-      warning,
+      access_warning,
       project,
       policy,
       read_paths,

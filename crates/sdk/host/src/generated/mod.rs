@@ -4863,7 +4863,7 @@ impl sdk::Host for Bound<'_, '_> {
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_save_full_access(
         &self,
-        warning: alloc::string::String,
+        access_warning: alloc::string::String,
         project: alloc::string::String,
         policy: alloc::string::String,
         read_paths: alloc::vec::Vec<alloc::string::String>,
@@ -4872,10 +4872,17 @@ impl sdk::Host for Bound<'_, '_> {
     ) -> Result<u64, Refusal> {
         self.caller.call(
             &project_policy::SAVE_FULL_ACCESS,
-            (warning, project, policy, read_paths, hidden_paths, version),
-            |(warning, project, policy, read_paths, hidden_paths, version)| {
+            (
+                access_warning,
+                project,
+                policy,
+                read_paths,
+                hidden_paths,
+                version,
+            ),
+            |(access_warning, project, policy, read_paths, hidden_paths, version)| {
                 project_policy::check_save_full_access_input(
-                    warning,
+                    access_warning,
                     project,
                     policy,
                     read_paths,
@@ -4883,10 +4890,10 @@ impl sdk::Host for Bound<'_, '_> {
                     version,
                 )
             },
-            |(warning, project, policy, read_paths, hidden_paths, version)| {
+            |(access_warning, project, policy, read_paths, hidden_paths, version)| {
                 self.providers.project_policy.save_full_access(
                     self.caller.plugin(),
-                    warning,
+                    access_warning,
                     project,
                     policy,
                     read_paths,

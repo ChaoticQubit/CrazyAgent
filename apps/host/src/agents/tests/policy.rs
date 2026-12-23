@@ -8,7 +8,9 @@ use sdk::generated::agents::Provide;
 
 use super::{Case, PLUGIN, git};
 use crate::agents::Projects;
-use crate::project_policy::{LaunchPaths, new_project_policy};
+use crate::project_policy::{LaunchPaths, launch_paths, new_project_policy};
+use crate::projects_ns_tests::TestStorage;
+use sdk::generated::storage::Provide as _;
 
 /// A fake harness that says what proxy it has, commits one file, and tries a listener on
 /// this computer directly and through the proxy.
@@ -211,5 +213,47 @@ fn a_sandbox_that_cannot_be_built_starts_nothing() {
         assert!(!case.project.join("ran.txt").exists(), "{refused:?}");
         let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
         assert!(listed.items.is_empty(), "{:?}", listed.items.len());
+    }
+}
+
+/// A project whose saved policy record is the given bytes, read as the host reads it.
+struct Recorded(PathBuf, Mutex<TestStorage>);
+
+impl Projects for Recorded {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, project: &str) -> Result<LaunchPaths, Refusal> {
+        launch_paths(&*self.1.lock().expect("storage"), project)
+    }
+}
+
+fn recorded(bytes: &[u8]) -> Case {
+    let storage = TestStorage::new();
+    storage.writable.set(true);
+    storage
+        .put("host_policy", "p1".to_owned(), bytes.to_vec())
+        .expect("saved");
+    let mut case = Case::new();
+    case.caps.projects = Box::new(Recorded(case.project.clone(), Mutex::new(storage)));
+    case.fake("claude", "#!/bin/sh\necho ran > ran.txt\n");
+    case
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_record_that_does_not_read_starts_nothing() {
+    recorded(br#"{"policy":null,"read_paths":[],"hidden_paths":[],"version":1}"#)
+        .start()
+        .expect("a record that reads");
+    for bytes in [
+        &b"{"[..],
+        br#"{"policy":"{","read_paths":[],"hidden_paths":[],"version":1}"#,
+        br#"{"policy":"{\"access\":\"root\",\"toolchains\":[]}","read_paths":[],"hidden_paths":[],"version":1}"#,
+    ] {
+        let case = recorded(bytes);
+        case.start().expect_err("an unreadable record");
+        assert!(!case.project.join("ran.txt").exists());
     }
 }

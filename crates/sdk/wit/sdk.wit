@@ -1620,7 +1620,7 @@ interface project-policy {
   ) -> result<u64, refusal>;
 
   save-full-access: func(
-    warning: string,
+    access-warning: string,
     project: string,
     policy: string,
     read-paths: list<string>,

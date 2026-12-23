@@ -242,7 +242,7 @@ impl Dispatch {
         };
         self.log_refusals();
         #[cfg(unix)]
-        if capability.starts_with("project_policy.save")
+        if (capability.starts_with("project_policy.save") || capability == PROJECT_REMOVE)
             && let Some(agents) = self.agents.as_deref()
         {
             agents.enforce_access();
