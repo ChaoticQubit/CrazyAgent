@@ -1,0 +1,7 @@
+plugin = "models-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = ["model.read", "model.write"]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]

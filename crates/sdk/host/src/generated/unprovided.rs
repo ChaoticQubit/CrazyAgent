@@ -1,8 +1,8 @@
 use sdk::Refusal;
 use sdk::generated::{
-    context_rows, editor, events, exec, fs, landing, message_rows, model_rows, model_store, net,
-    process, project_policy, project_rows, questions, sandbox, secrets, service, settings, storage,
-    update, workflow_graphs,
+    agents, context_rows, editor, events, exec, fs, landing, message_rows, model_rows, model_store,
+    net, process, programs, project_policy, project_rows, questions, sandbox, secrets, service,
+    settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -16,6 +16,150 @@ pub struct Unprovided;
 fn unprovided() -> Refusal {
     Refusal::Failed {
         code: "cap_provider_absent".into(),
+    }
+}
+
+impl agents::Provide for Unprovided {
+    fn start(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _harness: alloc::string::String,
+        _task: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Agent, Refusal> {
+        Err(unprovided())
+    }
+
+    fn list(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::AgentList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn output(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _from: u64,
+    ) -> Result<sdk::generated::agents::AgentOutput, Refusal> {
+        Err(unprovided())
+    }
+
+    fn send(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _text: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn stop(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn interrupt(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn restart(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn changes(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agents::ChangeList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn accept(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        Err(unprovided())
+    }
+
+    fn discard(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn restore(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn undo(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn update(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn branches(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::BranchList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn commit_owner_files(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _message: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        Err(unprovided())
+    }
+
+    fn finished(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::AgentList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn remove(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn cleanup(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::agents::CleanupSettings, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_cleanup(
+        &self,
+        _caller: &'static str,
+        _settings: sdk::generated::agents::CleanupSettings,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn leftovers(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::LeftoverList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn remove_leftover(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
     }
 }
 
@@ -417,6 +561,24 @@ impl process::Provide for Unprovided {
     }
 }
 
+impl programs::Provide for Unprovided {
+    fn find(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<sdk::generated::programs::Program>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn pin(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::programs::Pin>, Refusal> {
+        Err(unprovided())
+    }
+}
+
 impl project_policy::Provide for Unprovided {
     fn get(
         &self,
@@ -674,6 +836,7 @@ impl Providers<'static> {
     /// No provider: every kernel call answers `cap_provider_absent`. A host literal
     /// names the providers it has and takes the rest from here.
     pub const NONE: Self = Providers {
+        agents: &Unprovided,
         context_rows: &Unprovided,
         editor: &Unprovided,
         events: &Unprovided,
@@ -685,6 +848,7 @@ impl Providers<'static> {
         model_store: &Unprovided,
         net: &Unprovided,
         process: &Unprovided,
+        programs: &Unprovided,
         project_policy: &Unprovided,
         project_rows: &Unprovided,
         questions: &Unprovided,

@@ -1,3 +1,4 @@
+use crate::sdk_settings::sandbox_settings;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -16,8 +17,9 @@ use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings};
 use kernel_sandbox::toolchains::ToolchainHooks;
+use kernel_storage::StorageError;
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +67,9 @@ const HARNESSES_FOLDER: &str = "harnesses";
 #[cfg(unix)]
 const NODE_FOLDER: &str = "node";
 
+/// The leaf under the setup folder of the pinned uv.
+const UV_FOLDER: &str = "uv";
+
 /// The leaf of the home folder an install child sees, inside the setup folder.
 #[cfg(unix)]
 const SETUP_HOME_FOLDER: &str = "home";
@@ -90,6 +95,15 @@ const INSTANCE_LOCK: &str = "host.lock";
 #[cfg(unix)]
 const NOFOLLOW: i32 = {
     let flag = rustix::fs::OFlags::NOFOLLOW.bits();
+    assert!(flag <= i32::MAX as u32, "the flag fits an i32");
+    flag as i32
+};
+
+/// The `O_NONBLOCK` flag in the form `OpenOptionsExt::custom_flags` takes, so an open of a
+/// FIFO returns instead of waiting for a peer.
+#[cfg(unix)]
+const NONBLOCK: i32 = {
+    let flag = rustix::fs::OFlags::NONBLOCK.bits();
     assert!(flag <= i32::MAX as u32, "the flag fits an i32");
     flag as i32
 };
@@ -206,6 +220,7 @@ impl HostLayout {
         let setup = self.state_root.join(SETUP_FOLDER);
         SetupFolders {
             node: setup.join(NODE_FOLDER),
+            uv: setup.join(UV_FOLDER),
             prefix: setup.join(HARNESSES_FOLDER),
             home: setup.join(SETUP_HOME_FOLDER),
             user_config: setup.join(USER_CONFIG),
@@ -333,6 +348,8 @@ impl HostLayout {
 pub(crate) struct SetupFolders {
     pub(crate) setup: PathBuf,
     pub(crate) node: PathBuf,
+    /// The folder of the pinned uv.
+    pub(crate) uv: PathBuf,
     pub(crate) prefix: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) user_config: PathBuf,
@@ -346,7 +363,7 @@ impl SetupFolders {
     /// makes the two npm config files empty and private. A name that is a link, not a
     /// folder or file, or shared refuses. Output: done, or `install_setup_unsafe`.
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         const UNSAFE: &str = "install_setup_unsafe";
         let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
@@ -364,15 +381,16 @@ impl SetupFolders {
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(false)
                 .mode(0o600)
-                .custom_flags(NOFOLLOW)
+                .custom_flags(NOFOLLOW | NONBLOCK)
                 .open(config)
                 .map_err(|_| UNSAFE)?;
             let found = file.metadata().map_err(|_| UNSAFE)?;
-            if !found.is_file() {
+            if !found.is_file() || found.nlink() != 1 {
                 return Err(UNSAFE);
             }
+            file.set_len(0).map_err(|_| UNSAFE)?;
         }
         Ok(())
     }
@@ -544,7 +562,6 @@ fn refuse_outside(
 /// retained root, confines to the worktree, on Unix adds the agent's short temp folder, and
 /// installs the profile. Inputs: the layout and the launch's folders and choices. Output:
 /// the installed sandbox, or the refusal.
-#[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox(
     layout: &HostLayout,
     project_root: &Path,
@@ -553,8 +570,35 @@ pub(crate) fn agent_sandbox(
     agent_tmp: &Path,
     network: SandboxNetwork,
     profile: &Path,
-    calls: LinuxSupervisor,
-    strict: LinuxStrict,
+    paths: &LaunchPaths,
+) -> Result<InstalledSandbox, SandboxError> {
+    agent_sandbox_running(
+        layout,
+        project_root,
+        worktree,
+        agent_home,
+        agent_tmp,
+        network,
+        profile,
+        None,
+        paths,
+    )
+}
+
+/// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
+/// folder of the program's real file, and the `node` beside a Node harness, are also
+/// readable. Inputs: those of [`agent_sandbox`] and the program. Output: the installed
+/// sandbox, or the refusal, which a folder holding a secret path gives.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn agent_sandbox_running(
+    layout: &HostLayout,
+    project_root: &Path,
+    worktree: &Path,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    network: SandboxNetwork,
+    profile: &Path,
+    program: Option<&Path>,
     paths: &LaunchPaths,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
@@ -576,8 +620,91 @@ pub(crate) fn agent_sandbox(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    let sandbox = match program {
+        Some(program) => {
+            let real = kernel_sandbox::paths::canonical(program)?;
+            let folder = real
+                .parent()
+                .ok_or_else(|| invalid("layout_program_unrooted"))?;
+            sandbox.allow_node_for(&real)?.allow_read(folder)?
+        }
+        None => sandbox,
+    };
     let sandbox = paths.applied(&HOST_ACCESS, sandbox, project_root, &layout.state_root)?;
-    InstalledSandbox::install(sandbox, profile, calls, strict)
+    let settings = saved_settings(layout);
+    InstalledSandbox::install(
+        sandbox.limit_sockets(settings.linux_sockets),
+        profile,
+        settings.linux_supervisor,
+        settings.linux_strict,
+    )
+}
+
+/// Builds the installed sandbox the host's own git runs in for a project's agents: the same
+/// guards as [`agent_sandbox`] with the whole project writable, so it can add a worktree and
+/// move a branch, and no network. No agent program ever runs in it. Inputs: the layout, the
+/// project, the run's home and temp folders and the profile. Output: the installed sandbox,
+/// or the refusal.
+#[cfg(unix)]
+pub(crate) fn repo_sandbox(
+    layout: &HostLayout,
+    project_root: &Path,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
+    assert_eq!(
+        hook_layout().as_ref(),
+        Some(layout),
+        "the hooks read the layout given"
+    );
+    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
+    let mut sandbox = ProjectSandbox::new(
+        &HOST_HOOKS,
+        project_root,
+        agent_home,
+        agent_tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )?
+    .guard_engine(&engine)?;
+    for root in layout.retained() {
+        sandbox = sandbox.guard_retained(root)?;
+    }
+    let sandbox = sandbox.adding_worktrees();
+    let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
+        HOST_HOOKS.toolchain,
+        agent_home,
+    )?)?;
+    let settings = saved_settings(layout);
+    InstalledSandbox::install(
+        sandbox.limit_sockets(settings.linux_sockets),
+        profile,
+        settings.linux_supervisor,
+        settings.linux_strict,
+    )
+}
+
+/// The owner's saved sandbox settings as the launch reads them now; every one at its
+/// strictest when the host's state cannot be read. Input: the layout. Output: the settings.
+fn saved_settings(layout: &HostLayout) -> SandboxSettings {
+    let read = crate::store::reader(&layout.state_root).and_then(|mut db| {
+        let tx = db
+            .transaction()
+            .map_err(|_| StorageError("host_settings_read".to_owned()))?;
+        sandbox_settings(&tx)
+    });
+    match read {
+        Ok(stored) => stored.settings,
+        Err(error) => {
+            eprintln!("host_sandbox_settings_unread code={}", error.0);
+            SandboxSettings {
+                linux_sockets: LinuxSockets::Refuse,
+                linux_supervisor: LinuxSupervisor::On,
+                linux_strict: LinuxStrict::On,
+            }
+        }
+    }
 }
 
 /// The finding seed of the host: its hooks and its state root as the data folder.

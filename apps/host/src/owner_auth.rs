@@ -1,34 +1,15 @@
-mod key_root;
-
-pub use bus_gateway::owner_client::packet;
-pub use key_root::{Identity, KeyRoot};
+pub use bus_gateway::owner_client::{
+    Identity, KEYS, KeyRoot, OwnerError, open_root, packet, read_capability,
+};
+use bus_gateway::owner_client::{failure, io};
 #[cfg(windows)]
-pub use key_root::{plain_entry, private_refusal};
+pub use bus_gateway::owner_client::{plain_entry, private_refusal};
 
 use kernel_common::file_ext::FileExt;
 use packet::{OWNER_PACKET_BYTES, OwnerToken, owner_token};
 use std::fs::File;
 use std::sync::Mutex;
 use subtle::ConstantTimeEq;
-
-/// The two owner capability files of an owner generation, one per owner client kind: the
-/// terminal's and the desktop app's. The kernel engine secret list names each, so no agent
-/// profile built on it reads them.
-pub const KEYS: [&str; 2] = ["owner-tui.cap", "owner-desktop.cap"];
-
-/// An owner check refusal or I/O failure, carrying the same code text the engine reports.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OwnerError(pub String);
-
-/// The refusal with a fixed code. Input: the code. Output: the error.
-fn failure(code: &str) -> OwnerError {
-    OwnerError(code.into())
-}
-
-/// An I/O or platform failure, kept as its text. Input: the error. Output: the owner error.
-fn io(error: impl std::fmt::Display) -> OwnerError {
-    OwnerError(error.to_string())
-}
 
 /// What an owner slot admits: the engine's owner admission. Two admissions of the same
 /// owner differ only in their epoch, and a newer epoch replaces an older one.
@@ -294,21 +275,5 @@ impl<A: Admitted> OwnerKeys<A> {
     }
 }
 
-/// Reads one slot's capability from a generation folder, as an owner client attaching to
-/// its engine: the file must be the private one the engine made before and after the read.
-/// Inputs: the root and the slot. Output: the token, or the refusal or I/O error.
-pub fn read_capability(root: &KeyRoot, index: usize) -> Result<OwnerToken, OwnerError> {
-    assert!(index < KEYS.len());
-    let file = root.open_key(KEYS[index], false)?;
-    let identity = Identity::of_file(&file)?;
-    root.verify_key(KEYS[index], &file, identity)?;
-    let mut token = owner_token();
-    file.read_exact_at(&mut **token, 0).map_err(io)?;
-    root.verify_key(KEYS[index], &file, identity)?;
-    Ok(token)
-}
-
-#[cfg(all(test, windows))]
-mod key_windows_tests;
 #[cfg(test)]
 mod tests;

@@ -66,10 +66,15 @@ const UI_TIERS: [&str; 1] = ["t3"];
 /// confirmation. A kernel write that needs no confirmation is never listed, and neither is any
 /// `exec`, `fs`, `net`, `secrets` or `storage` permission, `workflow.start` or
 /// `workflow.cancel`; a permission not listed is refused.
-pub const UI_PERMISSIONS: [&str; 21] = [
+pub const UI_PERMISSIONS: [&str; 28] = [
     "context.edit",
     "context.read",
     "context.settings_write",
+    "harness.read",
+    "harness.write",
+    "installer.read",
+    "installer.settings_write",
+    "installer.write",
     "model.pick",
     "model.read",
     "model.write",
@@ -86,6 +91,8 @@ pub const UI_PERMISSIONS: [&str; 21] = [
     "service.read",
     "service.write",
     "settings.read",
+    "setup.read",
+    "setup.write",
     "update.read",
     "workflow.read",
 ];

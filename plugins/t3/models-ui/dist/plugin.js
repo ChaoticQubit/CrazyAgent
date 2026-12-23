@@ -1,0 +1,1754 @@
+const __m0 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (label        , id        , inputs                    = [])       =>
+  el({ kind: "button", label, action: { id, inputs } });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [])              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m1 = (() => {
+const TEXT_BYTES_MAX = 8_192;
+const BYTES_MAX = 4_194_304;
+const LIST_ITEMS_MAX = 64;
+
+const U64_LIMIT = 1n << 64n;
+const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+async function call   (
+  host      ,
+  capability            ,
+  input                                  ,
+  decode                    ,
+)                     {
+  let reply           ;
+  try {
+    reply = await host.call(capability.name, input);
+  } catch {
+    return { ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } };
+  }
+  if ("refused" in reply) {
+    return { ok: false, refusal: reply.refused };
+  }
+  return { ok: true, value: decode(reply.ok) };
+}
+
+function subscribe   (
+  host      ,
+  kinds                   ,
+  decode                                        ,
+  after               ,
+  handler                                                                      ,
+)              {
+  if (kinds.length === 0 || kinds.length > LIST_ITEMS_MAX) {
+    throw new RangeError("sdk_subscribe_kinds");
+  }
+  const start = after === null ? null : encodeU64(after);
+  const wanted = new Set(kinds);
+  const undecodable = () =>
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_event_undecodable" } });
+  let last = after;
+  let open = true;
+  const onRecord = (record             )       => {
+    if (!open) {
+      return;
+    }
+    let seq        ;
+    try {
+      seq = decodeU64(record.seq);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (last !== null && seq <= last) {
+      return;
+    }
+    last = seq;
+    if (!wanted.has(record.kind)) {
+      return;
+    }
+    let event          ;
+    try {
+      event = decode(record.kind, record.body);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (event !== null) {
+      handler({ ok: true, value: { seq, event } });
+    }
+  };
+  let stop             ;
+  try {
+    stop = host.subscribe(kinds, start, onRecord);
+  } catch {
+    open = false;
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } });
+    return () => {};
+  }
+  return () => {
+    if (open) {
+      open = false;
+      stop();
+    }
+  };
+}
+
+function encodeU64(value        )         {
+  if (value < 0n || value >= U64_LIMIT) {
+    throw new RangeError("sdk_u64_out_of_range");
+  }
+  return value.toString(10);
+}
+
+function decodeU64(value      )         {
+  if (typeof value !== "string" || !DECIMAL.test(value)) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  const parsed = BigInt(value);
+  if (parsed >= U64_LIMIT) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  return parsed;
+}
+
+function encodeBytes(value            )         {
+  let text = "";
+  for (let index = 0; index < value.length; index += 3) {
+    const a = value[index] ;
+    const b = value[index + 1];
+    const c = value[index + 2];
+    text += ALPHABET[a >> 2] ;
+    text += ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)] ;
+    text += b === undefined ? "=" : ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)] ;
+    text += c === undefined ? "=" : ALPHABET[c & 63] ;
+  }
+  return text;
+}
+
+function decodeBytes(value      )             {
+  if (typeof value !== "string" || value.length % 4 !== 0) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  let at = 0;
+  for (let index = 0; index < value.length; index += 4) {
+    const quad = [0, 1, 2, 3].map((offset) => {
+      const char = value[index + offset] ;
+      return char === "=" && index + offset >= value.length - pad ? 0 : ALPHABET.indexOf(char);
+    });
+    if (quad.some((sextet) => sextet < 0)) {
+      throw new TypeError("sdk_wire_bytes");
+    }
+    const triple = (quad[0]  << 18) | (quad[1]  << 12) | (quad[2]  << 6) | quad[3] ;
+    for (const shift of [16, 8, 0]) {
+      if (at < out.length) {
+        out[at++] = (triple >> shift) & 255;
+      }
+    }
+  }
+  if (encodeBytes(out) !== value) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  return out;
+}
+return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
+})();
+
+const __m2 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeAccount(value         )       {
+  return {
+    id: encodeU64(value.id),
+    provider: value.provider,
+    label: value.label,
+    limited: value.limited,
+    signed_in: value.signed_in,
+  };
+}
+
+function decodeAccount(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    provider: record.provider          ,
+    label: record.label          ,
+    limited: record.limited           ,
+    signed_in: record.signed_in           ,
+  };
+}
+
+function encodeAccountPage(value             )       {
+  return {
+    items: value.items.map(encodeAccount),
+    more: value.more,
+  };
+}
+
+function decodeAccountPage(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAccount),
+    more: record.more           ,
+  };
+}
+
+function encodePick(value      )       {
+  return {
+    account: encodeU64(value.account),
+    model: value.model,
+  };
+}
+
+function decodePick(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pick");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    model: record.model          ,
+  };
+}
+
+function encodeUsage(value       )       {
+  return {
+    account: encodeU64(value.account),
+    input_tokens: encodeU64(value.input_tokens),
+    output_tokens: encodeU64(value.output_tokens),
+    cents: encodeU64(value.cents),
+  };
+}
+
+function decodeUsage(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_usage");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    input_tokens: decodeU64(record.input_tokens),
+    output_tokens: decodeU64(record.output_tokens),
+    cents: decodeU64(record.cents),
+  };
+}
+
+function encodeAccountProfile(value                )       {
+  return {
+    account: encodeU64(value.account),
+    provider: value.provider,
+    provider_name: value.provider_name,
+    method: value.method,
+    method_label: value.method_label,
+    name: value.name,
+    url: value.url,
+    model: value.model,
+    keyed: value.keyed,
+    signed_in: value.signed_in,
+  };
+}
+
+function decodeAccountProfile(value      )                 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_profile");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    provider: record.provider          ,
+    provider_name: record.provider_name          ,
+    method: record.method          ,
+    method_label: record.method_label          ,
+    name: record.name          ,
+    url: record.url                 ,
+    model: record.model          ,
+    keyed: record.keyed           ,
+    signed_in: record.signed_in           ,
+  };
+}
+
+function encodePool(value      )       {
+  return {
+    id: value.id,
+    name: value.name,
+    members: value.members.map(encodeU64),
+    projects: value.projects,
+    strategy: value.strategy,
+    fallback_allowed: value.fallback_allowed,
+  };
+}
+
+function decodePool(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    name: record.name          ,
+    members: (record.members                   ).map(decodeU64),
+    projects: record.projects                     ,
+    strategy: record.strategy                 ,
+    fallback_allowed: record.fallback_allowed           ,
+  };
+}
+
+function encodePoolList(value          )       {
+  return {
+    pools: value.pools.map(encodePool),
+  };
+}
+
+function decodePoolList(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool_list");
+  }
+  const record = value                                    ;
+  return {
+    pools: (record.pools                   ).map(decodePool),
+  };
+}
+
+function encodeAccountPlan(value             )       {
+  return {
+    account: encodeU64(value.account),
+    rank: value.rank,
+    reserve_percent: value.reserve_percent,
+    pin: value.pin,
+  };
+}
+
+function decodeAccountPlan(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_plan");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    rank: record.rank                 ,
+    reserve_percent: record.reserve_percent          ,
+    pin: record.pin                 ,
+  };
+}
+
+function encodeScheduleView(value              )       {
+  return {
+    strategy: value.strategy,
+    live_master: value.live_master,
+    projects: value.projects,
+    accounts: value.accounts.map(encodeAccountPlan),
+  };
+}
+
+function decodeScheduleView(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_schedule_view");
+  }
+  const record = value                                    ;
+  return {
+    strategy: record.strategy          ,
+    live_master: record.live_master          ,
+    projects: record.projects                              ,
+    accounts: (record.accounts                   ).map(decodeAccountPlan),
+  };
+}
+
+function encodeHeld(value      )       {
+  return {
+    account: encodeU64(value.account),
+    reason: value.reason,
+    resets_at_ms: value.resets_at_ms === null ? null : encodeU64(value.resets_at_ms),
+  };
+}
+
+function decodeHeld(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_held");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    reason: record.reason          ,
+    resets_at_ms: record.resets_at_ms === null ? null : decodeU64(record.resets_at_ms),
+  };
+}
+
+function encodePoolRanking(value             )       {
+  return {
+    pool: value.pool,
+    strategy: value.strategy,
+    ready: value.ready.map(encodeU64),
+    held: value.held.map(encodeHeld),
+  };
+}
+
+function decodePoolRanking(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool_ranking");
+  }
+  const record = value                                    ;
+  return {
+    pool: record.pool          ,
+    strategy: record.strategy          ,
+    ready: (record.ready                   ).map(decodeU64),
+    held: (record.held                   ).map(decodeHeld),
+  };
+}
+
+function encodeRankings(value          )       {
+  return {
+    pools: value.pools.map(encodePoolRanking),
+  };
+}
+
+function decodeRankings(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_rankings");
+  }
+  const record = value                                    ;
+  return {
+    pools: (record.pools                   ).map(decodePoolRanking),
+  };
+}
+
+function encodeModelUsage(value            )       {
+  return {
+    account: encodeU64(value.account),
+    model: value.model,
+    input_tokens: encodeU64(value.input_tokens),
+    output_tokens: encodeU64(value.output_tokens),
+    cents: encodeU64(value.cents),
+  };
+}
+
+function decodeModelUsage(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_model_usage");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    model: record.model          ,
+    input_tokens: decodeU64(record.input_tokens),
+    output_tokens: decodeU64(record.output_tokens),
+    cents: decodeU64(record.cents),
+  };
+}
+
+function encodeUsageTable(value            )       {
+  return {
+    rows: value.rows.map(encodeModelUsage),
+    more: value.more,
+  };
+}
+
+function decodeUsageTable(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_usage_table");
+  }
+  const record = value                                    ;
+  return {
+    rows: (record.rows                   ).map(decodeModelUsage),
+    more: record.more           ,
+  };
+}
+
+const ACCOUNTS             = {
+  name: "model.accounts",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function accounts(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(
+    host,
+    ACCOUNTS,
+    {
+      after: after === null ? null : encodeU64(after),
+      limit,
+    },
+    decodeAccountPage,
+  );
+}
+
+const PICK             = {
+  name: "model.pick",
+  tier: "t1",
+  needs: "model.pick",
+};
+
+function pick(
+  host      ,
+  harness        ,
+  role               ,
+  project               ,
+  task        ,
+)                        {
+  return call(host, PICK, { harness, role, project, task }, decodePick);
+}
+
+const USAGE             = {
+  name: "model.usage",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function usage(host      , account        , since_ms        )                         {
+  return call(
+    host,
+    USAGE,
+    {
+      account: encodeU64(account),
+      since_ms: encodeU64(since_ms),
+    },
+    decodeUsage,
+  );
+}
+
+const CATALOG             = {
+  name: "model.catalog",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function catalog(host      )                           {
+  return call(host, CATALOG, {}, (value) => value           );
+}
+
+const PROFILE             = {
+  name: "model.profile",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function profile(host      , account        )                                  {
+  return call(host, PROFILE, { account: encodeU64(account) }, decodeAccountProfile);
+}
+
+const ADD             = {
+  name: "model.add",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function add(host      , draft              )                          {
+  return call(host, ADD, { draft }, decodeU64);
+}
+
+const RENAME             = {
+  name: "model.rename",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function rename(host      , account        , name        )                        {
+  return call(host, RENAME, { account: encodeU64(account), name }, () => null);
+}
+
+const REMOVE             = {
+  name: "model.remove",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function remove(host      , account        )                        {
+  return call(host, REMOVE, { account: encodeU64(account) }, () => null);
+}
+
+const CHECK             = {
+  name: "model.check",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function check(host      , account        )                               {
+  return call(host, CHECK, { account: encodeU64(account) }, (value) => value               );
+}
+
+const LOCAL_MODELS             = {
+  name: "model.local_models",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function localModels(host      , url        )                              {
+  return call(host, LOCAL_MODELS, { url }, (value) => value              );
+}
+
+const POOLS             = {
+  name: "model.pools",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function pools(host      )                            {
+  return call(host, POOLS, {}, decodePoolList);
+}
+
+const SAVE_POOL             = {
+  name: "model.save_pool",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function savePool(host      , pool      )                        {
+  return call(host, SAVE_POOL, { pool: encodePool(pool) }, () => null);
+}
+
+const REMOVE_POOL             = {
+  name: "model.remove_pool",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function removePool(host      , id        )                        {
+  return call(host, REMOVE_POOL, { id }, () => null);
+}
+
+const SCHEDULE             = {
+  name: "model.schedule",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function schedule(host      )                                {
+  return call(host, SCHEDULE, {}, decodeScheduleView);
+}
+
+const SET_STRATEGY             = {
+  name: "model.set_strategy",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setStrategy(
+  host      ,
+  project               ,
+  strategy               ,
+)                        {
+  return call(host, SET_STRATEGY, { project, strategy }, () => null);
+}
+
+const SET_LIVE_MASTER             = {
+  name: "model.set_live_master",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setLiveMaster(host      , choice        )                        {
+  return call(host, SET_LIVE_MASTER, { choice }, () => null);
+}
+
+const SET_PLAN             = {
+  name: "model.set_plan",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setPlan(host      , plan             )                        {
+  return call(host, SET_PLAN, { plan: encodeAccountPlan(plan) }, () => null);
+}
+
+const RANKING             = {
+  name: "model.ranking",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function ranking(host      )                            {
+  return call(host, RANKING, {}, decodeRankings);
+}
+
+const PROVIDER_RETRY             = {
+  name: "model.provider_retry",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function providerRetry(host      )                          {
+  return call(host, PROVIDER_RETRY, {}, (value) => value          );
+}
+
+const SET_PROVIDER_RETRY             = {
+  name: "model.set_provider_retry",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setProviderRetry(host      , choice        )                        {
+  return call(host, SET_PROVIDER_RETRY, { choice }, () => null);
+}
+
+const MONEY             = {
+  name: "model.money",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function money(host      )                                 {
+  return call(host, MONEY, {}, (value) => value                 );
+}
+
+const SET_MONEY             = {
+  name: "model.set_money",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setMoney(host      , field        , value        )                        {
+  return call(host, SET_MONEY, { field, value }, () => null);
+}
+
+const USAGE_TABLE             = {
+  name: "model.usage_table",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function usageTable(host      , since_ms        )                              {
+  return call(host, USAGE_TABLE, { since_ms: encodeU64(since_ms) }, decodeUsageTable);
+}
+
+const SET_RESET             = {
+  name: "model.set_reset",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setReset(
+  host      ,
+  account        ,
+  window        ,
+  at_ms               ,
+)                        {
+  return call(
+    host,
+    SET_RESET,
+    {
+      account: encodeU64(account),
+      window,
+      at_ms: at_ms === null ? null : encodeU64(at_ms),
+    },
+    () => null,
+  );
+}
+return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
+})();
+
+const __m3 = (() => {
+const { accounts } = __m2;
+const { button, clean, el, stack, text } = __m0;
+const PAGE_SIZE = 32;
+const PAGES_MAX = 2;
+
+const WORDS                                      = {
+  account_name_invalid: "Use an account name of up to 60 characters on one line.",
+  account_url_invalid: "Enter a full URL that starts with https://, or http://127.0.0.1 for this computer.",
+  account_url_required: "Enter a full URL that starts with https://, or http://127.0.0.1 for this computer.",
+  account_url_port_refused: "Use the server's https port, such as 443. Ports 80, 988 and 32526 on another machine are refused, since cloud metadata services answer there.",
+  account_local_url_required: "Enter a URL on this computer, such as http://127.0.0.1:11434.",
+  account_model_required: "Choose a model.",
+  account_model_invalid: "Use a model name without spaces.",
+  account_models_unavailable: "Couldn't list models at this URL. Type the model name instead.",
+  account_check_unsupported: "This account can't be checked.",
+  account_key_missing: "This account has no saved key.",
+  account_not_found: "This account is gone.",
+  account_plan_invalid: "That rank or reserve isn't valid.",
+  pool_members_invalid: "A pool can hold up to 15 accounts. Remove one to add another.",
+  pool_not_found: "This pool is gone.",
+};
+
+function why(refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return Object.hasOwn(WORDS, code) ? WORDS[code]           : `It didn't work (${clean(code)}).`;
+}
+
+async function allAccounts(
+  host                                ,
+  after               ,
+)                                                                                  {
+  const items            = [];
+  let from = after;
+  for (let page = 0; page < PAGES_MAX; page += 1) {
+    const read = await accounts(host, from, PAGE_SIZE);
+    if (!read.ok) return read;
+    items.push(...read.value.items);
+    const last = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) return { ok: true, value: { items, more: false } };
+    from = last.id;
+  }
+  return { ok: true, value: { items, more: true } };
+}
+
+const andList = (names                   )         =>
+  names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+const note = (value        , tone       = "muted")                  =>
+  value === "" ? [] : [el({ kind: "notice", text: clean(value), tone })];
+
+const failed = (message        )       =>
+  stack(el({ kind: "load_error", text: message }), button("Try again", "retry"));
+
+const field = (id        , label        , value        )       =>
+  el({ kind: "field", id, label, value: value.replace(/[\p{Cc}\p{Cf}]/gu, " "), multiline: false });
+
+const hint = (value        )       => text(value, "muted");
+
+function picker(
+  kind                        ,
+  id        ,
+  label        ,
+  offered                   ,
+  value        ,
+)       {
+  const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
+  const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
+  return el({ kind, id, label, choices, selected });
+}
+
+const form = (id        , label        , action        , inputs                   , ...kids                 )       =>
+  el({ kind: "form", id, label, submit: { id: action, inputs } }, ...kids);
+return { why, allAccounts, andList, note, failed, field, hint, picker, form };
+})();
+
+const __m4 = (() => {
+const { add, catalog, check, localModels } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m3;
+const HIDDEN_PROVIDERS = ["chatgpt", "claude"];
+const MODELS_MAX = 64;
+
+const TILES                                                                                    = {
+  openai_api: { name: "OpenAI", line: "Use an OpenAI API key." },
+  anthropic_api: { name: "Anthropic", line: "Use an Anthropic API key." },
+  gemini: { name: "Gemini", line: "Pay-as-you-go Google Gemini API key." },
+  openrouter: { name: "OpenRouter", line: "One key for many models." },
+  openai_compatible: { name: "OpenAI-compatible URL", line: "Any server that speaks the OpenAI API." },
+  local: { name: "Local models (Ollama)", line: "Ollama, LM Studio or a server on this computer." },
+};
+
+let step       = { kind: "closed" };
+
+const adding = ()          => step.kind !== "closed";
+
+async function offers(host      )                                   {
+  const read = await catalog(host);
+  if (!read.ok) return null;
+  return read.value.providers
+    .filter((provider) => !HIDDEN_PROVIDERS.includes(provider.provider))
+    .flatMap((provider) => {
+      const entry = provider.methods.find((method) => method.method !== "subscription");
+      return entry === undefined ? [] : [{ provider, entry }];
+    });
+}
+
+const tileOf = (provider               )                                                   =>
+  Object.hasOwn(TILES, provider.provider)
+    ? TILES[provider.provider]
+    : { name: clean(provider.name), line: "" };
+
+async function defaultName(host      , provider               )                  {
+  const read = await allAccounts(host, null);
+  const taken = new Set(read.ok ? read.value.items.map((account) => account.label) : []);
+  const short = (provider.name.split(" / ")[0]          ).replace(/ \(.*\)$/u, "");
+  let index = 1;
+  while (taken.has(`${short} ${index}`)) index += 1;
+  return `${short} ${index}`;
+}
+
+function tiles(list                  )       {
+  return stack(
+    heading("Add an account"),
+    ...list.map(({ provider }) => el(
+      { kind: "card", action: { id: `add-pick:${provider.provider}` } },
+      heading(tileOf(provider).name),
+      hint(tileOf(provider).line),
+    )),
+    button("Cancel", "add-close"),
+  );
+}
+
+async function entryForm(host      , offer       , at                                 )                {
+  const { entry, provider } = offer;
+  const local = provider.provider === "local";
+  const draft = at.draft ?? {
+    name: await defaultName(host, provider),
+    url: entry.url_preset ?? "",
+    model: "",
+    keyed: false,
+  };
+  const inputs = ["account-name"];
+  const kids         = [field("account-name", "Account name", draft.name)];
+  if (entry.url !== "hidden") {
+    inputs.push("account-url");
+    kids.push(
+      field("account-url", "Base URL", draft.url),
+      hint(local ? "Ollama listens on http://127.0.0.1:11434/v1 by default." : "For example https://api.together.xyz/v1"),
+    );
+  }
+  if (entry.key === "optional") {
+    inputs.push("account-keyed");
+    kids.push(el({ kind: "switch", id: "account-keyed", label: "This server needs an API key", on: draft.keyed }));
+  }
+  if (entry.key !== "hidden") {
+    kids.push(hint("CrazyAgent asks you for the key after you choose Save. You won't see it again."));
+  }
+  if (entry.model !== "hidden") {
+    inputs.push("account-model");
+    const label = local || entry.method === "url" ? "Model" : "Default model";
+    kids.push(at.found.length > 0
+      ? picker("select", "account-model", label, at.found.map((model, index) => ({ value: `m${index}`, label: model })), `m${at.found.indexOf(draft.model)}`)
+      : field("account-model", label, draft.model));
+  }
+  if (local) kids.push(row(button("Find models", "add-find", ["account-name", "account-url", "account-model"])));
+  return stack(
+    heading(clean(entry.label)),
+    form("add-account", "Add account", "add-save", inputs, ...kids),
+    ...note(at.error, "danger"),
+    row(button("Back", "add-open"), button("Cancel", "add-close")),
+  );
+}
+
+async function addPage(host      )                {
+  const at = step;
+  if (at.kind === "done") {
+    return stack(
+      heading("Account added"),
+      text(clean(at.name)),
+      text(at.line),
+      row(button("Done", "add-close"), button("Add another account", "add-open")),
+    );
+  }
+  const list = await offers(host);
+  if (list === null) return stack(failed("Couldn't load the kinds of account."), button("Cancel", "add-close"));
+  if (at.kind === "form") {
+    const offer = list.find((each) => each.provider.provider === at.provider);
+    if (offer !== undefined) return entryForm(host, offer, at);
+  }
+  return tiles(list);
+}
+
+async function addedLine(host      , account        , method        )                  {
+  if (method === "api_key") return "Key saved. CrazyAgent will check it the first time an agent uses it.";
+  const checked = await check(host, account);
+  if (!checked.ok) {
+    const unsupported = "code" in checked.refusal && checked.refusal.code === "account_check_unsupported";
+    return unsupported ? "Saved." : `Saved. ${why(checked.refusal)}`;
+  }
+  if (!checked.value.reachable) return "Saved. Can't reach this URL. Check the address and that the server is running.";
+  if (!checked.value.accepted) return "Saved. This URL didn't accept the key. Check it and try again.";
+  const count = checked.value.models.length;
+  return `Connected. ${count} ${count === 1 ? "model" : "models"} found.`;
+}
+
+async function find(host      , url        )                                                                         {
+  const read = await localModels(host, url);
+  if (!read.ok) return { found: [], error: why(read.refusal) };
+  const found = [...new Set(read.value.models.filter((model) => clean(model) === model && model !== ""))]
+    .slice(0, MODELS_MAX);
+  const error = found.length > 0 ? ""
+    : `No models found. Pull one on the local server at ${url}, then try again.`;
+  return { found, error };
+}
+
+function typedModel(at                                 , inputs        )         {
+  const value = (inputs["account-model"] ?? "").trim();
+  return at.found.length > 0 ? at.found[Number(value.slice(1))] ?? "" : value;
+}
+
+async function save(host      , at                                 , inputs        )                {
+  const offer = (await offers(host))?.find((each) => each.provider.provider === at.provider);
+  if (offer === undefined) return;
+  const { entry, provider } = offer;
+  const name = (inputs["account-name"] ?? "").trim();
+  const url = (inputs["account-url"] ?? "").trim();
+  const model = typedModel(at, inputs);
+  const keyed = entry.key === "required" || (entry.key === "optional" && inputs["account-keyed"] === "true");
+  const draft = { name, url, model, keyed };
+  const refuse = (error        )       => {
+    step = { ...at, draft, error };
+  };
+  if (name === "" || [...name].length > 60 || /\p{Cc}/u.test(name)) {
+    return refuse("Use an account name of up to 60 characters on one line.");
+  }
+  if (entry.url === "required" && url === "") {
+    return refuse("Enter a full URL that starts with https://, or http://127.0.0.1 for this computer.");
+  }
+  if (entry.model === "required" && model === "") return refuse("Choose a model.");
+  if (/\s/u.test(model)) return refuse("Use a model name without spaces.");
+  const added = await add(host, {
+    provider: provider.provider,
+    method: entry.method,
+    name,
+    url: entry.url === "hidden" || url === "" ? null : url,
+    model: entry.model === "hidden" || model === "" ? null : model,
+    with_key: keyed,
+  });
+  if (!added.ok) return refuse(why(added.refusal));
+  step = { kind: "done", name, line: await addedLine(host, added.value, entry.method) };
+}
+
+async function addAct(host      , id        , inputs        )                {
+  const at = step;
+  if (id === "add-open") step = { kind: "tiles" };
+  else if (id === "add-close") step = { kind: "closed" };
+  else if (id.startsWith("add-pick:")) {
+    step = { kind: "form", provider: id.slice("add-pick:".length), draft: null, found: [], error: "" };
+  } else if (at.kind !== "form") return;
+  else if (id === "add-save") await save(host, at, inputs);
+  else if (id === "add-find") {
+    const url = (inputs["account-url"] ?? "").trim();
+    const draft = {
+      name: inputs["account-name"] ?? "", url, model: typedModel(at, inputs), keyed: false,
+    };
+    step = { ...at, draft, ...await find(host, url) };
+  }
+}
+return { adding, addPage, addAct };
+})();
+
+const __m5 = (() => {
+const { check, pools, profile, remove, rename } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { adding, addAct, addPage } = __m4;
+const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m3;
+let after                = null;
+let opened                = null;
+let confirming = false;
+let search = "";
+let provider = "";
+let message = "";
+let problem = "";
+let checkLine = "";
+
+function status({ account, profile: held }       )         {
+  if (account.limited) return "At a limit";
+  if (account.signed_in) return "Signed in";
+  if (held?.keyed === true) return "Key saved";
+  return held?.method === "subscription" ? "Not signed in" : "Saved";
+}
+
+async function entry(host      , account         )                 {
+  const read = await profile(host, account.id);
+  return { account, profile: read.ok ? read.value : null };
+}
+
+const providerName = (held       )         => clean(held.profile?.provider_name ?? held.account.provider);
+
+const memberOf = (list                 , account        )                  =>
+  list.filter((pool) => pool.members.includes(account));
+
+function poolEffect(list                 , account        )         {
+  const left = memberOf(list, account);
+  if (left.length === 0) return "";
+  const emptied = left.filter((pool) => pool.members.length === 1).map((pool) => clean(pool.name));
+  const names = andList(left.map((pool) => clean(pool.name)));
+  const words = `It leaves ${left.length === 1 ? "pool" : "pools"} ${names}.`;
+  if (emptied.length === 0) return words;
+  return `${words} ${andList(emptied)} ${emptied.length === 1 ? "has" : "have"} no other account.`;
+}
+
+function confirmDelete(held       , list                 )       {
+  const name = clean(held.account.label);
+  const effect = poolEffect(list, held.account.id);
+  const removed = held.profile?.keyed === true
+    ? `${name} and its saved key are removed from CrazyAgent.`
+    : `${name} is removed from CrazyAgent.`;
+  return el(
+    { kind: "dialog", title: `Delete ${name}?` },
+    stack(
+      text(removed),
+      ...(effect === "" ? [] : [text(effect)]),
+      row(
+        button(effect === "" ? "Delete account" : "Remove from pools and delete", "delete-yes"),
+        button("Cancel", "delete-no"),
+      ),
+    ),
+  );
+}
+
+function details(held       , list                 )       {
+  const { account, profile: set } = held;
+  const id = `rename-${account.id}`;
+  const facts = [{ key: "Status", value: status(held), tone: "normal"          }];
+  if (set?.url != null) facts.push({ key: "Base URL", value: clean(set.url), tone: "normal" });
+  if (set !== null && set.model !== "native-default") {
+    facts.push({ key: "Default model", value: clean(set.model), tone: "normal" });
+  }
+  if (set?.keyed === true) facts.push({ key: "Key", value: "Key saved", tone: "normal" });
+  const inside = memberOf(list, account.id).map((pool) => clean(pool.name));
+  facts.push({ key: "Pools", value: inside.length === 0 ? "Not in a pool" : clean(inside.join(", ")), tone: "normal" });
+  const checks = set?.method === "url"
+    ? [row(button("Check again", "check")), ...(checkLine === "" ? [] : [text(checkLine)])]
+    : [];
+  return el(
+    { kind: "drawer", title: clean(account.label) },
+    stack(
+      hint(clean(`${providerName(held)}. ${set?.method_label ?? ""}`)),
+      form(`form-${id}`, "Rename account", "rename", [id], field(id, "Name", account.label)),
+      el({ kind: "kv", rows: facts }),
+      ...checks,
+      row(button("Delete account", "delete"), button("Close", "close")),
+      ...note(poolEffect(list, account.id)),
+    ),
+  );
+}
+
+function filtered(held                  )                   {
+  const needle = search.trim().toLowerCase();
+  return held.filter((each) => (provider === "" || each.account.provider === provider)
+    && (needle === "" || [each.account.label, providerName(each), each.profile?.method_label ?? ""]
+      .some((value) => value.toLowerCase().includes(needle))));
+}
+
+function table(shown                  , list                        )       {
+  return el({
+    kind: "table",
+    columns: ["Name", "Provider", "Sign-in method", "Status", "Pools"].map((label) => ({ label })),
+    rows: shown.map((held) => ({
+      cells: [
+        clean(held.account.label),
+        providerName(held),
+        clean(held.profile?.method_label ?? ""),
+        status(held),
+        list === null ? "" : String(memberOf(list, held.account.id).length),
+      ],
+      action: { id: `open:${held.account.id}` },
+    })),
+  });
+}
+
+function listed(held                  , more         , list                        )                  {
+  const shown = filtered(held);
+  const providers = new Map(held.map((each) => [each.account.provider, providerName(each)]));
+  const total = `${held.length} ${held.length === 1 ? "account" : "accounts"}`;
+  const count = shown.length === held.length ? total : `${shown.length} of ${total}`;
+  const pager         = [];
+  if (after !== null) pager.push(button("First accounts", "first"));
+  if (more) pager.push(button("More accounts", `more:${held.at(-1)?.account.id}`));
+  return [
+    form(
+      "filter-accounts",
+      "Search accounts",
+      "filter",
+      ["account-search", "account-provider"],
+      field("account-search", "Search accounts", search),
+      picker("select", "account-provider", "Provider", [
+        { value: "all", label: "All providers" },
+        ...[...providers].map(([value, label]) => ({ value, label })),
+      ], provider === "" ? "all" : provider),
+    ),
+    hint(count),
+    shown.length === 0
+      ? stack(text("No accounts match."), button("Clear filters", "clear"))
+      : table(shown, list),
+    row(...pager),
+  ];
+}
+
+async function accountsPage(host      )                {
+  if (adding()) return addPage(host);
+  const read = await allAccounts(host, after);
+  if (!read.ok) return failed("Couldn't load accounts.");
+  const held = await Promise.all(read.value.items.map((account) => entry(host, account)));
+  const head = [
+    heading("Accounts"),
+    hint("ChatGPT, Claude, API key and local model accounts your agents can use."),
+    ...note(problem, "danger"),
+    ...note(message, "success"),
+  ];
+  if (held.length === 0 && after === null) {
+    return stack(
+      ...head,
+      el({ kind: "empty", text: "No accounts yet" }),
+      hint("Add a ChatGPT, Claude, API key or local model account. You can add as many as you like."),
+      button("Add account", "add-open"),
+    );
+  }
+  const poolRead = await pools(host);
+  const list = poolRead.ok ? poolRead.value.pools : null;
+  const current = held.find((each) => each.account.id === opened);
+  const panel = current === undefined ? []
+    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [])];
+  return stack(...head, button("Add account", "add-open"), ...panel, ...listed(held, read.value.more, list));
+}
+
+async function onOpened(host      , account        , id        , inputs                                   )                {
+  if (id === "rename") {
+    const name = (inputs[`rename-${account}`] ?? "").trim();
+    const renamed = await rename(host, account, name);
+    if (renamed.ok) message = "Account renamed.";
+    else problem = why(renamed.refusal);
+  } else if (id === "check") {
+    const checked = await check(host, account);
+    if (!checked.ok) checkLine = why(checked.refusal);
+    else if (!checked.value.reachable) checkLine = "Can't reach this URL. Check the address and that the server is running.";
+    else if (!checked.value.accepted) checkLine = "This URL didn't accept the key. Check it and try again.";
+    else {
+      const count = checked.value.models.length;
+      checkLine = `Connected. ${count} ${count === 1 ? "model" : "models"} found.`;
+    }
+  } else if (id === "delete-yes" && confirming) {
+    const removed = await remove(host, account);
+    confirming = false;
+    if (removed.ok) {
+      opened = null;
+      message = "Account deleted.";
+    } else problem = `Couldn't delete the account. ${why(removed.refusal)}`;
+  }
+}
+
+async function accountsAct(host      , id        , inputs                                   )                {
+  message = "";
+  problem = "";
+  if (id.startsWith("add-")) {
+    opened = null;
+    await addAct(host, id, inputs);
+  } else if (id.startsWith("open:")) {
+    opened = BigInt(id.slice("open:".length));
+    confirming = false;
+    checkLine = "";
+  } else if (id === "close") opened = null;
+  else if (id === "delete") confirming = true;
+  else if (id === "delete-no") confirming = false;
+  else if (id === "filter") {
+    search = inputs["account-search"] ?? "";
+    const chosen = inputs["account-provider"] ?? "all";
+    provider = chosen === "all" ? "" : chosen;
+  } else if (id === "clear") {
+    search = "";
+    provider = "";
+  } else if (id === "first") after = null;
+  else if (id.startsWith("more:")) after = BigInt(id.slice("more:".length));
+  else if (opened !== null) await onOpened(host, opened, id, inputs);
+}
+return { accountsPage, accountsAct };
+})();
+
+const __m6 = (() => {
+const { setLiveMaster, setPlan, setStrategy } = __m2;
+const { el, heading, stack } = __m0;
+const { field, form, hint, picker, why } = __m3;
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+const STRATEGIES = [
+  { value: "use_it_or_lose_it", label: "Use it or lose it", hint: "The account whose weekly limit resets soonest goes first, then your rank." },
+  { value: "manual_rank", label: "Manual rank", hint: "Accounts go in the order you rank them." },
+  { value: "balanced", label: "Balanced", hint: "The account with the least weekly use goes first." },
+];
+
+const LIVE_MASTER = [
+  { value: "keep", label: "Keep start account", hint: "A live master stays on the account it started on until it restarts." },
+  { value: "move_when_idle", label: "Move when idle", hint: "An idle live master moves to its pool's top account once that account is clearly first (under Balanced: at least 5 points less weekly use), at most once every 15 minutes. The conversation carries over, as a summary unless both accounts are subscriptions." },
+];
+
+const PINS = [
+  { value: "none", label: "None" },
+  { value: "use_last", label: "Use last" },
+  { value: "never_use", label: "Never use" },
+];
+
+const strategyLabel = (word        )         =>
+  STRATEGIES.find((item) => item.value === word)?.label ?? word;
+
+const planOf = (view              , account        )              =>
+  view.accounts.find((plan) => plan.account === account) ?? { account, rank: null, reserve_percent: 0, pin: null };
+
+function planLine(plan             )         {
+  if (plan.pin === "never_use") return "Never used";
+  const parts = [
+    plan.rank === null ? "No rank" : `Rank ${plan.rank}`,
+    plan.reserve_percent === 0 ? "used to 100%" : `keeps ${plan.reserve_percent}% of its week`,
+  ];
+  if (plan.pin === "use_last") parts.push("used last");
+  return parts.join(", ");
+}
+
+const atText = (ms        )         => {
+  const at = new Date(Number(ms));
+  const two = (value        )         => String(value).padStart(2, "0");
+  return `${WEEKDAYS[at.getDay()]} ${two(at.getHours())}:${two(at.getMinutes())}`;
+};
+
+function heldLine(held      , reserve        )         {
+  const until = held.resets_at_ms === null ? null : atText(held.resets_at_ms);
+  if (held.reason === "never_use") return "Never use. You pinned it.";
+  if (held.reason === "five_hour_cap") return until === null ? "5-hour cap reached" : `5-hour cap until ${until}`;
+  if (reserve > 0) return `Reserve reached (${reserve}%)`;
+  return until === null ? "Weekly limit used up" : `Weekly limit used up until ${until}`;
+}
+
+function appChoices(view              )       {
+  const strategy = STRATEGIES.find((item) => item.value === view.strategy);
+  const master = LIVE_MASTER.find((item) => item.value === view.live_master);
+  return stack(
+    heading("How every pool picks an account"),
+    form("form-app", "Save for every pool", "app-strategy", ["app-strategy"],
+      picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy)),
+    hint(strategy?.hint ?? ""),
+    heading("Live master account"),
+    form("form-master", "Save for live masters", "live-master", ["live-master"],
+      picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master)),
+    hint(master?.hint ?? ""),
+  );
+}
+
+function planPanel(view              , account        , name        )       {
+  const plan = planOf(view, account);
+  const rank = `rank-${account}`;
+  const reserve = `reserve-${account}`;
+  const pin = `pin-${account}`;
+  return el(
+    { kind: "card", action: null },
+    heading(`Schedule for ${name}`),
+    hint(`${planLine(plan)}. Applies in every pool this account is in.`),
+    form("form-plan", "Save schedule", "plan-save", [rank, reserve, pin],
+      field(rank, "Rank", plan.rank === null ? "" : String(plan.rank)),
+      field(reserve, "Reserve %", String(plan.reserve_percent)),
+      picker("segmented", pin, `Pin for ${name}`, PINS, plan.pin ?? "none")),
+  );
+}
+
+async function savePlan(host      , account        , inputs        )                                                            {
+  const rankText = (inputs[`rank-${account}`] ?? "").trim();
+  const reserveText = (inputs[`reserve-${account}`] ?? "").trim().replace(/%$/u, "").trim();
+  const pin = inputs[`pin-${account}`] ?? "none";
+  if (rankText !== "" && !(/^\d{1,3}$/u.test(rankText) && Number(rankText) >= 1)) {
+    return { ok: false, words: "Use a rank from 1 to 999, or leave it empty." };
+  }
+  if (reserveText !== "" && !/^\d{1,2}$/u.test(reserveText)) {
+    return { ok: false, words: "Use a reserve from 0 to 99 percent." };
+  }
+  const saved = await setPlan(host, {
+    account,
+    rank: rankText === "" ? null : Number(rankText),
+    reserve_percent: Number(reserveText),
+    pin: pin === "none" ? null : pin,
+  });
+  return saved.ok ? { ok: true, words: "Schedule saved." } : { ok: false, words: why(saved.refusal) };
+}
+
+async function saveChoice(host      , id        , inputs        )                                                            {
+  const saved = id === "app-strategy"
+    ? await setStrategy(host, null, inputs["app-strategy"] ?? "")
+    : await setLiveMaster(host, inputs["live-master"] ?? "");
+  if (!saved.ok) return { ok: false, words: why(saved.refusal) };
+  return { ok: true, words: id === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved." };
+}
+return { STRATEGIES, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
+})();
+
+const __m7 = (() => {
+const { providerRetry, setProviderRetry } = __m2;
+const { el, heading, stack } = __m0;
+const { form, hint, picker, why } = __m3;
+const CHOICES = [
+  { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
+  { value: "retry_briefly", label: "Retry briefly", summary: "Harnesses keep their own retries, but none waits for the network without end." },
+  { value: "harness_default", label: "Harness default", summary: "CrazyAgent sets nothing, so each harness does what it does on its own." },
+];
+
+async function retrySection(host      )                {
+  const read = await providerRetry(host);
+  if (!read.ok) return el({ kind: "load_error", text: "Couldn't load the setting for model providers that can't be reached." });
+  return stack(
+    heading("When a model provider can't be reached"),
+    form("form-retry", "Save changes", "retry-save", ["provider-retry"],
+      picker("segmented", "provider-retry", "What harnesses do", CHOICES.map(({ value, label }) => ({ value, label })), read.value)),
+    ...CHOICES.map((choice) => hint(`${choice.label}: ${choice.summary}`)),
+    hint("New runs take the choice; runs already going keep theirs."),
+  );
+}
+
+async function saveRetry(host      , choice        )                                                            {
+  const saved = await setProviderRetry(host, choice);
+  return saved.ok ? { ok: true, words: "Model provider setting saved." } : { ok: false, words: why(saved.refusal) };
+}
+return { retrySection, saveRetry };
+})();
+
+const __m8 = (() => {
+const { pools, ranking, removePool, savePool, schedule } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m6;
+const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m3;
+const { retrySection, saveRetry } = __m7;
+const MEMBERS_MAX = 15;
+const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
+
+let selected                = null;
+let creating = false;
+let confirming                = null;
+let scheduling                = null;
+let message = "";
+let problem = "";
+
+const names = (accounts                    )                              =>
+  new Map(accounts.map((account) => [account.id, clean(account.label)]));
+
+const used = (count        )         =>
+  count === 0 ? "Not used" : count === 1 ? "Used by 1 project" : `Used by ${count} projects`;
+
+const size = (count        )         =>
+  count === 0 ? "No accounts" : `${count} ${count === 1 ? "account" : "accounts"}`;
+
+function newPool(accounts                    )       {
+  if (accounts.length === 0) {
+    return stack(
+      text("Add an account first, then put it in a pool."),
+      row(button("Add account", "go:settings:accounts"), button("Cancel", "new-cancel")),
+    );
+  }
+  return stack(
+    heading("New pool"),
+    hint("This pool is created with its first account."),
+    form("form-new", "Create pool", "new-save", ["new-name", "new-first"],
+      field("new-name", "Pool name", "New pool"),
+      picker("select", "new-first", "First account",
+        accounts.map((account) => ({ value: String(account.id), label: clean(account.label) })), "")),
+    button("Cancel", "new-cancel"),
+  );
+}
+
+function orderLine(view              , pool      )         {
+  const word = pool.strategy ?? view.strategy;
+  const choice = STRATEGIES.find((item) => item.value === word);
+  if (choice === undefined) return "";
+  const from = pool.strategy === null ? "the default for every pool" : "this pool";
+  const own = view.projects.filter((project) => pool.projects.includes(project.project)).length;
+  const line = `Order comes from ${choice.label}, ${from}: ${choice.hint}`;
+  if (own === 0) return line;
+  return `${line} ${own === 1 ? "1 project using this pool sets its own order." : `${own} projects using this pool set their own order.`}`;
+}
+
+function place(account        , ranked                         , view                     )         {
+  if (ranked === undefined) return "";
+  const at = ranked.ready.indexOf(account);
+  if (at >= 0) return `Position ${at + 1}`;
+  const held = ranked.held.find((each) => each.account === account);
+  return held === undefined ? "" : heldLine(held, view === null ? 0 : planOf(view, account).reserve_percent);
+}
+
+function member(
+  pool      ,
+  account        ,
+  at        ,
+  name        ,
+  ranked                         ,
+  view                     ,
+)       {
+  const moves         = [];
+  if (at > 0) moves.push(button(`Move up ${name}`, `up:${account}`));
+  if (at < pool.members.length - 1) moves.push(button(`Move down ${name}`, `down:${account}`));
+  return stack(
+    text(name),
+    hint(place(account, ranked, view)),
+    row(
+      ...moves,
+      ...(view === null ? [] : [button(`Schedule for ${name}`, `plan:${account}`)]),
+      button(`Remove ${name}`, `drop:${account}`),
+    ),
+  );
+}
+
+function additions(pool      , accounts                    )                  {
+  if (pool.members.length >= MEMBERS_MAX) return [hint(FULL)];
+  const open = accounts.filter((account) => !pool.members.includes(account.id));
+  if (open.length === 0) return [];
+  return [
+    heading("Add account"),
+    el({
+      kind: "table",
+      columns: [{ label: "Account" }, { label: "Provider" }],
+      rows: open.map((account) => ({
+        cells: [clean(account.label), clean(account.provider)],
+        action: { id: `join:${account.id}` },
+      })),
+    }),
+  ];
+}
+
+function confirmDelete(pool      )       {
+  const count = pool.projects.length;
+  const name = clean(pool.name);
+  const projects = `${count} ${count === 1 ? "project" : "projects"}`;
+  return el(
+    { kind: "dialog", title: `Delete ${name}?` },
+    stack(
+      text(count === 0 ? "Its accounts stay in your list. Only the pool goes away."
+        : `Used by ${projects}. ${count === 1 ? "It" : "They"} will have no pool until you pick one. Its accounts stay in your list.`),
+      row(button(count === 0 ? "Delete pool" : "Unassign and delete", "delete-yes"), button("Cancel", "delete-no")),
+    ),
+  );
+}
+
+function detail(
+  pool      ,
+  accounts                    ,
+  view                     ,
+  ranked                         ,
+)       {
+  const known = names(accounts);
+  const name = (account        )         => known.get(account) ?? `Account ${account}`;
+  const strategy = `strategy-${pool.id}`;
+  const rename = `name-${pool.id}`;
+  const none = ranked !== undefined && pool.members.length > 0 && ranked.ready.length === 0;
+  const order         = view === null ? [] : [
+    form("form-order", "Save order", "order-save", [strategy],
+      picker("segmented", strategy, "Account order", [
+        { value: "default", label: `Default (${strategyLabel(view.strategy)})` },
+        ...STRATEGIES,
+      ], pool.strategy ?? "default")),
+    hint(orderLine(view, pool)),
+  ];
+  const scheduled = view !== null && scheduling !== null && pool.members.includes(scheduling)
+    ? [planPanel(view, scheduling, name(scheduling))] : [];
+  return stack(
+    heading(clean(pool.name)),
+    hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
+    ...(confirming === pool.id ? [confirmDelete(pool)] : []),
+    form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
+    ...order,
+    ...(pool.members.length === 0 ? [text("No accounts yet. Use Add account to put one in this pool.")] : []),
+    ...(none ? [text("No account can take work now.")] : []),
+    ...pool.members.map((account, at) => member(pool, account, at, name(account), ranked, view)),
+    ...scheduled,
+    ...additions(pool, accounts),
+    row(button("Delete pool", `delete:${pool.id}`)),
+  );
+}
+
+async function poolsPage(host      )                {
+  const read = await pools(host);
+  if (!read.ok) return failed("Couldn't load pools.");
+  const list = read.value.pools.filter((pool) => actionable(pool.id));
+  const accounts = await allAccounts(host, null);
+  const scheduled = await schedule(host);
+  const view = scheduled.ok ? scheduled.value : null;
+  const ranked = await ranking(host);
+  const current = list.find((pool) => pool.id === selected) ?? list[0];
+  const items = accounts.ok ? accounts.value.items : [];
+  const body         = [];
+  if (!accounts.ok) body.push(el({ kind: "load_error", text: "Couldn't load accounts." }));
+  if (creating) body.push(newPool(items));
+  if (list.length === 0) {
+    if (!creating) {
+      body.push(
+        el({ kind: "empty", text: "No pools yet" }),
+        hint("A pool groups up to 15 accounts for your projects to use."),
+        button("New pool", "new"),
+      );
+    }
+  } else {
+    body.push(
+      row(heading("Your pools"), button("New pool", "new")),
+      ...list.map((pool) => el(
+        { kind: "card", action: { id: `pool:${pool.id}` } },
+        text(`${clean(pool.name)}${pool.id === current?.id ? " (open)" : ""}`),
+        hint(`${size(pool.members.length)}. ${used(pool.projects.length)}.`),
+      )),
+    );
+  }
+  if (current !== undefined) {
+    const order = ranked.ok ? ranked.value.pools.find((each) => each.pool === current.id) : undefined;
+    if (!ranked.ok) body.push(hint("Couldn't load the account order."));
+    body.push(detail(current, items, view, order));
+  }
+  const retry = await retrySection(host);
+  const whole = accounts.ok && scheduled.ok && ranked.ok && retry.component.kind !== "load_error";
+  return stack(
+    heading("Pools"),
+    hint("A pool is a group of accounts for a project. When one account runs out, agents move to the next one in the pool."),
+    ...note(problem, "danger"),
+    ...note(message, "success"),
+    ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
+    ...body,
+    retry,
+    ...(whole ? [] : [button("Try again", "retry")]),
+  );
+}
+
+function said(outcome                                                  )       {
+  if (outcome.ok) message = outcome.words;
+  else problem = outcome.words;
+}
+
+async function held(host      )                                  {
+  const read = await pools(host);
+  if (read.ok) return read.value.pools;
+  problem = why(read.refusal);
+  return null;
+}
+
+async function store(host      , pool      , done        )                   {
+  const saved = await savePool(host, pool);
+  said(saved.ok ? { ok: true, words: done } : { ok: false, words: why(saved.refusal) });
+  return saved.ok;
+}
+
+async function create(host      , inputs        )                {
+  const list = await held(host);
+  if (list === null) return;
+  const name = (inputs["new-name"] ?? "").trim();
+  const first = inputs["new-first"] ?? "";
+  if (name === "" || !/^\d+$/u.test(first)) {
+    problem = "Name the pool and pick its first account.";
+    return;
+  }
+  let index = 1;
+  while (list.some((pool) => pool.id === `pool-${index}`)) index += 1;
+  const id = `pool-${index}`;
+  const made = await store(host, {
+    id, name, members: [BigInt(first)], projects: [], strategy: null, fallback_allowed: false,
+  }, `${name} created.`);
+  if (made) {
+    creating = false;
+    selected = id;
+  }
+}
+
+function moved(members                   , account        , by        )                    {
+  const from = members.indexOf(account);
+  const to = from + by;
+  if (from < 0 || to < 0 || to >= members.length) return members;
+  const next = [...members];
+  next.splice(from, 1);
+  next.splice(to, 0, account);
+  return next;
+}
+
+function changed(pool      , id        , inputs        )                                                        {
+  const [verb, word] = id.split(":");
+  if (id === "rename-save") {
+    const name = (inputs[`name-${pool.id}`] ?? "").trim();
+    if (name === "") {
+      problem = "Name the pool.";
+      return null;
+    }
+    return { pool: { ...pool, name }, done: "Pool name saved." };
+  }
+  if (id === "order-save") {
+    const value = inputs[`strategy-${pool.id}`] ?? "default";
+    return { pool: { ...pool, strategy: value === "default" ? null : value }, done: "Account order saved." };
+  }
+  if (word === undefined || !/^\d+$/u.test(word)) return null;
+  const account = BigInt(word);
+  if (verb === "up" || verb === "down") {
+    return { pool: { ...pool, members: moved(pool.members, account, verb === "up" ? -1 : 1) }, done: "Order saved." };
+  }
+  if (verb === "drop") {
+    return { pool: { ...pool, members: pool.members.filter((each) => each !== account) }, done: "Removed. It stays in your list." };
+  }
+  if (verb !== "join" || pool.members.includes(account)) return null;
+  return { pool: { ...pool, members: [...pool.members, account] }, done: "Added." };
+}
+
+async function destroy(host      , id        )                {
+  const list = await held(host);
+  const pool = list?.find((each) => each.id === id);
+  if (pool === undefined) return;
+  const removed = await removePool(host, id);
+  said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
+  if (removed.ok) selected = null;
+}
+
+async function onPool(host      , id        , inputs        )                {
+  const list = await held(host);
+  if (list === null) return;
+  const pool = list.find((each) => each.id === selected) ?? list[0];
+  if (pool === undefined) return;
+  selected = pool.id;
+  const next = changed(pool, id, inputs);
+  if (next !== null) await store(host, next.pool, next.done);
+}
+
+async function poolsAct(host      , id        , inputs        )                {
+  message = "";
+  problem = "";
+  const asked = confirming;
+  confirming = null;
+  if (id === "new") creating = true;
+  else if (id === "new-cancel") creating = false;
+  else if (id === "new-save") await create(host, inputs);
+  else if (id.startsWith("pool:")) {
+    selected = id.slice("pool:".length);
+    scheduling = null;
+  } else if (id.startsWith("delete:")) {
+    confirming = id.slice("delete:".length);
+    selected = confirming;
+  } else if (id === "delete-yes") {
+    if (asked !== null) await destroy(host, asked);
+  }
+  else if (id.startsWith("plan:")) {
+    const account = BigInt(id.slice("plan:".length));
+    scheduling = scheduling === account ? null : account;
+  } else if (id === "plan-save") {
+    if (scheduling !== null) said(await savePlan(host, scheduling, inputs));
+  } else if (id === "app-strategy" || id === "live-master") said(await saveChoice(host, id, inputs));
+  else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
+  else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
+}
+return { poolsPage, poolsAct };
+})();
+
+const { reply } = __m0;
+const { accountsAct, accountsPage } = __m5;
+const { poolsAct, poolsPage } = __m8;
+
+let page = "accounts";
+
+async function render(host      , input             )                       {
+  page = input.page;
+  return reply(page === "pools" ? await poolsPage(host) : await accountsPage(host));
+}
+
+async function act(
+  host      ,
+  action                                                                             ,
+)                {
+  await (page === "pools" ? poolsAct : accountsAct)(host, action.id, action.inputs);
+}
+
+export { render, act };

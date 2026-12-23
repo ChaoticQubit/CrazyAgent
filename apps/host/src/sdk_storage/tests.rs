@@ -304,6 +304,23 @@ impl workflow::Serve for ServedPut {
         Err(unserved())
     }
 
+    fn recovery(
+        &self,
+        _: &dyn sdk::Host,
+        _: &'static str,
+        _: String,
+    ) -> Result<workflow::RecoveryBanner, Refusal> {
+        unreachable!("no row reads the banner")
+    }
+
+    fn retry(&self, _: &dyn sdk::Host, _: &'static str, _: u64) -> Result<(), Refusal> {
+        unreachable!("no row retries")
+    }
+
+    fn dismiss(&self, _: &dyn sdk::Host, _: &'static str, _: u64) -> Result<(), Refusal> {
+        unreachable!("no row dismisses")
+    }
+
     fn resume(&self, host: &dyn sdk::Host, _: &'static str) -> Result<u32, Refusal> {
         storage::put(host, "served".to_owned(), b"by flow".to_vec())?;
         Ok(1)

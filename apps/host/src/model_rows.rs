@@ -6,6 +6,9 @@ use sdk::generated::model_rows::{
     Window,
 };
 
+pub mod record;
+#[cfg(test)]
+mod record_tests;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -58,6 +61,12 @@ CREATE TABLE IF NOT EXISTS model_usage (
     input INTEGER NOT NULL, output INTEGER NOT NULL,
     cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_nanos INTEGER NOT NULL,
     PRIMARY KEY(account, hour_ms, project, model)
+);
+CREATE TABLE IF NOT EXISTS model_usage_seen (
+    account INTEGER NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL,
+    input INTEGER NOT NULL, output INTEGER NOT NULL,
+    cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_nanos INTEGER NOT NULL,
+    PRIMARY KEY(account, session, item)
 );";
 
 /// Makes the model access tables in the host store when it has none. Input: the store's

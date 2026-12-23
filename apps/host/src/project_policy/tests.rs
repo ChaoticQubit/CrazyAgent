@@ -6,7 +6,6 @@ use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_storage::fs_home::home;
 use kernel_storage::namespace;
 use rusqlite::Connection;
@@ -139,8 +138,6 @@ fn build(folders: &Folders, paths: &LaunchPaths) -> Result<InstalledSandbox, San
         &run.join("tmp"),
         SandboxNetwork::Open,
         &profile,
-        LinuxSupervisor::Off,
-        LinuxStrict::Off,
         paths,
     )
 }

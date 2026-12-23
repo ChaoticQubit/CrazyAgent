@@ -3,7 +3,12 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 1] = ["allow-shell-status"];
+const PERMISSIONS_ALLOWED: [&str; 4] = [
+    "allow-shell-status",
+    "allow-host-call",
+    "allow-session-close",
+    "allow-session-feed",
+];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
 fn root() -> PathBuf {
@@ -328,6 +333,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "extent.js" {
             &["./url.js"]
         } else if name == "view-inputs.js"
+            || name == "session.js"
             || name == "icons.js"
             || name == "url.js"
             || name == "places.js"
@@ -349,7 +355,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             ]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
-            &["./frame.js"]
+            &["./frame.js", "./session.js"]
         };
         for specifier in import_specifiers(text) {
             assert!(
@@ -380,6 +386,16 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(runner.contains("checkReply(message.reply)"));
     assert!(runner.contains("PLUGIN_WALL_MS_MAX"));
     assert!(runner.contains("HOST_CALLS_PER_CALL_MAX"));
+}
+
+#[test]
+fn only_the_session_script_calls_a_host_command() {
+    for (name, text) in frontend_scripts() {
+        for command in ["host_call", "session_close", "session_feed", "shell_status"] {
+            let invoked = text.contains(&format!("invoke(\"{command}\""));
+            assert_eq!(invoked, name == "session.js", "{name} {command}");
+        }
+    }
 }
 
 #[test]

@@ -1,0 +1,222 @@
+import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import { check, pools, profile, remove, rename } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import type { Account, AccountProfile, Pool } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { adding, addAct, addPage } from "./add.ts";
+import { allAccounts, andList, failed, field, form, hint, note, picker, why } from "./common.ts";
+
+type Entry = { readonly account: Account; readonly profile: AccountProfile | null };
+
+let after: bigint | null = null;
+let opened: bigint | null = null;
+let confirming = false;
+let search = "";
+let provider = "";
+let message = "";
+let problem = "";
+let checkLine = "";
+
+function status({ account, profile: held }: Entry): string {
+  if (account.limited) return "At a limit";
+  if (account.signed_in) return "Signed in";
+  if (held?.keyed === true) return "Key saved";
+  return held?.method === "subscription" ? "Not signed in" : "Saved";
+}
+
+async function entry(host: Host, account: Account): Promise<Entry> {
+  const read = await profile(host, account.id);
+  return { account, profile: read.ok ? read.value : null };
+}
+
+const providerName = (held: Entry): string => clean(held.profile?.provider_name ?? held.account.provider);
+
+const memberOf = (list: readonly Pool[], account: bigint): readonly Pool[] =>
+  list.filter((pool) => pool.members.includes(account));
+
+/** What deleting an account does to the pools it is in. Inputs: the pools and the account.
+ * Output: the sentence, empty when it is in none. */
+function poolEffect(list: readonly Pool[], account: bigint): string {
+  const left = memberOf(list, account);
+  if (left.length === 0) return "";
+  const emptied = left.filter((pool) => pool.members.length === 1).map((pool) => clean(pool.name));
+  const names = andList(left.map((pool) => clean(pool.name)));
+  const words = `It leaves ${left.length === 1 ? "pool" : "pools"} ${names}.`;
+  if (emptied.length === 0) return words;
+  return `${words} ${andList(emptied)} ${emptied.length === 1 ? "has" : "have"} no other account.`;
+}
+
+function confirmDelete(held: Entry, list: readonly Pool[]): Tree {
+  const name = clean(held.account.label);
+  const effect = poolEffect(list, held.account.id);
+  const removed = held.profile?.keyed === true
+    ? `${name} and its saved key are removed from CrazyAgent.`
+    : `${name} is removed from CrazyAgent.`;
+  return el(
+    { kind: "dialog", title: `Delete ${name}?` },
+    stack(
+      text(removed),
+      ...(effect === "" ? [] : [text(effect)]),
+      row(
+        button(effect === "" ? "Delete account" : "Remove from pools and delete", "delete-yes"),
+        button("Cancel", "delete-no"),
+      ),
+    ),
+  );
+}
+
+function details(held: Entry, list: readonly Pool[]): Tree {
+  const { account, profile: set } = held;
+  const id = `rename-${account.id}`;
+  const facts = [{ key: "Status", value: status(held), tone: "normal" as const }];
+  if (set?.url != null) facts.push({ key: "Base URL", value: clean(set.url), tone: "normal" });
+  if (set !== null && set.model !== "native-default") {
+    facts.push({ key: "Default model", value: clean(set.model), tone: "normal" });
+  }
+  if (set?.keyed === true) facts.push({ key: "Key", value: "Key saved", tone: "normal" });
+  const inside = memberOf(list, account.id).map((pool) => clean(pool.name));
+  facts.push({ key: "Pools", value: inside.length === 0 ? "Not in a pool" : clean(inside.join(", ")), tone: "normal" });
+  const checks = set?.method === "url"
+    ? [row(button("Check again", "check")), ...(checkLine === "" ? [] : [text(checkLine)])]
+    : [];
+  return el(
+    { kind: "drawer", title: clean(account.label) },
+    stack(
+      hint(clean(`${providerName(held)}. ${set?.method_label ?? ""}`)),
+      form(`form-${id}`, "Rename account", "rename", [id], field(id, "Name", account.label)),
+      el({ kind: "kv", rows: facts }),
+      ...checks,
+      row(button("Delete account", "delete"), button("Close", "close")),
+      ...note(poolEffect(list, account.id)),
+    ),
+  );
+}
+
+function filtered(held: readonly Entry[]): readonly Entry[] {
+  const needle = search.trim().toLowerCase();
+  return held.filter((each) => (provider === "" || each.account.provider === provider)
+    && (needle === "" || [each.account.label, providerName(each), each.profile?.method_label ?? ""]
+      .some((value) => value.toLowerCase().includes(needle))));
+}
+
+function table(shown: readonly Entry[], list: readonly Pool[] | null): Tree {
+  return el({
+    kind: "table",
+    columns: ["Name", "Provider", "Sign-in method", "Status", "Pools"].map((label) => ({ label })),
+    rows: shown.map((held) => ({
+      cells: [
+        clean(held.account.label),
+        providerName(held),
+        clean(held.profile?.method_label ?? ""),
+        status(held),
+        list === null ? "" : String(memberOf(list, held.account.id).length),
+      ],
+      action: { id: `open:${held.account.id}` },
+    })),
+  });
+}
+
+function listed(held: readonly Entry[], more: boolean, list: readonly Pool[] | null): readonly Tree[] {
+  const shown = filtered(held);
+  const providers = new Map(held.map((each) => [each.account.provider, providerName(each)]));
+  const total = `${held.length} ${held.length === 1 ? "account" : "accounts"}`;
+  const count = shown.length === held.length ? total : `${shown.length} of ${total}`;
+  const pager: Tree[] = [];
+  if (after !== null) pager.push(button("First accounts", "first"));
+  if (more) pager.push(button("More accounts", `more:${held.at(-1)?.account.id}`));
+  return [
+    form(
+      "filter-accounts",
+      "Search accounts",
+      "filter",
+      ["account-search", "account-provider"],
+      field("account-search", "Search accounts", search),
+      picker("select", "account-provider", "Provider", [
+        { value: "all", label: "All providers" },
+        ...[...providers].map(([value, label]) => ({ value, label })),
+      ], provider === "" ? "all" : provider),
+    ),
+    hint(count),
+    shown.length === 0
+      ? stack(text("No accounts match."), button("Clear filters", "clear"))
+      : table(shown, list),
+    row(...pager),
+  ];
+}
+
+export async function accountsPage(host: Host): Promise<Tree> {
+  if (adding()) return addPage(host);
+  const read = await allAccounts(host, after);
+  if (!read.ok) return failed("Couldn't load accounts.");
+  const held = await Promise.all(read.value.items.map((account) => entry(host, account)));
+  const head = [
+    heading("Accounts"),
+    hint("ChatGPT, Claude, API key and local model accounts your agents can use."),
+    ...note(problem, "danger"),
+    ...note(message, "success"),
+  ];
+  if (held.length === 0 && after === null) {
+    return stack(
+      ...head,
+      el({ kind: "empty", text: "No accounts yet" }),
+      hint("Add a ChatGPT, Claude, API key or local model account. You can add as many as you like."),
+      button("Add account", "add-open"),
+    );
+  }
+  const poolRead = await pools(host);
+  const list = poolRead.ok ? poolRead.value.pools : null;
+  const current = held.find((each) => each.account.id === opened);
+  const panel = current === undefined ? []
+    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [])];
+  return stack(...head, button("Add account", "add-open"), ...panel, ...listed(held, read.value.more, list));
+}
+
+async function onOpened(host: Host, account: bigint, id: string, inputs: { readonly [id: string]: string }): Promise<void> {
+  if (id === "rename") {
+    const name = (inputs[`rename-${account}`] ?? "").trim();
+    const renamed = await rename(host, account, name);
+    if (renamed.ok) message = "Account renamed.";
+    else problem = why(renamed.refusal);
+  } else if (id === "check") {
+    const checked = await check(host, account);
+    if (!checked.ok) checkLine = why(checked.refusal);
+    else if (!checked.value.reachable) checkLine = "Can't reach this URL. Check the address and that the server is running.";
+    else if (!checked.value.accepted) checkLine = "This URL didn't accept the key. Check it and try again.";
+    else {
+      const count = checked.value.models.length;
+      checkLine = `Connected. ${count} ${count === 1 ? "model" : "models"} found.`;
+    }
+  } else if (id === "delete-yes" && confirming) {
+    const removed = await remove(host, account);
+    confirming = false;
+    if (removed.ok) {
+      opened = null;
+      message = "Account deleted.";
+    } else problem = `Couldn't delete the account. ${why(removed.refusal)}`;
+  }
+}
+
+export async function accountsAct(host: Host, id: string, inputs: { readonly [id: string]: string }): Promise<void> {
+  message = "";
+  problem = "";
+  if (id.startsWith("add-")) {
+    opened = null;
+    await addAct(host, id, inputs);
+  } else if (id.startsWith("open:")) {
+    opened = BigInt(id.slice("open:".length));
+    confirming = false;
+    checkLine = "";
+  } else if (id === "close") opened = null;
+  else if (id === "delete") confirming = true;
+  else if (id === "delete-no") confirming = false;
+  else if (id === "filter") {
+    search = inputs["account-search"] ?? "";
+    const chosen = inputs["account-provider"] ?? "all";
+    provider = chosen === "all" ? "" : chosen;
+  } else if (id === "clear") {
+    search = "";
+    provider = "";
+  } else if (id === "first") after = null;
+  else if (id.startsWith("more:")) after = BigInt(id.slice("more:".length));
+  else if (opened !== null) await onOpened(host, opened, id, inputs);
+}

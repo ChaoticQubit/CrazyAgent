@@ -11,3 +11,9 @@ pub mod spec;
 /// The harness launch builder: the checked words and the typed variable table one agent CLI
 /// starts with, from a harness spec and typed launch inputs. Pure logic, with no host call.
 pub mod launch;
+
+/// The served `harness` stem: list, versions, find and the owner's chosen file, over the
+/// host's program search and the plugin's own storage.
+mod served;
+
+pub use self::served::{HARNESS, Harnesses};

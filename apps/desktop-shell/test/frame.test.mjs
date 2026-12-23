@@ -2,173 +2,10 @@ import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
 import test from "node:test";
 
-const FRONTEND = new URL("../frontend/", import.meta.url);
-const T3 = new URL("../../../plugins/t3/", import.meta.url);
-const { createFrame } = await import(new URL("frame.js", FRONTEND).href);
-const { PLACES, SLOTS, checkPlaces } = await import(new URL("places.js", FRONTEND).href);
-const { keyHints, keyTable } = await import(new URL("keys.js", FRONTEND).href);
-
-class Node {
-  constructor(doc, tag) {
-    Object.assign(this, { doc, tag, childNodes: [], parentNode: null, className: "", own: "", held: "" });
-    this.attrs = new Map();
-    this.listeners = new Map();
-    this.style = { setProperty() {}, removeProperty() {} };
-  }
-
-  get nextSibling() {
-    const at = this.parentNode === null ? -1 : this.parentNode.childNodes.indexOf(this);
-    return at < 0 ? null : this.parentNode.childNodes[at + 1] ?? null;
-  }
-
-  get isConnected() {
-    let node = this;
-    while (node.parentNode !== null) node = node.parentNode;
-    return node === this.doc.body;
-  }
-
-  get textContent() { return this.own; }
-
-  set textContent(value) {
-    for (const kid of this.childNodes) kid.parentNode = null;
-    this.childNodes = [];
-    this.own = value;
-  }
-
-  set innerHTML(value) { throw new Error(`innerHTML ${value}`); }
-
-  setAttribute(name, value) {
-    assert.notEqual(name, "style");
-    this.attrs.set(name, value);
-  }
-
-  removeAttribute(name) { this.attrs.delete(name); }
-
-  append(...nodes) { for (const node of nodes) this.insertBefore(node, null); }
-
-  insertBefore(node, ref) {
-    if (node.parentNode !== null) node.parentNode.removeChild(node);
-    const at = ref === null ? this.childNodes.length : this.childNodes.indexOf(ref);
-    assert.ok(at >= 0);
-    this.childNodes.splice(at, 0, node);
-    node.parentNode = this;
-    return node;
-  }
-
-  removeChild(node) {
-    const at = this.childNodes.indexOf(node);
-    assert.ok(at >= 0);
-    this.childNodes.splice(at, 1);
-    node.parentNode = null;
-    return node;
-  }
-
-  replaceChild(node, old) {
-    if (node.parentNode !== null) node.parentNode.removeChild(node);
-    const at = this.childNodes.indexOf(old);
-    this.childNodes[at] = node;
-    old.parentNode = null;
-    node.parentNode = this;
-    return old;
-  }
-
-  get value() { return this.held; }
-  set value(next) { this.held = next; }
-  focus() { this.doc.activeElement = this; }
-  addEventListener(type, run) { this.listeners.set(type, run); }
-
-  click(event = trusted()) {
-    assert.ok(this.listeners.has("click"), `${this.tag} listens to click`);
-    this.listeners.get("click")(event);
-  }
-}
-
-const trusted = (extra = {}) => ({ isTrusted: true, preventDefault() {}, ...extra });
-
-function recording() {
-  const doc = {
-    activeElement: null,
-    createElement: (tag) => new Node(doc, tag),
-    createElementNS: (ns, tag) => Object.assign(new Node(doc, tag), { ns }),
-  };
-  doc.body = doc.createElement("body");
-  return doc;
-}
-
-function walk(node, found = []) {
-  found.push(node);
-  for (const kid of node.childNodes) walk(kid, found);
-  return found;
-}
-
-const where = (node, test) => walk(node).filter(test);
-const withClass = (node, name) => where(node, (item) => item.className.split(" ").includes(name));
-const texts = (node) => walk(node).map((item) => item.own).filter((text) => text !== "");
-
-function keyPress(key, extra = {}) {
-  return { isTrusted: true, key, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
-    prevented: 0, preventDefault() { this.prevented += 1; }, ...extra };
-}
-
-const page = (title, extra = []) => ({
-  page: {
-    root: 0,
-    nodes: [
-      { component: { kind: "dialog", title }, children: [1, ...extra.map((_, at) => at + 2)] },
-      { component: { kind: "text", text: `body of ${title}`, tone: "normal" } },
-      ...extra.map((component) => ({ component })),
-    ],
-  },
-  kinds: [],
-});
-
-const field = { kind: "field", id: "name", label: "Name", value: "", multiline: false };
-
-const KEYS_ONLY = Object.freeze(PLACES.filter((entry) => entry.plugin === "keys-help"));
-
-function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = null } = {}) {
-  const doc = recording();
-  const root = doc.createElement("div");
-  doc.body.append(root);
-  const workers = [];
-  const control = { fail: null };
-  const calls = { replaced: [], saved: [] };
-  const target = {
-    on: new Map(),
-    addEventListener(type, run) { this.on.set(type, run); },
-    emit(type, event) { this.on.get(type)(event); },
-  };
-  const location = { hash };
-  const frame = createFrame({
-    document: doc,
-    root,
-    target,
-    location,
-    history: { replaceState: (_state, _title, next) => calls.replaced.push(next) },
-    storage: storage ?? { setItem: (name, value) => calls.saved.push([name, value]) },
-    start: (name) => {
-      if (control.fail === name) throw new Error(`start ${name}`);
-      const worker = {
-        name, posted: [], ended: 0, onmessage: null, onerror: null, onmessageerror: null,
-        postMessage(message) { this.posted.push(structuredClone(message)); },
-        terminate() { this.ended += 1; },
-        reply(reply) {
-          const render = this.posted.filter((message) => message.type === "render").at(-1);
-          this.onmessage({ data: { type: "rendered", call: render.call, reply } });
-        },
-      };
-      workers.push(worker);
-      return worker;
-    },
-    timers: { set: () => 1, clear() {} },
-    modifier: mac ? "Cmd" : "Ctrl",
-    places,
-  });
-  return { doc, root, workers, calls, target, location, frame, mac, control };
-}
-
-const row = (extra) => ({ route: "home", slot: "main", plugin: "alpha", page: "one", label: "One", target: null, ...extra });
-const place = (...rows) => Object.freeze(rows.map((entry) => Object.freeze(row(entry))));
+import {
+  FRONTEND, T3, trusted, where, withClass, texts, keyPress, page, field, setup, row, place, GO,
+  rendersOf, actsOf, PLACES, SLOTS, checkPlaces, keyHints, keyTable,
+} from "./frame-support.mjs";
 
 test("every table row names a bundled t3 plugin and passes the table check", () => {
   const bundled = readdirSync(T3, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
@@ -205,10 +42,11 @@ test("an unknown hash goes Home and the address is rewritten to the Home hash", 
 test("the frame draws Home and Settings links, marks the current route and keeps links as hashes", () => {
   const { root } = setup({ places: place({}), hash: "#/home" });
   const links = where(root, (node) => node.tag === "a");
-  assert.deepEqual(links.map((node) => node.own), ["Home", "Settings"]);
-  assert.deepEqual(links.map((node) => node.attrs.get("href")), ["#/home", "#/settings/accounts"]);
+  assert.deepEqual(links.map((node) => node.own), ["Home", "Metrics", "Settings"]);
+  assert.deepEqual(links.map((node) => node.attrs.get("href")), ["#/home", "#/metrics", "#/settings/accounts"]);
   assert.equal(links[0].attrs.get("aria-current"), "page");
   assert.equal(links[1].attrs.has("aria-current"), false);
+  assert.equal(links[2].attrs.has("aria-current"), false);
 });
 
 test("placed pages go to their slots in table order, one worker per placed page", () => {
@@ -418,9 +256,6 @@ test("the frame names no markup writer and sets no style attribute", async () =>
   }
 });
 
-const GO = { kind: "button", label: "Go", action: { id: "act:go", inputs: [] } };
-const rendersOf = (worker) => worker.posted.filter((message) => message.type === "render").length;
-const actsOf = (worker) => worker.posted.filter((message) => message.type === "act");
 
 test("a feed that arrives during an act redraws once when the act settles, and a second submit is dropped", () => {
   const { root, workers, frame } = setup({ places: place({}), hash: "#/home" });
@@ -549,4 +384,42 @@ test("after a go action swaps the page, focus moves to the main column", () => {
   target.emit("hashchange", {});
   assert.equal(location.hash, "#/project/p1/overview");
   assert.equal(doc.activeElement, where(root, (node) => node.tag === "main")[0]);
+});
+
+test("a plugin's session is closed on release, only its waiting calls on a stop, and a retry keeps it", () => {
+  const closed = [];
+  const session = { answer: async () => ({ reply: {}, uncertain: false }), close: (...args) => closed.push(args) };
+  const { workers, frame, location } = setup({ places: place({}), hash: "#/home", session });
+  workers[0].onmessage({ data: { type: "failed", call: 0 } });
+  assert.deepEqual(closed, [["alpha", false]]);
+  location.hash = "#/settings/accounts";
+  frame.go(location.hash);
+  assert.deepEqual(closed, [["alpha", false], ["alpha", true]]);
+});
+
+test("a plugin's host call is answered under its own name", async () => {
+  const asked = [];
+  const session = {
+    answer: async (plugin, phase, call) => (asked.push([plugin, phase, call.capability]), { reply: { ok: 1 }, uncertain: false }),
+    close() {},
+  };
+  const { workers } = setup({ places: place({}), hash: "#/home", session });
+  workers[0].onmessage({ data: { type: "host_call", id: 0, call: 0, capability: "a.b", input: {} } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, [["alpha", "render", "a.b"]]);
+  assert.deepEqual(workers[0].posted.at(-1), { type: "host_reply", id: 0, reply: { ok: 1 } });
+});
+
+test("closing or stopping one of a plugin's two pages keeps the session the other one uses", () => {
+  const closed = [];
+  const session = { answer: async () => ({ reply: {}, uncertain: false }), close: (...args) => closed.push(args) };
+  const two = place({ route: "*", slot: "nav", page: "nav" }, {});
+  const { workers, frame, location } = setup({ places: two, hash: "#/home", session });
+  assert.equal(workers.length, 2);
+  workers[1].onmessage({ data: { type: "failed", call: 0 } });
+  location.hash = "#/settings/accounts";
+  frame.go(location.hash);
+  assert.ok(workers[1].ended > 0);
+  assert.equal(workers[0].ended, 0);
+  assert.deepEqual(closed, []);
 });
