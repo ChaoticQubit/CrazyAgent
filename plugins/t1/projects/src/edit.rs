@@ -228,7 +228,7 @@ fn repeats<T: PartialEq>(values: &[T]) -> bool {
         .any(|(at, value)| values[..at].contains(value))
 }
 
-/// Forgets a project: its setup first, then its head, so a repeat finishes a removal that
+/// Forgets a project: its overview records and setup first, then its head, so a repeat finishes a removal that
 /// stopped between them. Its folder and files stay on disk. Inputs: the plugin's host and
 /// the project id. Output: whether the project was there, `projects_id_invalid` or the bus
 /// refusal.
@@ -236,6 +236,7 @@ pub fn remove(host: &dyn sdk::Host, project: String) -> Result<bool, Refusal> {
     if !is_id(&project) {
         return Err(rejected("projects_id_invalid"));
     }
+    crate::overview::forget(host, &project)?;
     storage::remove(host, format!("{SETUP}{project}"))?;
     storage::remove(host, format!("{HEAD}{project}"))
 }

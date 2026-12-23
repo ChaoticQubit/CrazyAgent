@@ -62,3 +62,34 @@ capability projects.move_home(target: HomePick) -> ProjectsHomeMoved
   access: write
   confirm: owner
   words: "Move your projects and your projects folder"
+enum OverviewTabId { quick_info, features, competitors, install_and_use }
+enum RefreshWhen { after_landing, refresh_only, off }
+enum ApplyWhen { always_ask, when_unedited }
+type RefreshSettings { overview: RefreshWhen, apply: ApplyWhen, roadmap: RefreshWhen }
+type OverviewTab { tab: OverviewTabId, text: bytes, version: u64, edited: bool, proposal: option<bytes>, proposal_version: u64 }
+type Overview { tabs: list<OverviewTab>, refresh: RefreshSettings }
+capability projects.overview(project: text) -> Overview
+  tier: t1
+  needs: projects.read
+  access: read
+  words: "See your projects' overview pages"
+capability projects.overview_save(project: text, tab: OverviewTabId, text: bytes, version: u64) -> u64
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.overview_accept(project: text, tab: OverviewTabId, version: u64, proposal_version: u64) -> u64
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.overview_reject(project: text, tab: OverviewTabId) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.save_refresh(project: text, settings: RefreshSettings) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"

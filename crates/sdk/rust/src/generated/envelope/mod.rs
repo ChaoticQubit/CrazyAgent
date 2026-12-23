@@ -370,6 +370,45 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(projects::MoveHomeOutput::from),
             )
         }
+        "projects.overview" => {
+            let (p0,) = crate::wire::call_input::<projects::OverviewInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview(p0)
+                    .map(projects::OverviewOutput::from),
+            )
+        }
+        "projects.overview_save" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<projects::OverviewSaveInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_save(p0, p1, p2, p3)
+                    .map(projects::OverviewSaveOutput::from),
+            )
+        }
+        "projects.overview_accept" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<projects::OverviewAcceptInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_accept(p0, p1, p2, p3)
+                    .map(projects::OverviewAcceptOutput::from),
+            )
+        }
+        "projects.overview_reject" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::OverviewRejectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_reject(p0, p1)
+                    .map(projects::OverviewRejectOutput::from),
+            )
+        }
+        "projects.save_refresh" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::SaveRefreshInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_save_refresh(p0, p1)
+                    .map(projects::SaveRefreshOutput::from),
+            )
+        }
         "sandbox.save_settings" => {
             let (p0, p1) =
                 crate::wire::call_input::<sandbox::SaveSettingsInput>(input)?.into_parts();
@@ -540,6 +579,11 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.remove" => Some(&super::projects::REMOVE),
         "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
         "projects.move_home" => Some(&super::projects::MOVE_HOME),
+        "projects.overview" => Some(&super::projects::OVERVIEW),
+        "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),
+        "projects.overview_accept" => Some(&super::projects::OVERVIEW_ACCEPT),
+        "projects.overview_reject" => Some(&super::projects::OVERVIEW_REJECT),
+        "projects.save_refresh" => Some(&super::projects::SAVE_REFRESH),
         "sandbox.save_settings" => Some(&super::sandbox::SAVE_SETTINGS),
         "sandbox.settings" => Some(&super::sandbox::SETTINGS),
         "secrets.put_from_owner" => Some(&super::secrets::PUT_FROM_OWNER),

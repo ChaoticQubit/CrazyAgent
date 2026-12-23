@@ -318,6 +318,44 @@ pub trait Host {
         target: projects::HomePick,
     ) -> Result<projects::ProjectsHomeMoved, Refusal>;
 
+    /// Calls projects.overview (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::Overview, Refusal>;
+
+    /// Calls projects.overview_save (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_save(
+        &self,
+        project: alloc::string::String,
+        tab: projects::OverviewTabId,
+        text: alloc::vec::Vec<u8>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls projects.overview_accept (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_accept(
+        &self,
+        project: alloc::string::String,
+        tab: projects::OverviewTabId,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls projects.overview_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_reject(
+        &self,
+        project: alloc::string::String,
+        tab: projects::OverviewTabId,
+    ) -> Result<(), Refusal>;
+
+    /// Calls projects.save_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_save_refresh(
+        &self,
+        project: alloc::string::String,
+        settings: projects::RefreshSettings,
+    ) -> Result<(), Refusal>;
+
     /// Calls sandbox.save_settings (sandbox.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn sandbox_save_settings(
         &self,

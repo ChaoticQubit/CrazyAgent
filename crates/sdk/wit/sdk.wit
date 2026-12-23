@@ -701,6 +701,24 @@ interface projects-types {
     other,
   }
 
+  enum overview-tab-id {
+    quick-info,
+    features,
+    competitors,
+    install-and-use,
+  }
+
+  enum refresh-when {
+    after-landing,
+    refresh-only,
+    off,
+  }
+
+  enum apply-when {
+    always-ask,
+    when-unedited,
+  }
+
   type home-pick = u64;
 
   record project-view {
@@ -750,6 +768,26 @@ interface projects-types {
   record projects-home-moved {
     folders: u32,
   }
+
+  record refresh-settings {
+    overview: refresh-when,
+    apply: apply-when,
+    roadmap: refresh-when,
+  }
+
+  record overview-tab {
+    tab: overview-tab-id,
+    text: list<u8>,
+    version: u64,
+    edited: bool,
+    proposal: option<list<u8>>,
+    proposal-version: u64,
+  }
+
+  record overview {
+    tabs: list<overview-tab>,
+    refresh: refresh-settings,
+  }
 }
 
 interface projects {
@@ -759,10 +797,13 @@ interface projects {
     found-page,
     home-pick,
     home-status,
+    overview as projects-overview,
+    overview-tab-id,
     project-moved,
     project-page,
     project-view,
     projects-home-moved,
+    refresh-settings,
     setup-fields,
   };
 
@@ -785,6 +826,26 @@ interface projects {
   move-project: func(project: string, name: string) -> result<project-moved, refusal>;
 
   move-home: func(target: home-pick) -> result<projects-home-moved, refusal>;
+
+  overview: func(project: string) -> result<projects-overview, refusal>;
+
+  overview-save: func(
+    project: string,
+    tab: overview-tab-id,
+    text: list<u8>,
+    version: u64,
+  ) -> result<u64, refusal>;
+
+  overview-accept: func(
+    project: string,
+    tab: overview-tab-id,
+    version: u64,
+    proposal-version: u64,
+  ) -> result<u64, refusal>;
+
+  overview-reject: func(project: string, tab: overview-tab-id) -> result<_, refusal>;
+
+  save-refresh: func(project: string, settings: refresh-settings) -> result<_, refusal>;
 }
 
 interface sandbox-types {

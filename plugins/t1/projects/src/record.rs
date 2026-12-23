@@ -21,6 +21,11 @@ impl Writer {
         self.0.push(value);
     }
 
+    /// Appends a `u64`, little endian.
+    pub(crate) fn number(&mut self, value: u64) {
+        self.0.extend_from_slice(&value.to_le_bytes());
+    }
+
     /// Appends a text with its `u16` LE length. Input: a text its caller has bounded.
     pub(crate) fn text(&mut self, value: &str) {
         let length = u16::try_from(value.len()).expect("a bounded text fits a u16 length");
@@ -66,6 +71,12 @@ impl<'a> Reader<'a> {
     /// Reads one byte.
     pub(crate) fn byte(&mut self) -> Result<u8, Refusal> {
         Ok(self.bytes(1)?[0])
+    }
+
+    /// Reads a `u64`, little endian.
+    pub(crate) fn number(&mut self) -> Result<u64, Refusal> {
+        let bytes = self.bytes(8)?.try_into().map_err(|_| record_invalid())?;
+        Ok(u64::from_le_bytes(bytes))
     }
 
     /// Reads a text written by `Writer::text`.
