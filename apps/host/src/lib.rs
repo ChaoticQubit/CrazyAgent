@@ -45,12 +45,20 @@ pub mod sdk_fs;
 /// The `process.install` provider: a plugin's recipe mapped onto the kernel recipe, run by
 /// the host's executor, with its output redacted and bounded.
 pub mod sdk_install;
+pub mod sdk_questions;
 /// The drain of the refusal sink: each first-seen refused call of a run appended as one
 /// `CallRefused` event, in a fenced transaction of its own.
 pub mod sdk_refusals;
+/// The `service.*` provider: the login service that starts the host.
+pub mod sdk_service;
+/// The `settings.*` and `sandbox.*` providers over the 2.5 state: the quit and sandbox
+/// settings, saved through the state log.
+pub mod sdk_settings;
 /// The `storage.*` provider over the 2.5 state: each plugin's own kernel namespace,
 /// written through one state-log appender per request transaction.
 pub mod sdk_storage;
+/// The `update.*` provider: the update channel saved in the state root.
+pub mod sdk_update;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;

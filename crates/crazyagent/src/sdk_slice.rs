@@ -185,6 +185,12 @@ struct QuitProvider<'l, 't, 'c> {
 }
 
 impl Provide for QuitProvider<'_, '_, '_> {
+    fn quit(&self, _caller: &'static str) -> Result<sdk_settings::QuitSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn save_quit(
         &self,
         _caller: &'static str,

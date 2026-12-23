@@ -9,12 +9,18 @@ use std::time::{Duration, Instant};
 use crazyagent_plugin_harnesses::launch::Account;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::settings::{LinuxSockets, LinuxSupervisor};
+use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
+use sdk::generated::sandbox;
 
 use super::{Accounts, AgentCaps, Picked, Projects};
-use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
+use crate::layout::{HostLayout, LayoutScope, agent_sandbox, host_finding_seed};
 use crate::poll_support::poll_until;
+use crate::sdk_settings::SettingsCaps;
+use crate::sdk_storage::HostLog;
 
 const WAIT: Duration = Duration::from_secs(60);
 pub(super) const PLUGIN: &str = "agents-ui";
@@ -117,7 +123,7 @@ impl Case {
         ];
         let layout = layout_of(&env);
         layout.prepare().expect("prepared");
-        fs::write(layout.state_root().join(ENGINE_DATABASE), b"").expect("the database");
+        state(layout.state_root());
         let scope = LayoutScope::enter(&layout);
         let accounts = Counted::default();
         let caps = provider(&env, &bin, &project, &accounts);
@@ -164,6 +170,40 @@ impl Case {
         });
         assert!(found, "the agent printed {seen:?}");
     }
+}
+
+/// The host's state tables, so settings can be saved and read.
+fn state(state_root: &Path) {
+    let db = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
+    db.execute_batch(
+        "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+         INSERT INTO state VALUES (1, 0);
+         CREATE TABLE events (cursor INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+    )
+    .expect("the tables");
+    kernel_storage::namespace::initialize(&db).expect("the namespaces");
+    kernel_storage::plugin_emits::initialize(&db).expect("the emits");
+}
+
+fn save(state_root: &Path, settings: sandbox::SandboxSettings) {
+    let mut db = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
+    let version = {
+        let tx = db.transaction().expect("a read");
+        crate::sdk_settings::sandbox_settings(&tx)
+            .expect("the settings")
+            .version
+    };
+    let tx = db.transaction().expect("a write");
+    let log = HostLog::writing(&tx, Box::new(|_| Ok(())), |revision| {
+        Ok(format!(
+            r#"{{"cursor":{revision},"request_id":"row-{revision}","client_id":"row"}}"#
+        ))
+    });
+    sandbox::Provide::save_settings(&SettingsCaps::new(&log, 1), PLUGIN, settings, version)
+        .expect("saved");
+    log.healthy().expect("healthy");
+    drop(log);
+    tx.commit().expect("committed");
 }
 
 fn layout_of(env: &[(&'static str, OsString)]) -> HostLayout {
@@ -310,4 +350,51 @@ fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
             code: "agents_unknown".into()
         }
     );
+}
+
+#[test]
+fn the_saved_sandbox_settings_apply_to_each_launch() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let layout = layout_of(&case.env);
+    let worktree = case.worktree(&agent);
+    let launch = |name: &str| {
+        let home = layout.agents().join(name).join("home");
+        let tmp = layout.agents().join(name).join("tmp");
+        fs::create_dir_all(&home).expect("a home");
+        fs::create_dir_all(&tmp).expect("a temp folder");
+        agent_sandbox(
+            &layout,
+            &case.project,
+            &worktree,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+            &layout.profiles().join(format!("{name}.sb")),
+        )
+        .expect("installed")
+    };
+    save(
+        layout.state_root(),
+        sandbox::SandboxSettings {
+            linux_sockets: sandbox::LinuxSockets::TcpOnly,
+            linux_supervisor: sandbox::LinuxSupervisor::Off,
+            linux_strict: sandbox::LinuxStrict::Off,
+        },
+    );
+    let loose = launch("loose");
+    assert_eq!(loose.linux_supervisor(), LinuxSupervisor::Off);
+    assert_eq!(loose.sandbox().linux_sockets(), LinuxSockets::TcpOnly);
+    save(
+        layout.state_root(),
+        sandbox::SandboxSettings {
+            linux_sockets: sandbox::LinuxSockets::Refuse,
+            linux_supervisor: sandbox::LinuxSupervisor::On,
+            linux_strict: sandbox::LinuxStrict::Off,
+        },
+    );
+    let strict = launch("strict");
+    assert_eq!(strict.linux_supervisor(), LinuxSupervisor::On);
+    assert_eq!(strict.sandbox().linux_sockets(), LinuxSockets::Refuse);
 }

@@ -40,6 +40,7 @@ fn settings_only(settings: &CountingProvider) -> Providers<'_> {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         agents: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,

@@ -1,6 +1,6 @@
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_storage::fs_home::home;
-use kernel_storage::{StorageError, namespace, plugin_emits, subscriptions};
+use kernel_storage::{StorageError, namespace, plugin_emits, questions, subscriptions};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 use std::time::Duration;
@@ -56,6 +56,7 @@ pub fn open(state_root: &Path) -> Result<Connection, StorageError> {
     db.execute_batch(TABLES).map_err(|_| refused(SCHEMA))?;
     namespace::initialize(&db)?;
     plugin_emits::initialize(&db)?;
+    questions::initialize(&db)?;
     subscriptions::initialize(&db)?;
     home::initialize(&db)?;
     kernel_plugin_host::store::initialize(&db).map_err(|_| refused(SCHEMA))?;

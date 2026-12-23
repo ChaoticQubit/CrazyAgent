@@ -10,7 +10,6 @@ use kernel_sandbox::net::SandboxNetwork;
 #[cfg(unix)]
 use kernel_sandbox::profile::ProfileHooks;
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 
 use super::HOST_FINDING_HOOKS;
 use super::HOST_HOOKS;
@@ -205,8 +204,6 @@ fn call(
         tmp,
         SandboxNetwork::Open,
         profile,
-        LinuxSupervisor::Off,
-        LinuxStrict::Off,
     )
 }
 

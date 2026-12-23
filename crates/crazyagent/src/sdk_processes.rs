@@ -20,6 +20,18 @@ pub struct UpdateProvider<'l> {
 }
 
 impl update::Provide for UpdateProvider<'_> {
+    fn settings(&self, _: &'static str) -> Result<update::UpdateSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn check(&self, _: &'static str) -> Result<Option<update::AvailableUpdate>, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn set_channel(&self, _: &'static str, channel: update::UpdateChannel) -> Result<(), Refusal> {
         let channel = match channel {
             update::UpdateChannel::Stable => Channel::Stable,

@@ -13,7 +13,6 @@ use kernel_processes::exec::{Owner, RunId, Runs, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{self, Agent, AgentList, AgentOutput};
@@ -286,8 +285,6 @@ impl AgentCaps {
             &leaves.folder.join("tmp"),
             SandboxNetwork::Only(vec![remote]),
             &leaves.profile,
-            LinuxSupervisor::On,
-            LinuxStrict::On,
             Some(Path::new(program)),
         )
         .map_err(|error| {

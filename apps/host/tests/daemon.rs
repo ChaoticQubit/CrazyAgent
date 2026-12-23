@@ -531,3 +531,17 @@ fn a_home_behind_a_link_still_serves_an_owner_hello() {
     );
     assert!(hello["token"].is_string(), "{hello}");
 }
+
+#[test]
+fn the_service_form_ends_without_a_restart_for_another_root_or_a_running_host() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    let _serving = host.serving();
+    let root = state_root(&base).into_os_string().into_string().unwrap();
+    let second = ran(&base, &["engine", "--home", &root]);
+    assert_eq!(second.status.code(), Some(0), "{second:?}");
+    let elsewhere = ran(&base, &["engine", "--home", "/elsewhere"]);
+    assert_eq!(elsewhere.status.code(), Some(0), "{elsewhere:?}");
+    let problem = String::from_utf8(elsewhere.stderr).unwrap();
+    assert!(problem.contains("host_service_root_mismatch"), "{problem}");
+}

@@ -373,7 +373,7 @@ fn bound_checks_are_written_for_every_capability_in_both_directions() -> Checked
         .find(|(path, _)| path == "settings.rs")
         .expect("settings.rs")
         .1;
-    assert_eq!(settings.matches("pub fn check_").count(), 2, "{settings}");
+    assert_eq!(settings.matches("pub fn check_").count(), 4, "{settings}");
     assert!(!settings.contains("alloc::"), "{settings}");
     Ok(())
 }
@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 69] = [
+const SHIPPED_ACCESS: [(&str, Access); 81] = [
     ("agents.interrupt", Access::Write),
     ("agents.list", Access::Read),
     ("agents.output", Access::Read),
@@ -1112,6 +1112,8 @@ const SHIPPED_ACCESS: [(&str, Access); 69] = [
     ("fs.move_home", Access::Write),
     ("fs.move_project", Access::Write),
     ("fs.watch_home", Access::Read),
+    ("installer.save_settings", Access::Write),
+    ("installer.settings", Access::Read),
     ("landing.diff", Access::Read),
     ("message_rows.delivered_into", Access::Write),
     ("message_rows.mark", Access::Write),
@@ -1135,6 +1137,13 @@ const SHIPPED_ACCESS: [(&str, Access); 69] = [
     ("process.install", Access::Write),
     ("project_rows.page", Access::Read),
     ("projects.list", Access::Read),
+    ("questions.answer", Access::Write),
+    ("questions.ask", Access::Write),
+    ("questions.counts", Access::Read),
+    ("questions.dismiss", Access::Write),
+    ("questions.dismiss_many", Access::Write),
+    ("questions.list", Access::Read),
+    ("questions.withdraw", Access::Write),
     ("sandbox.save_settings", Access::Write),
     ("sandbox.settings", Access::Read),
     ("secrets.find", Access::Write),
@@ -1144,12 +1153,15 @@ const SHIPPED_ACCESS: [(&str, Access); 69] = [
     ("service.repair", Access::Write),
     ("service.status", Access::Read),
     ("service.uninstall", Access::Write),
+    ("settings.quit", Access::Read),
     ("settings.save_quit", Access::Write),
     ("storage.get", Access::Read),
     ("storage.keys", Access::Read),
     ("storage.put", Access::Write),
     ("storage.remove", Access::Write),
+    ("update.check", Access::Write),
     ("update.set_channel", Access::Write),
+    ("update.settings", Access::Read),
     ("workflow.block_done", Access::Write),
     ("workflow.cancel", Access::Write),
     ("workflow.resume", Access::Write),

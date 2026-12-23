@@ -35,6 +35,7 @@ crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }
 crazyagent-sdk = { path = "../../crates/sdk/rust" }
 crazyagent-sdk-host = { path = "../../crates/sdk/host" }
+crazyagent-ui = { path = "../../crates/sdk/ui" }
 getrandom = "=0.4.3"
 rusqlite = { version = "=0.40.2", default-features = false }
 serde = { version = "=1.0.229", features = ["derive"] }

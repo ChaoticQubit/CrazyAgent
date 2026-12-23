@@ -15,7 +15,6 @@ use kernel_sandbox::profile::consts::{
     LINUX_NOT_FULL,
 };
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_sandbox::toolchains;
 use sdk::Refusal;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
@@ -330,8 +329,6 @@ impl ExecCaps {
             &leaves.folder.join("tmp"),
             SandboxNetwork::Only(Vec::new()),
             &leaves.profile,
-            LinuxSupervisor::On,
-            LinuxStrict::On,
         )
         .map_err(|error| refusal_code(&error).unwrap_or(SANDBOX_REFUSED))?;
         #[cfg(test)]
@@ -551,7 +548,10 @@ fn program_names(name: &str, windows: bool) -> Vec<String> {
 /// finder resolves, else the first miss that is more than not found (a refused file stays
 /// the answer when a later name is simply absent), else the first miss. Inputs: the name and
 /// the places. Output: the program, or why none was found.
-pub(crate) fn resolve_program(name: &str, places: &Places) -> Result<finding::Resolved, finding::Missing> {
+pub(crate) fn resolve_program(
+    name: &str,
+    places: &Places,
+) -> Result<finding::Resolved, finding::Missing> {
     let mut answer: Option<finding::Missing> = None;
     for file in program_names(name, cfg!(windows)) {
         match finding::resolve(&file, places) {

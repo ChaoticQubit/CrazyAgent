@@ -1,3 +1,4 @@
+use crate::sdk_settings::sandbox_settings;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -15,8 +16,9 @@ use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings};
 use kernel_sandbox::toolchains::ToolchainHooks;
+use kernel_storage::StorageError;
 
 #[cfg(test)]
 mod tests;
@@ -425,7 +427,7 @@ fn holds(root: &Path, path: &Path) -> bool {
 /// Whether a folder is a real folder no other user can reach: not a link, and on Unix owned
 /// by this process's user with no group or other bits, on Windows no reparse point.
 /// Input: the folder. Output: the answer, or the read error.
-fn private_folder(folder: &Path) -> io::Result<bool> {
+pub(crate) fn private_folder(folder: &Path) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(folder)?;
     let kind = metadata.file_type();
     if kind.is_symlink() || !kind.is_dir() {
@@ -544,7 +546,6 @@ fn refuse_outside(
 /// retained root, confines to the worktree, on Unix adds the agent's short temp folder, and
 /// installs the profile. Inputs: the layout and the launch's folders and choices. Output:
 /// the installed sandbox, or the refusal.
-#[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox(
     layout: &HostLayout,
     project_root: &Path,
@@ -553,8 +554,6 @@ pub(crate) fn agent_sandbox(
     agent_tmp: &Path,
     network: SandboxNetwork,
     profile: &Path,
-    calls: LinuxSupervisor,
-    strict: LinuxStrict,
 ) -> Result<InstalledSandbox, SandboxError> {
     agent_sandbox_running(
         layout,
@@ -564,8 +563,6 @@ pub(crate) fn agent_sandbox(
         agent_tmp,
         network,
         profile,
-        calls,
-        strict,
         None,
     )
 }
@@ -583,8 +580,6 @@ pub(crate) fn agent_sandbox_running(
     agent_tmp: &Path,
     network: SandboxNetwork,
     profile: &Path,
-    calls: LinuxSupervisor,
-    strict: LinuxStrict,
     program: Option<&Path>,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
@@ -616,7 +611,7 @@ pub(crate) fn agent_sandbox_running(
         }
         None => sandbox,
     };
-    InstalledSandbox::install(sandbox, profile, calls, strict)
+    installed(layout, sandbox, profile)
 }
 
 /// Builds the installed sandbox the host's own git runs in for a project's agents: the same
@@ -655,7 +650,46 @@ pub(crate) fn repo_sandbox(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
-    InstalledSandbox::install(sandbox, profile, LinuxSupervisor::On, LinuxStrict::On)
+    installed(layout, sandbox, profile)
+}
+
+/// The owner's saved sandbox settings as the launch reads them now; every one at its
+/// strictest when the host's state cannot be read. Input: the layout. Output: the settings.
+fn saved_settings(layout: &HostLayout) -> SandboxSettings {
+    let read = crate::store::reader(&layout.state_root).and_then(|mut db| {
+        let tx = db
+            .transaction()
+            .map_err(|_| StorageError("host_settings_read".to_owned()))?;
+        sandbox_settings(&tx)
+    });
+    match read {
+        Ok(stored) => stored.settings,
+        Err(error) => {
+            eprintln!("host_sandbox_settings_unread code={}", error.0);
+            SandboxSettings {
+                linux_sockets: LinuxSockets::Refuse,
+                linux_supervisor: LinuxSupervisor::On,
+                linux_strict: LinuxStrict::On,
+            }
+        }
+    }
+}
+
+/// Installs a launch's profile under the owner's saved sandbox settings, the one step both
+/// sandboxes of this module end in. Inputs: the layout, the sandbox and the profile.
+/// Output: the installed sandbox, or the refusal.
+fn installed(
+    layout: &HostLayout,
+    sandbox: ProjectSandbox,
+    profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    let settings = saved_settings(layout);
+    InstalledSandbox::install(
+        sandbox.limit_sockets(settings.linux_sockets),
+        profile,
+        settings.linux_supervisor,
+        settings.linux_strict,
+    )
 }
 
 /// The finding seed of the host: its hooks and its state root as the data folder.
