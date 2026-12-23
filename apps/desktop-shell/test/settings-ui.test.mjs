@@ -118,3 +118,33 @@ test("Service shows the state and Repair calls service.repair", async () => {
   assert.ok(texts((await plugin.render({ page: "service" })).page)
     .includes("The engine is newer than this app. Update CrazyAgent first."));
 });
+
+const homeRead = (set, readable = true, more = {}) => ({
+  "projects.home": ok({ set, readable }), "owner.set_projects_folder": ok({}), "projects.move_home": ok({ folders: 2 }), ...more,
+});
+
+test("Projects folder offers to choose one when none is set and to move it once set", async () => {
+  const unset = await loadPlugin("settings-ui", homeRead(false));
+  const first = await unset.renderBoth({ page: "home" });
+  assert.ok(texts(first.desktop.page).includes("No projects folder yet. Choose one to start."));
+  assert.deepEqual(actions(first.desktop.page), ["home:set"]);
+  await unset.act("home:set");
+  assert.deepEqual(unset.calls.at(-1), ["owner.set_projects_folder", {}]);
+  const set = await loadPlugin("settings-ui", homeRead(true));
+  const { page } = await set.render({ page: "home" });
+  assert.deepEqual(actions(page), ["home:move"]);
+  await set.act("home:move");
+  assert.deepEqual(set.calls.at(-1), ["projects.move_home", {}]);
+  assert.ok(texts((await set.render({ page: "home" })).page).includes("Your projects moved to the new folder."));
+});
+
+test("Projects folder says an unreadable folder, a refused move and a refused read", async () => {
+  const locked = await loadPlugin("settings-ui", homeRead(true, false, { "projects.move_home": refused("home_move_nested") }));
+  assert.ok(texts((await locked.render({ page: "home" })).page)
+    .includes("Your projects folder can't be read. Check its permissions."));
+  await locked.act("home:move");
+  assert.ok(texts((await locked.render({ page: "home" })).page)
+    .includes("Choose a projects folder that isn't inside the current one."));
+  const down = await loadPlugin("settings-ui", { "projects.home": refused() });
+  assert.deepEqual(actions((await down.render({ page: "home" })).page), ["retry"]);
+});

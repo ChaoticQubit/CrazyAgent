@@ -1,12 +1,13 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { change as changeHome, draw as drawHome, forget as forgetHome } from "./home.ts";
 import { draw as drawQuitting, forget as forgetQuitting, save as saveQuitting } from "./quitting.ts";
 import { draw as drawSandbox, forget as forgetSandbox, save as saveSandbox } from "./sandbox.ts";
 import { draw as drawService, fix as repairService, forget as forgetService } from "./service.ts";
 import { change as changeChannel, check as checkUpdates, draw as drawUpdates, forget as forgetUpdates } from "./updates.ts";
 
-const PAGES = { quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService } as const;
+const PAGES = { quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome } as const;
 
 /** Draws the Settings page the placement names; an unknown page is Quitting. Inputs: the bound
  * host and the render input. Output: the reply. */
@@ -23,5 +24,7 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
   else if (action.id === "service:repair") await repairService(host);
-  else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates].forEach((forget) => forget());
+  else if (action.id === "home:set") await changeHome(host, false);
+  else if (action.id === "home:move") await changeHome(host, true);
+  else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
 }

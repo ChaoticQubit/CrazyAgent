@@ -1633,6 +1633,8 @@ pub const BUNDLED_GRANTS: [BundledGrant; 20] = [
             "installer.read",
             "installer.write",
             "model.read",
+            "projects.read",
+            "projects.write",
             "setup.read",
             "setup.write",
         ],
@@ -1752,6 +1754,9 @@ pub const BUNDLED_GRANTS: [BundledGrant; 20] = [
         tier: Tier::T3,
         permissions: &[
             "app_settings.write",
+            "projects.move",
+            "projects.read",
+            "projects.write",
             "sandbox.settings_read",
             "sandbox.settings_write",
             "service.read",

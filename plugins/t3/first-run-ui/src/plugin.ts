@@ -1,18 +1,24 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
+import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
 
 const ACCOUNTS_PAGE = 64;
 
-type StepId = "tools" | "harnesses" | "accounts";
+type StepId = "folder" | "tools" | "harnesses" | "accounts";
 
 const STEPS: readonly { id: StepId; label: string; title: string; intro: string }[] = [
+  {
+    id: "folder", label: "Folder", title: "Choose your projects folder",
+    intro: "Start here. CrazyAgent keeps each project in its own folder inside the one you choose.",
+  },
   {
     id: "tools", label: "Tools", title: "Set up tools",
     intro: "CrazyAgent installs uv and Node.js when they're missing, at pinned versions it checks before running.",
@@ -37,10 +43,13 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
+  const folder = await home(host);
+  const homeSet = folder.ok ? folder.value.set : null;
   if (!listed.ok) return reply(stack());
   const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
+  if (homeSet !== false && signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
   const done: Record<StepId, boolean | null> = {
+    folder: homeSet,
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
     harnesses: listed.value.every((one) => one.path !== null),
     accounts: signedIn,
@@ -48,7 +57,9 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
   if (current === undefined) return reply(stack());
-  const body: Tree[] = current.id === "tools"
+  const body: Tree[] = current.id === "folder"
+    ? [button("Choose folder", "folder")]
+    : current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
@@ -73,6 +84,7 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   if (action.id.startsWith("skip:")) {
     const step = STEPS.find((each) => `skip:${each.id}` === action.id);
     if (step !== undefined) skipped.add(step.id);
-  } else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
+  } else if (action.id === "folder") note = (await chooseFolder(host))?.text ?? "";
+  else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else if (action.id.startsWith("install")) note = await installHarnesses(host, action.id, action.inputs ?? {});
 }
