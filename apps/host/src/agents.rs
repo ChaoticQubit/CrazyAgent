@@ -677,9 +677,7 @@ impl AgentCaps {
             .values()
             .filter(|shell| {
                 let (owner, run) = shell.run;
-                self.runs
-                    .read(owner, run, 0)
-                    .is_ok_and(|read| !read.ended)
+                self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
             })
             .count()
     }
