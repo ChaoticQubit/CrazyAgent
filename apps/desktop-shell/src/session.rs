@@ -155,6 +155,7 @@ pub struct Session {
     timing: Timing,
     asks: Mutex<owner::Asks>,
     picker: Arc<Picker>,
+    pages: Mutex<HashMap<String, u64>>,
 }
 
 /// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
@@ -265,6 +266,7 @@ impl Session {
             timing,
             asks: Mutex::default(),
             picker: Arc::new(picker::choose),
+            pages: Mutex::default(),
         }
     }
 
@@ -549,29 +551,76 @@ impl Session {
         answer
     }
 
-    /// Ends a plugin's calls that are still waiting to be sent. With `release`, also closes its
-    /// session, since its last page is gone.
-    pub async fn close(&self, plugin: &str, release: bool) {
-        let slot = {
-            let mut slots = lock(&self.slots);
-            let found = if release {
-                slots.remove(plugin)
-            } else {
-                slots.get(plugin).map(Arc::clone)
-            };
-            let Some(slot) = found else {
-                return;
-            };
-            slot.generation.fetch_add(1, Ordering::SeqCst);
-            slot
+    /// Takes a plugin's call for one of its pages. A plugin's pages are numbered in the order
+    /// they open, so a newer page drops what an older one left, and an older page's late call
+    /// is turned away. Inputs: the plugin and the page. Output: whether the page is current.
+    pub async fn admit(&self, plugin: &str, page: u64) -> bool {
+        let left = {
+            let mut pages = lock(&self.pages);
+            let latest = pages.entry(plugin.to_owned()).or_insert(page);
+            if page < *latest {
+                return false;
+            }
+            let newer = page > *latest;
+            *latest = page;
+            newer.then(|| self.retire(plugin)).flatten()
         };
-        lock(&self.asks).forget(plugin);
-        if !release {
-            return;
+        if let Some(slot) = left {
+            self.end(slot).await;
         }
+        true
+    }
+
+    /// Releases a plugin whose page is gone, unless a newer page has already called: a release
+    /// that arrives late leaves that page's session and calls alone. Inputs: the plugin and
+    /// the page that closed.
+    pub async fn release(&self, plugin: &str, page: u64) {
+        let left = {
+            let mut pages = lock(&self.pages);
+            if pages.get(plugin).is_some_and(|latest| *latest > page) {
+                return;
+            }
+            pages.insert(plugin.to_owned(), page.saturating_add(1));
+            self.retire(plugin)
+        };
+        if let Some(slot) = left {
+            self.end(slot).await;
+        }
+    }
+
+    /// Ends a plugin's calls that are still waiting to be sent, keeping its session.
+    pub fn cancel(&self, plugin: &str) {
+        if let Some(slot) = lock(&self.slots).get(plugin) {
+            slot.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        lock(&self.asks).forget(plugin);
+    }
+
+    /// Takes a plugin's slot out of use and ends what waits on it. Output: the slot, whose
+    /// session is still to be closed.
+    fn retire(&self, plugin: &str) -> Option<Arc<Slot>> {
+        lock(&self.asks).forget(plugin);
+        let slot = lock(&self.slots).remove(plugin)?;
+        slot.generation.fetch_add(1, Ordering::SeqCst);
+        Some(slot)
+    }
+
+    /// Closes the session of a retired slot.
+    async fn end(&self, slot: Arc<Slot>) {
         let id = slot.id.lock().await.take();
         if let Some(id) = id {
             self.send_close(&id).await;
+        }
+    }
+
+    /// Ends a plugin's waiting calls and, with `release`, its session, whatever its page.
+    #[cfg(test)]
+    pub async fn close(&self, plugin: &str, release: bool) {
+        if !release {
+            return self.cancel(plugin);
+        }
+        if let Some(slot) = self.retire(plugin) {
+            self.end(slot).await;
         }
     }
 }

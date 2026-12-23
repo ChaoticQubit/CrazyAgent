@@ -234,3 +234,27 @@ fn a_folder_call_without_a_pick_sends_nothing() {
         assert_eq!(stub.count("pick"), 1);
     });
 }
+
+#[test]
+fn a_release_that_arrives_late_leaves_the_new_pages_session_alone() {
+    block_on(async {
+        let stub = Stub::start(|_| Reply::Usual).await;
+        let session = stub.session();
+        let input = json!({});
+        let read = || session.call("usage", Phase::Render, "usage.read", &input);
+        assert!(session.admit("usage", 0).await);
+        read().await;
+        assert!(session.admit("usage", 1).await, "the new page calls first");
+        read().await;
+        session.release("usage", 0).await;
+        read().await;
+        assert_eq!(stub.count("close"), 1, "only the old page's session closed");
+        assert_eq!(stub.count("open"), 2);
+        assert!(
+            !session.admit("usage", 0).await,
+            "the old page stays closed"
+        );
+        session.release("usage", 1).await;
+        assert_eq!(stub.count("close"), 2);
+    });
+}

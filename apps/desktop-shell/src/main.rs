@@ -38,8 +38,12 @@ async fn host_call(
     phase: String,
     capability: String,
     input: Value,
+    page: u64,
 ) -> Result<Value, String> {
     let phase = Phase::of(&phase).ok_or("phase_unknown")?;
+    if !session.admit(&plugin, page).await {
+        return Err("page_closed".to_owned());
+    }
     Ok(session.call(&plugin, phase, &capability, &input).await)
 }
 
@@ -67,8 +71,12 @@ async fn session_close(
     session: tauri::State<'_, Session>,
     plugin: String,
     release: bool,
+    page: u64,
 ) -> Result<(), String> {
-    session.close(&plugin, release).await;
+    match release {
+        true => session.release(&plugin, page).await,
+        false => session.cancel(&plugin),
+    }
     Ok(())
 }
 

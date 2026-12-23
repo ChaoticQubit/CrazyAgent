@@ -6,14 +6,21 @@ const UNREACHED = Object.freeze({
 /** The page's one way to the shell's session, which holds the capability and every session id.
  * Input: Tauri's invoke. Output: status for the link, answer for one plugin host call, close
  * for a plugin's waiting calls and, on release, its session, pull for the event feed and settle
- * for the owner's answer to one held call. */
+ * for the owner's answer to one held call. A release numbers the plugin's next page, so the shell
+ * never applies a late release to a page opened after it. */
 export function createSession(invoke) {
+  const pages = new Map();
+  const pageOf = (plugin) => pages.get(plugin) ?? 0;
   return Object.freeze({
     status: () => invoke("shell_status"),
     answer: (plugin, phase, call) => invoke("host_call", {
-      plugin, phase, capability: call.capability, input: call.input,
+      plugin, phase, capability: call.capability, input: call.input, page: pageOf(plugin),
     }).catch(() => UNREACHED),
-    close: (plugin, release) => invoke("session_close", { plugin, release }).catch(() => undefined),
+    close: (plugin, release) => {
+      const page = pageOf(plugin);
+      if (release) pages.set(plugin, page + 1);
+      return invoke("session_close", { plugin, release, page }).catch(() => undefined);
+    },
     pull: (watches) => invoke("session_feed", { watches }),
     choose: (ticket) => invoke("owner_choose", { ticket }).catch(() => ({ failed: "folder_dialog_failed" })),
     settle: (ticket, approve, key) => invoke("owner_answer", { ticket, approve, key }).catch(() => UNREACHED),
