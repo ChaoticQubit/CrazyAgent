@@ -58,5 +58,7 @@ pub mod store;
 /// The owner's plugin switches, read from the host's store: which bundled plugins the
 /// gateway admits calls from.
 pub mod switches;
+/// The host's one periodic tick: its jobs, each on a blocking task of its own, prune first.
+pub mod tick;
 #[cfg(test)]
 mod workflow_tests;
