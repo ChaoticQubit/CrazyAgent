@@ -1,12 +1,14 @@
 use std::fs;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use kernel_storage::questions::{ClosedBy, NewQuestion};
+
 use sdk::Refusal;
 use sdk::generated::agents::Provide as _;
 use sdk::generated::context_rows::Edits;
 
 use super::*;
-use crate::agents::desk::{Briefing, Desk};
+use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::tests::Case;
 
 const PLUGIN: &str = "agents";
@@ -43,6 +45,24 @@ impl Desk for Words {
             owner: held.0.clone(),
             edits: held.1,
         })
+    }
+
+    fn ask(&self, _: &str, _: &NewQuestion) -> Result<u64, Refusal> {
+        Err(Refusal::Failed {
+            code: "no_questions".to_owned(),
+        })
+    }
+
+    fn outcome(&self, _: u64) -> Result<Outcome, Refusal> {
+        Ok(Outcome::Dismissed)
+    }
+
+    fn close(&self, _: u64, _: ClosedBy) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn end(&self, _: Option<&str>) -> Result<(), Refusal> {
+        Ok(())
     }
 }
 

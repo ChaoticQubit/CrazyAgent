@@ -154,6 +154,10 @@ impl<'l, 'a, 'c, 'r> QuestionsCaps<'l, 'a, 'c, 'r> {
         if question.status != store::Status::Pending || question.version != version {
             return Ok(questions::Settlement::Stale);
         }
+        if question.asker.starts_with(store::AGENT_ASKER_PREFIX) {
+            self.record(question, how)?;
+            return Ok(questions::Settlement::Settled);
+        }
         let (run, step) = origin(&question.asker, key);
         let sink = HostEmits::bundled(self.log, self.at_ms);
         let gateway =
@@ -276,19 +280,116 @@ fn answer_words(
         };
         return Ok((option.clone(), answer));
     };
-    if ui::hidden_text(comment) {
-        return Err(rejected("questions_text_invalid"));
-    }
-    let comment = comment.trim();
-    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
-    if comment.is_empty() || comment.len() > COMMENT_BYTES_MAX || comment.chars().any(control) {
-        return Err(rejected("questions_answer_invalid"));
-    }
+    let comment = plain_comment(comment, COMMENT_BYTES_MAX)?;
     let answer = Answer {
         pick: *pick,
         comment: Some(comment.to_owned()),
     };
     Ok((format!("{option}{COMMENT_PREFIX}{comment}"), answer))
+}
+
+/// The owner's typed words, trimmed. Inputs: the text and the most bytes it may be. Output:
+/// it, or `questions_text_invalid` for hidden text and `questions_answer_invalid` for a
+/// blank, long or control-bearing one.
+fn plain_comment(comment: &str, max: usize) -> Result<&str, Refusal> {
+    if ui::hidden_text(comment) {
+        return Err(rejected("questions_text_invalid"));
+    }
+    let comment = comment.trim();
+    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if comment.is_empty() || comment.len() > max || comment.chars().any(control) {
+        return Err(rejected("questions_answer_invalid"));
+    }
+    Ok(comment)
+}
+
+/// The words stored for an answer to an agent's question, of any kind: the picked options
+/// one to a line, then the comment, or the owner's own words with no pick. Inputs: the
+/// question, the picked option numbers and the comment. Output: the words, or
+/// `questions_pick_required` for neither, `questions_option_invalid` for an unknown pick or
+/// two on a single choice, or the comment's refusal.
+fn agent_words(
+    question: &store::Question,
+    picks: &[u16],
+    comment: Option<&str>,
+) -> Result<String, Refusal> {
+    if question.kind != store::Kind::Multi && picks.len() > 1 {
+        return Err(rejected("questions_option_invalid"));
+    }
+    let mut picked: Vec<&str> = Vec::with_capacity(picks.len());
+    for pick in picks {
+        let option = question.options.get(usize::from(*pick));
+        let option = option.ok_or_else(|| rejected("questions_option_invalid"))?;
+        if picked.contains(&option.as_str()) {
+            return Err(rejected("questions_option_invalid"));
+        }
+        picked.push(option);
+    }
+    match (picked.is_empty(), comment) {
+        (true, None) => Err(rejected("questions_pick_required")),
+        (true, Some(comment)) => plain_comment(comment, store::ANSWER_BYTES_MAX).map(str::to_owned),
+        (false, None) => Ok(picked.join("\n")),
+        (false, Some(comment)) => {
+            let comment = plain_comment(comment, COMMENT_BYTES_MAX)?;
+            Ok(format!("{}{COMMENT_PREFIX}{comment}", picked.join("\n")))
+        }
+    }
+}
+
+/// Logs the question an agent asked through its own tool, with its event. Inputs: the
+/// request's log, the time, the asker the host stamped and the question. Output: its number,
+/// or the store's refusal.
+///
+/// # Errors
+///
+/// `questions_read_only`, or the store's refusal of the question.
+#[cfg(unix)]
+pub(crate) fn agent_ask<'a, 'c>(
+    log: &HostLog<'a, 'c>,
+    at_ms: u64,
+    asker: &str,
+    ask: &store::NewQuestion,
+) -> Result<u64, Refusal> {
+    assert!(asker.starts_with(store::AGENT_ASKER_PREFIX));
+    let none = Runs {
+        grants: crate::gateway::bundled_grants(),
+        switches: &bus_gateway::AllOn,
+        graphs: &crate::workflow_graphs::Graphs,
+    };
+    let caps = QuestionsCaps::new(log, at_ms, none);
+    caps.write(|appender| {
+        let id = store::ask(caps.log.tx(), asker, ask, at_ms)?;
+        let body = serde_json::json!({ "id": id, "project": ask.project });
+        caps.emit(appender, "QuestionAsked", body)?;
+        Ok(id)
+    })
+}
+
+/// Closes an agent's question that nobody will wait on again. Inputs: the request's log,
+/// the time, the number and the version read pending, and why. Output: Ok, or the refusal.
+///
+/// # Errors
+///
+/// The store's refusal; a question already settled is left as it is.
+#[cfg(unix)]
+pub(crate) fn agent_close<'a, 'c>(
+    log: &HostLog<'a, 'c>,
+    at_ms: u64,
+    id: u64,
+    by: store::ClosedBy,
+) -> Result<(), Refusal> {
+    let none = Runs {
+        grants: crate::gateway::bundled_grants(),
+        switches: &bus_gateway::AllOn,
+        graphs: &crate::workflow_graphs::Graphs,
+    };
+    let caps = QuestionsCaps::new(log, at_ms, none);
+    let (question, _) = caps.found(id)?;
+    assert!(question.asker.starts_with(store::AGENT_ASKER_PREFIX));
+    if question.status != store::Status::Pending {
+        return Ok(());
+    }
+    caps.record(&question, How::Close(by))
 }
 
 /// The store's question as the capability's. Input: the store's. Output: the SDK's.
@@ -421,6 +522,16 @@ impl questions::Provide for QuestionsCaps<'_, '_, '_, '_> {
         comment: Option<String>,
     ) -> Result<questions::Settlement, Refusal> {
         let found = self.found(id)?;
+        if found.0.asker.starts_with(store::AGENT_ASKER_PREFIX) {
+            let words = agent_words(&found.0, &picks, comment.as_deref())?;
+            return self.settle(
+                &found,
+                version,
+                How::Answer(words),
+                Outcome::Done,
+                Vec::new(),
+            );
+        }
         let (words, answer) = answer_words(&found.0, &picks, comment.as_deref())?;
         let output = encode_answer(&answer);
         self.settle(&found, version, How::Answer(words), Outcome::Done, output)

@@ -205,7 +205,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .with_exec(exec_provider(layout));
         #[cfg(unix)]
-        let agents = agent_provider(layout)
+        let agents = agent_provider(layout, &running)
             .map(Arc::new)
             .inspect_err(|error| eprintln!("host_agents_unavailable {error}"))
             .ok();
@@ -338,13 +338,11 @@ fn exec_provider(layout: &HostLayout) -> ExecCaps {
 /// host's own store, programs found as `exec` finds them. Output: it, or the error reading
 /// its records.
 #[cfg(unix)]
-fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
+fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Result<AgentCaps> {
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     let state_root = layout.state_root().to_path_buf();
-    let desk = HostDesk {
-        state_root: state_root.clone(),
-    };
+    let desk = HostDesk::new(state_root.clone(), Arc::clone(serving));
     let agents = AgentCaps::new(
         layout.clone(),
         places,

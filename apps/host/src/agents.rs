@@ -31,6 +31,7 @@ use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 mod account_home;
 mod brief;
 mod briefed;
+mod channel;
 mod codex;
 pub(crate) mod desk;
 mod diff;
@@ -52,6 +53,7 @@ mod usage;
 
 use account_home::{Credential, Handoff, sign_in_home};
 use briefed::Given;
+use channel::Channel;
 use desk::Desk;
 use git::Git;
 use page::{at_work, paged};
@@ -157,6 +159,8 @@ struct Spawned {
     proxy: Option<ModelProxy>,
     /// What the harness was given, none without a desk.
     given: Option<Given>,
+    /// The harness's way to ask the owner.
+    channel: Option<Channel>,
 }
 
 /// One started harness: its run, its files, the sandbox it runs in and the account it
@@ -171,6 +175,8 @@ struct Live {
     credential: Option<Credential>,
     /// What the harness was given, none without a desk.
     given: Option<Given>,
+    /// The harness's way to ask the owner, none once its run ends.
+    channel: Option<Channel>,
     leaves: Leaves,
     _installed: InstalledSandbox,
     /// The access level the run started with.
@@ -235,6 +241,9 @@ impl AgentCaps {
     /// Gives every agent started from here the owner's instructions. Input: the desk that
     /// holds them. Output: the provider.
     pub(crate) fn with_desk(mut self, desk: Arc<dyn Desk>) -> Self {
+        if let Err(refusal) = desk.end(None) {
+            eprintln!("agents_questions_unclosed {refusal:?}");
+        }
         self.desk = Some(desk);
         self
     }
@@ -344,6 +353,7 @@ impl AgentCaps {
                 access,
                 relay,
                 given,
+                channel,
             }) => {
                 let codex = record.harness == "codex";
                 let followed = (codex || screen.is_none()).then(|| {
@@ -376,6 +386,7 @@ impl AgentCaps {
                         driver,
                         credential,
                         given,
+                        channel,
                         usage,
                         leaves,
                         _installed: installed,
@@ -452,12 +463,29 @@ impl AgentCaps {
             &endpoints,
         )
         .map_err(failed)?;
+        let channel = self
+            .desk
+            .as_ref()
+            .filter(|_| cfg!(target_os = "macos"))
+            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
+            .transpose()
+            .map_err(|_| failed("agents_channel_unavailable"))?;
+        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let given = self
             .desk
             .as_deref()
-            .map(|desk| Given::read(desk, &record.project, &record.root, access, ""))
+            .map(|desk| Given::read(desk, &record.project, &record.root, access, asking))
             .transpose()?;
         let mut argv = built.argv;
+        if let Some(channel) = &channel {
+            channel
+                .name_server(codex, &mut argv)
+                .map_err(|()| failed("agents_channel_unnamed"))?;
+        }
+        let paths = match &channel {
+            Some(channel) => paths.reaching(channel.socket()),
+            None => paths,
+        };
         if let Some(given) = &given {
             given
                 .install(codex, &leaves.home, &mut argv)
@@ -513,8 +541,17 @@ impl AgentCaps {
                 direct_loopback: reach.direct,
             }),
         };
-        let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
-            .map_err(failed)?;
+        let confined = match &channel {
+            Some(channel) => kernel_exec_cap::confined_harness_asking(
+                &installed,
+                &worktree,
+                &command,
+                &values,
+                channel.token(),
+            ),
+            None => kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values),
+        }
+        .map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
                 .map_err(failed)?;
@@ -524,6 +561,7 @@ impl AgentCaps {
                 access,
                 relay,
                 given,
+                channel,
                 run,
                 driver,
                 credential,
@@ -537,6 +575,7 @@ impl AgentCaps {
                 access,
                 relay,
                 given,
+                channel,
                 run,
                 driver,
                 credential,
@@ -687,6 +726,7 @@ impl AgentCaps {
         for (id, state) in ended {
             if let Some(live) = held.live.get_mut(&id) {
                 live.credential = None;
+                live.channel = None;
             }
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);
@@ -759,6 +799,7 @@ impl AgentCaps {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
+            drop(live.channel);
             let _ = self.runs.stop(live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();
@@ -1213,6 +1254,7 @@ impl Drop for AgentCaps {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
+            drop(live.channel);
             let _ = self.runs.stop(live.leaves.owner, live.run);
             if let Some(usage) = live.usage {
                 usage.collect();

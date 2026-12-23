@@ -229,6 +229,37 @@ pub fn confined_harness(
     harness: &Command,
     values: &HarnessValues<'_>,
 ) -> Result<ConfinedLaunch, &'static str> {
+    harnessed(installed, granted, harness, values, None)
+}
+
+/// The variable a run's own token is handed to its harness in, for the tool that asks the
+/// owner.
+pub const ASK_TOKEN_ENV: &str = "MCP_ASK_CHANNEL";
+
+/// [`confined_harness`] for a run that may ask the owner: its token is also set, in
+/// [`ASK_TOKEN_ENV`].
+///
+/// # Errors
+///
+/// As [`confined_harness`], and `exec_env_refused` for a token of another shape.
+pub fn confined_harness_asking(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: &str,
+) -> Result<ConfinedLaunch, &'static str> {
+    harnessed(installed, granted, harness, values, Some(token))
+}
+
+/// The one build of both.
+fn harnessed(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: Option<&str>,
+) -> Result<ConfinedLaunch, &'static str> {
     let folder = checked(installed, granted, harness)?;
     let named = harness.get_envs().any(|(name, value)| {
         value.is_some()
@@ -240,7 +271,16 @@ pub fn confined_harness(
     if named {
         return Err(ENV_REFUSED);
     }
-    let pairs = harness_pairs(values, installed.sandbox().agent_home())?;
+    let mut pairs = harness_pairs(values, installed.sandbox().agent_home())?;
+    if let Some(token) = token {
+        let plain = token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if !plain || !(32..=128).contains(&token.len()) {
+            return Err(ENV_REFUSED);
+        }
+        pairs.push((ASK_TOKEN_ENV, OsString::from(token)));
+    }
     let mut command = copied(harness);
     for (name, value) in &pairs {
         command.env(name, value);
