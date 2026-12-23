@@ -17,6 +17,7 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
+use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
 
@@ -104,6 +105,7 @@ impl Dispatch {
         let providers = Providers {
             storage: &storage,
             fs: &fs,
+            workflow_graphs: &Graphs,
             ..Providers::NONE
         };
         let served = served();

@@ -62,5 +62,9 @@ pub mod store;
 pub mod switches;
 /// The host's one periodic tick: its jobs, each on a blocking task of its own, prune first.
 pub mod tick;
+/// The workflows the app ships with, as the workflow runtime loads them.
+pub mod workflow_graphs;
+/// The host's write requests of the workflow runtime and the resume of its runs.
+pub mod workflow_host;
 #[cfg(test)]
 mod workflow_tests;

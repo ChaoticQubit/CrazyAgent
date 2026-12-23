@@ -2,9 +2,12 @@ use super::{CALL_IN_RENDER, Dispatch, Phase, WRITE_UNSERVED};
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::store;
 use crate::switches::HostSwitches;
-use bus_gateway::Grants;
+use crate::workflow_host::write;
+use bus_gateway::{AllOn, Grants};
+use crazyagent_plugin_workflow::{Delta, encode_delta, serve};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::Tier;
+use sdk::generated::workflow;
 use serde_json::{Value, json};
 
 /// A dispatcher over a fresh host store, its switches loaded after the seed ran. Input: the
@@ -142,14 +145,18 @@ fn a_missing_store_is_a_fixed_refusal() {
     assert_eq!(reply, json!({"refused":"session_store_failed"}));
 }
 
-/// A served capability runs its served code through the gateway for a caller with the
-/// permission, under a test grant table, and answers its output.
-#[test]
-fn a_served_read_call_answers_its_output_under_a_test_grant() {
+/// A test grant table with a viewer that may read workflows, and the dispatcher over a fresh
+/// host store under it. Output: the folder that holds the store, the writer and the
+/// dispatcher.
+fn viewer_rig() -> (tempfile::TempDir, rusqlite::Connection, Dispatch) {
     let grants: &'static Grants = Box::leak(Box::new(
         Grants::new_serving(
             &[
-                ("workflow", Tier::T1, &["storage.read", "storage.write"]),
+                (
+                    "workflow",
+                    Tier::T1,
+                    &["storage.read", "storage.write", "workflow_graphs.read"],
+                ),
                 ("viewer", Tier::T3, &["workflow.read"]),
             ],
             &[("workflow", "workflow")],
@@ -158,12 +165,17 @@ fn a_served_read_call_answers_its_output_under_a_test_grant() {
         .unwrap(),
     ));
     let root = tempfile::tempdir().unwrap();
-    let _writer = store::open(root.path()).unwrap();
-    let dispatch = Dispatch::new(
-        root.path().to_path_buf(),
-        grants,
-        HostSwitches::load(&_writer),
-    );
+    let writer = store::open(root.path()).unwrap();
+    let switches = HostSwitches::load(&writer);
+    let dispatch = Dispatch::new(root.path().to_path_buf(), grants, switches);
+    (root, writer, dispatch)
+}
+
+/// A served capability runs its served code through the gateway for a caller with the
+/// permission, under a test grant table, and answers its output.
+#[test]
+fn a_served_read_call_answers_its_output_under_a_test_grant() {
+    let (_root, _writer, dispatch) = viewer_rig();
     let reply = call(
         &dispatch,
         "viewer",
@@ -172,4 +184,25 @@ fn a_served_read_call_answers_its_output_under_a_test_grant() {
         r#"{"after":null,"limit":10}"#,
     );
     assert!(reply["output"].is_object(), "{reply}");
+}
+
+/// A run of a bundled workflow reads through a call, its graph loaded by the host.
+#[test]
+fn a_started_run_reads_its_status_through_a_call() {
+    let (_root, mut writer, dispatch) = viewer_rig();
+    let serving = std::sync::Arc::new(crate::serving::Serving::new());
+    let input = encode_delta(&Delta { sets: Vec::new() });
+    let run = write(&mut writer, &AllOn, &serving, &workflow::START, |host| {
+        serve::start(host, "p1".to_owned(), "team".to_owned(), input)
+    })
+    .expect("the run starts");
+    let status = call(
+        &dispatch,
+        "viewer",
+        Phase::Render,
+        "workflow.status",
+        &format!(r#"{{"run":"{run}"}}"#),
+    );
+    assert_eq!(status["output"]["workflow"], "team", "{status}");
+    assert_eq!(status["output"]["block"], "master", "{status}");
 }

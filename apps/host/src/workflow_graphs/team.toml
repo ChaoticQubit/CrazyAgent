@@ -1,0 +1,58 @@
+workflow = "team"
+
+[state]
+spawns = { kind = "list" }
+done = { kind = "bool" }
+ask_before_merge = { kind = "bool" }
+master_lands = { kind = "bool" }
+approved = { kind = "bool" }
+owner_note = { kind = "text" }
+changes = { kind = "list", merge = "append" }
+
+[blocks]
+master = { agent = { role = "master" } }
+leads = { fan_out = { over = "spawns", block = "lead" } }
+lead = { agent = { role = "lead" } }
+approve = { ask_owner = { question = "Land these changes?", options = ["Land", "Hold"], into = "approved", comment_into = "owner_note" } }
+land = { landing = { strategy = "project.default" } }
+
+[[edges]]
+from = "start"
+to = "master"
+
+[[edges]]
+from = "master"
+to = "leads"
+when = { non_empty = "spawns" }
+
+[[edges]]
+from = "master"
+to = "approve"
+when = { all = [{ is_true = "done" }, { is_true = "ask_before_merge" }] }
+
+[[edges]]
+from = "master"
+to = "land"
+when = { all = [{ is_true = "done" }, { is_true = "master_lands" }] }
+
+[[edges]]
+from = "master"
+to = "end"
+when = { is_true = "done" }
+
+[[edges]]
+from = "leads"
+to = "master"
+
+[[edges]]
+from = "approve"
+to = "land"
+when = { is_true = "approved" }
+
+[[edges]]
+from = "approve"
+to = "end"
+
+[[edges]]
+from = "land"
+to = "end"
