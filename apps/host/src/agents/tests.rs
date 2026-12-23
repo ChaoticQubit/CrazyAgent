@@ -3,25 +3,35 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use bus_gateway::Grants;
 use crazyagent_plugin_harnesses::launch::Account;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::settings::{LinuxSockets, LinuxSupervisor};
-use rusqlite::Connection;
-use sdk::Refusal;
+use kernel_storage::fs_home::home;
+use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide};
+use sdk::generated::model_store;
 use sdk::generated::sandbox;
+use sdk::generated::storage::Provide as _;
+use sdk::{Refusal, Tier};
 
+use super::host::{HostAccounts, HostProjects};
 use super::{Accounts, AgentCaps, Picked, Projects};
+use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::layout::{HostLayout, LayoutScope, agent_sandbox, host_finding_seed};
+use crate::model_rows::ModelRows;
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_settings::SettingsCaps;
-use crate::sdk_storage::HostLog;
+use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::serving::{self, Serving};
+use crate::store;
+use crate::switches::HostSwitches;
 
 const WAIT: Duration = Duration::from_secs(60);
 pub(super) const PLUGIN: &str = "agents-ui";
@@ -604,4 +614,162 @@ fn only_an_agent_folder_without_a_record_is_a_leftover() {
         .expect("removed");
     assert!(!folder.join("ag-lost").exists());
     assert!(case.worktree(&agent).exists());
+}
+
+/// An agent started through the dispatcher by the host's own projects and accounts runs
+/// while another writer holds the store, and a hidden folder of its project is absent from
+/// its sandbox. The same launch with nothing hidden reads the folder, so the row can fail.
+#[test]
+fn the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder() {
+    for (hide, seen) in [(false, "private words"), (true, "denied")] {
+        assert_eq!(started_agent_reads(hide), seen, "hidden {hide}");
+    }
+}
+
+/// Starts one agent over a seeded host store. Input: whether the project hides its folder.
+/// Output: what the harness read from it.
+fn started_agent_reads(hide: bool) -> String {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new(&[("screen", Tier::T1, &["agents.manage", "agents.read"])]).expect("grants")
+    });
+    let root = tempfile::tempdir().expect("a temp folder");
+    let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
+    let [home, data, projects] = ["home", "data", "projects"].map(|name| base.join(name));
+    let bin = home.join(".local/bin");
+    let project = projects.join("demo");
+    let private = project.join("private");
+    for folder in [&data, &bin, &private] {
+        fs::create_dir_all(folder).expect("a fixture folder");
+    }
+    fs::write(bin.join("claude"), PROBE).expect("the fake harness");
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).expect("executable");
+    git(&project, &["init", "-q", "-b", "main"]);
+    git(&project, &["config", "user.name", "Owner"]);
+    git(&project, &["config", "user.email", "owner@example.invalid"]);
+    fs::write(project.join("kept.txt"), "first\n").expect("a file");
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-qm", "first"]);
+    fs::write(private.join("s.txt"), "private words").expect("a private file");
+    let env = vec![
+        ("HOME", home.clone().into_os_string()),
+        ("LOCALAPPDATA", data.into_os_string()),
+    ];
+    let layout = layout_of(&env);
+    layout.prepare().expect("prepared");
+    let state_root = layout.state_root().to_path_buf();
+    let _scope = LayoutScope::enter(&layout);
+    let writer = store::open(&state_root).expect("the store");
+    seed(&state_root, &projects, hide.then_some(&private));
+    let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
+    let places = Places::new(folders, Some(home), host_finding_seed(&layout));
+    let agents = AgentCaps::new(
+        layout,
+        places,
+        Box::new(HostProjects(state_root.clone())),
+        Box::new(HostAccounts(state_root.clone())),
+    )
+    .expect("the provider");
+    let dispatch = Dispatch::new(
+        state_root.clone(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        Arc::new(Serving::new()),
+    )
+    .with_agents(agents);
+    let mut other = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
+    let held = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .expect("the write lock");
+    let input = r#"{"project":"demo-1","harness":"claude-code","task":"look"}"#;
+    let reply: serde_json::Value = serde_json::from_slice(&dispatch.call(
+        "screen",
+        Phase::Act,
+        "agents.start",
+        input.as_bytes(),
+        None,
+    ))
+    .expect("a reply");
+    drop(held);
+    let id = reply["output"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    let seen = project
+        .join(".crazyagent/worktrees")
+        .join(id)
+        .join("seen.txt");
+    let mut read = String::new();
+    assert!(
+        poll_until(Instant::now() + WAIT, || {
+            read = fs::read_to_string(&seen).unwrap_or_default();
+            read.ends_with('\n')
+        }),
+        "the harness wrote {read:?}"
+    );
+    let stop = format!(r#"{{"id":"{id}"}}"#);
+    dispatch.call("screen", Phase::Act, "agents.stop", stop.as_bytes(), None);
+    read.trim_end().to_owned()
+}
+
+const PROBE: &str = "#!/bin/sh\n\
+    read -r task\n\
+    { cat ../../../private/s.txt 2>/dev/null || printf denied; echo; } > seen.txt\n\
+    while read -r line; do :; done\n";
+
+/// Records the projects folder, one project and its hidden folder, and one signed-in
+/// Claude account in a pool of that project, as the host's plugins store them.
+fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) {
+    let mut db = store::open(state_root).expect("the store");
+    let tx = db.transaction().expect("a write");
+    home::set_home(&tx, projects).expect("the projects folder");
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        let mut head = vec![1, 6];
+        head.extend_from_slice(b"demo-1");
+        head.extend_from_slice(&4u16.to_le_bytes());
+        head.extend_from_slice(b"demo");
+        head.extend_from_slice(&0u16.to_le_bytes());
+        let key = crazyagent_plugin_projects::head_key("demo-1");
+        storage.put("projects", key, head).expect("the project");
+        let policy = serde_json::json!({
+            "policy": null,
+            "read_paths": [],
+            "hidden_paths": hidden.into_iter().collect::<Vec<_>>(),
+            "version": 1,
+        });
+        storage
+            .put(
+                "host_policy",
+                "demo-1".into(),
+                policy.to_string().into_bytes(),
+            )
+            .expect("the policy");
+        let rows = ModelRows::new(&tx, 1);
+        let account = model_store::Provide::insert(
+            &rows,
+            "model-access",
+            model_store::NewAccount {
+                provider: "claude".into(),
+                method: "subscription".into(),
+                name: "Mine".into(),
+                url: None,
+                model: String::new(),
+                keyed: false,
+                signed_in: true,
+            },
+        )
+        .expect("the account");
+        let pool = model_store::PoolRow {
+            id: "main".into(),
+            name: "Main".into(),
+            members: vec![account],
+            projects: vec!["demo-1".into()],
+            strategy: None,
+            fallback_allowed: false,
+        };
+        model_store::Provide::save_pool(&rows, "model-access", pool).expect("the pool");
+    }
+    tx.commit().expect("committed");
 }

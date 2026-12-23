@@ -1,6 +1,7 @@
 use super::{CALL_IN_RENDER, Dispatch, Phase};
 use crate::gateway::{bundled_grants, host_refusals};
-use crate::sdk_storage::StorageCaps;
+use crate::projects_served_tests::owner_confirmed;
+use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -653,4 +654,59 @@ fn a_client_reads_the_installer_queue_and_finds_no_programs_without_a_layout() {
     assert_eq!(queued["output"], json!([]), "{queued}");
     let tools = call(&dispatch, "screen", Phase::Render, "setup.status", "{}");
     assert_eq!(tools["refusal"]["code"], "cap_provider_absent", "{tools}");
+}
+
+/// Removing a project takes its saved policy and folder lists with it and leaves the folder
+/// on disk.
+#[test]
+fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new_serving(
+            &[
+                ("screen", Tier::T1, &["projects.remove"]),
+                ("projects", Tier::T1, &["storage.read", "storage.write"]),
+            ],
+            &[("projects", "projects")],
+            &PERMISSIONS,
+        )
+        .unwrap()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("kept-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let id = "kept-folder-1";
+    let head = crazyagent_plugin_projects::head_key(id);
+    let mut record = vec![1, id.len() as u8];
+    record.extend_from_slice(id.as_bytes());
+    record.extend_from_slice(&11u16.to_le_bytes());
+    record.extend_from_slice(b"kept-folder");
+    record.extend_from_slice(&0u16.to_le_bytes());
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let mut db = store::open(root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        storage.put("projects", head.clone(), record).unwrap();
+        storage
+            .put("host_policy", id.to_owned(), b"{}".to_vec())
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    let removed: Value = serde_json::from_slice(&dispatch.call(
+        "screen",
+        Phase::Act,
+        "projects.remove",
+        format!(r#"{{"project":"{id}"}}"#).as_bytes(),
+        Some(owner_confirmed("projects.remove")),
+    ))
+    .unwrap();
+    assert_eq!(removed["output"], json!(true), "{removed}");
+    let tx = db.transaction().unwrap();
+    let log = HostLog::reading(&tx);
+    let storage = StorageCaps::new(&log, 1);
+    assert_eq!(storage.get("host_policy", id.to_owned()).unwrap(), None);
+    assert_eq!(storage.get("projects", head).unwrap(), None);
+    assert!(folder.is_dir(), "the folder stays");
 }
