@@ -18,7 +18,6 @@ use std::sync::Mutex;
 
 /// The refusal `fs.watch_home` gets when the engine has no saved projects home.
 const HOME_UNSET: &str = "fs_home_unset";
-
 /// The most folder names one answer may carry, the kernel watch's own cap.
 const FOLDERS_MAX: usize = kernel_storage::fs_home::watch::FOLDERS_MAX;
 

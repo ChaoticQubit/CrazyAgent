@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
-use kernel_storage::fs_home::move_home;
 use kernel_processes::finding::Places;
 use kernel_storage::StorageError;
+use kernel_storage::fs_home::move_home;
 use tokio::sync::oneshot;
 
 #[cfg(unix)]

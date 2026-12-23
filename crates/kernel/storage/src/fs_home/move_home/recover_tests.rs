@@ -94,7 +94,11 @@ impl Case {
             .map(|(path, text)| ((*path).to_owned(), (*text).to_owned()))
             .collect();
         assert_eq!(files(kept), want);
-        assert_eq!(std::fs::read_dir(emptied).unwrap().count(), 0, "{emptied:?}");
+        assert_eq!(
+            std::fs::read_dir(emptied).unwrap().count(),
+            0,
+            "{emptied:?}"
+        );
     }
 }
 

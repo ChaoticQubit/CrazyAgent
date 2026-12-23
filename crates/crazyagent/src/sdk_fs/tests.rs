@@ -23,7 +23,6 @@ fn engine_store() -> Connection {
     crate::state_log::initialize(&db).unwrap();
     db
 }
-
 /// A canonical projects home holding the given folders. Input: the folder names. Output:
 /// the temp guard and the home.
 fn home_with(folders: &[&str]) -> (tempfile::TempDir, PathBuf) {
