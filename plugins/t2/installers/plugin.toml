@@ -2,6 +2,6 @@ plugin = "installers"
 tier = "t2"
 kind = "installer"
 version = 1
-permissions = ["storage.read", "storage.write"]
+permissions = ["storage.read", "storage.write", "process.install"]
 essential = true
 capabilities = ["installer"]

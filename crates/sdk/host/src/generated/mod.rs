@@ -116,6 +116,91 @@ impl installer::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn install(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn update(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn install_many(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _ids: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn queued(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn last(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::installer::Ended>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn take(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<core::option::Option<sdk::generated::installer::Pending>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn run(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::installer::Ended, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn finish(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _ended: sdk::generated::installer::Ended,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -663,6 +748,15 @@ impl sdk::Host for Bound<'_, '_> {
                 sdk::generated::installer::Emitted::HarnessUpdateSettingsSaved(body) => {
                     ("HarnessUpdateSettingsSaved", sdk::event_body(body))
                 }
+                sdk::generated::installer::Emitted::HarnessQueued(body) => {
+                    ("HarnessQueued", sdk::event_body(body))
+                }
+                sdk::generated::installer::Emitted::HarnessInstallEnded(body) => {
+                    ("HarnessInstallEnded", sdk::event_body(body))
+                }
+                sdk::generated::installer::Emitted::HarnessUpdateEnded(body) => {
+                    ("HarnessUpdateEnded", sdk::event_body(body))
+                }
             })
             .collect();
         let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
@@ -704,6 +798,203 @@ impl sdk::Host for Bound<'_, '_> {
     ) -> Result<(), Refusal> {
         self.caller
             .emit("HarnessUpdateSettingsSaved", &sdk::event_body(body))
+    }
+
+    /// Calls installer.install (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_install(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &installer::INSTALL,
+            id,
+            |id| installer::check_install_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .installer
+                    .install(&host, self.caller.plugin(), id)
+            },
+            installer::check_install_output,
+        )
+    }
+
+    /// Emits HarnessQueued (installer.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn installer_emit_harness_queued(
+        &self,
+        body: &sdk::generated::installer::HarnessQueued,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("HarnessQueued", &sdk::event_body(body))
+    }
+
+    /// Calls installer.update (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_update(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &installer::UPDATE,
+            id,
+            |id| installer::check_update_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .installer
+                    .update(&host, self.caller.plugin(), id)
+            },
+            installer::check_update_output,
+        )
+    }
+
+    /// Calls installer.install_many (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_install_many(
+        &self,
+        ids: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &installer::INSTALL_MANY,
+            ids,
+            |ids| installer::check_install_many_input(ids),
+            |provider, ids| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .installer
+                    .install_many(&host, self.caller.plugin(), ids)
+            },
+            installer::check_install_many_output,
+        )
+    }
+
+    /// Calls installer.queued (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_queued(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        self.caller.serve(
+            &installer::QUEUED,
+            (),
+            |_| installer::check_queued_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.installer.queued(&host, self.caller.plugin())
+            },
+            |output| installer::check_queued_output(output),
+        )
+    }
+
+    /// Calls installer.last (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_last(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::installer::Ended>, Refusal> {
+        self.caller.serve(
+            &installer::LAST,
+            id,
+            |id| installer::check_last_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.installer.last(&host, self.caller.plugin(), id)
+            },
+            installer::check_last_output,
+        )
+    }
+
+    /// Calls installer.take (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_take(
+        &self,
+    ) -> Result<core::option::Option<sdk::generated::installer::Pending>, Refusal> {
+        self.caller.serve(
+            &installer::TAKE,
+            (),
+            |_| installer::check_take_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.installer.take(&host, self.caller.plugin())
+            },
+            installer::check_take_output,
+        )
+    }
+
+    /// Calls installer.run (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_run(&self) -> Result<sdk::generated::installer::Ended, Refusal> {
+        self.caller.serve(
+            &installer::RUN,
+            (),
+            |_| installer::check_run_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.installer.run(&host, self.caller.plugin())
+            },
+            installer::check_run_output,
+        )
+    }
+
+    /// Calls installer.finish (installer.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_finish(&self, ended: sdk::generated::installer::Ended) -> Result<(), Refusal> {
+        self.caller.serve(
+            &installer::FINISH,
+            ended,
+            installer::check_finish_input,
+            |provider, ended| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .installer
+                    .finish(&host, self.caller.plugin(), ended)
+            },
+            installer::check_finish_output,
+        )
+    }
+
+    /// Emits HarnessInstallEnded (installer.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn installer_emit_harness_install_ended(
+        &self,
+        body: &sdk::generated::installer::HarnessInstallEnded,
+    ) -> Result<(), Refusal> {
+        self.caller
+            .emit("HarnessInstallEnded", &sdk::event_body(body))
+    }
+
+    /// Emits HarnessUpdateEnded (installer.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn installer_emit_harness_update_ended(
+        &self,
+        body: &sdk::generated::installer::HarnessUpdateEnded,
+    ) -> Result<(), Refusal> {
+        self.caller
+            .emit("HarnessUpdateEnded", &sdk::event_body(body))
     }
 
     /// Calls landing.diff (landing.cap) through the gateway.

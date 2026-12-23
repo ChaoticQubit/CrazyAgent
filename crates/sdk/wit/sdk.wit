@@ -271,6 +271,24 @@ interface installer-types {
     off,
   }
 
+  enum queue-verb {
+    install,
+    update,
+  }
+
+  record pending {
+    id: string,
+    verb: queue-verb,
+  }
+
+  record ended {
+    id: string,
+    ok: bool,
+    code: option<string>,
+    output: list<u8>,
+    ended-ms: u64,
+  }
+
   record update-settings {
     mode: update-mode,
     when: check-when,
@@ -281,15 +299,43 @@ interface installer-types {
   record harness-update-settings-saved {
     settings: update-settings,
   }
+
+  record harness-queued {
+    id: string,
+  }
+
+  record harness-install-ended {
+    ended: ended,
+  }
+
+  record harness-update-ended {
+    ended: ended,
+  }
 }
 
 interface installer {
   use sdk-types.{refusal};
-  use installer-types.{update-settings};
+  use installer-types.{ended, pending, update-settings};
 
   settings: func() -> result<update-settings, refusal>;
 
   save-settings: func(settings: update-settings) -> result<_, refusal>;
+
+  install: func(id: string) -> result<_, refusal>;
+
+  update: func(id: string) -> result<_, refusal>;
+
+  install-many: func(ids: list<string>) -> result<_, refusal>;
+
+  queued: func() -> result<list<string>, refusal>;
+
+  last: func(id: string) -> result<option<ended>, refusal>;
+
+  take: func() -> result<option<pending>, refusal>;
+
+  run: func() -> result<ended, refusal>;
+
+  finish: func(ended: ended) -> result<_, refusal>;
 }
 
 interface landing-types {

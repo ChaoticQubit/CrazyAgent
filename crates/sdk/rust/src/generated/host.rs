@@ -116,6 +116,55 @@ pub trait Host {
         body: &installer::HarnessUpdateSettingsSaved,
     ) -> Result<(), Refusal>;
 
+    /// Calls installer.install (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_install(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Emits HarnessQueued (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_queued(&self, body: &installer::HarnessQueued)
+    -> Result<(), Refusal>;
+
+    /// Calls installer.update (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_update(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls installer.install_many (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_install_many(
+        &self,
+        ids: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls installer.queued (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_queued(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls installer.last (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_last(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<core::option::Option<installer::Ended>, Refusal>;
+
+    /// Calls installer.take (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_take(&self) -> Result<core::option::Option<installer::Pending>, Refusal>;
+
+    /// Calls installer.run (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_run(&self) -> Result<installer::Ended, Refusal>;
+
+    /// Calls installer.finish (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_finish(&self, ended: installer::Ended) -> Result<(), Refusal>;
+
+    /// Emits HarnessInstallEnded (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_install_ended(
+        &self,
+        body: &installer::HarnessInstallEnded,
+    ) -> Result<(), Refusal>;
+
+    /// Emits HarnessUpdateEnded (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_update_ended(
+        &self,
+        body: &installer::HarnessUpdateEnded,
+    ) -> Result<(), Refusal>;
+
     /// Calls landing.diff (landing.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn landing_diff(
         &self,

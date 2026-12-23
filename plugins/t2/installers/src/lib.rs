@@ -7,10 +7,20 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::installer::{
-    CheckWhen, HarnessUpdateSettingsSaved, InstallFromApp, OnlineLookup, Serve, UpdateMode,
-    UpdateSettings,
+    CheckWhen, Ended, HarnessInstallEnded, HarnessQueued, HarnessUpdateEnded,
+    HarnessUpdateSettingsSaved, InstallFromApp, OnlineLookup, Pending, QueueVerb, Serve,
+    UpdateMode, UpdateSettings,
 };
+use sdk::generated::process::{self, InstallRecipe, InstallResult};
 use sdk::generated::storage;
+
+mod install;
+
+use self::install::Runs;
+pub use self::install::{
+    ALREADY_QUEUED, INSTALL_OFF, NOT_RUNNING, OUTPUT_KEPT, QUEUE_INVALID, QUEUE_KEY, RUNNING_KEY,
+    UNKNOWN, UPDATE_OFF,
+};
 
 /// One harness the plugin can install: the id the harness catalog uses and the npm package
 /// that carries its CLI.
@@ -84,6 +94,35 @@ impl Keep for Bus<'_> {
             self.0,
             &HarnessUpdateSettingsSaved { settings },
         )
+    }
+}
+
+impl Runs for Bus<'_> {
+    fn queued_event(&mut self, id: &str) -> Result<(), Refusal> {
+        sdk::generated::installer::emit_harness_queued(
+            self.0,
+            &HarnessQueued {
+                id: String::from(id),
+            },
+        )
+    }
+
+    fn ended_event(&mut self, verb: QueueVerb, ended: &Ended) -> Result<(), Refusal> {
+        let ended = ended.clone();
+        match verb {
+            QueueVerb::Install => sdk::generated::installer::emit_harness_install_ended(
+                self.0,
+                &HarnessInstallEnded { ended },
+            ),
+            QueueVerb::Update => sdk::generated::installer::emit_harness_update_ended(
+                self.0,
+                &HarnessUpdateEnded { ended },
+            ),
+        }
+    }
+
+    fn start(&mut self, recipe: InstallRecipe) -> Result<InstallResult, Refusal> {
+        process::install(self.0, recipe)
     }
 }
 
@@ -188,6 +227,83 @@ impl Serve for Installer {
         settings: UpdateSettings,
     ) -> Result<(), Refusal> {
         save(&mut Bus(host), settings)
+    }
+
+    /// Queues the install of one harness. Inputs: the bound host, the caller and the
+    /// harness id. Output: nothing, or the settings, unknown-id or already-queued refusal.
+    fn install(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<(), Refusal> {
+        install::enqueue(&mut Bus(host), &[id], QueueVerb::Install)
+    }
+
+    /// Queues the update of one harness. Inputs: the bound host, the caller and the harness
+    /// id. Output: nothing, or the settings, unknown-id or already-queued refusal.
+    fn update(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<(), Refusal> {
+        install::enqueue(&mut Bus(host), &[id], QueueVerb::Update)
+    }
+
+    /// Queues the install of several harnesses in the given order, all or none. Inputs: the
+    /// bound host, the caller and the ids. Output: nothing, or the refusal.
+    fn install_many(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        ids: Vec<String>,
+    ) -> Result<(), Refusal> {
+        install::enqueue(&mut Bus(host), &ids, QueueVerb::Install)
+    }
+
+    /// Reads the waiting ids in run order. Inputs: the bound host and the caller. Output:
+    /// the ids, or the refusal.
+    fn queued(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Vec<String>, Refusal> {
+        install::waiting(&mut Bus(host))
+    }
+
+    /// Reads how the last run of a harness ended. Inputs: the bound host, the caller and
+    /// the id. Output: the result or none, or the refusal.
+    fn last(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<Option<Ended>, Refusal> {
+        install::last(&mut Bus(host), &id)
+    }
+
+    /// Starts the next waiting install. Inputs: the bound host and the caller. Output: the
+    /// started install or none, or the refusal.
+    fn take(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<Option<Pending>, Refusal> {
+        install::take(&mut Bus(host))
+    }
+
+    /// Runs the started install and writes nothing. Inputs: the bound host and the caller.
+    /// Output: how it ended, or `installer_not_running`.
+    fn run(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Ended, Refusal> {
+        install::run(&mut Bus(host))
+    }
+
+    /// Records how the started install ended. Inputs: the bound host, the caller and the
+    /// result. Output: nothing, or the refusal.
+    fn finish(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        ended: Ended,
+    ) -> Result<(), Refusal> {
+        install::finish(&mut Bus(host), ended)
     }
 }
 

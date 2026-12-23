@@ -39,7 +39,7 @@ fn workflow_read(switches: &HostSwitches) -> (Result<(), Refusal>, bool) {
     (result, ran.get())
 }
 
-/// A fresh store has every bundled plugin on: no switch row exists and each of the eight
+/// A fresh store has every bundled plugin on: no switch row exists and each of the nine
 /// reads on.
 #[test]
 fn a_fresh_store_has_every_bundled_plugin_on() {
@@ -52,7 +52,7 @@ fn a_fresh_store_has_every_bundled_plugin_on() {
         .unwrap();
     assert_eq!(rows, 0);
     let switches = HostSwitches::load(&db);
-    assert_eq!(BUNDLED_GRANTS.len(), 8);
+    assert_eq!(BUNDLED_GRANTS.len(), 9);
     for grant in &BUNDLED_GRANTS {
         assert!(switches.is_on(grant.plugin), "{} on", grant.plugin);
     }

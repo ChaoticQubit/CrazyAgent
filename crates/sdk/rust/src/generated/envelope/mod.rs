@@ -169,6 +169,44 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(installer::SaveSettingsOutput::from),
             )
         }
+        "installer.install" => {
+            let (p0,) = crate::wire::call_input::<installer::InstallInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.installer_install(p0)
+                    .map(installer::InstallOutput::from),
+            )
+        }
+        "installer.update" => {
+            let (p0,) = crate::wire::call_input::<installer::UpdateInput>(input)?.into_parts();
+            crate::wire::call_output(host.installer_update(p0).map(installer::UpdateOutput::from))
+        }
+        "installer.install_many" => {
+            let (p0,) = crate::wire::call_input::<installer::InstallManyInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.installer_install_many(p0)
+                    .map(installer::InstallManyOutput::from),
+            )
+        }
+        "installer.queued" => {
+            crate::wire::call_input::<installer::QueuedInput>(input)?.into_parts();
+            crate::wire::call_output(host.installer_queued().map(installer::QueuedOutput::from))
+        }
+        "installer.last" => {
+            let (p0,) = crate::wire::call_input::<installer::LastInput>(input)?.into_parts();
+            crate::wire::call_output(host.installer_last(p0).map(installer::LastOutput::from))
+        }
+        "installer.take" => {
+            crate::wire::call_input::<installer::TakeInput>(input)?.into_parts();
+            crate::wire::call_output(host.installer_take().map(installer::TakeOutput::from))
+        }
+        "installer.run" => {
+            crate::wire::call_input::<installer::RunInput>(input)?.into_parts();
+            crate::wire::call_output(host.installer_run().map(installer::RunOutput::from))
+        }
+        "installer.finish" => {
+            let (p0,) = crate::wire::call_input::<installer::FinishInput>(input)?.into_parts();
+            crate::wire::call_output(host.installer_finish(p0).map(installer::FinishOutput::from))
+        }
         "landing.diff" => {
             let (p0, p1, p2, p3) =
                 crate::wire::call_input::<landing::DiffInput>(input)?.into_parts();
@@ -462,6 +500,14 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "fs.move_home" => Some(&super::fs::MOVE_HOME),
         "installer.settings" => Some(&super::installer::SETTINGS),
         "installer.save_settings" => Some(&super::installer::SAVE_SETTINGS),
+        "installer.install" => Some(&super::installer::INSTALL),
+        "installer.update" => Some(&super::installer::UPDATE),
+        "installer.install_many" => Some(&super::installer::INSTALL_MANY),
+        "installer.queued" => Some(&super::installer::QUEUED),
+        "installer.last" => Some(&super::installer::LAST),
+        "installer.take" => Some(&super::installer::TAKE),
+        "installer.run" => Some(&super::installer::RUN),
+        "installer.finish" => Some(&super::installer::FINISH),
         "landing.diff" => Some(&super::landing::DIFF),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),

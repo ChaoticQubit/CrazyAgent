@@ -28,6 +28,7 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
             "comms",
             "context",
             "harnesses",
+            "installers",
             "keys-help",
             "model-access",
             "near",

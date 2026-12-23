@@ -101,7 +101,7 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;8]"));
+    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;9]"));
     assert!(flat.contains(
         "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
     ));
@@ -140,7 +140,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
                 "t1",
                 "c-plugin",
                 &format!(
-                    "{}capabilities = [\"context\", \"model\", \"projects\", \"workflow\"]\n",
+                    "{}capabilities = [\"context\", \"installer\", \"model\", \"projects\", \"workflow\"]\n",
                     manifest("c-plugin", "t1", "[\"secrets.find\"]")
                 ),
             ),
@@ -164,7 +164,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
     assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;3]"));
     assert!(flat.contains("plugin:\"b-plugin\",tier:Tier::T3,permissions:&[],essential:false,"));
     assert!(flat.contains(
-        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"model\",\"projects\",\"workflow\"],"
+        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"installer\",\"model\",\"projects\",\"workflow\"],"
     ));
     assert_eq!(flat.matches("capabilities:&[\"").count(), 1);
     fs::remove_dir_all(&root).expect("the folder is removed");
@@ -225,7 +225,7 @@ fn a_manifest_refusal_names_its_file_and_line() {
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
 /// generated table carries each file's mark: exactly `agent-quit`, `comms`, `context`,
-/// `harnesses`, `model-access`, `projects` and `workflow`.
+/// `harnesses`, `installers`, `model-access`, `projects` and `workflow`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
@@ -241,6 +241,7 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
             "comms",
             "context",
             "harnesses",
+            "installers",
             "model-access",
             "projects",
             "workflow"
