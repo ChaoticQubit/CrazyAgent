@@ -719,13 +719,13 @@ fn release_yml_sets_the_flag_for_the_kernel_crate() {
     let release =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.github/workflows/release.yml");
     let text = or_named(std::fs::read_to_string(&release), &release);
-    let build = "cargo build --release --locked --target \"$TARGET\" -p crazyagent --bins";
+    let build = "cargo build --release --locked --target \"$TARGET\" -p crazyagent-host -p crazyagent-tui";
     let build_at = text
         .find(build)
-        .expect("the release job builds the engine binaries");
+        .expect("the release job builds the shipped binaries");
     let job_at = text[..build_at]
         .rfind("\n  build:\n")
-        .expect("the engine build step sits in the build job");
+        .expect("the command line build step sits in the build job");
     let job = &text[job_at..build_at];
     let env_at = job
         .find("\n    env:\n")
