@@ -12,7 +12,10 @@ use serde::Deserialize;
 
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::layout::installed_layout;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_install::InstallCaps;
+use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::session::STORE_FAILED;
 use crate::store;
@@ -101,9 +104,15 @@ impl Dispatch {
         let log = HostLog::reading(&tx);
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
+        let programs = installed_layout().map(HostPrograms::new);
         let providers = Providers {
             storage: &storage,
             fs: &fs,
+            process: &InstallCaps::HOST,
+            programs: match &programs {
+                Some(programs) => programs,
+                None => Providers::NONE.programs,
+            },
             ..Providers::NONE
         };
         let served = served();

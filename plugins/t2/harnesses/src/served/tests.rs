@@ -10,7 +10,7 @@ struct Memory {
     events: Vec<String>,
 }
 
-impl Env for Memory {
+impl Shelf for Memory {
     fn find(&mut self, program: &str) -> Result<Vec<Program>, Refusal> {
         self.asked.push(String::from(program));
         Ok(self

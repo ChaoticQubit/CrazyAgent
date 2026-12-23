@@ -15,7 +15,7 @@ use crate::spec::{self, Harness, PATH_BYTES_MAX};
 const PATH_KEY: &str = "path/";
 
 /// What the served calls read and write through the bound host.
-pub(crate) trait Env {
+pub(crate) trait Shelf {
     fn find(&mut self, program: &str) -> Result<Vec<Program>, Refusal>;
     fn get(&mut self, key: &str) -> Result<Option<Vec<u8>>, Refusal>;
     fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Refusal>;
@@ -25,7 +25,7 @@ pub(crate) trait Env {
 
 struct Bus<'a>(&'a dyn sdk::Host);
 
-impl Env for Bus<'_> {
+impl Shelf for Bus<'_> {
     fn find(&mut self, program: &str) -> Result<Vec<Program>, Refusal> {
         programs::find(self.0, String::from(program))
     }
@@ -78,11 +78,11 @@ fn kept_of(harness: &Harness, found: &[Program]) -> Result<Vec<String>, Refusal>
         .collect())
 }
 
-fn state(env: &mut dyn Env, harness: &Harness) -> Result<State, Refusal> {
+fn state(host: &mut dyn Shelf, harness: &Harness) -> Result<State, Refusal> {
     let program = harness.programs[0];
-    let found = env.find(program)?;
+    let found = host.find(program)?;
     let candidates = kept_of(harness, &found)?;
-    let stored = env
+    let stored = host
         .get(&format!("{PATH_KEY}{}", harness.id))?
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let chosen = stored.is_some();
@@ -110,11 +110,11 @@ fn state(env: &mut dyn Env, harness: &Harness) -> Result<State, Refusal> {
 
 /// Every harness with the file that would run it. Input: the host. Output: one row per
 /// harness in catalog order.
-pub(crate) fn list(env: &mut dyn Env) -> Result<Vec<HarnessRow>, Refusal> {
+pub(crate) fn list(host: &mut dyn Shelf) -> Result<Vec<HarnessRow>, Refusal> {
     spec::catalog()
         .iter()
         .map(|harness| {
-            let state = state(env, harness)?;
+            let state = state(host, harness)?;
             Ok(HarnessRow {
                 id: harness.id.to_string(),
                 name: harness.name.to_string(),
@@ -128,9 +128,9 @@ pub(crate) fn list(env: &mut dyn Env) -> Result<Vec<HarnessRow>, Refusal> {
 
 /// The installed version of one harness. The latest release is not looked up, so `latest`
 /// is always none. Inputs: the host and the id. Output: the versions, or `harness_unknown`.
-pub(crate) fn versions(env: &mut dyn Env, id: &str) -> Result<HarnessVersions, Refusal> {
+pub(crate) fn versions(host: &mut dyn Shelf, id: &str) -> Result<HarnessVersions, Refusal> {
     let harness = known(id)?;
-    let state = state(env, harness)?;
+    let state = state(host, harness)?;
     Ok(HarnessVersions {
         id: harness.id.to_string(),
         installed: state.version,
@@ -140,9 +140,9 @@ pub(crate) fn versions(env: &mut dyn Env, id: &str) -> Result<HarnessVersions, R
 
 /// Looks for one harness again. Inputs: the host and the id. Output: the candidates, the
 /// file that would run it, none when the chosen one is gone, and whether one was chosen.
-pub(crate) fn find(env: &mut dyn Env, id: &str) -> Result<HarnessFound, Refusal> {
+pub(crate) fn find(host: &mut dyn Shelf, id: &str) -> Result<HarnessFound, Refusal> {
     let harness = known(id)?;
-    let state = state(env, harness)?;
+    let state = state(host, harness)?;
     Ok(HarnessFound {
         id: harness.id.to_string(),
         candidates: state.candidates,
@@ -156,7 +156,7 @@ pub(crate) fn find(env: &mut dyn Env, id: &str) -> Result<HarnessFound, Refusal>
 /// the path. Output: what a find answers afterwards, or `harness_unknown` or the path
 /// check's code, which saves nothing.
 pub(crate) fn choose(
-    env: &mut dyn Env,
+    host: &mut dyn Shelf,
     id: &str,
     path: Option<String>,
 ) -> Result<HarnessFound, Refusal> {
@@ -167,16 +167,16 @@ pub(crate) fn choose(
             if path.len() > PATH_BYTES_MAX {
                 return Err(failed(spec::PATH_TOO_LONG));
             }
-            let found = env.find(harness.programs[0])?;
+            let found = host.find(harness.programs[0])?;
             let kept = kept_of(harness, &found)?;
             let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
             spec::chosen(harness, &path, &kept).map_err(failed)?;
-            env.put(&key, path.into_bytes())?;
+            host.put(&key, path.into_bytes())?;
         }
-        None => env.remove(&key)?,
+        None => host.remove(&key)?,
     }
-    env.chosen_event(harness.id)?;
-    find(env, id)
+    host.chosen_event(harness.id)?;
+    find(host, id)
 }
 
 /// The harnesses plugin's server for the `harness` stem. It holds no state: the chosen

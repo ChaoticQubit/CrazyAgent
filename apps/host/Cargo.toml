@@ -28,6 +28,7 @@ crazyagent-kernel-security = { path = "../../crates/kernel/security" }
 crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
 crazyagent-landing = { path = "../../crates/landing" }
 crazyagent-plugin-context = { path = "../../plugins/t1/context" }
+crazyagent-plugin-harnesses = { path = "../../plugins/t2/harnesses" }
 crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
@@ -48,8 +49,8 @@ rustix = { version = "=1.1.5", features = ["fs", "process"] }
 crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
 
 [dev-dependencies]
-crazyagent-plugin-harnesses = { path = "../../plugins/t2/harnesses" }
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
+crazyagent-kernel-processes = { path = "../../crates/kernel/processes", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["io-util"] }

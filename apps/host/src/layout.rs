@@ -32,7 +32,6 @@ const PROFILES_FOLDER: &str = "sandbox-profiles";
 const AGENTS_FOLDER: &str = "agents";
 
 /// The leaf of a run's agent temp folder inside its run folder.
-#[cfg_attr(not(test), expect(dead_code))]
 const RUN_TMP: &str = "tmp";
 
 /// The leaf of a run's agent home inside its run folder.
@@ -64,6 +63,9 @@ const HARNESSES_FOLDER: &str = "harnesses";
 /// The leaf of the pinned Node's folder inside the setup folder.
 #[cfg(unix)]
 const NODE_FOLDER: &str = "node";
+
+/// The leaf under the setup folder of the pinned uv.
+const UV_FOLDER: &str = "uv";
 
 /// The leaf of the home folder an install child sees, inside the setup folder.
 #[cfg(unix)]
@@ -215,6 +217,7 @@ impl HostLayout {
         let setup = self.state_root.join(SETUP_FOLDER);
         SetupFolders {
             node: setup.join(NODE_FOLDER),
+            uv: setup.join(UV_FOLDER),
             prefix: setup.join(HARNESSES_FOLDER),
             home: setup.join(SETUP_HOME_FOLDER),
             user_config: setup.join(USER_CONFIG),
@@ -342,6 +345,8 @@ impl HostLayout {
 pub(crate) struct SetupFolders {
     pub(crate) setup: PathBuf,
     pub(crate) node: PathBuf,
+    /// The folder of the pinned uv.
+    pub(crate) uv: PathBuf,
     pub(crate) prefix: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) user_config: PathBuf,
@@ -590,7 +595,6 @@ pub(crate) fn agent_sandbox(
 
 /// The finding seed of the host: its hooks and its state root as the data folder.
 /// Input: the layout. Output: the seed.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn host_finding_seed(layout: &HostLayout) -> FindingSeed {
     FindingSeed {
         hooks: HOST_FINDING_HOOKS,
@@ -601,7 +605,6 @@ pub(crate) fn host_finding_seed(layout: &HostLayout) -> FindingSeed {
 
 /// Whether a path lies in a run's agent temp folder of a layout or in an agent's short temp
 /// folder. Inputs: the layout and the path. Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn in_agent_tmp_in(layout: &HostLayout, path: &Path) -> bool {
     kernel_sandbox::toolchains::in_agent_tmp(path)
         || path.strip_prefix(layout.agents()).is_ok_and(|rest| {
@@ -612,7 +615,6 @@ fn in_agent_tmp_in(layout: &HostLayout, path: &Path) -> bool {
 
 /// Whether a path lies in an agent temp folder, true when no layout is set.
 /// Input: the path. Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn in_agent_tmp(path: &Path) -> bool {
     hook_layout().is_none_or(|layout| in_agent_tmp_in(&layout, path))
 }
@@ -941,7 +943,6 @@ pub(crate) static HOST_HOOKS: ProfileHooks = ProfileHooks {
 };
 
 /// The host's program finding hooks, the only [`FindingHooks`] the host passes.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
     link_hops: kernel_processes::finding::links::link_hops,
     home_places: |_| Vec::new(),
