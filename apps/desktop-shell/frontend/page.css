@@ -282,7 +282,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .ui-table th { text-align: left; font-weight: var(--weight-ui); color: var(--text-2); }
 .ui-table th, .ui-table td { padding: var(--space-1) var(--space-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ui-table tr.ui-pressable:hover, .ui-table tr.ui-pressable:focus-visible { background: var(--surface); }
-.ui-kv { display: grid; grid-template-columns: max-content 1fr; gap: var(--space-1) var(--space-3); margin: 0; }
+.ui-kv { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; }
 .ui-kv-row { display: contents; }
 .ui-kv dd { margin: 0; }
 .ui-form { display: grid; gap: var(--space-3); max-width: 560px; }
@@ -412,6 +412,10 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .settings-nav-item:hover { background: var(--surface-2); color: var(--text); }
 .settings-nav-item[aria-current="page"] { background: var(--surface-3); color: var(--text); }
 .settings-nav-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.settings-theme, .settings-later { display: grid; gap: var(--space-3); justify-items: start; }
+.settings-theme p, .settings-later p { max-width: 60ch; }
+.frame-main:focus { outline: none; }
+.frame-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--danger-soft); }
 .settings-later-list { display: grid; gap: var(--space-2); padding-left: var(--space-4); color: var(--text-2); }
 @media (max-width: 760px) {
   .frame { grid-template-columns: 176px minmax(0, 1fr); }
