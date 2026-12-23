@@ -118,6 +118,7 @@ pub struct Size {
 }
 
 impl Size {
+    #[cfg(unix)]
     fn checked(self) -> Result<Self, &'static str> {
         let fits = |count: u16| (1..=SIZE_MAX).contains(&count);
         (fits(self.rows) && fits(self.cols))

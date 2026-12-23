@@ -699,6 +699,9 @@ impl agents::Provide for AgentCaps {
         if matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_already_closed"));
         }
+        if record.task == terminal::SESSION_TASK {
+            return Err(rejected("agents_terminal_only"));
+        }
         self.halt(&mut held, &id)?;
         let picked = self
             .accounts

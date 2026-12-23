@@ -155,6 +155,7 @@ pub struct ConfinedLaunch {
 }
 
 /// The terminal type of a launch on a pseudo-terminal.
+#[cfg(unix)]
 const TERMINAL_TYPE: &str = "xterm-256color";
 
 impl ConfinedLaunch {

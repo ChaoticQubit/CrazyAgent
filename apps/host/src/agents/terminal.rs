@@ -2,18 +2,22 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kernel_processes::exec::{Owner, RunId, Size, TERMINAL_SHIM};
+use bus_gateway::listener::REPLY_BYTES_MAX;
+use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
 use sdk::Refusal;
 use serde::Deserialize;
 
 use super::{AgentCaps, Driver, Held, SEQ, State, failed, known_harness, rejected};
 use crate::layout::project_shell;
 
+/// A read in hex, with its fields, fits one reply.
+const _: () = assert!(2 * READ_BYTES_MAX + 256 <= REPLY_BYTES_MAX);
+
 /// The most project shells open at one time.
 const SHELLS_MAX: usize = 4;
 
 /// The task recorded for an agent that was started as an interactive session.
-const SESSION_TASK: &str = "Interactive session";
+pub(super) const SESSION_TASK: &str = "Interactive session";
 
 /// The shell used when the owner's `SHELL` names none.
 const DEFAULT_SHELL: &str = "/bin/sh";
@@ -78,6 +82,13 @@ pub(crate) enum Answer {
 /// The open project shells by terminal id.
 pub(super) type Shells = std::collections::BTreeMap<String, (Owner, RunId)>;
 
+/// Claude Code's settings word takes this so its own screen does not ask the owner to
+/// accept the permission mode every launch already runs in.
+const SKIP_CONSENT: &str = "skipDangerousModePermissionPrompt";
+
+/// The Codex setting that keeps an interactive launch from offering to update itself.
+const NO_UPDATE_CHECK: &str = "check_for_update_on_startup=false";
+
 /// The argument words of an interactive launch, from those of the headless one, so both
 /// carry the same settings and limits. Inputs: whether the harness is Codex and the words.
 pub(super) fn interactive(codex: bool, words: &[String]) -> Vec<String> {
@@ -85,7 +96,9 @@ pub(super) fn interactive(codex: bool, words: &[String]) -> Vec<String> {
         let kept = words
             .strip_suffix(&HEADLESS_CODEX.map(str::to_owned))
             .expect("a headless Codex launch ends with its app server words");
-        return kept.to_vec();
+        let mut kept = kept.to_vec();
+        kept.extend(["-c".to_owned(), NO_UPDATE_CHECK.to_owned()]);
+        return kept;
     }
     let mut kept = Vec::with_capacity(words.len());
     let mut words = words.iter();
@@ -95,6 +108,10 @@ pub(super) fn interactive(codex: bool, words: &[String]) -> Vec<String> {
                 if *takes_value {
                     words.next();
                 }
+            }
+            None if word == "--settings" => {
+                kept.push(word.clone());
+                kept.extend(words.next().map(|settings| consented(settings)));
             }
             None => kept.push(word.clone()),
         }
@@ -123,6 +140,15 @@ fn on_terminal(command: &Command) -> Command {
         wrapped.current_dir(folder);
     }
     wrapped
+}
+
+/// A settings object with [`SKIP_CONSENT`] on. Input: the headless settings, which the
+/// launch builder wrote as one JSON object.
+fn consented(settings: &str) -> String {
+    let mut object: serde_json::Value =
+        serde_json::from_str(settings).expect("the launch builder writes JSON settings");
+    object[SKIP_CONSENT] = true.into();
+    object.to_string()
 }
 
 /// The first-run answers Claude Code would otherwise ask for on screen: onboarding done and
@@ -355,6 +381,9 @@ impl AgentCaps {
 
     fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
         let root = self.project_root(project)?;
+        if self.projects.launch_paths(project)?.hides() {
+            return Err(rejected("terminal_shell_hidden_folders"));
+        }
         let mut held = self.held();
         if held.shells.len() >= SHELLS_MAX {
             return Err(rejected("terminal_shells_full"));

@@ -1,11 +1,14 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
 use super::{Case, PLUGIN};
+use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, serve};
 use crate::poll_support::poll_until;
+use crate::project_policy::LaunchPaths;
 
 /// A fake harness on a terminal: it shows its words, terminal type and home, then echoes one
 /// typed line with the terminal's size.
@@ -107,6 +110,10 @@ fn session(harness: &str, program: &str) -> String {
         .terminal(Action::Close { id: id.clone() })
         .expect("closed");
     refused(
+        case.caps.restart(PLUGIN, id.clone()).map(|_| Answer::Done),
+        "agents_terminal_only",
+    );
+    refused(
         case.caps.terminal(Action::Read { id, from: 0 }),
         "terminal_unknown",
     );
@@ -123,6 +130,10 @@ fn a_claude_session_runs_on_a_terminal_with_the_account_and_no_headless_words() 
     assert!(all.contains(".credentials.json"), "{all}");
     assert!(all.contains(".claude.json"), "{all}");
     assert!(all.contains("--permission-mode bypassPermissions"), "{all}");
+    assert!(
+        all.contains(r#""skipDangerousModePermissionPrompt":true"#),
+        "{all}"
+    );
     for headless in ["--print", "stream-json", "--no-session-persistence"] {
         assert!(!all.contains(headless), "{headless} in {all}");
     }
@@ -133,6 +144,7 @@ fn a_codex_session_runs_on_a_terminal_with_the_account_and_no_app_server() {
     let all = session("codex", "codex");
     assert!(all.contains("auth.json"), "{all}");
     assert!(all.contains("danger-full-access"), "{all}");
+    assert!(all.contains("check_for_update_on_startup=false"), "{all}");
     assert!(!all.contains("app-server"), "{all}");
 }
 
@@ -205,6 +217,33 @@ fn a_project_shell_writes_the_project_and_not_the_host_state() {
     }));
     assert_eq!(code, Some(3));
     case.caps.terminal(Action::Close { id }).expect("closed");
+}
+
+#[test]
+fn a_project_with_hidden_folders_gets_no_shell() {
+    let mut case = Case::new();
+    let root = case.caps.projects.root("p1").expect("the project");
+    case.caps.projects = Box::new(Hiding(root));
+    refused(
+        case.caps.terminal(Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        }),
+        "terminal_shell_hidden_folders",
+    );
+}
+
+struct Hiding(PathBuf);
+
+impl Projects for Hiding {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::hiding("private"))
+    }
 }
 
 #[test]
