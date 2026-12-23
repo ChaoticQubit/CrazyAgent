@@ -1,0 +1,107 @@
+//! The screens over a real host: what the terminal draws and what a key press does.
+
+#![cfg(unix)]
+
+use std::time::{Duration, Instant};
+
+use crazyagent_tui::app::places::Places;
+use crazyagent_tui::app::run::Driver;
+use crazyagent_tui::app::{App, screen};
+use crazyagent_tui::glyphs::UNICODE;
+use crazyagent_tui::keys::Key;
+use crazyagent_tui::theme::{Appearance, Colors, Depth, Theme};
+use host_client::session::{Session, Timing};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use tokio::task::LocalSet;
+
+mod common;
+
+use common::{Host, fixture_base, state_root};
+
+const WIDTH: u16 = 120;
+const HEIGHT: u16 = 40;
+
+fn arrows() -> ui::Arrows {
+    ui::Arrows {
+        left: "←".into(),
+        right: "→".into(),
+        up: "↑".into(),
+        down: "↓".into(),
+    }
+}
+
+/// The screen as text, one line per row.
+fn text(driver: &mut Driver) -> String {
+    let area = Rect::new(0, 0, WIDTH, HEIGHT);
+    let mut buffer = Buffer::empty(area);
+    let theme = Theme::new(Depth::NoColor, Colors::Dark, Appearance::Dark);
+    screen::draw(&mut driver.app, &mut buffer, area, &theme, &UNICODE);
+    let mut out = String::new();
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Turns the driver until the screen satisfies the wanted check, or fails with the screen.
+async fn until(driver: &mut Driver, wanted: impl Fn(&str) -> bool) -> String {
+    let started = Instant::now();
+    loop {
+        driver.turn(Instant::now());
+        let shown = text(driver);
+        if wanted(&shown) && !driver.app.busy() {
+            return shown;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{shown}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A driver over a running host, its home pages starting.
+fn driver(base: &std::path::Path) -> Driver {
+    let endpoint = bus_gateway::listener::host_endpoint(&state_root(base));
+    let session = Session::new(Ok(endpoint), Box::new(|| false), Timing::default());
+    let app = App::new(Places::shipped(), arrows(), Instant::now());
+    Driver::new(app, session.for_terminal())
+}
+
+fn run(work: impl AsyncFnOnce(Driver)) {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    host.serving();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    LocalSet::new().block_on(&runtime, async { work(driver(&base)).await });
+}
+
+#[test]
+fn home_draws_the_placed_pages_and_settings_opens_from_the_links() {
+    run(async |mut driver| {
+        let home = until(&mut driver, |shown| !shown.contains("Loading")).await;
+        println!("{home}");
+        assert!(home.contains("Home"), "{home}");
+        assert!(home.contains("Settings"), "{home}");
+        assert!(!home.contains("background service"), "{home}");
+        assert!(!home.contains("Couldn't load"), "{home}");
+        driver.app.go(
+            crazyagent_tui::app::route::Route::Settings {
+                area: "accounts".into(),
+            },
+            Instant::now(),
+        );
+        let settings = until(&mut driver, |shown| !shown.contains("Loading")).await;
+        println!("{settings}");
+        assert!(settings.contains("Coming in later builds"), "{settings}");
+        driver.app.key(&Key::Char('?'), Instant::now());
+        let help = until(&mut driver, |shown| shown.contains("Change section")).await;
+        println!("{help}");
+        driver.app.key(&Key::Esc, Instant::now());
+        until(&mut driver, |shown| !shown.contains("Change section")).await;
+    });
+}

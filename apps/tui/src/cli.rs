@@ -1,10 +1,12 @@
 use std::ffi::OsString;
 use std::future::Future;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use bus_gateway::listener;
+use host_client::session::{Session, Timing};
 use kernel_processes::host_root;
 
 /// What the client prints for its help form and for any other argument.
@@ -94,6 +96,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         eprintln!("{}", Link::Failed("no_state_root".to_owned()).status_line());
         return ExitCode::FAILURE;
     };
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        return screens(listener::host_endpoint(&root));
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -112,6 +117,18 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         }
         Link::Failed(_) => {
             eprintln!("{}", link.status_line());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the screens over one host endpoint. Input: the endpoint. Output: the exit code.
+fn screens(endpoint: PathBuf) -> ExitCode {
+    let session = Session::new(Ok(endpoint), Box::new(|| false), Timing::default());
+    match crate::app::run::run(session.for_terminal()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("tui_terminal_failed {error}");
             ExitCode::FAILURE
         }
     }
