@@ -4,7 +4,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use bus_gateway::{Confirmed, Gateway, Grants};
+use kernel_storage::fs_home::home;
 use kernel_storage::fs_home::ticket::Tickets;
+use kernel_storage::fs_home::watch::HomeWatch;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::envelope::call_wire;
 use sdk::wire::{CALL_BYTES_MAX, refusal_to_wire};
@@ -58,6 +60,7 @@ pub struct Dispatch {
     switches: HostSwitches,
     writer: Mutex<Connection>,
     serving: Arc<Serving>,
+    home_watch: Mutex<Option<Arc<HomeWatch>>>,
 }
 
 impl Dispatch {
@@ -76,6 +79,7 @@ impl Dispatch {
             switches,
             writer: Mutex::new(writer),
             serving,
+            home_watch: Mutex::new(None),
         }
     }
 
@@ -162,7 +166,8 @@ impl Dispatch {
     ) -> Result<Vec<u8>, Refusal> {
         let at_ms = now_ms();
         let storage = StorageCaps::new(log, at_ms);
-        let fs = FsCaps::new(log.tx(), None, &TICKETS);
+        let watch = self.live_watch(log.tx(), capability);
+        let fs = FsCaps::new(log.tx(), watch.as_deref(), &TICKETS);
         let providers = Providers {
             storage: &storage,
             fs: &fs,
@@ -177,6 +182,31 @@ impl Dispatch {
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
         call_wire(&host, capability, input)
+    }
+
+    /// The process's watch of the saved home for a call that may read it, started on the
+    /// first such call and again when the saved home changed or stopped being readable.
+    /// None for any other capability, for no saved home and when the OS refuses the watch;
+    /// the provider then scans.
+    fn live_watch(&self, db: &Connection, capability: &str) -> Option<Arc<HomeWatch>> {
+        if !capability.starts_with("fs.") && !capability.starts_with("projects.") {
+            return None;
+        }
+        let saved = home::home(db).ok()??;
+        if !saved.is_absolute() {
+            return None;
+        }
+        let mut held = self
+            .home_watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let covers = held
+            .as_ref()
+            .is_some_and(|live| live.home() == saved && live.watching());
+        if !covers {
+            *held = HomeWatch::start(&saved).ok().map(Arc::new);
+        }
+        held.clone()
     }
 
     /// Writes the queued first refusals to the log in a transaction of their own. A busy

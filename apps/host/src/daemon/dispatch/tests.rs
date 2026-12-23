@@ -8,6 +8,7 @@ use crate::switches::HostSwitches;
 use bus_gateway::{Confirms, Grants};
 use crazyagent_plugin_workflow::{EndReason, Head, Pending, State, encode_head};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_storage::fs_home::home;
 use sdk::Tier;
 use sdk::generated::storage::Provide;
 use serde_json::{Value, json};
@@ -386,4 +387,26 @@ fn a_guarded_call_needs_the_owners_token() {
     ))
     .unwrap();
     assert_eq!(reply["refusal"]["code"], "capability_unserved", "{reply}");
+}
+
+/// A saved home is paged from the host's live watch, which follows the saved home when it
+/// changes; a scan would answer generation 0.
+#[test]
+fn a_saved_home_is_served_from_the_live_watch() {
+    let folder = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(folder.path()).unwrap();
+    let (_root, mut writer, dispatch) = rig();
+    let mut served = |home_name: &str, project: &str| {
+        let saved = base.join(home_name);
+        std::fs::create_dir_all(saved.join(project)).unwrap();
+        let tx = writer.transaction().unwrap();
+        home::set_home(&tx, &saved).unwrap();
+        tx.commit().unwrap();
+        let reply = call(&dispatch, "projects", Phase::Render, "fs.watch_home", WATCH);
+        assert_eq!(reply["output"]["folders"], json!([project]), "{reply}");
+        assert_ne!(reply["output"]["generation"], json!(0), "{reply}");
+        assert_ne!(reply["output"]["generation"], json!("0"), "{reply}");
+    };
+    served("first", "alpha");
+    served("second", "beta");
 }
