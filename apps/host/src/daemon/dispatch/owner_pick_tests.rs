@@ -191,3 +191,61 @@ fn a_move_stopped_part_way_is_undone_before_the_next_one_is_planned() {
     );
     assert_eq!(rig.saved().as_ref(), Some(&home));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_move_that_split_the_folders_survives_the_drop_the_frame_sends() {
+    let rig = rig();
+    let home = PathBuf::from(rig.folder("home"));
+    for project in ["alpha", "beta"] {
+        std::fs::create_dir(home.join(project)).unwrap();
+        std::fs::write(home.join(project).join("file"), project).unwrap();
+    }
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    let planned = rig.pick(Picking::MoveHome, &rig.folder("next"));
+    let input = json!({"target": planned["pick"].as_str().unwrap()}).to_string();
+    let next = PathBuf::from(rig.folder("next"));
+    std::fs::create_dir(next.join("beta")).unwrap();
+    let acl = |change: &str| {
+        let done = std::process::Command::new("/bin/chmod")
+            .args([change, "everyone deny add_subdirectory"])
+            .arg(&home)
+            .status()
+            .unwrap();
+        assert!(done.success());
+    };
+    acl("+a");
+    let mut confirms = Confirms::new();
+    confirms
+        .mint(
+            b"token",
+            b"session",
+            "projects.move_home",
+            input.as_bytes(),
+            0,
+        )
+        .unwrap();
+    let confirmed = confirms
+        .spend(
+            b"token",
+            b"session",
+            "projects.move_home",
+            input.as_bytes(),
+            1,
+        )
+        .unwrap();
+    let moved = rig.dispatch.call(
+        "viewer",
+        Phase::Act,
+        "projects.move_home",
+        input.as_bytes(),
+        Some(confirmed),
+    );
+    acl("-a");
+    assert_eq!(read(moved)["refusal"]["code"], "home_move_partial");
+    assert_eq!(rig.pick(Picking::DropMove, ""), json!({"done": true}));
+    let db = crate::store::reader(&rig.state).unwrap();
+    assert!(home::pending(&db).unwrap().is_some());
+    assert!(next.join("alpha/file").is_file());
+    assert!(home.join("beta/file").is_file());
+}

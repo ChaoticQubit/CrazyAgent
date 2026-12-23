@@ -1,7 +1,7 @@
 use kernel_storage::fs_home::held::{self, Held};
 use kernel_storage::fs_home::home::{self, MoveMode};
 use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
-use kernel_storage::fs_home::move_home::{self, Settled};
+use kernel_storage::fs_home::move_home::{self, Ran, Settled};
 use kernel_storage::fs_home::pick::{PickKind, Picks};
 use kernel_storage::fs_home::{ticket::Tickets, watch};
 use rusqlite::Connection;
@@ -203,12 +203,16 @@ impl fs::Provide for FsCaps<'_> {
         let (from, to) = match hold_both(&pending.origin, &pending.target, state_root) {
             Ok(both) => both,
             Err(refusal) => {
-                settle_logged(self.state, state_root, exchange, None);
+                settle_logged(self.state, state_root, exchange, Ran::Not, None);
                 return Err(move_refusal(true, &refusal.0));
             }
         };
         let moved = move_home::move_folders(&from, &to, &pending.folders, exchange);
-        let settled = settle_logged(self.state, state_root, exchange, Some((&from, &to)));
+        let ran = match &moved {
+            Err(failure) if failure.0 != "home_move_partial" => Ran::RolledBack,
+            _ => Ran::Through,
+        };
+        let settled = settle_logged(self.state, state_root, exchange, ran, Some((&from, &to)));
         if let Err(refusal) = moved {
             return Err(move_refusal(false, &refusal.0));
         }
@@ -242,17 +246,18 @@ fn hold_both(
     Ok((from, to))
 }
 
-/// Settles the pending home move of `exchange`: with the held homes once its disk work ran,
-/// or without them to forget a move refused before its disk work. A settle that fails logs
+/// Settles the pending home move of `exchange`: with how its disk work ended and the held
+/// homes once it ran, or without them to forget a move refused before its disk work. A settle that fails logs
 /// one line with no path and leaves the pending move for the next start. Inputs: the store,
-/// the state root, the exchange and the held homes. Output: how it settled, if it did.
+/// the state root, the exchange, how the work ended and the held homes. Output: how it settled, if it did.
 fn settle_logged(
     state: &Connection,
     state_root: &Path,
     exchange: u64,
+    ran: Ran,
     held: Option<(&Held, &Held)>,
 ) -> Option<Settled> {
-    match move_home::settle(state, state_root, Some(exchange), held.is_some(), held) {
+    match move_home::settle(state, state_root, Some(exchange), ran, held) {
         Ok(settled) => settled,
         Err(_) => {
             eprintln!("home_move_settle_failed exchange={exchange}");

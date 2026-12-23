@@ -170,7 +170,9 @@ impl Dispatch {
             Picking::NewFolder => new_folder(&db, value).map(|()| None),
             Picking::DropMove => {
                 *moving = None;
-                end_move(&db, &self.state_root).map(|()| None)
+                move_home::drop_unstarted(&db, &self.state_root)
+                    .map(|()| None)
+                    .map_err(|_| crate::session::STORE_FAILED)
             }
             Picking::MoveHome => {
                 *moving = None;
