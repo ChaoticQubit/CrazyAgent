@@ -1,5 +1,6 @@
 import { createFrame } from "./frame.js";
 import { createLinkBar, createSession } from "./session.js";
+import { createTerminalBox } from "./terminal-box.js";
 
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
@@ -25,7 +26,10 @@ async function main() {
   root.append(top, stage);
   const bar = createLinkBar(document, top, session.status);
   bar.update({ state: "starting", failure: null });
+  const { invoke, Channel } = window.__TAURI__.core;
+  const terminals = createTerminalBox({ window, document, invoke, Channel });
   createFrame({
+    terminals,
     document,
     root: stage,
     target: window,

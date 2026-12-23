@@ -6,6 +6,7 @@ import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
 import { view } from "./view.js";
+import { TERMINAL_PLUGINS } from "./terminals.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
 export const PULL_MS = 500;
@@ -229,6 +230,7 @@ export function createFrame(env) {
   function entryFor(index, parent) {
     const place = places[index];
     const wrap = el("section", "frame-page");
+    wrap.setAttribute("data-plugin", place.plugin);
     const container = el("div", "frame-view");
     const note = el("p", "frame-error");
     wrap.append(container, note);
@@ -243,6 +245,7 @@ export function createFrame(env) {
           env.location.hash = hash;
           return true;
         }
+        if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (!started) flush(entry.plugin);
         return started;

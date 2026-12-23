@@ -340,6 +340,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "route.js"
             || name == "keys.js"
             || name == "settings.js"
+            || name == "terminals.js"
         {
             &[]
         } else if name == "frame.js" {
@@ -351,11 +352,14 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./places.js",
                 "./route.js",
                 "./settings.js",
+                "./terminals.js",
                 "./view.js",
             ]
+        } else if name == "terminal-box.js" {
+            &["./terminals.js"]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
-            &["./frame.js", "./session.js"]
+            &["./frame.js", "./session.js", "./terminal-box.js"]
         };
         for specifier in import_specifiers(text) {
             assert!(
