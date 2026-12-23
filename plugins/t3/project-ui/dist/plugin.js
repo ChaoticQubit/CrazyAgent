@@ -513,8 +513,8 @@ return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, e
 
 const __m3 = (() => {
 const { list } = __m2;
-const NAME_PAGE = 64;
-const NAME_PAGES = 8;
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
 
 const PLATFORMS                                                                         = [

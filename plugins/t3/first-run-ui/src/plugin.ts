@@ -1,14 +1,12 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
-import { accounts } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { firstAccounts } from "../../dashboard-ui/src/setup.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
-
-const ACCOUNTS_PAGE = 64;
 
 type StepId = "tools" | "harnesses" | "accounts";
 
@@ -35,10 +33,10 @@ let note = "";
  * host and the render input. Output: the reply, empty when nothing is left. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
   const listed = await list(host);
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const tools = await status(host);
   if (!listed.ok) return reply(stack());
-  const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
+  const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
   const done: Record<StepId, boolean | null> = {
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,

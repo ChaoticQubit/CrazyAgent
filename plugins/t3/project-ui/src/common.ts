@@ -2,8 +2,8 @@ import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { ProjectPlatform } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 
-const NAME_PAGE = 64;
-const NAME_PAGES = 8;
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
 
 export const PLATFORMS: readonly { readonly value: ProjectPlatform; readonly label: string }[] = [
@@ -15,7 +15,7 @@ export const PLATFORMS: readonly { readonly value: ProjectPlatform; readonly lab
   { value: "other", label: "Other" },
 ];
 
-/** A project's name, looked for in at most eight pages of the project list. Inputs: the host
+/** A project's name, looked for in at most sixteen pages of the project list. Inputs: the host
  * and the project id. Output: the name, or null when the list does not hold it. */
 export async function projectName(host: Host, project: string): Promise<string | null> {
   let after: string | null = null;
