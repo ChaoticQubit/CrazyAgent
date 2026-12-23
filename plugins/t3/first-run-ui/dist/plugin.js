@@ -149,7 +149,7 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 })();
 
 const __m1 = (() => {
-const { call } = __m0;
+const { call, encodeU64 } = __m0;
 const LIST             = {
   name: "harness.list",
   tier: "t2",
@@ -194,6 +194,87 @@ function choosePath(
   return call(host, CHOOSE_PATH, { id, path }, (value) => value                );
 }
 
+const SIGN_IN             = {
+  name: "harness.sign_in",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signIn(
+  host      ,
+  harness        ,
+  account        ,
+  device_code         ,
+)                          {
+  return call(
+    host,
+    SIGN_IN,
+    {
+      harness,
+      account: encodeU64(account),
+      device_code,
+    },
+    (value) => value          ,
+  );
+}
+
+const SIGN_IN_STATUS             = {
+  name: "harness.sign_in_status",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function signInStatus(
+  host      ,
+  harness        ,
+  account        ,
+)                          {
+  return call(
+    host,
+    SIGN_IN_STATUS,
+    {
+      harness,
+      account: encodeU64(account),
+    },
+    (value) => value          ,
+  );
+}
+
+const SIGN_IN_CODE             = {
+  name: "harness.sign_in_code",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signInCode(
+  host      ,
+  harness        ,
+  account        ,
+  code        ,
+)                        {
+  return call(host, SIGN_IN_CODE, { harness, account: encodeU64(account), code }, () => null);
+}
+
+const SIGN_IN_CANCEL             = {
+  name: "harness.sign_in_cancel",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signInCancel(host      , harness        , account        )                        {
+  return call(host, SIGN_IN_CANCEL, { harness, account: encodeU64(account) }, () => null);
+}
+
+const SIGN_OUT             = {
+  name: "harness.sign_out",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signOut(host      , harness        , account        )                        {
+  return call(host, SIGN_OUT, { harness, account: encodeU64(account) }, () => null);
+}
+
 const HARNESS_EVENT_KINDS = ["HarnessPathChosen"]         ;
 
 function decodeHarnessEvent(kind        , body      )                      {
@@ -204,7 +285,7 @@ function decodeHarnessEvent(kind        , body      )                      {
       return null;
   }
 }
-return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
 const __m2 = (() => {
@@ -1002,53 +1083,6 @@ return { chooseFolder, draw, change, forget };
 })();
 
 const __m10 = (() => {
-const { install, installMany, queued, settings } = __m5;
-const { actionable, button, clean, el, heading, row, text } = __m4;
-const { job, jobLines, marker, refusalWords } = __m6;
-async function harnessStep(host      , listed                       )                  {
-  const rules = await settings(host);
-  const waiting = await queued(host);
-  const offered = rules.ok && waiting.ok && rules.value.install === "on";
-  const picks           = [];
-  const cards         = [];
-  for (const one of listed.filter((each) => actionable(each.id))) {
-    const present = one.path !== null;
-    const found = await job(host, one.id, waiting.ok ? waiting.value : []);
-    const offer = offered && !present && found.state === "idle";
-    const failed = found.ended !== null && !found.ended.ok;
-    if (offer && !failed) picks.push(one.id);
-    cards.push(el(
-      { kind: "card", action: null },
-      row(heading(clean(one.name)), el({
-        kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
-      })),
-      ...(present ? [] : jobLines(found)),
-      ...(offer && failed ? [button(`Try again: ${clean(one.name)}`, `install:${one.id}`)] : []),
-      ...(offer && !failed ? [el({ kind: "switch", id: `pick-${one.id}`, label: `Install ${clean(one.name)}`, on: true })] : []),
-    ));
-  }
-  return [
-    ...cards,
-    ...(offered ? [] : [text("Installing from the app isn't available. Install them yourself, then choose Check again.", "muted")]),
-    ...(picks.length === 0 ? [] : [button("Install picked harnesses", "install-picked", picks.map((id) => `pick-${id}`))]),
-  ];
-}
-
-async function installHarnesses(host      , id        , inputs                                     )                  {
-  const picked = id === "install-picked"
-    ? Object.keys(inputs).filter((key) => key.startsWith("pick-") && inputs[key] === "true").map((key) => key.slice("pick-".length))
-    : [id.slice("install:".length)];
-  if (picked.length === 0) return "Pick a harness to install.";
-  const keep = await marker(host, picked);
-  const done = picked.length === 1 ? await install(host, picked[0] ) : await installMany(host, picked);
-  if (!done.ok) return refusalWords(done.refusal);
-  keep();
-  return "";
-}
-return { harnessStep, installHarnesses };
-})();
-
-const __m11 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeAccount(value         )       {
   return {
@@ -1649,8 +1683,479 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
+const __m11 = (() => {
+const { accounts } = __m10;
+const { button, clean, el, stack, text } = __m4;
+const PAGE_SIZE = 32;
+const PAGES_MAX = 2;
+
+const WORDS                                      = {
+  account_name_invalid: "Use an account name of up to 60 characters on one line.",
+  account_url_invalid: "Enter a full URL that starts with https://, or http://127.0.0.1 for this computer.",
+  account_url_required: "Enter a full URL that starts with https://, or http://127.0.0.1 for this computer.",
+  account_url_port_refused: "Use the server's https port, such as 443. Ports 80, 988 and 32526 on another machine are refused, since cloud metadata services answer there.",
+  account_local_url_required: "Enter a URL on this computer, such as http://127.0.0.1:11434.",
+  account_model_required: "Choose a model.",
+  account_model_invalid: "Use a model name without spaces.",
+  account_models_unavailable: "Couldn't list models at this URL. Type the model name instead.",
+  account_check_unsupported: "This account can't be checked.",
+  account_key_missing: "This account has no saved key.",
+  account_not_found: "This account is gone.",
+  account_plan_invalid: "That rank or reserve isn't valid.",
+  pool_members_invalid: "A pool can hold up to 15 accounts. Remove one to add another.",
+  pool_not_found: "This pool is gone.",
+  agents_sign_ins_full: "Too many sign-ins are open. Finish or cancel one first.",
+  agents_sign_in_failed: "Sign-in didn't finish.",
+  agents_sign_in_keychain: "Couldn't prepare the keychain this account signs in to.",
+  agents_sign_in_code_invalid: "Paste the code exactly as Claude shows it.",
+  agents_sign_in_not_waiting: "This sign-in isn't waiting for a code.",
+  agents_sign_out_unconfirmed: "Signed out here, but the program didn't confirm it.",
+  agents_no_account: "This account is gone.",
+  exec_program_missing: "Its program isn't installed. Install it in Settings, Harnesses.",
+  capability_needs_owner: "Not confirmed, so nothing changed.",
+};
+
+function why(refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return Object.hasOwn(WORDS, code) ? WORDS[code]           : `It didn't work (${clean(code)}).`;
+}
+
+async function allAccounts(
+  host                                ,
+  after               ,
+)                                                                                  {
+  const items            = [];
+  let from = after;
+  for (let page = 0; page < PAGES_MAX; page += 1) {
+    const read = await accounts(host, from, PAGE_SIZE);
+    if (!read.ok) return read;
+    items.push(...read.value.items);
+    const last = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) return { ok: true, value: { items, more: false } };
+    from = last.id;
+  }
+  return { ok: true, value: { items, more: true } };
+}
+
+const andList = (names                   )         =>
+  names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+const note = (value        , tone       = "muted")                  =>
+  value === "" ? [] : [el({ kind: "notice", text: clean(value), tone })];
+
+const failed = (message        )       =>
+  stack(el({ kind: "load_error", text: message }), button("Try again", "retry"));
+
+const field = (id        , label        , value        )       =>
+  el({ kind: "field", id, label, value: value.replace(/[\p{Cc}\p{Cf}]/gu, " "), multiline: false });
+
+const hint = (value        )       => text(value, "muted");
+
+function picker(
+  kind                        ,
+  id        ,
+  label        ,
+  offered                   ,
+  value        ,
+)       {
+  const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
+  const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
+  return el({ kind, id, label, choices, selected });
+}
+
+const form = (id        , label        , action        , inputs                   , ...kids                 )       =>
+  el({ kind: "form", id, label, submit: { id: action, inputs } }, ...kids);
+return { why, allAccounts, andList, note, failed, field, hint, picker, form };
+})();
+
 const __m12 = (() => {
-const { accounts } = __m11;
+const { signIn, signInCancel, signInCode, signInStatus } = __m1;
+const { button, clean, el, heading, row, stack, text } = __m4;
+const { field, form, hint, note, why } = __m11;
+const MAKERS                                                                                        = {
+  chatgpt: { harness: "codex", maker: "ChatGPT" },
+  claude: { harness: "claude-code", maker: "Claude" },
+};
+
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const LINK_CHARS_MAX = 8192;
+
+const subscriptionProvider = (provider        )          => Object.hasOwn(MAKERS, provider);
+
+const harnessOf = (provider        )         => MAKERS[provider]?.harness ?? "";
+
+const openPanel = (account        , provider        )        =>
+  ({ account, provider, started: false, codeSent: false, problem: "" });
+
+const cancelButton = (label        )       => button(label, "signin-cancel");
+
+function starts(provider        )       {
+  if (provider === "chatgpt") {
+    return row(button("Get sign-in code", "signin-start"), button("Sign in in this browser instead", "signin-browser"));
+  }
+  return row(button("Open Claude sign-in", "signin-start"));
+}
+
+const address = (url        )         => url.replace(UNDRAWABLE, " ").slice(0, LINK_CHARS_MAX);
+
+function codeForm()       {
+  return stack(
+    form("signin-code-form", "Send code", "signin-send", ["signin-code"],
+      field("signin-code", "Paste the code from the Claude page", "")),
+    hint("Only if Claude shows you a code. It's sent once and not kept."),
+  );
+}
+
+function waiting(panel       , read        )                  {
+  const kids         = [];
+  if (read.code !== "") {
+    kids.push(text("Enter this code on the sign-in page:"), text(clean(read.code), "accent"), hint("Sign-in page"));
+  } else kids.push(hint("Open this page in your browser to sign in"));
+  if (read.url !== "") kids.push(text(address(read.url)));
+  if (read.wants_code && !panel.codeSent) kids.push(codeForm());
+  kids.push(
+    text(panel.codeSent ? "Code sent. Waiting for Claude to finish signing in..." : "Waiting for you to finish signing in..."),
+    row(button("Check now", "signin-check"), cancelButton("Cancel sign-in")),
+  );
+  return kids;
+}
+
+function body(panel       , read        )                  {
+  if (read.state === "starting") {
+    return [text("Starting sign-in..."), row(button("Check now", "signin-check"), cancelButton("Cancel sign-in"))];
+  }
+  if (read.state === "waiting") return waiting(panel, read);
+  if (read.state === "signed_in") return [text("Signed in.", "success"), row(button("Done", "signin-done"))];
+  if (read.state === "failed") {
+    return [text("Sign-in didn't finish.", "danger"), starts(panel.provider)];
+  }
+  return [starts(panel.provider)];
+}
+
+async function signInPanel(host      , panel       , unfinished                  = [])                {
+  const maker = MAKERS[panel.provider]?.maker ?? "";
+  const head = [heading(`Sign in with ${maker}`), ...note(panel.problem, "danger")];
+  if (!panel.started) return stack(...head, starts(panel.provider), ...unfinished);
+  const read = await signInStatus(host, harnessOf(panel.provider), panel.account);
+  if (!read.ok) {
+    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
+    return stack(...head, refused, row(button("Check now", "signin-check")), ...unfinished);
+  }
+  return stack(...head, ...body(panel, read.value), ...(read.value.state === "signed_in" ? [] : unfinished));
+}
+
+async function signInAct(
+  host      ,
+  panel       ,
+  id        ,
+  inputs                                   ,
+)                 {
+  const harness = harnessOf(panel.provider);
+  if (id === "signin-start" || id === "signin-browser") {
+    const device = panel.provider === "chatgpt" && id === "signin-start";
+    const begun = await signIn(host, harness, panel.account, device);
+    if (!begun.ok) return { ...panel, problem: why(begun.refusal) };
+    return { ...panel, started: true, codeSent: false, problem: "" };
+  }
+  if (id === "signin-send") {
+    const code = (inputs["signin-code"] ?? "").trim();
+    if (code === "") return { ...panel, problem: "Paste the code first." };
+    const sent = await signInCode(host, harness, panel.account, code);
+    return sent.ok ? { ...panel, codeSent: true, problem: "" } : { ...panel, problem: why(sent.refusal) };
+  }
+  if (id === "signin-cancel") {
+    const stopped = await signInCancel(host, harness, panel.account);
+    return stopped.ok ? { ...panel, started: false, problem: "" } : { ...panel, problem: why(stopped.refusal) };
+  }
+  return { ...panel, problem: "" };
+}
+return { subscriptionProvider, harnessOf, openPanel, signInPanel, signInAct };
+})();
+
+const __m13 = (() => {
+const { add, catalog, check, localModels, remove } = __m10;
+const { button, clean, el, heading, row, stack, text } = __m4;
+const { signInStatus } = __m1;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m11;
+const { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } = __m12;
+const MODELS_MAX = 64;
+
+const TILES                                                                                    = {
+  chatgpt: { name: "ChatGPT", line: "Sign in with your ChatGPT subscription." },
+  claude: { name: "Claude", line: "Sign in with your Claude subscription." },
+  openai_api: { name: "OpenAI", line: "Use an OpenAI API key." },
+  anthropic_api: { name: "Anthropic", line: "Use an Anthropic API key." },
+  gemini: { name: "Gemini", line: "Pay-as-you-go Google Gemini API key." },
+  openrouter: { name: "OpenRouter", line: "One key for many models." },
+  openai_compatible: { name: "OpenAI-compatible URL", line: "Any server that speaks the OpenAI API." },
+  local: { name: "Local models (Ollama)", line: "Ollama, LM Studio or a server on this computer." },
+};
+
+let step       = { kind: "closed" };
+
+const adding = ()          => step.kind !== "closed";
+
+async function offers(host      )                                   {
+  const read = await catalog(host);
+  if (!read.ok) return null;
+  return read.value.providers
+    .flatMap((provider) => {
+      const own = subscriptionProvider(provider.provider);
+      const entry = provider.methods.find((method) => (method.method === "subscription") === own);
+      return entry === undefined ? [] : [{ provider, entry }];
+    });
+}
+
+const tileOf = (provider               )                                                   =>
+  Object.hasOwn(TILES, provider.provider)
+    ? TILES[provider.provider]
+    : { name: clean(provider.name), line: "" };
+
+async function defaultName(host      , provider               )                  {
+  const read = await allAccounts(host, null);
+  const taken = new Set(read.ok ? read.value.items.map((account) => account.label) : []);
+  const short = (provider.name.split(" / ")[0]          ).replace(/ \(.*\)$/u, "");
+  let index = 1;
+  while (taken.has(`${short} ${index}`)) index += 1;
+  return `${short} ${index}`;
+}
+
+function tiles(list                  )       {
+  return stack(
+    heading("Add an account"),
+    ...list.map(({ provider }) => el(
+      { kind: "card", action: { id: `add-pick:${provider.provider}` } },
+      heading(tileOf(provider).name),
+      hint(tileOf(provider).line),
+    )),
+    button("Cancel", "add-close"),
+  );
+}
+
+async function entryForm(host      , offer       , at                                 )                {
+  const { entry, provider } = offer;
+  const local = provider.provider === "local";
+  const draft = at.draft ?? {
+    name: await defaultName(host, provider),
+    url: entry.url_preset ?? "",
+    model: "",
+    keyed: false,
+  };
+  const inputs = ["account-name"];
+  const kids         = [field("account-name", "Account name", draft.name)];
+  if (entry.url !== "hidden") {
+    inputs.push("account-url");
+    kids.push(
+      field("account-url", "Base URL", draft.url),
+      hint(local ? "Ollama listens on http://127.0.0.1:11434/v1 by default." : "For example https://api.together.xyz/v1"),
+    );
+  }
+  if (entry.key === "optional") {
+    inputs.push("account-keyed");
+    kids.push(el({ kind: "switch", id: "account-keyed", label: "This server needs an API key", on: draft.keyed }));
+  }
+  if (entry.key !== "hidden") {
+    kids.push(hint("CrazyAgent asks you for the key after you choose Save. You won't see it again."));
+  }
+  if (entry.model !== "hidden") {
+    inputs.push("account-model");
+    const label = local || entry.method === "url" ? "Model" : "Default model";
+    kids.push(at.found.length > 0
+      ? picker("select", "account-model", label, at.found.map((model, index) => ({ value: `m${index}`, label: model })), `m${at.found.indexOf(draft.model)}`)
+      : field("account-model", label, draft.model));
+  }
+  if (local) kids.push(row(button("Find models", "add-find", ["account-name", "account-url", "account-model"])));
+  return stack(
+    heading(clean(entry.label)),
+    form("add-account", "Add account", "add-save", inputs, ...kids),
+    ...note(at.error, "danger"),
+    row(button("Back", "add-open"), button("Cancel", "add-close")),
+  );
+}
+
+async function addPage(host      )                {
+  const at = step;
+  if (at.kind === "signin") {
+    return signInPanel(host, at.panel, [
+      hint("Leaving before it's signed in removes this account."),
+      row(button("Stop signing in", "add-close")),
+    ]);
+  }
+  if (at.kind === "done") {
+    return stack(
+      heading("Account added"),
+      text(clean(at.name)),
+      text(at.line),
+      row(button("Done", "add-close"), button("Add another account", "add-open")),
+    );
+  }
+  const list = await offers(host);
+  if (list === null) return stack(failed("Couldn't load the kinds of account."), button("Cancel", "add-close"));
+  if (at.kind === "form") {
+    const offer = list.find((each) => each.provider.provider === at.provider);
+    if (offer !== undefined) return entryForm(host, offer, at);
+  }
+  return tiles(list);
+}
+
+async function addedLine(host      , account        , method        )                  {
+  if (method === "api_key") return "Key saved. CrazyAgent will check it the first time an agent uses it.";
+  const checked = await check(host, account);
+  if (!checked.ok) {
+    const unsupported = "code" in checked.refusal && checked.refusal.code === "account_check_unsupported";
+    return unsupported ? "Saved." : `Saved. ${why(checked.refusal)}`;
+  }
+  if (!checked.value.reachable) return "Saved. Can't reach this URL. Check the address and that the server is running.";
+  if (!checked.value.accepted) return "Saved. This URL didn't accept the key. Check it and try again.";
+  const count = checked.value.models.length;
+  return `Connected. ${count} ${count === 1 ? "model" : "models"} found.`;
+}
+
+async function find(host      , url        )                                                                         {
+  const read = await localModels(host, url);
+  if (!read.ok) return { found: [], error: why(read.refusal) };
+  const found = [...new Set(read.value.models.filter((model) => clean(model) === model && model !== ""))]
+    .slice(0, MODELS_MAX);
+  const error = found.length > 0 ? ""
+    : `No models found. Pull one on the local server at ${url}, then try again.`;
+  return { found, error };
+}
+
+function typedModel(at                                 , inputs        )         {
+  const value = (inputs["account-model"] ?? "").trim();
+  return at.found.length > 0 ? at.found[Number(value.slice(1))] ?? "" : value;
+}
+
+async function save(host      , at                                 , inputs        )                {
+  const offer = (await offers(host))?.find((each) => each.provider.provider === at.provider);
+  if (offer === undefined) return;
+  const { entry, provider } = offer;
+  const name = (inputs["account-name"] ?? "").trim();
+  const url = (inputs["account-url"] ?? "").trim();
+  const model = typedModel(at, inputs);
+  const keyed = entry.key === "required" || (entry.key === "optional" && inputs["account-keyed"] === "true");
+  const draft = { name, url, model, keyed };
+  const refuse = (error        )       => {
+    step = { ...at, draft, error };
+  };
+  if (name === "" || [...name].length > 60 || /\p{Cc}/u.test(name)) {
+    return refuse("Use an account name of up to 60 characters on one line.");
+  }
+  if (entry.url === "required" && url === "") {
+    return refuse("Enter a full URL that starts with https://, or http://127.0.0.1 for this computer.");
+  }
+  if (entry.model === "required" && model === "") return refuse("Choose a model.");
+  if (/\s/u.test(model)) return refuse("Use a model name without spaces.");
+  const added = await add(host, {
+    provider: provider.provider,
+    method: entry.method,
+    name,
+    url: entry.url === "hidden" || url === "" ? null : url,
+    model: entry.model === "hidden" || model === "" ? null : model,
+    with_key: keyed,
+  });
+  if (!added.ok) return refuse(why(added.refusal));
+  if (entry.method === "subscription") {
+    step = { kind: "signin", name, panel: openPanel(added.value, provider.provider) };
+    return;
+  }
+  step = { kind: "done", name, line: await addedLine(host, added.value, entry.method) };
+}
+
+async function abandon(host      , panel       )                  {
+  const harness = harnessOf(panel.provider);
+  if (panel.started) {
+    const read = await signInStatus(host, harness, panel.account);
+    if (read.ok && read.value.state === "signed_in") return "";
+    await signInAct(host, panel, "signin-cancel", {});
+  }
+  const removed = await remove(host, panel.account);
+  return removed.ok ? "" : why(removed.refusal);
+}
+
+async function onSignIn(host      , at                                   , id        , inputs        )                {
+  if (id === "signin-done") step = { kind: "closed" };
+  else if (id === "signin-cancel") {
+    await abandon(host, at.panel);
+    step = { kind: "closed" };
+  } else step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
+}
+
+async function addAct(host      , id        , inputs        )                {
+  const at = step;
+  if (at.kind === "signin") {
+    if (id === "add-close") {
+      await abandon(host, at.panel);
+      step = { kind: "closed" };
+    } else await onSignIn(host, at, id, inputs);
+    return;
+  }
+  if (id === "add-open") step = { kind: "tiles" };
+  else if (id === "add-close") step = { kind: "closed" };
+  else if (id.startsWith("add-pick:")) {
+    step = { kind: "form", provider: id.slice("add-pick:".length), draft: null, found: [], error: "" };
+  } else if (at.kind !== "form") return;
+  else if (id === "add-save") await save(host, at, inputs);
+  else if (id === "add-find") {
+    const url = (inputs["account-url"] ?? "").trim();
+    const draft = {
+      name: inputs["account-name"] ?? "", url, model: typedModel(at, inputs), keyed: false,
+    };
+    step = { ...at, draft, ...await find(host, url) };
+  }
+}
+return { adding, addPage, addAct };
+})();
+
+const __m14 = (() => {
+const { install, installMany, queued, settings } = __m5;
+const { actionable, button, clean, el, heading, row, text } = __m4;
+const { job, jobLines, marker, refusalWords } = __m6;
+async function harnessStep(host      , listed                       )                  {
+  const rules = await settings(host);
+  const waiting = await queued(host);
+  const offered = rules.ok && waiting.ok && rules.value.install === "on";
+  const picks           = [];
+  const cards         = [];
+  for (const one of listed.filter((each) => actionable(each.id))) {
+    const present = one.path !== null;
+    const found = await job(host, one.id, waiting.ok ? waiting.value : []);
+    const offer = offered && !present && found.state === "idle";
+    const failed = found.ended !== null && !found.ended.ok;
+    if (offer && !failed) picks.push(one.id);
+    cards.push(el(
+      { kind: "card", action: null },
+      row(heading(clean(one.name)), el({
+        kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
+      })),
+      ...(present ? [] : jobLines(found)),
+      ...(offer && failed ? [button(`Try again: ${clean(one.name)}`, `install:${one.id}`)] : []),
+      ...(offer && !failed ? [el({ kind: "switch", id: `pick-${one.id}`, label: `Install ${clean(one.name)}`, on: true })] : []),
+    ));
+  }
+  return [
+    ...cards,
+    ...(offered ? [] : [text("Installing from the app isn't available. Install them yourself, then choose Check again.", "muted")]),
+    ...(picks.length === 0 ? [] : [button("Install picked harnesses", "install-picked", picks.map((id) => `pick-${id}`))]),
+  ];
+}
+
+async function installHarnesses(host      , id        , inputs                                     )                  {
+  const picked = id === "install-picked"
+    ? Object.keys(inputs).filter((key) => key.startsWith("pick-") && inputs[key] === "true").map((key) => key.slice("pick-".length))
+    : [id.slice("install:".length)];
+  if (picked.length === 0) return "Pick a harness to install.";
+  const keep = await marker(host, picked);
+  const done = picked.length === 1 ? await install(host, picked[0] ) : await installMany(host, picked);
+  if (!done.ok) return refusalWords(done.refusal);
+  keep();
+  return "";
+}
+return { harnessStep, installHarnesses };
+})();
+
+const __m15 = (() => {
+const { accounts } = __m10;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
 
@@ -1694,8 +2199,9 @@ const { skip, skipped, status } = __m3;
 const { button, clean, heading, reply, row, stack, text } = __m4;
 const { installTool, toolSection } = __m7;
 const { chooseFolder } = __m9;
-const { harnessStep, installHarnesses } = __m10;
-const { firstAccounts, firstRun } = __m12;
+const { addAct, adding, addPage } = __m13;
+const { harnessStep, installHarnesses } = __m14;
+const { firstAccounts, firstRun } = __m15;
 
 const KINDS = [
   "harness.HarnessPathChosen",
@@ -1751,7 +2257,7 @@ async function render(host      , _input             )                       {
     ? [await toolSection(host)]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
-      : [button("Add account", "go:settings:accounts")];
+      : [adding() ? await addPage(host) : button("Add account", "add-open")];
   return reply(stack(
     row(...shown.map((step) => text(
       `${step.label}${done[step.id] === true ? ": done" : ""}`,
@@ -1770,7 +2276,10 @@ async function render(host      , _input             )                       {
 
 async function act(host      , action                                                                                )                {
   note = "";
-  if (action.id.startsWith("skip:")) {
+  if (action.id.startsWith("add-") || action.id.startsWith("signin-")) {
+    await addAct(host, action.id, action.inputs ?? {});
+  } else if (action.id.startsWith("skip:")) {
+    if (adding()) await addAct(host, "add-close", {});
     const step = STEPS.find((each) => `skip:${each.id}` === action.id);
     if (step !== undefined) {
       const kept = await skip(host, step.id);

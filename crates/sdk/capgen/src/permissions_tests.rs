@@ -141,6 +141,8 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "agents.sign_in",
         "agents.sign_out",
         "app_settings.set_channel",
+        "harness.sign_in",
+        "harness.sign_out",
         "project_policy.save",
         "projects.move_home",
         "projects.move_project",

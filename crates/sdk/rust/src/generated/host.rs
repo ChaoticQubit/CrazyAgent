@@ -442,6 +442,40 @@ pub trait Host {
         body: &harness::HarnessPathChosen,
     ) -> Result<(), Refusal>;
 
+    /// Calls harness.sign_in (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<harness::SignIn, Refusal>;
+
+    /// Calls harness.sign_in_status (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in_status(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<harness::SignIn, Refusal>;
+
+    /// Calls harness.sign_in_code (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in_code(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        code: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls harness.sign_in_cancel (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in_cancel(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<(), Refusal>;
+
+    /// Calls harness.sign_out (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_out(&self, harness: alloc::string::String, account: u64)
+    -> Result<(), Refusal>;
+
     /// Calls installer.settings (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn installer_settings(&self) -> Result<installer::UpdateSettings, Refusal>;
 

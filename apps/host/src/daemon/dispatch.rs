@@ -64,10 +64,11 @@ pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 7] = [
+const OUTSIDE_THE_STORE: [&str; 8] = [
     "app_settings.check_update",
     "agents.",
     "exec.",
+    "harness.sign_",
     "model.check",
     "model.local_models",
     "net.",
@@ -253,7 +254,7 @@ impl Dispatch {
             {
                 self.write(plugin, capability, input, confirmed, turn)
             }
-            _ => self.read(plugin, capability, input, turn),
+            _ => self.read(plugin, capability, input, confirmed, turn),
         };
         self.log_refusals();
         match turn.asked() {
@@ -274,7 +275,14 @@ impl Dispatch {
     }
 
     /// Runs a call that may not write. Inputs: as [`Self::call`]. Output: the reply.
-    fn read(&self, plugin: &'static str, capability: &str, input: &[u8], turn: &Turn) -> Vec<u8> {
+    fn read(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+        turn: &Turn,
+    ) -> Vec<u8> {
         let Ok(mut db) = store::reader(&self.state_root) else {
             return refused(STORE_FAILED);
         };
@@ -282,7 +290,7 @@ impl Dispatch {
             return refused(STORE_FAILED);
         };
         let log = HostLog::reading(&tx);
-        let result = self.run(&log, plugin, capability, input, None, turn);
+        let result = self.run(&log, plugin, capability, input, confirmed, turn);
         reply(result, log.healthy().is_ok())
     }
 

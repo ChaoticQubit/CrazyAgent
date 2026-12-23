@@ -512,6 +512,68 @@ impl harness::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn sign_in(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+        _device_code: bool,
+    ) -> Result<sdk::generated::harness::SignIn, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn sign_in_status(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<sdk::generated::harness::SignIn, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn sign_in_code(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+        _code: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn sign_in_cancel(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn sign_out(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl installer::Serve for Unserved {
@@ -2968,6 +3030,143 @@ impl sdk::Host for Bound<'_, '_> {
     ) -> Result<(), Refusal> {
         self.caller
             .emit("HarnessPathChosen", &sdk::event_body(body))
+    }
+
+    /// Calls harness.sign_in (harness.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<sdk::generated::harness::SignIn, Refusal> {
+        self.caller.serve(
+            &harness::SIGN_IN,
+            (harness, account, device_code),
+            |(harness, account, device_code)| {
+                harness::check_sign_in_input(harness, account, device_code)
+            },
+            |provider, (harness, account, device_code)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.harness.sign_in(
+                    &host,
+                    self.caller.plugin(),
+                    harness,
+                    account,
+                    device_code,
+                )
+            },
+            harness::check_sign_in_output,
+        )
+    }
+
+    /// Calls harness.sign_in_status (harness.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in_status(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<sdk::generated::harness::SignIn, Refusal> {
+        self.caller.serve(
+            &harness::SIGN_IN_STATUS,
+            (harness, account),
+            |(harness, account)| harness::check_sign_in_status_input(harness, account),
+            |provider, (harness, account)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .harness
+                    .sign_in_status(&host, self.caller.plugin(), harness, account)
+            },
+            harness::check_sign_in_status_output,
+        )
+    }
+
+    /// Calls harness.sign_in_code (harness.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in_code(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        code: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &harness::SIGN_IN_CODE,
+            (harness, account, code),
+            |(harness, account, code)| harness::check_sign_in_code_input(harness, account, code),
+            |provider, (harness, account, code)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.harness.sign_in_code(
+                    &host,
+                    self.caller.plugin(),
+                    harness,
+                    account,
+                    code,
+                )
+            },
+            harness::check_sign_in_code_output,
+        )
+    }
+
+    /// Calls harness.sign_in_cancel (harness.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_in_cancel(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &harness::SIGN_IN_CANCEL,
+            (harness, account),
+            |(harness, account)| harness::check_sign_in_cancel_input(harness, account),
+            |provider, (harness, account)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .harness
+                    .sign_in_cancel(&host, self.caller.plugin(), harness, account)
+            },
+            harness::check_sign_in_cancel_output,
+        )
+    }
+
+    /// Calls harness.sign_out (harness.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_sign_out(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &harness::SIGN_OUT,
+            (harness, account),
+            |(harness, account)| harness::check_sign_out_input(harness, account),
+            |provider, (harness, account)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .harness
+                    .sign_out(&host, self.caller.plugin(), harness, account)
+            },
+            harness::check_sign_out_output,
+        )
     }
 
     /// Calls installer.settings (installer.cap) through the gateway.

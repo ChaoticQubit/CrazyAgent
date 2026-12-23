@@ -127,7 +127,6 @@ capability agents.sign_in(harness: text, account: u64, device_code: bool) -> Sig
   tier: kernel
   needs: agents.manage
   access: write
-  confirm: owner
   words: "Sign one of your accounts in with its maker"
 capability agents.sign_in_status(harness: text, account: u64) -> SignIn
   tier: kernel
@@ -148,5 +147,4 @@ capability agents.sign_out(harness: text, account: u64) -> unit
   tier: kernel
   needs: agents.manage
   access: write
-  confirm: owner
   words: "Sign one of your accounts out"

@@ -188,6 +188,146 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 })();
 
 const __m2 = (() => {
+const { call, encodeU64 } = __m1;
+const LIST             = {
+  name: "harness.list",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function list(host      )                                         {
+  return call(host, LIST, {}, (value) => value                         );
+}
+
+const VERSIONS             = {
+  name: "harness.versions",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function versions(host      , id        )                                   {
+  return call(host, VERSIONS, { id }, (value) => value                   );
+}
+
+const FIND             = {
+  name: "harness.find",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function find(host      , id        )                                {
+  return call(host, FIND, { id }, (value) => value                );
+}
+
+const CHOOSE_PATH             = {
+  name: "harness.choose_path",
+  tier: "t3",
+  needs: "harness.write",
+};
+
+function choosePath(
+  host      ,
+  id        ,
+  path               ,
+)                                {
+  return call(host, CHOOSE_PATH, { id, path }, (value) => value                );
+}
+
+const SIGN_IN             = {
+  name: "harness.sign_in",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signIn(
+  host      ,
+  harness        ,
+  account        ,
+  device_code         ,
+)                          {
+  return call(
+    host,
+    SIGN_IN,
+    {
+      harness,
+      account: encodeU64(account),
+      device_code,
+    },
+    (value) => value          ,
+  );
+}
+
+const SIGN_IN_STATUS             = {
+  name: "harness.sign_in_status",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function signInStatus(
+  host      ,
+  harness        ,
+  account        ,
+)                          {
+  return call(
+    host,
+    SIGN_IN_STATUS,
+    {
+      harness,
+      account: encodeU64(account),
+    },
+    (value) => value          ,
+  );
+}
+
+const SIGN_IN_CODE             = {
+  name: "harness.sign_in_code",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signInCode(
+  host      ,
+  harness        ,
+  account        ,
+  code        ,
+)                        {
+  return call(host, SIGN_IN_CODE, { harness, account: encodeU64(account), code }, () => null);
+}
+
+const SIGN_IN_CANCEL             = {
+  name: "harness.sign_in_cancel",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signInCancel(host      , harness        , account        )                        {
+  return call(host, SIGN_IN_CANCEL, { harness, account: encodeU64(account) }, () => null);
+}
+
+const SIGN_OUT             = {
+  name: "harness.sign_out",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signOut(host      , harness        , account        )                        {
+  return call(host, SIGN_OUT, { harness, account: encodeU64(account) }, () => null);
+}
+
+const HARNESS_EVENT_KINDS = ["HarnessPathChosen"]         ;
+
+function decodeHarnessEvent(kind        , body      )                      {
+  switch (kind) {
+    case "HarnessPathChosen":
+      return { kind: "HarnessPathChosen", body: body                      };
+    default:
+      return null;
+  }
+}
+return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
+})();
+
+const __m3 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeAccount(value         )       {
   return {
@@ -788,8 +928,8 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m3 = (() => {
-const { accounts } = __m2;
+const __m4 = (() => {
+const { accounts } = __m3;
 const { button, clean, el, stack, text } = __m0;
 const PAGE_SIZE = 32;
 const PAGES_MAX = 2;
@@ -809,6 +949,15 @@ const WORDS                                      = {
   account_plan_invalid: "That rank or reserve isn't valid.",
   pool_members_invalid: "A pool can hold up to 15 accounts. Remove one to add another.",
   pool_not_found: "This pool is gone.",
+  agents_sign_ins_full: "Too many sign-ins are open. Finish or cancel one first.",
+  agents_sign_in_failed: "Sign-in didn't finish.",
+  agents_sign_in_keychain: "Couldn't prepare the keychain this account signs in to.",
+  agents_sign_in_code_invalid: "Paste the code exactly as Claude shows it.",
+  agents_sign_in_not_waiting: "This sign-in isn't waiting for a code.",
+  agents_sign_out_unconfirmed: "Signed out here, but the program didn't confirm it.",
+  agents_no_account: "This account is gone.",
+  exec_program_missing: "Its program isn't installed. Install it in Settings, Harnesses.",
+  capability_needs_owner: "Not confirmed, so nothing changed.",
 };
 
 function why(refusal         )         {
@@ -864,14 +1013,121 @@ const form = (id        , label        , action        , inputs                 
 return { why, allAccounts, andList, note, failed, field, hint, picker, form };
 })();
 
-const __m4 = (() => {
-const { add, catalog, check, localModels } = __m2;
+const __m5 = (() => {
+const { signIn, signInCancel, signInCode, signInStatus } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { allAccounts, failed, field, form, hint, note, picker, why } = __m3;
-const HIDDEN_PROVIDERS = ["chatgpt", "claude"];
+const { field, form, hint, note, why } = __m4;
+const MAKERS                                                                                        = {
+  chatgpt: { harness: "codex", maker: "ChatGPT" },
+  claude: { harness: "claude-code", maker: "Claude" },
+};
+
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const LINK_CHARS_MAX = 8192;
+
+const subscriptionProvider = (provider        )          => Object.hasOwn(MAKERS, provider);
+
+const harnessOf = (provider        )         => MAKERS[provider]?.harness ?? "";
+
+const openPanel = (account        , provider        )        =>
+  ({ account, provider, started: false, codeSent: false, problem: "" });
+
+const cancelButton = (label        )       => button(label, "signin-cancel");
+
+function starts(provider        )       {
+  if (provider === "chatgpt") {
+    return row(button("Get sign-in code", "signin-start"), button("Sign in in this browser instead", "signin-browser"));
+  }
+  return row(button("Open Claude sign-in", "signin-start"));
+}
+
+const address = (url        )         => url.replace(UNDRAWABLE, " ").slice(0, LINK_CHARS_MAX);
+
+function codeForm()       {
+  return stack(
+    form("signin-code-form", "Send code", "signin-send", ["signin-code"],
+      field("signin-code", "Paste the code from the Claude page", "")),
+    hint("Only if Claude shows you a code. It's sent once and not kept."),
+  );
+}
+
+function waiting(panel       , read        )                  {
+  const kids         = [];
+  if (read.code !== "") {
+    kids.push(text("Enter this code on the sign-in page:"), text(clean(read.code), "accent"), hint("Sign-in page"));
+  } else kids.push(hint("Open this page in your browser to sign in"));
+  if (read.url !== "") kids.push(text(address(read.url)));
+  if (read.wants_code && !panel.codeSent) kids.push(codeForm());
+  kids.push(
+    text(panel.codeSent ? "Code sent. Waiting for Claude to finish signing in..." : "Waiting for you to finish signing in..."),
+    row(button("Check now", "signin-check"), cancelButton("Cancel sign-in")),
+  );
+  return kids;
+}
+
+function body(panel       , read        )                  {
+  if (read.state === "starting") {
+    return [text("Starting sign-in..."), row(button("Check now", "signin-check"), cancelButton("Cancel sign-in"))];
+  }
+  if (read.state === "waiting") return waiting(panel, read);
+  if (read.state === "signed_in") return [text("Signed in.", "success"), row(button("Done", "signin-done"))];
+  if (read.state === "failed") {
+    return [text("Sign-in didn't finish.", "danger"), starts(panel.provider)];
+  }
+  return [starts(panel.provider)];
+}
+
+async function signInPanel(host      , panel       , unfinished                  = [])                {
+  const maker = MAKERS[panel.provider]?.maker ?? "";
+  const head = [heading(`Sign in with ${maker}`), ...note(panel.problem, "danger")];
+  if (!panel.started) return stack(...head, starts(panel.provider), ...unfinished);
+  const read = await signInStatus(host, harnessOf(panel.provider), panel.account);
+  if (!read.ok) {
+    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
+    return stack(...head, refused, row(button("Check now", "signin-check")), ...unfinished);
+  }
+  return stack(...head, ...body(panel, read.value), ...(read.value.state === "signed_in" ? [] : unfinished));
+}
+
+async function signInAct(
+  host      ,
+  panel       ,
+  id        ,
+  inputs                                   ,
+)                 {
+  const harness = harnessOf(panel.provider);
+  if (id === "signin-start" || id === "signin-browser") {
+    const device = panel.provider === "chatgpt" && id === "signin-start";
+    const begun = await signIn(host, harness, panel.account, device);
+    if (!begun.ok) return { ...panel, problem: why(begun.refusal) };
+    return { ...panel, started: true, codeSent: false, problem: "" };
+  }
+  if (id === "signin-send") {
+    const code = (inputs["signin-code"] ?? "").trim();
+    if (code === "") return { ...panel, problem: "Paste the code first." };
+    const sent = await signInCode(host, harness, panel.account, code);
+    return sent.ok ? { ...panel, codeSent: true, problem: "" } : { ...panel, problem: why(sent.refusal) };
+  }
+  if (id === "signin-cancel") {
+    const stopped = await signInCancel(host, harness, panel.account);
+    return stopped.ok ? { ...panel, started: false, problem: "" } : { ...panel, problem: why(stopped.refusal) };
+  }
+  return { ...panel, problem: "" };
+}
+return { subscriptionProvider, harnessOf, openPanel, signInPanel, signInAct };
+})();
+
+const __m6 = (() => {
+const { add, catalog, check, localModels, remove } = __m3;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { signInStatus } = __m2;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m4;
+const { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } = __m5;
 const MODELS_MAX = 64;
 
 const TILES                                                                                    = {
+  chatgpt: { name: "ChatGPT", line: "Sign in with your ChatGPT subscription." },
+  claude: { name: "Claude", line: "Sign in with your Claude subscription." },
   openai_api: { name: "OpenAI", line: "Use an OpenAI API key." },
   anthropic_api: { name: "Anthropic", line: "Use an Anthropic API key." },
   gemini: { name: "Gemini", line: "Pay-as-you-go Google Gemini API key." },
@@ -888,9 +1144,9 @@ async function offers(host      )                                   {
   const read = await catalog(host);
   if (!read.ok) return null;
   return read.value.providers
-    .filter((provider) => !HIDDEN_PROVIDERS.includes(provider.provider))
     .flatMap((provider) => {
-      const entry = provider.methods.find((method) => method.method !== "subscription");
+      const own = subscriptionProvider(provider.provider);
+      const entry = provider.methods.find((method) => (method.method === "subscription") === own);
       return entry === undefined ? [] : [{ provider, entry }];
     });
 }
@@ -964,6 +1220,12 @@ async function entryForm(host      , offer       , at                           
 
 async function addPage(host      )                {
   const at = step;
+  if (at.kind === "signin") {
+    return signInPanel(host, at.panel, [
+      hint("Leaving before it's signed in removes this account."),
+      row(button("Stop signing in", "add-close")),
+    ]);
+  }
   if (at.kind === "done") {
     return stack(
       heading("Account added"),
@@ -1038,11 +1300,41 @@ async function save(host      , at                                 , inputs     
     with_key: keyed,
   });
   if (!added.ok) return refuse(why(added.refusal));
+  if (entry.method === "subscription") {
+    step = { kind: "signin", name, panel: openPanel(added.value, provider.provider) };
+    return;
+  }
   step = { kind: "done", name, line: await addedLine(host, added.value, entry.method) };
+}
+
+async function abandon(host      , panel       )                  {
+  const harness = harnessOf(panel.provider);
+  if (panel.started) {
+    const read = await signInStatus(host, harness, panel.account);
+    if (read.ok && read.value.state === "signed_in") return "";
+    await signInAct(host, panel, "signin-cancel", {});
+  }
+  const removed = await remove(host, panel.account);
+  return removed.ok ? "" : why(removed.refusal);
+}
+
+async function onSignIn(host      , at                                   , id        , inputs        )                {
+  if (id === "signin-done") step = { kind: "closed" };
+  else if (id === "signin-cancel") {
+    await abandon(host, at.panel);
+    step = { kind: "closed" };
+  } else step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
 }
 
 async function addAct(host      , id        , inputs        )                {
   const at = step;
+  if (at.kind === "signin") {
+    if (id === "add-close") {
+      await abandon(host, at.panel);
+      step = { kind: "closed" };
+    } else await onSignIn(host, at, id, inputs);
+    return;
+  }
   if (id === "add-open") step = { kind: "tiles" };
   else if (id === "add-close") step = { kind: "closed" };
   else if (id.startsWith("add-pick:")) {
@@ -1060,11 +1352,56 @@ async function addAct(host      , id        , inputs        )                {
 return { adding, addPage, addAct };
 })();
 
-const __m5 = (() => {
-const { check, pools, profile, remove, rename } = __m2;
+const __m7 = (() => {
+const { list } = __m2;
+const { button, clean, heading, row, stack, text } = __m0;
+const { harnessOf, subscriptionProvider } = __m5;
+const blocker = (words        , ...fix                 )       =>
+  fix.length === 0 ? text(words, "warning") : row(text(words, "warning"), ...fix);
+
+async function harnessBlocker(host      , provider        )                           {
+  const listed = await list(host);
+  if (!listed.ok) return [];
+  const needed = listed.value.find((one) => one.id === harnessOf(provider));
+  if (needed === undefined || needed.path !== null) return [];
+  return [blocker(clean(`${needed.name} isn't installed.`), button("View harnesses", "go:settings:harnesses"))];
+}
+
+async function readyPart(
+  host      ,
+  account         ,
+  set                       ,
+  pools                        ,
+  signIn             ,
+)                           {
+  if (set === null) return [];
+  const own = set.method === "subscription" && subscriptionProvider(account.provider);
+  const blockers         = [];
+  if (!own) {
+    blockers.push(blocker("Agents run only on a ChatGPT or Claude sign-in for now."));
+  } else {
+    blockers.push(...await harnessBlocker(host, account.provider));
+    if (!account.signed_in) blockers.push(blocker("It isn't signed in.", ...(signIn === null ? [] : [signIn])));
+  }
+  if (pools !== null && !pools.some((pool) => pool.members.includes(account.id) && pool.projects.length > 0)) {
+    blockers.push(blocker("No project uses a pool with this account.", button("Open pools", "go:settings:pools")));
+  }
+  return [stack(
+    heading("Get ready for agents"),
+    ...(blockers.length === 0 ? [text("Ready for agents.", "success")] : blockers),
+  )];
+}
+return { readyPart };
+})();
+
+const __m8 = (() => {
+const { signOut } = __m2;
+const { check, pools, profile, remove, rename } = __m3;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { adding, addAct, addPage } = __m4;
-const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m3;
+const { adding, addAct, addPage } = __m6;
+const { readyPart } = __m7;
+const { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } = __m5;
+const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m4;
 let after                = null;
 let opened                = null;
 let confirming = false;
@@ -1073,6 +1410,7 @@ let provider = "";
 let message = "";
 let problem = "";
 let checkLine = "";
+let panel               = null;
 
 function status({ account, profile: held }       )         {
   if (account.limited) return "At a limit";
@@ -1120,7 +1458,17 @@ function confirmDelete(held       , list                 )       {
   );
 }
 
-function details(held       , list                 )       {
+const subscribed = (held       )          =>
+  held.profile?.method === "subscription" && subscriptionProvider(held.account.provider);
+
+async function signInPart(host      , held       )                           {
+  if (!subscribed(held)) return [];
+  if (panel?.account === held.account.id) return [await signInPanel(host, panel)];
+  if (!held.account.signed_in) return [];
+  return [row(button("Sign in again", "signin-open"), button("Sign out", "signin-out"))];
+}
+
+function details(held       , list                 , signing                 )       {
   const { account, profile: set } = held;
   const id = `rename-${account.id}`;
   const facts = [{ key: "Status", value: status(held), tone: "normal"          }];
@@ -1140,6 +1488,7 @@ function details(held       , list                 )       {
       hint(clean(`${providerName(held)}. ${set?.method_label ?? ""}`)),
       form(`form-${id}`, "Rename account", "rename", [id], field(id, "Name", account.label)),
       el({ kind: "kv", rows: facts }),
+      ...signing,
       ...checks,
       row(button("Delete account", "delete"), button("Close", "close")),
       ...note(poolEffect(list, account.id)),
@@ -1221,13 +1570,64 @@ async function accountsPage(host      )                {
   const poolRead = await pools(host);
   const list = poolRead.ok ? poolRead.value.pools : null;
   const current = held.find((each) => each.account.id === opened);
-  const panel = current === undefined ? []
-    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [])];
-  return stack(...head, button("Add account", "add-open"), ...panel, ...listed(held, read.value.more, list));
+  const drawer = current === undefined ? []
+    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], [
+      ...await readyPart(host, current.account, current.profile, list,
+        panel?.account === current.account.id ? null : button("Sign in", "signin-open")),
+      ...await signInPart(host, current),
+    ])];
+  return stack(...head, button("Add account", "add-open"), ...drawer, ...listed(held, read.value.more, list));
+}
+
+async function leavePanel(host      )                {
+  if (panel?.started === true) await signInAct(host, panel, "signin-cancel", {});
+  panel = null;
+}
+
+async function signedOut(host      , account         )                   {
+  const out = await signOut(host, harnessOf(account.provider), account.id);
+  if (out.ok) return true;
+  problem = why(out.refusal);
+  const code = "code" in out.refusal ? out.refusal.code : "";
+  return code === "agents_sign_out_unconfirmed" || code === "exec_program_missing";
+}
+
+async function onSignIn(host      , held         , id        , inputs                                   )                {
+  if (id === "signin-open") panel = openPanel(held.id, held.provider);
+  else if (id === "signin-out") {
+    if (await signedOut(host, held) && problem === "") message = "Signed out.";
+  } else if (panel === null) return;
+  else if (id === "signin-done") panel = null;
+  else {
+    const stop = id === "signin-cancel";
+    panel = await signInAct(host, panel, id, inputs);
+    if (stop && panel.problem === "") panel = null;
+  }
+}
+
+async function onDelete(host      , held         )                {
+  confirming = false;
+  await leavePanel(host);
+  if (held.signed_in && subscriptionProvider(held.provider) && !await signedOut(host, held)) return;
+  const removed = await remove(host, held.id);
+  if (removed.ok) {
+    opened = null;
+    message = "Account deleted.";
+  } else problem = `Couldn't delete the account. ${why(removed.refusal)}`;
+}
+
+async function accountOf(host      , account        )                               {
+  const read = await allAccounts(host, after);
+  return read.ok ? read.value.items.find((each) => each.id === account) : undefined;
 }
 
 async function onOpened(host      , account        , id        , inputs                                   )                {
-  if (id === "rename") {
+  if (id.startsWith("signin-") || (id === "delete-yes" && confirming)) {
+    const held = await accountOf(host, account);
+    if (held === undefined) return;
+    if (id === "delete-yes") await onDelete(host, held);
+    else await onSignIn(host, held, id, inputs);
+  } else if (id === "rename") {
     const name = (inputs[`rename-${account}`] ?? "").trim();
     const renamed = await rename(host, account, name);
     if (renamed.ok) message = "Account renamed.";
@@ -1241,27 +1641,25 @@ async function onOpened(host      , account        , id        , inputs         
       const count = checked.value.models.length;
       checkLine = `Connected. ${count} ${count === 1 ? "model" : "models"} found.`;
     }
-  } else if (id === "delete-yes" && confirming) {
-    const removed = await remove(host, account);
-    confirming = false;
-    if (removed.ok) {
-      opened = null;
-      message = "Account deleted.";
-    } else problem = `Couldn't delete the account. ${why(removed.refusal)}`;
   }
 }
 
 async function accountsAct(host      , id        , inputs                                   )                {
   message = "";
   problem = "";
-  if (id.startsWith("add-")) {
+  if (id.startsWith("add-") || (adding() && id.startsWith("signin-"))) {
+    await leavePanel(host);
     opened = null;
     await addAct(host, id, inputs);
   } else if (id.startsWith("open:")) {
+    await leavePanel(host);
     opened = BigInt(id.slice("open:".length));
     confirming = false;
     checkLine = "";
-  } else if (id === "close") opened = null;
+  } else if (id === "close") {
+    await leavePanel(host);
+    opened = null;
+  }
   else if (id === "delete") confirming = true;
   else if (id === "delete-no") confirming = false;
   else if (id === "filter") {
@@ -1278,10 +1676,10 @@ async function accountsAct(host      , id        , inputs                       
 return { accountsPage, accountsAct };
 })();
 
-const __m6 = (() => {
-const { setLiveMaster, setPlan, setStrategy } = __m2;
+const __m9 = (() => {
+const { setLiveMaster, setPlan, setStrategy } = __m3;
 const { el, heading, stack } = __m0;
-const { field, form, hint, picker, why } = __m3;
+const { field, form, hint, picker, why } = __m4;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const STRATEGIES = [
@@ -1391,10 +1789,10 @@ async function saveChoice(host      , id        , inputs        )               
 return { STRATEGIES, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
 })();
 
-const __m7 = (() => {
-const { providerRetry, setProviderRetry } = __m2;
+const __m10 = (() => {
+const { providerRetry, setProviderRetry } = __m3;
 const { el, heading, stack } = __m0;
-const { form, hint, picker, why } = __m3;
+const { form, hint, picker, why } = __m4;
 const CHOICES = [
   { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
   { value: "retry_briefly", label: "Retry briefly", summary: "Harnesses keep their own retries, but none waits for the network without end." },
@@ -1420,12 +1818,12 @@ async function saveRetry(host      , choice        )                            
 return { retrySection, saveRetry };
 })();
 
-const __m8 = (() => {
-const { pools, ranking, removePool, savePool, schedule } = __m2;
+const __m11 = (() => {
+const { pools, ranking, removePool, savePool, schedule } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m6;
-const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m3;
-const { retrySection, saveRetry } = __m7;
+const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m9;
+const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m4;
+const { retrySection, saveRetry } = __m10;
 const MEMBERS_MAX = 15;
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
@@ -1745,8 +2143,8 @@ return { poolsPage, poolsAct };
 })();
 
 const { reply } = __m0;
-const { accountsAct, accountsPage } = __m5;
-const { poolsAct, poolsPage } = __m8;
+const { accountsAct, accountsPage } = __m8;
+const { poolsAct, poolsPage } = __m11;
 
 const KINDS = ["model.ModelChanged"];
 

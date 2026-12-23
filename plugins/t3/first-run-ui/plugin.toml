@@ -5,11 +5,13 @@ version = 1
 permissions = [
   "harness.events",
   "harness.read",
+  "harness.write",
   "installer.events",
   "installer.read",
   "installer.write",
   "model.events",
   "model.read",
+  "model.write",
   "projects.read",
   "projects.write",
   "setup.events",
