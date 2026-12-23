@@ -863,6 +863,16 @@ pub trait Host {
     /// nothing, or the refusal.
     fn setup_emit_setup_queued(&self, body: &setup::SetupQueued) -> Result<(), Refusal>;
 
+    /// Calls setup.skipped (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_skipped(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls setup.skip (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_skip(&self, step: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Emits SetupSkipped (setup.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn setup_emit_setup_skipped(&self, body: &setup::SetupSkipped) -> Result<(), Refusal>;
+
     /// Calls storage.get (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(
         &self,

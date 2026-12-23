@@ -3,10 +3,11 @@ import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import type { HarnessRow } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
+import { skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { firstRun } from "../../first-run-ui/src/steps.ts";
 
 const ACCOUNTS_PAGE = 64;
 
@@ -15,6 +16,7 @@ export type Setup = {
   readonly pools: number | null;
   readonly harnesses: readonly HarnessRow[] | null;
   readonly tools: readonly Tool[] | null;
+  readonly skipped: readonly string[];
 };
 
 /** What setup needs to know: the first page of accounts, how many pools there are, the
@@ -25,11 +27,13 @@ export async function readSetup(host: Host): Promise<Setup> {
   const grouped = await pools(host);
   const listed = await list(host);
   const tools = await status(host);
+  const left = await skipped(host);
   return {
     accounts: owned.ok ? owned.value.items : null,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
+    skipped: left.ok ? left.value : [],
   };
 }
 
@@ -65,9 +69,11 @@ function toolBody(tools: readonly Tool[]): string {
  * keep it up, and a refused harness or tool read hides only that step. The account step has no
  * button when a row above already opens Accounts. One step opens Settings, Harnesses: tools
  * while one is missing, else harnesses. Inputs: the reads and whether a row above does.
- * Output: the panel or nothing. */
+ * The first-run steps replace it while
+ * they show. Output: the panel or nothing. */
 export function setupPanel(setup: Setup, linked: boolean): Tree[] {
   if (setup.accounts === null || setup.pools === null) return [];
+  if (firstRun(setup.harnesses, setup.accounts, setup.tools, setup.skipped).current !== null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);

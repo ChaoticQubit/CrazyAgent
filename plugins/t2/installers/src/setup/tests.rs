@@ -71,3 +71,22 @@ fn a_tool_with_no_pin_ends_unavailable_and_git_is_never_queued() {
         Err(failed("installer_unknown"))
     );
 }
+
+#[test]
+fn a_skipped_step_is_kept_once_and_in_the_apps_order() {
+    let mut memory = pinned();
+    assert!(skipped(&mut memory).unwrap().is_empty());
+    skip(&mut memory, "accounts").unwrap();
+    skip(&mut memory, "tools").unwrap();
+    skip(&mut memory, "accounts").unwrap();
+    assert_eq!(skipped(&mut memory).unwrap(), ["tools", "accounts"]);
+}
+
+#[test]
+fn a_step_the_app_does_not_have_is_not_stored() {
+    let mut memory = pinned();
+    for step in ["", "tool", "tools\naccounts"] {
+        assert_eq!(skip(&mut memory, step), Err(failed(STEP_UNKNOWN)), "{step:?}");
+    }
+    assert!(skipped(&mut memory).unwrap().is_empty());
+}

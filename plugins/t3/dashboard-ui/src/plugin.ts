@@ -14,6 +14,7 @@ const KINDS = [
   "installer.HarnessQueued",
   "installer.HarnessInstallEnded",
   "setup.SetupQueued",
+  "setup.SetupSkipped",
 ];
 
 let expanded = false;

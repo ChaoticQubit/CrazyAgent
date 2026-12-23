@@ -836,6 +836,27 @@ impl setup::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn skipped(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn skip(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _step: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl workflow::Serve for Unserved {
@@ -4275,6 +4296,9 @@ impl sdk::Host for Bound<'_, '_> {
                 sdk::generated::setup::Emitted::SetupQueued(body) => {
                     ("SetupQueued", sdk::event_body(body))
                 }
+                sdk::generated::setup::Emitted::SetupSkipped(body) => {
+                    ("SetupSkipped", sdk::event_body(body))
+                }
             })
             .collect();
         let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
@@ -4310,6 +4334,53 @@ impl sdk::Host for Bound<'_, '_> {
         body: &sdk::generated::setup::SetupQueued,
     ) -> Result<(), Refusal> {
         self.caller.emit("SetupQueued", &sdk::event_body(body))
+    }
+
+    /// Calls setup.skipped (setup.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_skipped(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        self.caller.serve(
+            &setup::SKIPPED,
+            (),
+            |_| setup::check_skipped_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.setup.skipped(&host, self.caller.plugin())
+            },
+            |output| setup::check_skipped_output(output),
+        )
+    }
+
+    /// Calls setup.skip (setup.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_skip(&self, step: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &setup::SKIP,
+            step,
+            |step| setup::check_skip_input(step),
+            |provider, step| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.setup.skip(&host, self.caller.plugin(), step)
+            },
+            setup::check_skip_output,
+        )
+    }
+
+    /// Emits SetupSkipped (setup.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn setup_emit_setup_skipped(
+        &self,
+        body: &sdk::generated::setup::SetupSkipped,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("SetupSkipped", &sdk::event_body(body))
     }
 
     /// Calls storage.get (storage.cap) through the gateway.

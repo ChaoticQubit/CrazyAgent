@@ -830,17 +830,39 @@ function run(host      , id        )                        {
   return call(host, RUN, { id }, () => null);
 }
 
-const SETUP_EVENT_KINDS = ["SetupQueued"]         ;
+const SKIPPED             = {
+  name: "setup.skipped",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function skipped(host      )                                     {
+  return call(host, SKIPPED, {}, (value) => value                     );
+}
+
+const SKIP             = {
+  name: "setup.skip",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function skip(host      , step        )                        {
+  return call(host, SKIP, { step }, () => null);
+}
+
+const SETUP_EVENT_KINDS = ["SetupQueued", "SetupSkipped"]         ;
 
 function decodeSetupEvent(kind        , body      )                    {
   switch (kind) {
     case "SetupQueued":
       return { kind: "SetupQueued", body: body                };
+    case "SetupSkipped":
+      return { kind: "SetupSkipped", body: body                 };
     default:
       return null;
   }
 }
-return { STATUS, status, RUN, run, SETUP_EVENT_KINDS, decodeSetupEvent };
+return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
 const __m4 = (() => {
@@ -1209,18 +1231,41 @@ async function installHarnesses(host      , id        , inputs                  
 return { harnessStep, installHarnesses };
 })();
 
+const __m9 = (() => {
+function firstRun(
+  harnesses                              ,
+  accounts                           ,
+  tools                        ,
+  skipped                   ,
+)           {
+  const signedIn = accounts === null ? null : accounts.some((account) => account.signed_in);
+  const done                                 = {
+    tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
+    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    accounts: signedIn,
+  };
+  const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
+  const order                    = ["tools", "harnesses", "accounts"];
+  const current = over ? undefined : order.find((step) => done[step] === false && !skipped.includes(step));
+  return { done, current: current ?? null };
+}
+return { firstRun };
+})();
+
 const { list } = __m1;
 const { accounts } = __m2;
-const { status } = __m3;
+const { skip, skipped, status } = __m3;
 const { button, clean, heading, reply, row, stack, text } = __m4;
 const { installTool, toolSection } = __m7;
 const { harnessStep, installHarnesses } = __m8;
+const { firstRun } = __m9;
 
 const KINDS = [
   "harness.HarnessPathChosen",
   "installer.HarnessQueued",
   "installer.HarnessInstallEnded",
   "setup.SetupQueued",
+  "setup.SetupSkipped",
   "model.ModelChanged",
 ];
 
@@ -1241,23 +1286,22 @@ const STEPS                                                                     
   },
 ];
 
-const skipped = new Set        ();
 let note = "";
 
 async function render(host      , _input             )                       {
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
+  const left = await skipped(host);
   if (!listed.ok) return reply(stack(), KINDS);
-  const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack(), KINDS);
-  const done                                 = {
-    tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
-    harnesses: listed.value.every((one) => one.path !== null),
-    accounts: signedIn,
-  };
+  const { done, current: at } = firstRun(
+    listed.value,
+    owned.ok ? owned.value.items : null,
+    tools.ok ? tools.value : null,
+    left.ok ? left.value : [],
+  );
   const shown = STEPS.filter((step) => done[step.id] !== null);
-  const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
+  const current = shown.find((step) => step.id === at);
   if (current === undefined) return reply(stack(), KINDS);
   const body         = current.id === "tools"
     ? [await toolSection(host)]
@@ -1284,7 +1328,10 @@ async function act(host      , action                                           
   note = "";
   if (action.id.startsWith("skip:")) {
     const step = STEPS.find((each) => `skip:${each.id}` === action.id);
-    if (step !== undefined) skipped.add(step.id);
+    if (step !== undefined) {
+      const kept = await skip(host, step.id);
+      if (!kept.ok) note = "Couldn't skip this step. Try again.";
+    }
   } else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else if (action.id.startsWith("install")) note = await installHarnesses(host, action.id, action.inputs ?? {});
 }

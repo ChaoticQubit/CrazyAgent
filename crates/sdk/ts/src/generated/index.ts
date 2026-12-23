@@ -225,6 +225,8 @@ export const CAPABILITIES: readonly Capability[] = [
   settings.QUIT,
   setup.STATUS,
   setup.RUN,
+  setup.SKIPPED,
+  setup.SKIP,
   storage.GET,
   storage.PUT,
   storage.REMOVE,

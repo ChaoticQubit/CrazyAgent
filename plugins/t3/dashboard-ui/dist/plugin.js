@@ -1552,24 +1552,68 @@ function run(host      , id        )                        {
   return call(host, RUN, { id }, () => null);
 }
 
-const SETUP_EVENT_KINDS = ["SetupQueued"]         ;
+const SKIPPED             = {
+  name: "setup.skipped",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function skipped(host      )                                     {
+  return call(host, SKIPPED, {}, (value) => value                     );
+}
+
+const SKIP             = {
+  name: "setup.skip",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function skip(host      , step        )                        {
+  return call(host, SKIP, { step }, () => null);
+}
+
+const SETUP_EVENT_KINDS = ["SetupQueued", "SetupSkipped"]         ;
 
 function decodeSetupEvent(kind        , body      )                    {
   switch (kind) {
     case "SetupQueued":
       return { kind: "SetupQueued", body: body                };
+    case "SetupSkipped":
+      return { kind: "SetupSkipped", body: body                 };
     default:
       return null;
   }
 }
-return { STATUS, status, RUN, run, SETUP_EVENT_KINDS, decodeSetupEvent };
+return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
 const __m9 = (() => {
+function firstRun(
+  harnesses                              ,
+  accounts                           ,
+  tools                        ,
+  skipped                   ,
+)           {
+  const signedIn = accounts === null ? null : accounts.some((account) => account.signed_in);
+  const done                                 = {
+    tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
+    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    accounts: signedIn,
+  };
+  const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
+  const order                    = ["tools", "harnesses", "accounts"];
+  const current = over ? undefined : order.find((step) => done[step] === false && !skipped.includes(step));
+  return { done, current: current ?? null };
+}
+return { firstRun };
+})();
+
+const __m10 = (() => {
 const { list } = __m6;
 const { accounts, pools } = __m7;
-const { status } = __m8;
+const { skipped, status } = __m8;
 const { button, clean, el, heading, row, stack, text } = __m0;
+const { firstRun } = __m9;
 const ACCOUNTS_PAGE = 64;
 
 async function readSetup(host      )                 {
@@ -1577,11 +1621,13 @@ async function readSetup(host      )                 {
   const grouped = await pools(host);
   const listed = await list(host);
   const tools = await status(host);
+  const left = await skipped(host);
   return {
     accounts: owned.ok ? owned.value.items : null,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
+    skipped: left.ok ? left.value : [],
   };
 }
 
@@ -1614,6 +1660,7 @@ function toolBody(tools                 )         {
 
 function setupPanel(setup       , linked         )         {
   if (setup.accounts === null || setup.pools === null) return [];
+  if (firstRun(setup.harnesses, setup.accounts, setup.tools, setup.skipped).current !== null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
@@ -1636,7 +1683,7 @@ return { readSetup, setupPanel };
 const { reply, stack } = __m0;
 const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
-const { readSetup, setupPanel } = __m9;
+const { readSetup, setupPanel } = __m10;
 
 const KINDS = [
   "questions.QuestionAsked",
@@ -1647,6 +1694,7 @@ const KINDS = [
   "installer.HarnessQueued",
   "installer.HarnessInstallEnded",
   "setup.SetupQueued",
+  "setup.SetupSkipped",
 ];
 
 let expanded = false;

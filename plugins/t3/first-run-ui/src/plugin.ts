@@ -1,24 +1,25 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
+import { skip, skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
+import { firstRun } from "./steps.ts";
+import type { StepId } from "./steps.ts";
 
 const KINDS = [
   "harness.HarnessPathChosen",
   "installer.HarnessQueued",
   "installer.HarnessInstallEnded",
   "setup.SetupQueued",
+  "setup.SetupSkipped",
   "model.ModelChanged",
 ];
 
 const ACCOUNTS_PAGE = 64;
-
-type StepId = "tools" | "harnesses" | "accounts";
 
 const STEPS: readonly { id: StepId; label: string; title: string; intro: string }[] = [
   {
@@ -35,26 +36,25 @@ const STEPS: readonly { id: StepId; label: string; title: string; intro: string 
   },
 ];
 
-const skipped = new Set<StepId>();
 let note = "";
 
 /** The first-run steps, one at a time, until a harness is installed and an account is signed
- * in, or every step is done or skipped. A skip lasts while Home stays open. Inputs: the bound
- * host and the render input. Output: the reply, empty when nothing is left. */
+ * in, or every step is done or skipped. A skip is kept by the host. Inputs: the bound host and
+ * the render input. Output: the reply, empty when nothing is left. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
+  const left = await skipped(host);
   if (!listed.ok) return reply(stack(), KINDS);
-  const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack(), KINDS);
-  const done: Record<StepId, boolean | null> = {
-    tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
-    harnesses: listed.value.every((one) => one.path !== null),
-    accounts: signedIn,
-  };
+  const { done, current: at } = firstRun(
+    listed.value,
+    owned.ok ? owned.value.items : null,
+    tools.ok ? tools.value : null,
+    left.ok ? left.value : [],
+  );
   const shown = STEPS.filter((step) => done[step.id] !== null);
-  const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
+  const current = shown.find((step) => step.id === at);
   if (current === undefined) return reply(stack(), KINDS);
   const body: Tree[] = current.id === "tools"
     ? [await toolSection(host)]
@@ -83,7 +83,10 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   note = "";
   if (action.id.startsWith("skip:")) {
     const step = STEPS.find((each) => `skip:${each.id}` === action.id);
-    if (step !== undefined) skipped.add(step.id);
+    if (step !== undefined) {
+      const kept = await skip(host, step.id);
+      if (!kept.ok) note = "Couldn't skip this step. Try again.";
+    }
   } else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else if (action.id.startsWith("install")) note = await installHarnesses(host, action.id, action.inputs ?? {});
 }
