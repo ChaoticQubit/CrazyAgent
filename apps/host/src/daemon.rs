@@ -3,11 +3,12 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
 use kernel_processes::finding::Places;
+use kernel_storage::StorageError;
 use tokio::sync::oneshot;
 
 #[cfg(unix)]
@@ -20,6 +21,10 @@ use crate::layout::{self, HostLayout};
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::sdk_exec::{self, ExecCaps};
+#[cfg(unix)]
+use crate::sdk_install::drain;
+#[cfg(unix)]
+use crate::sdk_install::programs::HostPrograms;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -199,6 +204,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             resumed,
             Arc::clone(&running),
         ));
+        #[cfg(unix)]
+        let jobs = match drain_job(layout, &running) {
+            Ok(job) => jobs.with(job),
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_install_unavailable {}", error.0);
+            }
+        };
         let ticking = tokio::spawn({
             let running = Arc::clone(&running);
             async move { jobs.serve(running).await }
@@ -283,6 +296,23 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
         Box::new(HostProjects(state_root.clone())),
         Box::new(HostAccounts(state_root)),
     )
+}
+
+/// The tick's job that installs what the installer queue holds, over a writer of its own.
+/// Inputs: the layout and the serving flag its writes are fenced by. Output: the job, or
+/// the error opening the store.
+#[cfg(unix)]
+fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, StorageError> {
+    let writer = store::open(layout.state_root())?;
+    let switches = HostSwitches::load(&writer);
+    Ok(drain::job(
+        Arc::new(Mutex::new(writer)),
+        layout.state_root().to_path_buf(),
+        gateway::bundled_grants(),
+        switches,
+        Arc::clone(serving),
+        HostPrograms::new(layout.clone()),
+    ))
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier
