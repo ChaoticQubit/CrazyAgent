@@ -4,7 +4,7 @@ use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
@@ -43,6 +43,13 @@ const USAGE: &str = "usage: crazyagent-host [--stop-with-stdin | --background]\n
 
 /// The argument a parent that owns the host passes, so the host ends when its stdin closes.
 const STOP_WITH_STDIN: &str = "--stop-with-stdin";
+
+/// Why a host that `stop` ended says it stopped. It exits with success, so no service
+/// manager starts it again.
+const STOPPED_BY_OWNER: &str = "host_stopped_by_owner";
+
+/// How long a stopping host keeps serving, so the answer to `stop` reaches its client.
+const REPLY_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The exit code of a usage error, the plain form 2.4.4 uses for one.
 const USAGE_CODE: u8 = 2;
@@ -89,7 +96,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let ended = stopped(service_root.as_deref(), stop_with_stdin, background);
     let _ = writeln!(std::io::stderr(), "{ended}");
     let settled = ended == ALREADY_RUNNING || ended == ROOT_MISMATCH;
-    match settled && service_root.is_some() {
+    match settled && service_root.is_some() || ended == STOPPED_BY_OWNER {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     }
@@ -195,7 +202,24 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
                 dispatch
             }
         };
-        let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
+        let (asked, stop_asked) = oneshot::channel();
+        let asked = Mutex::new(Some(asked));
+        let requests =
+            Requests::new(sessions, owners, socket, dispatch).stopping_with(Box::new(move || {
+                if let Some(asked) = asked.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                    let _ = asked.send(());
+                }
+            }));
+        let requests = Arc::new(requests);
+        let (answered, stopped_by_owner) = oneshot::channel();
+        tokio::spawn(async move {
+            if stop_asked.await.is_ok() {
+                tokio::time::sleep(REPLY_GRACE).await;
+                let _ = answered.send(());
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
         let parent = match stop_with_stdin.then(stdin_end).transpose() {
             Ok(parent) => parent,
             Err(error) => {
@@ -225,14 +249,15 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
                     .unwrap_or_default()
             }
         });
-        let served = until(parent, serve).await;
+        let served = until(Some(stopped_by_owner), until(parent, serve)).await;
         running.stop();
         let _ = ticking.await;
         unlink(&root, &created);
         match served {
-            None => "host_stdin_closed".to_owned(),
-            Some(Ok(())) => "host_serve_ended".to_owned(),
-            Some(Err(error)) => format!("host_accept_failed {error}"),
+            None => STOPPED_BY_OWNER.to_owned(),
+            Some(None) => "host_stdin_closed".to_owned(),
+            Some(Some(Ok(()))) => "host_serve_ended".to_owned(),
+            Some(Some(Err(error))) => format!("host_accept_failed {error}"),
         }
     })
 }

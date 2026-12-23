@@ -156,6 +156,29 @@ impl Dispatch {
         }
     }
 
+    /// How many agents run now, none where the host serves no agents.
+    pub(crate) fn running_agents(&self) -> usize {
+        #[cfg(unix)]
+        if let Some(agents) = &self.agents {
+            return agents.running().unwrap_or(usize::MAX);
+        }
+        0
+    }
+
+    /// Stops the agents for the host to stop, as [`AgentCaps::close`].
+    ///
+    /// # Errors
+    ///
+    /// As [`AgentCaps::close`].
+    pub(crate) fn close_agents(&self, stop_running: bool) -> Result<(), Refusal> {
+        #[cfg(unix)]
+        if let Some(agents) = &self.agents {
+            return agents.close(stop_running);
+        }
+        let _ = stop_running;
+        Ok(())
+    }
+
     /// Runs one capability call as a plugin and answers the wire's JSON. In the render
     /// phase a write capability is refused `plugin_call_in_render` before the gateway. In
     /// the act phase a write capability, except one of [`OUTSIDE_THE_STORE`], runs in one transaction of

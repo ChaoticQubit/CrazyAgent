@@ -395,8 +395,49 @@ fn version_answers_the_hosts_version_without_a_session() {
     let rig = rig();
     assert_eq!(
         rig.ask(&json!({"op":"version"})),
-        json!({"version": kernel_processes::version::VERSION})
+        json!({
+            "version": kernel_processes::version::VERSION,
+            "build": kernel_processes::version::commit(),
+            "agents": 0,
+        })
     );
+}
+
+/// `stop` ends the host only for the owner packet of this start, and only a host that can
+/// be ended.
+#[test]
+fn stop_takes_the_owner_packet_before_it_ends_the_host() {
+    let rig = rig();
+    let wrong = Rig::packet(b"CAO1", 1, &[9; 32]);
+    let ends = Arc::new(AtomicBool::new(false));
+    let stop = |packet: &str| json!({"op":"stop","packet":packet,"agents":true});
+    assert_eq!(
+        rig.ask(&stop(&rig.capability()))["refused"],
+        "host_stop_unserved"
+    );
+    let flag = Arc::clone(&ends);
+    let Rig {
+        _state,
+        _owners,
+        _created,
+        owners_path,
+        writer,
+        unchanged,
+        requests,
+    } = rig;
+    let rig = Rig {
+        requests: requests.stopping_with(Box::new(move || flag.store(true, Ordering::SeqCst))),
+        _state,
+        _owners,
+        _created,
+        owners_path,
+        writer,
+        unchanged,
+    };
+    assert_eq!(rig.ask(&stop(&wrong))["refused"], HELLO_REFUSED);
+    assert!(!ends.load(Ordering::SeqCst));
+    assert_eq!(rig.ask(&stop(&rig.capability())), json!({"stopping":true}));
+    assert!(ends.load(Ordering::SeqCst));
 }
 
 /// Only a tier-3 bundled plugin may open a client session.
