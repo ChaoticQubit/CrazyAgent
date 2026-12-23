@@ -396,6 +396,128 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.changes (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_changes(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agents::ChangeList, Refusal> {
+        self.caller.call(
+            &agents::CHANGES,
+            (id, after),
+            |(id, after)| agents::check_changes_input(id, after),
+            |(id, after)| {
+                self.providers
+                    .agents
+                    .changes(self.caller.plugin(), id, after)
+            },
+            agents::check_changes_output,
+        )
+    }
+
+    /// Calls agents.accept (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_accept(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        self.caller.call(
+            &agents::ACCEPT,
+            id,
+            |id| agents::check_accept_input(id),
+            |id| self.providers.agents.accept(self.caller.plugin(), id),
+            agents::check_accept_output,
+        )
+    }
+
+    /// Calls agents.discard (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::DISCARD,
+            id,
+            |id| agents::check_discard_input(id),
+            |id| self.providers.agents.discard(self.caller.plugin(), id),
+            agents::check_discard_output,
+        )
+    }
+
+    /// Calls agents.restore (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::RESTORE,
+            id,
+            |id| agents::check_restore_input(id),
+            |id| self.providers.agents.restore(self.caller.plugin(), id),
+            agents::check_restore_output,
+        )
+    }
+
+    /// Calls agents.undo (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_undo(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::UNDO,
+            id,
+            |id| agents::check_undo_input(id),
+            |id| self.providers.agents.undo(self.caller.plugin(), id),
+            agents::check_undo_output,
+        )
+    }
+
+    /// Calls agents.update (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_update(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::UPDATE,
+            id,
+            |id| agents::check_update_input(id),
+            |id| self.providers.agents.update(self.caller.plugin(), id),
+            agents::check_update_output,
+        )
+    }
+
+    /// Calls agents.branches (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_branches(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::BranchList, Refusal> {
+        self.caller.call(
+            &agents::BRANCHES,
+            project,
+            |project| agents::check_branches_input(project),
+            |project| {
+                self.providers
+                    .agents
+                    .branches(self.caller.plugin(), project)
+            },
+            agents::check_branches_output,
+        )
+    }
+
+    /// Calls agents.commit_owner_files (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_commit_owner_files(
+        &self,
+        project: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        self.caller.call(
+            &agents::COMMIT_OWNER_FILES,
+            (project, message),
+            |(project, message)| agents::check_commit_owner_files_input(project, message),
+            |(project, message)| {
+                self.providers
+                    .agents
+                    .commit_owner_files(self.caller.plugin(), project, message)
+            },
+            agents::check_commit_owner_files_output,
+        )
+    }
+
     /// Calls context.bundle (context.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(

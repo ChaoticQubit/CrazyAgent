@@ -31,6 +31,25 @@ interface agents-types {
     items: list<agent>,
   }
 
+  record changed-file {
+    path: string,
+    status: string,
+  }
+
+  record change-list {
+    files: list<changed-file>,
+    total: u32,
+    cut: bool,
+  }
+
+  record accepted {
+    commit: string,
+  }
+
+  record branch-list {
+    items: list<string>,
+  }
+
   record agent-output {
     data: list<u8>,
     next: u64,
@@ -41,7 +60,7 @@ interface agents-types {
 
 interface agents {
   use sdk-types.{refusal};
-  use agents-types.{agent, agent-list, agent-output};
+  use agents-types.{accepted, agent, agent-list, agent-output, branch-list, change-list};
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
 
@@ -56,6 +75,22 @@ interface agents {
   interrupt: func(id: string) -> result<_, refusal>;
 
   restart: func(id: string) -> result<_, refusal>;
+
+  changes: func(id: string, after: u32) -> result<change-list, refusal>;
+
+  accept: func(id: string) -> result<accepted, refusal>;
+
+  discard: func(id: string) -> result<_, refusal>;
+
+  restore: func(id: string) -> result<_, refusal>;
+
+  undo: func(id: string) -> result<_, refusal>;
+
+  update: func(id: string) -> result<_, refusal>;
+
+  branches: func(project: string) -> result<branch-list, refusal>;
+
+  commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 }
 
 interface context-types {

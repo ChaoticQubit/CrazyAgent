@@ -254,6 +254,12 @@ pub enum Verb {
         branch: String,
         old: String,
     },
+    Commit {
+        tree: String,
+        parents: Vec<String>,
+        identity: Identity,
+        message: String,
+    },
 }
 
 /// One worktree of a `worktree list --porcelain -z` output.
@@ -422,6 +428,25 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             words.extend(scoped(lease)?);
             fixed(&["write-tree"])
         }
+        Verb::Commit {
+            tree,
+            parents,
+            identity,
+            message,
+        } => {
+            if parents.is_empty() || parents.len() > 2 {
+                return Err(TOO_MANY);
+            }
+            write::message(message)?;
+            let mut tail = signed(identity)?;
+            tail.extend(fixed(&["commit-tree", "--no-gpg-sign", "-m"]));
+            tail.push(message.clone());
+            for parent in parents {
+                tail.extend(["-p".into(), object(parent)?.to_owned()]);
+            }
+            tail.push(object(tree)?.to_owned());
+            tail
+        }
         Verb::Patch { from, to } => {
             let mut tail = fixed(&[
                 "diff-tree",
@@ -494,6 +519,20 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             all.extend(lease(held));
         }
         Verb::Patch { from, to } => all.extend([from.as_bytes(), to.as_bytes()]),
+        Verb::Commit {
+            tree,
+            parents,
+            identity,
+            message,
+        } => {
+            all.push(tree.as_bytes());
+            all.extend(parents.iter().map(String::as_bytes));
+            all.extend([
+                identity.name.as_bytes(),
+                identity.email.as_bytes(),
+                message.as_bytes(),
+            ]);
+        }
         Verb::DropBranch { branch, old } => all.extend([branch.as_bytes(), old.as_bytes()]),
         Verb::BranchRefs { branch } | Verb::BranchCommit { branch } => {
             all.push(branch.as_bytes());

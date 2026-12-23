@@ -43,6 +43,41 @@ pub trait Host {
     /// Calls agents.restart (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_restart(&self, id: alloc::string::String) -> Result<(), Refusal>;
 
+    /// Calls agents.changes (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_changes(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::ChangeList, Refusal>;
+
+    /// Calls agents.accept (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_accept(&self, id: alloc::string::String) -> Result<agents::Accepted, Refusal>;
+
+    /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.undo (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_undo(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.update (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_update(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.branches (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_branches(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::BranchList, Refusal>;
+
+    /// Calls agents.commit_owner_files (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_commit_owner_files(
+        &self,
+        project: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<agents::Accepted, Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,

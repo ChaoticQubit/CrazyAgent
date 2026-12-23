@@ -2,8 +2,8 @@ use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
-    agents, context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows, questions,
-    sandbox, service, update, workflow_graphs,
+    agents, context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows,
+    questions, sandbox, service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
@@ -540,6 +540,43 @@ impl agents::Provide for Absent {
     }
 
     fn restart(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn changes(&self, _: &'static str, _: String, _: u32) -> Result<agents::ChangeList, Refusal> {
+        Err(absent())
+    }
+
+    fn accept(&self, _: &'static str, _: String) -> Result<agents::Accepted, Refusal> {
+        Err(absent())
+    }
+
+    fn discard(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn restore(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn undo(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn update(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn branches(&self, _: &'static str, _: String) -> Result<agents::BranchList, Refusal> {
+        Err(absent())
+    }
+
+    fn commit_owner_files(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<agents::Accepted, Refusal> {
         Err(absent())
     }
 }

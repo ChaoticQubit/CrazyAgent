@@ -1,12 +1,13 @@
 use std::ffi::OsString;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Owner, RunId, Runs};
-use landing::{Lease, Prefix, Verb};
+use landing::{Identity, IdentityKey, Lease, Prefix, Verb};
 
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
@@ -68,6 +69,29 @@ impl Ran {
 }
 
 impl Git<'_> {
+    /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.
+    pub(crate) fn output(&self, verb: &Verb) -> Result<Vec<u8>, &'static str> {
+        self.run(verb)?.ok()
+    }
+
+    /// The identity the repository names for the owner's commits, else the engine's.
+    /// Output: the identity.
+    pub(crate) fn owner_identity(&self) -> Result<Identity, &'static str> {
+        let read = |key| -> Result<Option<String>, &'static str> {
+            let ran = self.run(&Verb::IdentityGet { key })?;
+            let text = String::from_utf8_lossy(&ran.out);
+            Ok((ran.code == 0)
+                .then(|| text.lines().next_back().unwrap_or_default().to_owned())
+                .filter(|value| !value.trim().is_empty()))
+        };
+        Ok(
+            match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
+                (Some(name), Some(email)) => Identity { name, email },
+                _ => landing::engine_identity(),
+            },
+        )
+    }
+
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
@@ -240,5 +264,89 @@ impl Git<'_> {
             fs::write(&exclude, text).map_err(|_| UNSAFE)?;
         }
         Ok(worktrees)
+    }
+}
+
+/// The owner's index held for one host change. Confined git may not write `.git/index`, so
+/// git works on a private copy in an admin folder of its own and the host puts the result
+/// in place under git's own `index.lock`, which keeps the owner's git out meanwhile.
+pub(crate) struct OwnerIndex {
+    root: PathBuf,
+    folder: PathBuf,
+    lock: fs::File,
+    held: bool,
+}
+
+impl OwnerIndex {
+    /// Locks the project's index and copies it. Inputs: the project folder, a host-made
+    /// name and the branch checked out. Output: the held index, or `agents_index_locked`
+    /// while another git holds it, or `agents_project_folder_unsafe`.
+    pub(crate) fn take(root: &Path, name: &str, branch: &str) -> Result<Self, &'static str> {
+        const UNSAFE: &str = "agents_project_folder_unsafe";
+        let git = root.join(".git");
+        let plain = |path: &Path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+        if !plain(&git) {
+            return Err(UNSAFE);
+        }
+        let worktrees = git.join("worktrees");
+        if fs::symlink_metadata(&worktrees).is_err() {
+            fs::create_dir(&worktrees).map_err(|_| UNSAFE)?;
+        }
+        if !plain(&worktrees) {
+            return Err(UNSAFE);
+        }
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(git.join("index.lock"))
+            .map_err(|_| "agents_index_locked")?;
+        let held = Self {
+            root: root.to_path_buf(),
+            folder: worktrees.join(name),
+            lock,
+            held: true,
+        };
+        fs::create_dir(&held.folder).map_err(|_| UNSAFE)?;
+        fs::write(
+            held.folder.join("HEAD"),
+            format!("ref: refs/heads/{branch}\n"),
+        )
+        .map_err(|_| UNSAFE)?;
+        fs::write(held.folder.join("commondir"), "../..\n").map_err(|_| UNSAFE)?;
+        let index = git.join("index");
+        if fs::symlink_metadata(&index).is_ok_and(|found| found.is_file()) {
+            fs::copy(&index, held.folder.join("index")).map_err(|_| UNSAFE)?;
+        }
+        Ok(held)
+    }
+
+    /// The lease that runs git on the owner's files with the private index. Output: it.
+    pub(crate) fn lease(&self) -> Lease {
+        Lease {
+            gitdir: self.folder.clone(),
+            path: self.root.clone(),
+        }
+    }
+
+    /// Puts the private index in place of the owner's. Output: done, or
+    /// `agents_index_write_failed`.
+    pub(crate) fn install(mut self) -> Result<(), &'static str> {
+        const FAILED: &str = "agents_index_write_failed";
+        let bytes = fs::read(self.folder.join("index")).map_err(|_| FAILED)?;
+        self.lock.write_all(&bytes).map_err(|_| FAILED)?;
+        self.lock.sync_all().map_err(|_| FAILED)?;
+        let git = self.root.join(".git");
+        fs::rename(git.join("index.lock"), git.join("index")).map_err(|_| FAILED)?;
+        self.held = false;
+        Ok(())
+    }
+}
+
+impl Drop for OwnerIndex {
+    fn drop(&mut self) {
+        if self.held {
+            let _ = fs::remove_file(self.root.join(".git/index.lock"));
+        }
+        let _ = fs::remove_dir_all(&self.folder);
     }
 }

@@ -398,3 +398,142 @@ fn the_saved_sandbox_settings_apply_to_each_launch() {
     assert_eq!(strict.linux_supervisor(), LinuxSupervisor::On);
     assert_eq!(strict.sandbox().linux_sockets(), LinuxSockets::Refuse);
 }
+
+fn head(case: &Case) -> String {
+    git(&case.project, &["rev-parse", "HEAD"])
+}
+
+fn finished(case: &Case) -> Agent {
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    agent
+}
+
+fn read(path: PathBuf) -> String {
+    fs::read_to_string(path).expect("a file")
+}
+
+#[test]
+fn accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let changes = case
+        .caps
+        .changes(PLUGIN, agent.id.clone(), 0)
+        .expect("changes");
+    let mut listed: Vec<String> = changes
+        .files
+        .iter()
+        .map(|file| format!("{} {}", file.status, file.path))
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["added added.txt", "added task.json", "modified kept.txt"]
+    );
+    fs::write(case.project.join("mine.txt"), "mine\n").expect("an owner file");
+    let before = head(&case);
+    let accepted = case
+        .caps
+        .accept(PLUGIN, agent.id.clone())
+        .expect("accepted");
+    assert_eq!(head(&case), accepted.commit);
+    assert_eq!(read(case.project.join("kept.txt")), "changed\n");
+    assert_eq!(read(case.project.join("added.txt")), "new\n");
+    assert_eq!(
+        git(&case.project, &["status", "--porcelain"]),
+        "?? mine.txt"
+    );
+    case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
+    assert_eq!(head(&case), before);
+    assert_eq!(read(case.project.join("kept.txt")), "first\n");
+    assert!(!case.project.join("added.txt").exists());
+    assert_eq!(read(case.project.join("mine.txt")), "mine\n");
+}
+
+#[test]
+fn accept_refuses_to_overwrite_an_owner_file() {
+    let case = Case::new();
+    let agent = finished(&case);
+    fs::write(case.project.join("kept.txt"), "owner edit\n").expect("an owner edit");
+    let before = head(&case);
+    assert_eq!(
+        case.caps
+            .accept(PLUGIN, agent.id.clone())
+            .expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_your_files_in_the_way".into()
+        }
+    );
+    assert_eq!(head(&case), before);
+    assert_eq!(read(case.project.join("kept.txt")), "owner edit\n");
+}
+
+#[test]
+fn owner_commit_update_and_accept_merge_both_sides() {
+    let case = Case::new();
+    let agent = finished(&case);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    fs::write(case.project.join("mine.txt"), "mine\n").expect("an owner file");
+    let committed = case
+        .caps
+        .commit_owner_files(PLUGIN, "p1".into(), "-mine".into())
+        .expect_err("option shaped");
+    assert_eq!(
+        committed,
+        Refusal::Failed {
+            code: "landing_value_option_shaped".into()
+        }
+    );
+    case.caps
+        .commit_owner_files(PLUGIN, "p1".into(), "mine".into())
+        .expect("committed");
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    case.caps.update(PLUGIN, agent.id.clone()).expect("updated");
+    assert_eq!(read(case.worktree(&agent).join("mine.txt")), "mine\n");
+    case.caps
+        .accept(PLUGIN, agent.id.clone())
+        .expect("accepted");
+    assert_eq!(read(case.project.join("kept.txt")), "changed\n");
+    assert_eq!(read(case.project.join("mine.txt")), "mine\n");
+    let branches = case
+        .caps
+        .branches(PLUGIN, "p1".into())
+        .expect("branches")
+        .items;
+    assert!(branches.contains(&"main".to_owned()), "{branches:?}");
+}
+
+#[test]
+fn discard_removes_the_copy_and_restore_brings_the_changes_back() {
+    let case = Case::new();
+    let agent = finished(&case);
+    case.caps
+        .discard(PLUGIN, agent.id.clone())
+        .expect("discarded");
+    assert!(!case.worktree(&agent).exists());
+    assert_eq!(read(case.project.join("kept.txt")), "first\n");
+    case.caps
+        .restore(PLUGIN, agent.id.clone())
+        .expect("restored");
+    assert_eq!(read(case.worktree(&agent).join("kept.txt")), "changed\n");
+    assert_eq!(read(case.worktree(&agent).join("added.txt")), "new\n");
+}
+
+#[test]
+fn accept_waits_for_the_owners_own_git() {
+    let case = Case::new();
+    let agent = finished(&case);
+    fs::write(case.project.join(".git/index.lock"), "").expect("the owner's lock");
+    let before = head(&case);
+    assert_eq!(
+        case.caps
+            .accept(PLUGIN, agent.id.clone())
+            .expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_index_locked".into()
+        }
+    );
+    assert_eq!(head(&case), before);
+    assert!(case.project.join(".git/index.lock").exists());
+}

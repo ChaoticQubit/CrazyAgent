@@ -90,6 +90,42 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<agents::RestartInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_restart(p0).map(agents::RestartOutput::from))
         }
+        "agents.changes" => {
+            let (p0, p1) = crate::wire::call_input::<agents::ChangesInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_changes(p0, p1).map(agents::ChangesOutput::from))
+        }
+        "agents.accept" => {
+            let (p0,) = crate::wire::call_input::<agents::AcceptInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_accept(p0).map(agents::AcceptOutput::from))
+        }
+        "agents.discard" => {
+            let (p0,) = crate::wire::call_input::<agents::DiscardInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_discard(p0).map(agents::DiscardOutput::from))
+        }
+        "agents.restore" => {
+            let (p0,) = crate::wire::call_input::<agents::RestoreInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_restore(p0).map(agents::RestoreOutput::from))
+        }
+        "agents.undo" => {
+            let (p0,) = crate::wire::call_input::<agents::UndoInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_undo(p0).map(agents::UndoOutput::from))
+        }
+        "agents.update" => {
+            let (p0,) = crate::wire::call_input::<agents::UpdateInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_update(p0).map(agents::UpdateOutput::from))
+        }
+        "agents.branches" => {
+            let (p0,) = crate::wire::call_input::<agents::BranchesInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_branches(p0).map(agents::BranchesOutput::from))
+        }
+        "agents.commit_owner_files" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agents::CommitOwnerFilesInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_commit_owner_files(p0, p1)
+                    .map(agents::CommitOwnerFilesOutput::from),
+            )
+        }
         "context.bundle" => {
             let (p0, p1, p2) = crate::wire::call_input::<context::BundleInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -535,6 +571,14 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.stop" => Some(&super::agents::STOP),
         "agents.interrupt" => Some(&super::agents::INTERRUPT),
         "agents.restart" => Some(&super::agents::RESTART),
+        "agents.changes" => Some(&super::agents::CHANGES),
+        "agents.accept" => Some(&super::agents::ACCEPT),
+        "agents.discard" => Some(&super::agents::DISCARD),
+        "agents.restore" => Some(&super::agents::RESTORE),
+        "agents.undo" => Some(&super::agents::UNDO),
+        "agents.update" => Some(&super::agents::UPDATE),
+        "agents.branches" => Some(&super::agents::BRANCHES),
+        "agents.commit_owner_files" => Some(&super::agents::COMMIT_OWNER_FILES),
         "context.bundle" => Some(&super::context::BUNDLE),
         "context.save_settings" => Some(&super::context::SAVE_SETTINGS),
         "context.register_source" => Some(&super::context::REGISTER_SOURCE),

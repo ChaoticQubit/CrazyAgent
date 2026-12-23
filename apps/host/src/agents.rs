@@ -15,12 +15,15 @@ use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::Verb;
 use sdk::Refusal;
-use sdk::generated::agents::{self, Agent, AgentList, AgentOutput};
+use sdk::generated::agents::{
+    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList,
+};
 
 use crate::layout::{HostLayout, agent_sandbox_running};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 mod git;
+mod land;
 mod records;
 #[cfg(test)]
 mod tests;
@@ -520,6 +523,55 @@ impl agents::Provide for AgentCaps {
         record.state = State::Running;
         Self::put(&mut held, record)
     }
+
+    fn changes(&self, _: &'static str, id: String, after: u32) -> Result<ChangeList, Refusal> {
+        self.changed(&self.held(), &id, after)
+    }
+
+    fn accept(&self, _: &'static str, id: String) -> Result<Accepted, Refusal> {
+        self.accepted(&mut self.held(), &id)
+    }
+
+    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.discarded(&mut self.held(), &id)
+    }
+
+    fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.restored(&mut self.held(), &id)
+    }
+
+    fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.undone(&mut self.held(), &id)
+    }
+
+    fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.updated(&mut self.held(), &id)
+    }
+
+    fn branches(&self, _: &'static str, project: String) -> Result<BranchList, Refusal> {
+        let root = self.project_root(&project)?;
+        let _held = self.held();
+        let out = self.git(&root).output(&Verb::Branches).map_err(failed)?;
+        let items = String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/heads/"))
+            .take(LIST_MAX)
+            .map(str::to_owned)
+            .collect();
+        Ok(BranchList { items })
+    }
+
+    fn commit_owner_files(
+        &self,
+        _: &'static str,
+        project: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        landing::write::message(&message).map_err(rejected)?;
+        let root = self.project_root(&project)?;
+        let _held = self.held();
+        self.owner_committed(&root, message)
+    }
 }
 
 impl AgentCaps {
@@ -552,6 +604,8 @@ impl AgentCaps {
             base,
             target,
             account: picked.id,
+            kept: None,
+            accepted: None,
         };
         Self::put(held, record.clone())?;
         self.checkout(&record, &Self::worktree(&record))

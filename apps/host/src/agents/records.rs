@@ -50,6 +50,12 @@ pub(crate) struct Record {
     pub(crate) base: String,
     pub(crate) target: String,
     pub(crate) account: u64,
+    /// The commit holding the changes set aside, while they are.
+    #[serde(default)]
+    pub(crate) kept: Option<String>,
+    /// The branch's commit before and after an accept, while it can be undone.
+    #[serde(default)]
+    pub(crate) accepted: Option<(String, String)>,
 }
 
 /// The records of one host, one file each, in a folder only the host's user can read.

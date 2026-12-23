@@ -1133,6 +1133,40 @@ fn each_none_provider_answers_provider_absent() {
     seen(
         sdk::generated::questions::Provide::dismiss_many(questions, "plugin", Vec::new()).map(drop),
     );
+    seen(
+        sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
+    );
+    seen(sdk::generated::agents::Provide::accept(none.agents, "plugin", String::new()).map(drop));
+    seen(sdk::generated::agents::Provide::discard(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::restore(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::undo(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::update(
+        none.agents,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::agents::Provide::branches(none.agents, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::agents::Provide::commit_owner_files(
+            none.agents,
+            "plugin",
+            String::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
     seen(sdk::generated::agents::Provide::stop(
         none.agents,
         "plugin",
@@ -1469,5 +1503,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 65);
+    assert_eq!(kernel, 73);
 }

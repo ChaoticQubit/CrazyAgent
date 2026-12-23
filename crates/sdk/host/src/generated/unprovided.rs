@@ -67,6 +67,56 @@ impl agents::Provide for Unprovided {
     fn restart(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn changes(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agents::ChangeList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn accept(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        Err(unprovided())
+    }
+
+    fn discard(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn restore(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn undo(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn update(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn branches(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::BranchList, Refusal> {
+        Err(unprovided())
+    }
+
+    fn commit_owner_files(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _message: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {
