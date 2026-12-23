@@ -104,6 +104,39 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agents.sign_in (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<agents::SignIn, Refusal>;
+
+    /// Calls agents.sign_in_status (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_status(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<agents::SignIn, Refusal>;
+
+    /// Calls agents.sign_in_code (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_code(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        code: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.sign_in_cancel (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_cancel(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,

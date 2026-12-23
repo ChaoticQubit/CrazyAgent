@@ -17,7 +17,7 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings,
-    LeftoverList,
+    LeftoverList, SignIn,
 };
 
 use crate::layout::{HostLayout, agent_sandbox_running};
@@ -29,6 +29,7 @@ mod finished;
 mod git;
 mod land;
 mod records;
+mod sign_in;
 #[cfg(test)]
 mod tests;
 
@@ -113,6 +114,7 @@ struct Held {
     records: Records,
     live: HashMap<String, Live>,
     owners: u64,
+    sign_ins: sign_in::SignIns,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -148,6 +150,7 @@ impl AgentCaps {
                 records,
                 live: HashMap::new(),
                 owners: 0,
+                sign_ins: sign_in::SignIns::default(),
             }),
         })
     }
@@ -316,9 +319,7 @@ impl AgentCaps {
             eprintln!("agents_sandbox_refused {error}");
             failed("agents_sandbox_refused")
         })?;
-        let credential = self
-            .signed_in(record, picked, codex, &leaves.home)
-            .map_err(failed)?;
+        let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
         let mut command = Command::new(program);
         command.args(words).current_dir(&worktree);
         let values = HarnessValues {
@@ -348,23 +349,35 @@ impl AgentCaps {
         picked: &Picked,
         codex: bool,
         agent_home: &Path,
-    ) -> Result<Option<Credential>, &'static str> {
+        owner: Owner,
+    ) -> Result<Option<Credential>, Refusal> {
         if picked.account != Account::Subscription {
             return Ok(None);
         }
         let source = sign_in_home(self.layout.state_root(), &record.harness, picked.id);
-        Credential::hand(&Handoff {
+        let handoff = Handoff {
             source: &source,
             agent_home,
             agents: self.layout.agents(),
             codex,
-        })
+        };
+        match Credential::hand(&handoff) {
+            Err(account_home::EXPIRED) => {
+                let (_, cli) = self.cli(&record.harness, picked.id)?;
+                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
+                Credential::hand(&handoff)
+            }
+            handed => handed,
+        }
         .map(Some)
+        .map_err(failed)
     }
 
     /// Replaces a lapsing sign-in copy of a live agent with the account's as it stands.
     fn renewed(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         let record = Self::record(held, id)?;
+        held.owners += 1;
+        let owner = Owner(held.owners);
         let Some(credential) = held
             .live
             .get_mut(id)
@@ -374,9 +387,16 @@ impl AgentCaps {
             return Ok(());
         };
         let source = sign_in_home(self.layout.state_root(), &record.harness, record.account);
-        credential
-            .replace(&source, record.harness == "codex")
-            .map_err(failed)
+        let codex = record.harness == "codex";
+        match credential.replace(&source, codex) {
+            Err(account_home::EXPIRED) => {
+                let (_, cli) = self.cli(&record.harness, record.account)?;
+                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
+                credential.replace(&source, codex)
+            }
+            replaced => replaced,
+        }
+        .map_err(failed)
     }
 
     /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
@@ -688,6 +708,48 @@ impl agents::Provide for AgentCaps {
         self.remove_copy(&record).map_err(failed)
     }
 
+    fn sign_in(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<SignIn, Refusal> {
+        self.sign_in_started(&harness, account, device_code)
+    }
+
+    fn sign_in_status(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<SignIn, Refusal> {
+        self.sign_in_read(&harness, account)
+    }
+
+    fn sign_in_code(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+        code: String,
+    ) -> Result<(), Refusal> {
+        self.sign_in_coded(&harness, account, &code)
+    }
+
+    fn sign_in_cancel(
+        &self,
+        _: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        self.sign_in_cancelled(&harness, account)
+    }
+
+    fn sign_out(&self, _: &'static str, harness: String, account: u64) -> Result<(), Refusal> {
+        self.signed_out(&harness, account)
+    }
+
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
         Ok(Self::cleanup_settings(&self.held()))
     }
@@ -758,6 +820,7 @@ impl AgentCaps {
 impl Drop for AgentCaps {
     fn drop(&mut self) {
         let mut held = self.held();
+        held.sign_ins = sign_in::SignIns::default();
         for (_, live) in held.live.drain() {
             let _ = self.runs.stop(live.leaves.owner, live.run);
             drop(live.credential);

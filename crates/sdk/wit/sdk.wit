@@ -22,6 +22,14 @@ interface agents-types {
     manual,
   }
 
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
   record agent {
     id: string,
     project: string,
@@ -71,6 +79,14 @@ interface agents-types {
     ended: bool,
     dropped: u64,
   }
+
+  record sign-in {
+    state: sign-in-state,
+    url: string,
+    code: string,
+    wants-code: bool,
+    error: string,
+  }
 }
 
 interface agents {
@@ -84,6 +100,7 @@ interface agents {
     change-list,
     cleanup-settings,
     leftover-list,
+    sign-in as agents-sign-in,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
@@ -127,6 +144,20 @@ interface agents {
   leftovers: func(project: string) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+
+  sign-in: func(
+    harness: string,
+    account: u64,
+    device-code: bool,
+  ) -> result<agents-sign-in, refusal>;
+
+  sign-in-status: func(harness: string, account: u64) -> result<agents-sign-in, refusal>;
+
+  sign-in-code: func(harness: string, account: u64, code: string) -> result<_, refusal>;
+
+  sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
+
+  sign-out: func(harness: string, account: u64) -> result<_, refusal>;
 }
 
 interface context-types {

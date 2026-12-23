@@ -25,6 +25,7 @@ use crate::sdk_storage::HostLog;
 
 mod account_home;
 mod codex;
+mod sign_in;
 
 const WAIT: Duration = Duration::from_secs(60);
 pub(super) const PLUGIN: &str = "agents-ui";

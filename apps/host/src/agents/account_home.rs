@@ -41,6 +41,19 @@ pub(crate) fn sign_in_home(state_root: &Path, harness: &str, account: u64) -> Pa
         .join(account.to_string())
 }
 
+/// Whether a sign-in home holds a sign-in, lapsed or not.
+pub(super) fn present(home: &Path, codex: bool) -> bool {
+    matches!(copied(home, codex), Ok(_) | Err(EXPIRED))
+}
+
+/// Removes the record a sign-in home holds, without following it.
+pub(super) fn forget(home: &Path, codex: bool) -> Result<(), &'static str> {
+    match fs::remove_file(home.join(record_name(codex))) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(UNWRITTEN),
+        _ => Ok(()),
+    }
+}
+
 /// An agent's copy of its account's sign-in, which holds nothing that can renew it. The
 /// copy is removed from the agent's home when this value is dropped.
 pub(super) struct Credential {
@@ -157,8 +170,11 @@ fn copied(source: &Path, codex: bool) -> Result<Copy, &'static str> {
 /// once it made one, and every other sign-in is a file of the home.
 fn source_record(source: &Path, codex: bool) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     #[cfg(target_os = "macos")]
-    if !codex && source.join("Library/Keychains").is_dir() {
-        return macos::keychain_record(source);
+    if !codex
+        && source.join("Library/Keychains").is_dir()
+        && let Ok(record) = macos::keychain_record(source)
+    {
+        return Ok(record);
     }
     read_record(&source.join(record_name(codex)))
 }
