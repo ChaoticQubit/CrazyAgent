@@ -1,6 +1,7 @@
 use crate::StorageError;
 
 /// The checked copy's bounds, progress and refusals, logged by step and errno, never by path.
+pub mod add;
 mod copy;
 /// The flush that puts a checked copy on disk before its source goes.
 pub mod flush;

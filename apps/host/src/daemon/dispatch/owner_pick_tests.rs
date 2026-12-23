@@ -303,3 +303,29 @@ fn a_move_on_record_is_finished_or_undone_only_with_the_owners_confirmation() {
         assert_eq!(rig.saved(), Some(rig.base.join(holds)));
     }
 }
+
+#[test]
+fn a_picked_folder_is_copied_into_the_projects_folder_and_kept_where_it_was() {
+    let rig = rig();
+    assert_eq!(
+        rig.pick(Picking::CopyIn, &rig.folder("elsewhere")),
+        json!({"refused": "projects_home_unset"})
+    );
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    let source = rig.base.join("Ledger");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("notes"), "mine\n").unwrap();
+    assert_eq!(
+        rig.pick(Picking::CopyIn, &rig.folder("state")),
+        json!({"refused": "home_source_unsafe"})
+    );
+    assert_eq!(
+        rig.pick(Picking::CopyIn, source.to_str().unwrap()),
+        json!({"done": true, "folder": "Ledger", "copying": false})
+    );
+    assert_eq!(
+        std::fs::read(rig.base.join("home/Ledger/notes")).unwrap(),
+        b"mine\n"
+    );
+    assert_eq!(std::fs::read(source.join("notes")).unwrap(), b"mine\n");
+}

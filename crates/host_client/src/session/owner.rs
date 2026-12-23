@@ -36,6 +36,7 @@ pub(super) enum Folder {
     SetHome,
     New,
     MoveHome,
+    CopyIn,
 }
 
 /// The move capability, whose target only the owner's dialog fills in.
@@ -47,6 +48,7 @@ impl Folder {
         match capability {
             "owner.set_projects_folder" => Some(Self::SetHome),
             "owner.new_project_folder" => Some(Self::New),
+            "owner.copy_folder_in" => Some(Self::CopyIn),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -57,6 +59,7 @@ impl Folder {
             Self::SetHome => "Choose the folder that holds your projects",
             Self::New => "Make a new folder in your projects folder",
             Self::MoveHome => "Move your projects and your projects folder to a folder you pick",
+            Self::CopyIn => "Copy a folder you pick into your projects folder",
         }
     }
 
@@ -64,6 +67,7 @@ impl Folder {
         match self {
             Self::SetHome => Some(Title::SetHome),
             Self::MoveHome => Some(Title::MoveHome),
+            Self::CopyIn => Some(Title::CopyIn),
             Self::New => None,
         }
     }
@@ -215,7 +219,7 @@ impl Session {
                 Some(name) => name.to_owned(),
                 None => return answered(failed("sdk_input_invalid")),
             },
-            Folder::SetHome | Folder::MoveHome => String::new(),
+            Folder::SetHome | Folder::MoveHome | Folder::CopyIn => String::new(),
         };
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
@@ -335,7 +339,7 @@ impl Session {
             Want::Folder { folder, chosen } => {
                 let value = match folder {
                     Folder::New => Some(held.input),
-                    Folder::SetHome | Folder::MoveHome => chosen,
+                    Folder::SetHome | Folder::MoveHome | Folder::CopyIn => chosen,
                 };
                 match value {
                     Some(value) => {
@@ -362,6 +366,7 @@ impl Session {
             Folder::SetHome => "set_home",
             Folder::New => "new_folder",
             Folder::MoveHome => "move_home",
+            Folder::CopyIn => "copy_in",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));
@@ -378,7 +383,13 @@ impl Session {
             Err(lost) => return answered(failed(lost.code())),
         };
         if picked["done"] == true {
-            return answered(json!({ "ok": {} }));
+            let mut added = serde_json::Map::new();
+            for key in ["folder", "copying"] {
+                if let Some(value) = picked.get(key) {
+                    added.insert(key.to_owned(), value.clone());
+                }
+            }
+            return answered(json!({ "ok": added }));
         }
         let Some(pick) = picked["pick"].as_str() else {
             return answered(failed(code_of(&picked["refused"]).code()));
