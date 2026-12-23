@@ -211,18 +211,42 @@ struct Flow {
 
 impl Drop for Flow {
     fn drop(&mut self) {
+        *locked(&self.view) = View::of(SignInState::SignedOut);
         let _ = self.runs.stop(self.owner, self.run);
     }
 }
 
-/// The open sign-ins, by harness and account.
-#[derive(Default)]
-pub(super) struct SignIns(HashMap<(&'static str, u64), Flow>);
+/// The open sign-ins, by harness and account, and how long the owner has to finish one.
+pub(super) struct SignIns {
+    flows: HashMap<(&'static str, u64), Flow>,
+    pub(super) time: Duration,
+}
+
+impl Default for SignIns {
+    fn default() -> Self {
+        Self {
+            flows: HashMap::new(),
+            time: FLOW_TIME,
+        }
+    }
+}
+
+/// Records a finished sign-in before the owner is shown it.
+type Done = Box<dyn FnOnce() + Send>;
+
+/// What a sign-in's thread follows it with: what the owner is shown, the channel that closes
+/// when the sign-in ends, how long it has and what records its success.
+struct Watch {
+    view: Shared,
+    ended: mpsc::Receiver<()>,
+    time: Duration,
+    done: Done,
+}
 
 impl SignIns {
     /// How many sign-ins are still waiting on the vendor or the owner.
     pub(super) fn open(&self) -> usize {
-        self.0
+        self.flows
             .values()
             .filter(|flow| locked(&flow.view).open())
             .count()
@@ -230,7 +254,14 @@ impl SignIns {
 }
 
 /// Starts the vendor's sign-in and the thread that follows it.
-fn flow(runs: Arc<Runs>, owner: Owner, cli: Cli, device_code: bool) -> Result<Flow, &'static str> {
+fn flow(
+    runs: Arc<Runs>,
+    owner: Owner,
+    cli: Cli,
+    device_code: bool,
+    time: Duration,
+    done: Done,
+) -> Result<Flow, &'static str> {
     let codex = cli.codex;
     let run = if codex {
         cli.app_server(&runs, owner)?
@@ -239,6 +270,12 @@ fn flow(runs: Arc<Runs>, owner: Owner, cli: Cli, device_code: bool) -> Result<Fl
     };
     let view: Shared = Arc::new(Mutex::new(View::of(SignInState::Starting)));
     let (alive, ended) = mpsc::channel::<()>();
+    let watch = Watch {
+        view: Arc::clone(&view),
+        ended,
+        time,
+        done,
+    };
     let flow = Flow {
         view: Arc::clone(&view),
         runs: Arc::clone(&runs),
@@ -256,11 +293,11 @@ fn flow(runs: Arc<Runs>, owner: Owner, cli: Cli, device_code: bool) -> Result<Fl
         initialize(&runs, owner, run)?;
         std::thread::Builder::new()
             .name("codex-sign-in".into())
-            .spawn(move || codex_sign_in(&runs, owner, run, &request, &view, &ended))
+            .spawn(move || codex_sign_in(&runs, owner, run, &request, watch))
     } else {
         std::thread::Builder::new()
             .name("claude-sign-in".into())
-            .spawn(move || claude_sign_in(&runs, owner, run, &cli, &view, &ended))
+            .spawn(move || claude_sign_in(&runs, owner, run, &cli, watch))
     }
     .map_err(|_| FAILED)?;
     Ok(flow)
@@ -346,22 +383,21 @@ fn plain_url(url: &str) -> bool {
     url.len() <= URL_BYTES_MAX && url.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn codex_sign_in(
-    runs: &Runs,
-    owner: Owner,
-    run: RunId,
-    request: &Value,
-    view: &Shared,
-    ended: &mpsc::Receiver<()>,
-) {
-    let deadline = Instant::now() + FLOW_TIME;
+fn codex_sign_in(runs: &Runs, owner: Owner, run: RunId, request: &Value, watch: Watch) {
+    let Watch {
+        view,
+        ended,
+        time,
+        done,
+    } = watch;
+    let deadline = Instant::now() + time;
     let mut signed_in = false;
-    converse(runs, owner, run, request, ended, deadline, |frame| {
+    converse(runs, owner, run, request, &ended, deadline, |frame| {
         if frame["id"] == 2 {
             let Some(shown) = codex_challenge(&frame["result"]) else {
                 return true;
             };
-            *locked(view) = shown;
+            *locked(&view) = shown;
             return false;
         }
         if frame["method"] == "account/login/completed" {
@@ -370,14 +406,17 @@ fn codex_sign_in(
         }
         false
     });
-    settle(view, signed_in);
+    settle(&view, signed_in, done);
     let _ = runs.stop(owner, run);
 }
 
-fn settle(view: &Shared, signed_in: bool) {
+fn settle(view: &Shared, signed_in: bool, done: Done) {
     let mut view = locked(view);
     if !view.open() {
         return;
+    }
+    if signed_in {
+        done();
     }
     *view = View::of(if signed_in {
         SignInState::SignedIn
@@ -428,22 +467,21 @@ fn claude_challenge(output: &[u8]) -> Option<View> {
     Some(view)
 }
 
-fn claude_sign_in(
-    runs: &Runs,
-    owner: Owner,
-    run: RunId,
-    cli: &Cli,
-    view: &Shared,
-    ended: &mpsc::Receiver<()>,
-) {
-    let deadline = Instant::now() + FLOW_TIME;
+fn claude_sign_in(runs: &Runs, owner: Owner, run: RunId, cli: &Cli, watch: Watch) {
+    let Watch {
+        view,
+        ended,
+        time,
+        done,
+    } = watch;
+    let deadline = Instant::now() + time;
     let mut exit = None;
     while ended.recv_timeout(PUMP_EVERY) == Err(RecvTimeoutError::Timeout) {
         let Ok(read) = runs.read(owner, run, 0) else {
             return;
         };
         if let Some(shown) = claude_challenge(&read.data) {
-            let mut view = locked(view);
+            let mut view = locked(&view);
             if view.open() {
                 *view = shown;
             }
@@ -457,19 +495,21 @@ fn claude_sign_in(
         }
     }
     let _ = runs.stop(owner, run);
-    settle(view, exit == Some(0) && claude_status(runs, owner, cli));
+    let signed_in = exit == Some(0) && claude_signed_in(runs, owner, cli);
+    settle(&view, signed_in, done);
+}
+
+/// What Claude Code's status command reports of its own home, if it answers.
+fn claude_status(runs: &Runs, owner: Owner, cli: &Cli) -> Option<Value> {
+    let (_, output) = cli.finish(runs, owner, &["auth", "status"]).ok()?;
+    let text = plain(&output);
+    let (from, to) = (text.find('{')?, text.rfind('}')?);
+    serde_json::from_str(text.get(from..=to)?).ok()
 }
 
 /// Whether Claude Code reports a claude.ai subscription sign-in of this very home.
-fn claude_status(runs: &Runs, owner: Owner, cli: &Cli) -> bool {
-    let Ok((Some(0), output)) = cli.finish(runs, owner, &["auth", "status"]) else {
-        return false;
-    };
-    let text = plain(&output);
-    let (Some(from), Some(to)) = (text.find('{'), text.rfind('}')) else {
-        return false;
-    };
-    let Ok(status) = serde_json::from_str::<Value>(&text[from..=to]) else {
+fn claude_signed_in(runs: &Runs, owner: Owner, cli: &Cli) -> bool {
+    let Some(status) = claude_status(runs, owner, cli) else {
         return false;
     };
     status["loggedIn"] == true
@@ -478,26 +518,54 @@ fn claude_status(runs: &Runs, owner: Owner, cli: &Cli) -> bool {
         && status["configDirectory"].as_str() == cli.home.to_str()
 }
 
+/// Removes the record of a sign-in the vendor no longer holds. Input: the command line.
+/// Output: the refusal that says it is gone.
+fn gone(cli: &Cli) -> &'static str {
+    match account_home::forget(&cli.home, cli.codex) {
+        Ok(()) => account_home::MISSING,
+        Err(code) => code,
+    }
+}
+
 /// Has the vendor program renew the sign-in in its own home. Inputs: the run table, an
-/// owner for its run and the command line. Output: done, or the refusal.
+/// owner for its run and the command line. Output: done, or the refusal: the sign-in is
+/// missing only when the vendor says it holds none, else it is expired.
 pub(super) fn renew(runs: &Runs, owner: Owner, cli: &Cli) -> Result<(), &'static str> {
     if !cli.codex {
         let (code, _) = cli.finish(runs, owner, &CLAUDE_RENEWAL)?;
-        return (code == Some(0)).then_some(()).ok_or(account_home::EXPIRED);
+        if code == Some(0) {
+            return Ok(());
+        }
+        let out = claude_status(runs, owner, cli).is_some_and(|status| status["loggedIn"] == false);
+        return Err(if out {
+            gone(cli)
+        } else {
+            account_home::EXPIRED
+        });
     }
     let run = cli.app_server(runs, owner)?;
     let request = json!({ "id": 2, "method": "account/read", "params": { "refreshToken": true } });
     let (_alive, ended) = mpsc::channel();
     let mut renewed = false;
+    let mut signed_out = false;
     let sent = initialize(runs, owner, run);
     if sent.is_ok() {
         let deadline = Instant::now() + COMMAND_TIME;
         converse(runs, owner, run, &request, &ended, deadline, |frame| {
-            renewed = frame["id"] == 2 && frame["result"].is_object();
-            frame["id"] == 2
+            if frame["id"] != 2 {
+                return false;
+            }
+            let result = &frame["result"];
+            signed_out = result.get("account").is_some_and(Value::is_null)
+                && result["requiresOpenaiAuth"] == true;
+            renewed = result.is_object() && !signed_out;
+            true
         });
     }
     let _ = runs.stop(owner, run);
+    if signed_out {
+        return Err(gone(cli));
+    }
     renewed.then_some(()).ok_or(account_home::EXPIRED)
 }
 
@@ -527,6 +595,14 @@ impl AgentCaps {
         Ok((spec.id, cli))
     }
 
+    /// Refuses an account that does not sign in with the harness's maker.
+    fn subscribed(&self, harness: &str, account: u64) -> Result<(), Refusal> {
+        let spec = known_harness(harness).map_err(rejected)?;
+        self.accounts
+            .subscription(spec.id, account)
+            .map_err(rejected)
+    }
+
     fn next_owner(held: &mut Held) -> Owner {
         held.owners += 1;
         Owner(held.owners)
@@ -539,12 +615,13 @@ impl AgentCaps {
         account: u64,
         device_code: bool,
     ) -> Result<SignIn, Refusal> {
+        self.subscribed(harness, account)?;
         let (id, cli) = self.cli(harness, account)?;
         let mut held = self.held();
         if held.closing {
             return Err(failed("agents_host_stopping"));
         }
-        held.sign_ins.0.remove(&(id, account));
+        held.sign_ins.flows.remove(&(id, account));
         if held.sign_ins.open() >= FLOWS_MAX {
             return Err(failed("agents_sign_ins_full"));
         }
@@ -554,17 +631,24 @@ impl AgentCaps {
                 .map_err(|_| failed("agents_sign_in_keychain"))?;
         }
         let owner = Self::next_owner(&mut held);
-        let started = flow(Arc::clone(&self.runs), owner, cli, device_code).map_err(failed)?;
+        let accounts = Arc::clone(&self.accounts);
+        let done: Done = Box::new(move || accounts.record_sign_in(account, true));
+        let runs = Arc::clone(&self.runs);
+        let started =
+            flow(runs, owner, cli, device_code, held.sign_ins.time, done).map_err(failed)?;
         let reply = locked(&started.view).reply();
-        held.sign_ins.0.insert((id, account), started);
+        held.sign_ins.flows.insert((id, account), started);
         Ok(reply)
     }
 
     /// Where an account's sign-in stands: the open one, else whether its home holds one.
     pub(super) fn sign_in_read(&self, harness: &str, account: u64) -> Result<SignIn, Refusal> {
         let id = known_harness(harness).map_err(rejected)?.id;
-        if let Some(flow) = self.held().sign_ins.0.get(&(id, account)) {
-            return Ok(locked(&flow.view).reply());
+        if let Some(flow) = self.held().sign_ins.flows.get(&(id, account)) {
+            let view = locked(&flow.view);
+            if view.state != SignInState::SignedIn {
+                return Ok(view.reply());
+            }
         }
         let home = sign_in_home(self.layout.state_root(), id, account);
         let state = if account_home::present(&home, id == "codex") {
@@ -593,7 +677,7 @@ impl AgentCaps {
         let held = self.held();
         let flow = held
             .sign_ins
-            .0
+            .flows
             .get(&(id, account))
             .filter(|flow| !flow.codex && locked(&flow.view).wants_code)
             .ok_or_else(|| rejected("agents_sign_in_not_waiting"))?;
@@ -606,16 +690,17 @@ impl AgentCaps {
     /// Ends an open sign-in, if any.
     pub(super) fn sign_in_cancelled(&self, harness: &str, account: u64) -> Result<(), Refusal> {
         let id = known_harness(harness).map_err(rejected)?.id;
-        self.held().sign_ins.0.remove(&(id, account));
+        self.held().sign_ins.flows.remove(&(id, account));
         Ok(())
     }
 
     /// Signs an account out through its vendor program and removes its record.
     pub(super) fn signed_out(&self, harness: &str, account: u64) -> Result<(), Refusal> {
+        self.subscribed(harness, account)?;
         let (id, cli) = self.cli(harness, account)?;
         let owner = {
             let mut held = self.held();
-            held.sign_ins.0.remove(&(id, account));
+            held.sign_ins.flows.remove(&(id, account));
             Self::next_owner(&mut held)
         };
         #[cfg(target_os = "macos")]
@@ -629,6 +714,7 @@ impl AgentCaps {
         };
         let ran = cli.finish(&self.runs, owner, words);
         account_home::forget(&cli.home, cli.codex).map_err(failed)?;
+        self.accounts.record_sign_in(account, false);
         match ran {
             Ok((Some(0), _)) => Ok(()),
             _ => Err(failed("agents_sign_out_unconfirmed")),

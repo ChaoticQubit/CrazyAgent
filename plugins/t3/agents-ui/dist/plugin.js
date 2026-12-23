@@ -1,0 +1,869 @@
+const __m0 = (() => {
+const TEXT_BYTES_MAX = 8_192;
+const BYTES_MAX = 4_194_304;
+const LIST_ITEMS_MAX = 64;
+
+const U64_LIMIT = 1n << 64n;
+const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+async function call   (
+  host      ,
+  capability            ,
+  input                                  ,
+  decode                    ,
+)                     {
+  let reply           ;
+  try {
+    reply = await host.call(capability.name, input);
+  } catch {
+    return { ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } };
+  }
+  if ("refused" in reply) {
+    return { ok: false, refusal: reply.refused };
+  }
+  return { ok: true, value: decode(reply.ok) };
+}
+
+function subscribe   (
+  host      ,
+  kinds                   ,
+  decode                                        ,
+  after               ,
+  handler                                                                      ,
+)              {
+  if (kinds.length === 0 || kinds.length > LIST_ITEMS_MAX) {
+    throw new RangeError("sdk_subscribe_kinds");
+  }
+  const start = after === null ? null : encodeU64(after);
+  const wanted = new Set(kinds);
+  const undecodable = () =>
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_event_undecodable" } });
+  let last = after;
+  let open = true;
+  const onRecord = (record             )       => {
+    if (!open) {
+      return;
+    }
+    let seq        ;
+    try {
+      seq = decodeU64(record.seq);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (last !== null && seq <= last) {
+      return;
+    }
+    last = seq;
+    if (!wanted.has(record.kind)) {
+      return;
+    }
+    let event          ;
+    try {
+      event = decode(record.kind, record.body);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (event !== null) {
+      handler({ ok: true, value: { seq, event } });
+    }
+  };
+  let stop             ;
+  try {
+    stop = host.subscribe(kinds, start, onRecord);
+  } catch {
+    open = false;
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } });
+    return () => {};
+  }
+  return () => {
+    if (open) {
+      open = false;
+      stop();
+    }
+  };
+}
+
+function encodeU64(value        )         {
+  if (value < 0n || value >= U64_LIMIT) {
+    throw new RangeError("sdk_u64_out_of_range");
+  }
+  return value.toString(10);
+}
+
+function decodeU64(value      )         {
+  if (typeof value !== "string" || !DECIMAL.test(value)) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  const parsed = BigInt(value);
+  if (parsed >= U64_LIMIT) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  return parsed;
+}
+
+function encodeBytes(value            )         {
+  let text = "";
+  for (let index = 0; index < value.length; index += 3) {
+    const a = value[index] ;
+    const b = value[index + 1];
+    const c = value[index + 2];
+    text += ALPHABET[a >> 2] ;
+    text += ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)] ;
+    text += b === undefined ? "=" : ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)] ;
+    text += c === undefined ? "=" : ALPHABET[c & 63] ;
+  }
+  return text;
+}
+
+function decodeBytes(value      )             {
+  if (typeof value !== "string" || value.length % 4 !== 0) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  let at = 0;
+  for (let index = 0; index < value.length; index += 4) {
+    const quad = [0, 1, 2, 3].map((offset) => {
+      const char = value[index + offset] ;
+      return char === "=" && index + offset >= value.length - pad ? 0 : ALPHABET.indexOf(char);
+    });
+    if (quad.some((sextet) => sextet < 0)) {
+      throw new TypeError("sdk_wire_bytes");
+    }
+    const triple = (quad[0]  << 18) | (quad[1]  << 12) | (quad[2]  << 6) | quad[3] ;
+    for (const shift of [16, 8, 0]) {
+      if (at < out.length) {
+        out[at++] = (triple >> shift) & 255;
+      }
+    }
+  }
+  if (encodeBytes(out) !== value) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  return out;
+}
+return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
+})();
+
+const __m1 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeAgentOutput(value             )       {
+  return {
+    data: encodeBytes(value.data),
+    next: encodeU64(value.next),
+    ended: value.ended,
+    dropped: encodeU64(value.dropped),
+  };
+}
+
+function decodeAgentOutput(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_output");
+  }
+  const record = value                                    ;
+  return {
+    data: decodeBytes(record.data),
+    next: decodeU64(record.next),
+    ended: record.ended           ,
+    dropped: decodeU64(record.dropped),
+  };
+}
+
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
+    pages: value.pages,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
+  };
+}
+
+function decodeDiff(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_diff");
+  }
+  const record = value                                    ;
+  return {
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
+  };
+}
+
+const START             = {
+  name: "agent_desk.start",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function start(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, START, { project, harness, task }, (value) => value         );
+}
+
+const LIST             = {
+  name: "agent_desk.list",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, (value) => value             );
+}
+
+const OUTPUT             = {
+  name: "agent_desk.output",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function output(host      , id        , from        )                               {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
+}
+
+const SEND             = {
+  name: "agent_desk.send",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function send(host      , id        , text        )                        {
+  return call(host, SEND, { id, text }, () => null);
+}
+
+const STOP             = {
+  name: "agent_desk.stop",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function stop(host      , id        )                        {
+  return call(host, STOP, { id }, () => null);
+}
+
+const INTERRUPT             = {
+  name: "agent_desk.interrupt",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function interrupt(host      , id        )                        {
+  return call(host, INTERRUPT, { id }, () => null);
+}
+
+const RESTART             = {
+  name: "agent_desk.restart",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restart(host      , id        )                        {
+  return call(host, RESTART, { id }, () => null);
+}
+
+const CHANGES             = {
+  name: "agent_desk.changes",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function changes(host      , id        , after        )                              {
+  return call(host, CHANGES, { id, after }, (value) => value              );
+}
+
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
+const ACCEPT             = {
+  name: "agent_desk.accept",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function accept(host      , id        , tree        )                            {
+  return call(host, ACCEPT, { id, tree }, (value) => value            );
+}
+
+const DISCARD             = {
+  name: "agent_desk.discard",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discard(host      , id        )                        {
+  return call(host, DISCARD, { id }, () => null);
+}
+
+const RESTORE             = {
+  name: "agent_desk.restore",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restore(host      , id        )                        {
+  return call(host, RESTORE, { id }, () => null);
+}
+
+const UNDO             = {
+  name: "agent_desk.undo",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function undo(host      , id        )                        {
+  return call(host, UNDO, { id }, () => null);
+}
+
+const UPDATE             = {
+  name: "agent_desk.update",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function update(host      , id        )                        {
+  return call(host, UPDATE, { id }, () => null);
+}
+
+const BRANCHES             = {
+  name: "agent_desk.branches",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function branches(host      , project        )                              {
+  return call(host, BRANCHES, { project }, (value) => value              );
+}
+
+const COMMIT_OWNER_FILES             = {
+  name: "agent_desk.commit_owner_files",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function commitOwnerFiles(
+  host      ,
+  project        ,
+  message        ,
+)                            {
+  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
+}
+
+const FINISHED             = {
+  name: "agent_desk.finished",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, (value) => value             );
+}
+
+const REMOVE             = {
+  name: "agent_desk.remove",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
+const CLEANUP             = {
+  name: "agent_desk.cleanup",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function cleanup(host      )                                   {
+  return call(host, CLEANUP, {}, (value) => value                   );
+}
+
+const SAVE_CLEANUP             = {
+  name: "agent_desk.save_cleanup",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveCleanup(host      , settings                 )                        {
+  return call(host, SAVE_CLEANUP, { settings }, () => null);
+}
+
+const LEFTOVERS             = {
+  name: "agent_desk.leftovers",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function leftovers(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
+}
+
+const REMOVE_LEFTOVER             = {
+  name: "agent_desk.remove_leftover",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function removeLeftover(host      , project        , name        )                        {
+  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
+}
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+})();
+
+const __m2 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (label        , id        , inputs                    = [])       =>
+  el({ kind: "button", label, action: { id, inputs } });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [])              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m3 = (() => {
+const { button, el, stack, text } = __m2;
+const WORDS                                      = {
+  agents_harness_unserved: "This build can't run that harness yet.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
+  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
+  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  agents_project_missing: "The project folder is missing.",
+  agents_project_unknown: "This project is no longer listed.",
+  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_unknown: "That agent is no longer listed.",
+  agents_not_running: "That agent is not running.",
+  agents_already_closed: "Those changes were already accepted or discarded.",
+  agents_still_open: "Accept or discard this agent's changes first.",
+  agents_leftover_unknown: "That copy is no longer there.",
+  agents_nothing_to_accept: "This agent changed nothing.",
+  agents_still_running: "Stop the agent first.",
+  agents_nothing_to_commit: "You have no uncommitted files.",
+  agents_nothing_to_restore: "There is nothing to restore.",
+  agents_nothing_to_undo: "There is nothing to undo.",
+  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
+  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
+  capability_needs_owner: "Nothing was done. This needs your confirmation.",
+};
+
+function words(refusal         )         {
+  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
+  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
+  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+function failed(what        , refusal         )       {
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
+    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
+}
+return { words, failed };
+})();
+
+const __m4 = (() => {
+const { cleanup, saveCleanup } = __m1;
+const { el, heading, stack, text } = __m2;
+const { failed, words } = __m3;
+const DAYS_MIN = 1;
+const DAYS_MAX = 365;
+const MODES                         = ["after_days", "once_landed", "manual"];
+
+const said = { problem: "", note: "" };
+
+const isMode = (value        )                       => (MODES                     ).includes(value);
+
+function title(mode             , days        )         {
+  if (mode === "after_days") return `${days} ${days === 1 ? "day" : "days"} after the agent finishes`;
+  return mode === "once_landed" ? "Once its work lands" : "Only when I click Remove copy";
+}
+
+async function settingsPage(host      )                {
+  const read = await cleanup(host);
+  const top = [heading("Finished agents"), text("What CrazyAgent removes once an agent finishes.", "muted")];
+  if (!read.ok) return stack(...top, failed("the finished agents setting", read.refusal));
+  const { mode, days } = read.value;
+  return stack(
+    ...top,
+    ...(said.problem === "" ? [] : [el({ kind: "notice", text: said.problem, tone: "danger" })]),
+    ...(said.note === "" ? [] : [el({ kind: "notice", text: said.note, tone: "success" })]),
+    el(
+      { kind: "form", id: "cleanup", label: "Save changes", submit: { id: "cleanup", inputs: ["mode", "days"] } },
+      el({
+        kind: "select", id: "mode", label: "Remove finished agents' copies",
+        choices: MODES.map((value) => ({ value, label: title(value, days) })),
+        selected: Math.max(0, MODES.indexOf(mode)),
+      }),
+      el({ kind: "field", id: "days", label: "Days after the agent finishes", value: String(days), multiline: false }),
+    ),
+    text("Only the agent's copy of your project goes: the code checkout and its build files. An agent whose work has not landed stays.", "muted"),
+  );
+}
+
+async function save(host      , inputs                                   )                {
+  said.note = "";
+  const mode = inputs["mode"] ?? "";
+  const typed = (inputs["days"] ?? "").trim();
+  const days = /^\d{1,3}$/u.test(typed) ? Number(typed) : 0;
+  if (!isMode(mode) || days < DAYS_MIN || days > DAYS_MAX) {
+    said.problem = words({ kind: "rejected", code: "agents_cleanup_days_invalid" });
+    return;
+  }
+  const saved = await saveCleanup(host, { mode, days });
+  said.problem = saved.ok ? "" : words(saved.refusal);
+  said.note = saved.ok ? "Finished agents setting saved." : "";
+}
+return { settingsPage, save };
+})();
+
+const __m5 = (() => {
+const { output } = __m1;
+const { el, stack, text } = __m2;
+const ENTRIES_MAX = 40;
+const ENTRY_CHARS_MAX = 2_000;
+const LINE_CHARS_MAX = 262_144;
+const READS_PER_DRAW = 16;
+
+function transcript()             {
+  return { next: 0n, rest: "", entries: [], cut: false, ended: false, decoder: new TextDecoder() };
+}
+
+const record = (value                  )                                          =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value                                     : null;
+
+function entries(line        )          {
+  let parsed      ;
+  try {
+    parsed = JSON.parse(line)        ;
+  } catch {
+    return [{ author: "Output", body: line }];
+  }
+  const top = record(parsed);
+  if (top === null) return [{ author: "Output", body: line }];
+  if (top["type"] === "result") {
+    const result = top["result"];
+    return [{ author: "Result", body: typeof result === "string" ? result : "The turn ended." }];
+  }
+  if (top["type"] !== "assistant") return [];
+  const content = record(top["message"])?.["content"];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((part)          => {
+    const block = record(part);
+    const body = block?.["text"];
+    const tool = block?.["name"];
+    if (block?.["type"] === "text" && typeof body === "string") return [{ author: "Agent", body }];
+    if (block?.["type"] === "tool_use" && typeof tool === "string") return [{ author: "Tool", body: `Used ${tool}` }];
+    return [];
+  });
+}
+
+function take(held            , chunk        , dropped         )       {
+  if (dropped) {
+    held.cut = true;
+    held.rest = "";
+  }
+  const lines = `${held.rest}${chunk}`.split("\n");
+  held.rest = (lines.pop() ?? "").slice(-LINE_CHARS_MAX);
+  for (const line of lines) {
+    if (line.trim() !== "") held.entries.push(...entries(line));
+  }
+  if (held.entries.length > ENTRIES_MAX) {
+    held.cut = true;
+    held.entries.splice(0, held.entries.length - ENTRIES_MAX);
+  }
+}
+
+async function follow(host      , id        , held            )                {
+  for (let reads = 0; reads < READS_PER_DRAW; reads += 1) {
+    const read = await output(host, id, held.next);
+    if (!read.ok) return;
+    const { data, next, ended, dropped } = read.value;
+    take(held, held.decoder.decode(data, { stream: true }), dropped > 0n);
+    held.ended = ended;
+    const moved = next > held.next;
+    held.next = next;
+    if (!moved) return;
+  }
+}
+
+const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+const drawn = (value        )         => {
+  const plain = value.replace(UNDRAWABLE, " ");
+  const points = [...plain];
+  return points.length > ENTRY_CHARS_MAX ? `${points.slice(0, ENTRY_CHARS_MAX - 1).join("")}…` : plain;
+};
+
+function shown(held                        )       {
+  if (held === undefined || held.entries.length === 0) return text("No output yet.", "muted");
+  return stack(
+    ...(held.cut ? [text("Earlier output is not shown.", "muted")] : []),
+    ...held.entries.map((entry) => el({
+      kind: "message", author: entry.author, tone: entry.author === "Tool" ? "muted" : "normal", text: drawn(entry.body),
+    })),
+  );
+}
+return { transcript, entries, follow, shown };
+})();
+
+const { finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop } = __m1;
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
+const { save, settingsPage } = __m4;
+const { follow, shown, transcript } = __m5;
+const { failed, words } = __m3;
+
+const HARNESSES = [
+  { value: "claude-code", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+]         ;
+const STATES                                                                                                                     = {
+  running: { word: "Running", tone: "accent" },
+  stopped: { word: "Stopped", tone: "warning" },
+  finished: { word: "Finished", tone: "muted" },
+  accepted: { word: "Accepted", tone: "success" },
+  discarded: { word: "Discarded", tone: "muted" },
+};
+
+const page = {
+  project: "",
+  open: null                 ,
+  problem: "",
+  turn: 0,
+  skip: { open: 0, done: 0, left: 0 },
+  unserved: new Set        (),
+  harnesses: new Map                (),
+  read: new Map                    (),
+};
+
+const harnessName = (id        )         => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
+
+function startForm()       {
+  const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
+  if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
+  const harness = "harness";
+  const task = `task.${page.turn}`;
+  return el(
+    { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: [harness, task] } },
+    el({ kind: "select", id: harness, label: "Harness", choices: [...offered], selected: 0 }),
+    el({ kind: "field", id: task, label: "Task", value: "", multiline: true }),
+  );
+}
+
+function buttons(agent       )         {
+  const id = agent.id;
+  if (!actionable(id)) return [];
+  page.harnesses.set(id, agent.harness);
+  const open = page.open === id;
+  const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
+  if (agent.state === "running") return [output, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
+  const kept = page.read.has(id) ? [output] : [];
+  if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
+  if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
+  return [...kept, button("Start again", `restart:${id}`)];
+}
+
+async function card(host      , agent       )                {
+  const state = STATES[agent.state] ?? { word: clean(agent.state), tone: "muted"          };
+  const open = page.open === agent.id;
+  const below         = [];
+  if (open) {
+    let held = page.read.get(agent.id);
+    if (agent.state === "running") {
+      held ??= transcript();
+      page.read.set(agent.id, held);
+      await follow(host, agent.id, held);
+    }
+    below.push(shown(held));
+    if (agent.state === "running") {
+      const field = `message.${page.turn}`;
+      below.push(el(
+        { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
+        el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
+      ));
+    }
+  }
+  return el(
+    { kind: "card", action: null },
+    heading(clean(agent.task)),
+    row(el({ kind: "status_chip", text: state.word, tone: state.tone }),
+      text(`${harnessName(agent.harness)} on ${clean(agent.branch)}`, "muted")),
+    row(...buttons(agent)),
+    ...below,
+  );
+}
+
+async function section(host      , title        , agents                  )                  {
+  if (agents.length === 0) return [];
+  const cards         = [];
+  for (const agent of agents) cards.push(await card(host, agent));
+  return [heading(title), ...cards];
+}
+
+function copies(names                   )         {
+  if (names.length === 0) return [];
+  return [
+    heading("Left over copies"),
+    text("Agent copies of your project that no agent owns any more.", "muted"),
+    ...names.map((name) => row(text(clean(name)), ...(actionable(name) ? [button("Remove", `leftover:${name}`)] : []))),
+  ];
+}
+
+const LIST_PAGE = 64;
+
+function pager(which        , more         )         {
+  const at = page.skip[which];
+  const buttons = [
+    ...(at > 0 ? [button("Newer", `page:${which}:${Math.max(0, at - LIST_PAGE)}`)] : []),
+    ...(more ? [button("Older", `page:${which}:${at + LIST_PAGE}`)] : []),
+  ];
+  return buttons.length > 0 ? [row(...buttons)] : [];
+}
+
+async function agentsPage(host      , project        )                {
+  const all = await list(host, project, page.skip.open);
+  if (!all.ok) return failed("agents", all.refusal);
+  const done = await finished(host, project, page.skip.done);
+  const left = await leftovers(host, project, page.skip.left);
+  const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
+  const closed = done.ok ? done.value.items : [];
+  const empty = open.length + closed.length === 0;
+  return stack(
+    heading("Agents"),
+    row(button("Refresh", "refresh"),
+      ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
+    ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
+    startForm(),
+    ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
+    ...await section(host, "Agents", open),
+    ...pager("open", all.value.more && open.length === LIST_PAGE),
+    ...(done.ok ? await section(host, "Finished", closed) : [failed("finished agents", done.refusal)]),
+    ...(done.ok ? pager("done", done.value.more) : []),
+    ...(left.ok ? [...copies(left.value.items), ...pager("left", left.value.more)] : [failed("left over copies", left.refusal)]),
+  );
+}
+
+async function render(host      , input             )                       {
+  if (input.page === "cleanup") return reply(await settingsPage(host));
+  if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }));
+  if (input.target.id !== page.project) {
+    page.project = input.target.id;
+    page.open = null;
+    page.problem = "";
+    page.read.clear();
+    page.skip = { open: 0, done: 0, left: 0 };
+  }
+  return reply(await agentsPage(host, page.project));
+}
+
+function settled(result                 , harness = "")          {
+  page.problem = result.ok ? "" : words(result.refusal);
+  if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
+    page.unserved.add(harness);
+  }
+  return result.ok;
+}
+
+async function startAgent(host      , inputs                                   )                {
+  const harness = inputs["harness"] ?? "";
+  const task = inputs[`task.${page.turn}`] ?? "";
+  if (task.trim() === "") {
+    page.problem = "Write what the agent should do.";
+    return;
+  }
+  const started = await start(host, page.project, harness, task);
+  if (settled(started, harness) && started.ok) {
+    page.turn += 1;
+    page.open = started.value.id;
+  }
+}
+
+async function act(
+  host      , action                                                                              ,
+)                {
+  const [verb = "", ...parts] = action.id.split(":");
+  const id = parts.join(":");
+  if (verb === "page") {
+    const [which = "", at = ""] = parts;
+    if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
+  } else if (verb === "show") page.open = id;
+  else if (verb === "hide") page.open = null;
+  else if (verb === "refresh") page.problem = "";
+  else if (verb === "cleanup") await save(host, action.inputs ?? {});
+  else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "send") {
+    const message = action.inputs?.[`message.${page.turn}`] ?? "";
+    if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;
+  } else if (verb === "stop") settled(await stop(host, id));
+  else if (verb === "interrupt") settled(await interrupt(host, id));
+  else if (verb === "restart") {
+    const harness = page.harnesses.get(id) ?? "";
+    if (settled(await restart(host, id), harness)) page.read.delete(id);
+  } else if (verb === "remove") settled(await remove(host, id));
+  else if (verb === "leftover") settled(await removeLeftover(host, page.project, id));
+}
+
+export { render, act };

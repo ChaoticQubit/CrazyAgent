@@ -1,0 +1,53 @@
+import type { Refusal } from "../../../../crates/sdk/ts/src/core.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+
+const WORDS: { readonly [code: string]: string } = {
+  agents_harness_unserved: "This build can't run that harness yet.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
+  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
+  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  agents_project_missing: "The project folder is missing.",
+  agents_project_unknown: "This project is no longer listed.",
+  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_unknown: "That agent is no longer listed.",
+  agents_not_running: "That agent is not running.",
+  agents_already_closed: "Those changes were already accepted or discarded.",
+  agents_still_open: "Accept or discard this agent's changes first.",
+  agents_leftover_unknown: "That copy is no longer there.",
+  agents_nothing_to_accept: "This agent changed nothing.",
+  agents_still_running: "Stop the agent first.",
+  agents_nothing_to_commit: "You have no uncommitted files.",
+  agents_nothing_to_restore: "There is nothing to restore.",
+  agents_nothing_to_undo: "There is nothing to undo.",
+  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
+  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
+  capability_needs_owner: "Nothing was done. This needs your confirmation.",
+};
+
+/** What a refusal means for the owner. Input: the refusal. Output: a sentence; a code with no
+ * sentence is named. */
+export function words(refusal: Refusal): string {
+  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
+  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
+  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+/** The load error every agents screen draws for a failed read. Inputs: what was read and the
+ * refusal. Output: the error with its retry button. */
+export function failed(what: string, refusal: Refusal): Tree {
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
+    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
+}

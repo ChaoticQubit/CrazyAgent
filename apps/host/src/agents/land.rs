@@ -65,7 +65,10 @@ impl AgentCaps {
     }
 
     /// The agent's changes as a commit over its base, and that commit's tree.
-    fn agent_snapshot(git: &Git<'_>, record: &Record) -> Result<(String, String), &'static str> {
+    pub(super) fn agent_snapshot(
+        git: &Git<'_>,
+        record: &Record,
+    ) -> Result<(String, String), &'static str> {
         Self::snapshot(
             git,
             &Self::lease(record),
@@ -202,13 +205,20 @@ impl AgentCaps {
         Ok(merged.tree.to_owned())
     }
 
-    /// Stops an agent and puts its changes on its target branch as one commit.
-    pub(super) fn accepted(&self, held: &mut Held, id: &str) -> Result<Accepted, Refusal> {
+    /// Stops an agent and puts its changes on its target branch as one commit, refused unless
+    /// they are the tree `shown`, the one the owner's diff was read at.
+    pub(super) fn accepted(
+        &self,
+        held: &mut Held,
+        id: &str,
+        shown: &str,
+    ) -> Result<Accepted, Refusal> {
         open(&Self::record(held, id)?)?;
         self.halt(held, id)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
+        super::diff::shown_whole(&git, &record.base, &snapshot, &tree, shown).map_err(failed)?;
         let unchanged = git
             .output(&Verb::Patch {
                 from: record.base.clone(),

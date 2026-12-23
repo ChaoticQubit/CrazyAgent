@@ -571,6 +571,33 @@ fn a_confirm_token_is_spent_once_by_its_own_call() {
     assert_eq!(call("zz", input)["refused"], "confirm_refused");
 }
 
+/// A guarded call that runs outside the store lock is refused without a token, passes the
+/// gateway with one, and spends it.
+#[test]
+fn a_call_outside_the_store_lock_needs_its_token_and_spends_it() {
+    let rig = rig();
+    let id = rig.session_of("models-ui");
+    let input = r#"{"harness":"claude-code","account":"1","device_code":false}"#;
+    let request = json!({
+        "op":"call","session":id,"capability":"harness.sign_in","phase":"act","input":input
+    });
+    let bare = rig.ask(&request);
+    assert_eq!(bare["refusal"]["code"], "capability_needs_owner", "{bare}");
+    let token = rig.ask(&json!({
+        "op":"confirm","session":id,"capability":"harness.sign_in","input":input
+    }))["confirm"]
+        .clone();
+    let mut confirmed = request.clone();
+    confirmed["confirm"] = token;
+    let passed = rig.ask(&confirmed);
+    assert!(passed["refused"].is_null(), "{passed}");
+    assert_ne!(
+        passed["refusal"]["code"], "capability_needs_owner",
+        "{passed}"
+    );
+    assert_eq!(rig.ask(&confirmed)["refused"], "confirm_refused");
+}
+
 /// A paste for a plugin that keeps no key, or with a key that is no hex, empty or too long, is
 /// refused before any call runs, and no reply carries what was sent.
 #[test]

@@ -623,6 +623,13 @@ fn model_check_answers_while_another_write_holds_the_lock() {
         "url": base, "model": "qwen:1b", "with_key": false}})
     .to_string();
     let added = call(&dispatch, "viewer", Phase::Act, "model.add", &draft);
+    let writer = store::open(root.path()).unwrap();
+    let told = "plugin.model-access.ModelChanged";
+    assert_eq!(logged(&writer, told), 1);
+    let unknown = r#"{"account":999,"name":"none"}"#;
+    let refused = call(&dispatch, "viewer", Phase::Act, "model.rename", unknown);
+    assert!(refused["output"].is_null(), "{refused}");
+    assert_eq!(logged(&writer, told), 1);
     let input = json!({"account": added["output"]}).to_string();
     let reply = call_during_a_write(&dispatch, "model.check", &input);
     assert_eq!(reply["output"]["accepted"], true, "{reply}");
@@ -659,6 +666,29 @@ fn a_client_reads_the_installer_queue_and_finds_no_programs_without_a_layout() {
 
 /// Removing a project takes its saved policy and folder lists with it and leaves the folder
 /// on disk.
+/// Stores one project and its host policy over a fresh store. Inputs: the state root and the
+/// project id. Output: a connection to the store.
+fn seeded_project(root: &Path, id: &str) -> rusqlite::Connection {
+    let head = crazyagent_plugin_projects::head_key(id).expect("a project id");
+    let mut record = vec![1, id.len() as u8];
+    record.extend_from_slice(id.as_bytes());
+    record.extend_from_slice(&11u16.to_le_bytes());
+    record.extend_from_slice(b"kept-folder");
+    record.extend_from_slice(&0u16.to_le_bytes());
+    let mut db = store::open(root).unwrap();
+    let tx = db.transaction().unwrap();
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        storage.put("projects", head.clone(), record).unwrap();
+        storage
+            .put("host_policy", id.to_owned(), b"{}".to_vec())
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    db
+}
+
 #[test]
 fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     static GRANTS: OnceLock<Grants> = OnceLock::new();
@@ -678,23 +708,8 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     std::fs::create_dir(&folder).unwrap();
     let id = "kept-folder-1";
     let head = crazyagent_plugin_projects::head_key(id).expect("a project id");
-    let mut record = vec![1, id.len() as u8];
-    record.extend_from_slice(id.as_bytes());
-    record.extend_from_slice(&11u16.to_le_bytes());
-    record.extend_from_slice(b"kept-folder");
-    record.extend_from_slice(&0u16.to_le_bytes());
     let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
-    let mut db = store::open(root.path()).unwrap();
-    let tx = db.transaction().unwrap();
-    {
-        let log = serving::writing(&tx, &Arc::new(Serving::new()));
-        let storage = StorageCaps::new(&log, 1);
-        storage.put("projects", head.clone(), record).unwrap();
-        storage
-            .put("host_policy", id.to_owned(), b"{}".to_vec())
-            .unwrap();
-    }
-    tx.commit().unwrap();
+    let mut db = seeded_project(root.path(), id);
     let removed: Value = serde_json::from_slice(&dispatch.call(
         "screen",
         Phase::Act,
@@ -704,6 +719,7 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     ))
     .unwrap();
     assert_eq!(removed["output"], json!(true), "{removed}");
+    assert_eq!(logged(&db, "plugin.projects.ProjectsChanged"), 1);
     let tx = db.transaction().unwrap();
     let log = HostLog::reading(&tx);
     let storage = StorageCaps::new(&log, 1);
@@ -797,4 +813,43 @@ fn a_channel_change_needs_the_owner_and_then_changes_the_channel() {
     .unwrap();
     assert!(reply.get("output").is_some(), "{reply}");
     assert_eq!(read_channel(root.path()).unwrap(), Channel::Dev);
+}
+
+/// A write one bundled screen makes is on the next poll of another screen that shows the data.
+#[test]
+fn a_write_by_one_screen_is_polled_by_the_others_on_the_page() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("kept-folder")).unwrap();
+    let id = "kept-folder-1";
+    let _db = seeded_project(root.path(), id);
+    let dispatch = over(root.path(), bundled_grants(), &Arc::new(Serving::new()));
+    let sessions = SessionStore::new(
+        store::reader(root.path()).unwrap(),
+        bundled_grants(),
+        |plugin| {
+            ["projects-ui", "dashboard-ui"]
+                .into_iter()
+                .find(|known| *known == plugin)
+        },
+        system_fill,
+    );
+    let input = format!(r#"{{"project":"{id}"}}"#);
+    let removed: Value = serde_json::from_slice(&dispatch.call(
+        "project-ui",
+        Phase::Act,
+        "projects.remove",
+        input.as_bytes(),
+        Some(owner_confirmed("projects.remove")),
+    ))
+    .unwrap();
+    assert_eq!(removed["output"], json!(true), "{removed}");
+
+    for sibling in ["projects-ui", "dashboard-ui"] {
+        let token = sessions.mint(sibling, 0, 1).unwrap();
+        let session = sessions.open(&token, 1).unwrap();
+        let page = sessions
+            .after(&session, "projects", &["ProjectsChanged"], 0, 2)
+            .unwrap();
+        assert_eq!(page.events.len(), 1, "{sibling}");
+    }
 }

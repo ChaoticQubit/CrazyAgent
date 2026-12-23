@@ -243,8 +243,10 @@ impl Host {
         let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
         let places = Places::new(folders, Some(home), host_finding_seed(&layout));
         let root = layout.state_root().to_path_buf();
+        let rig = Rig::over(temp, root.clone(), &projects);
+        crate::agents::tests::signed_in_as(&root, "claude-code", 1, u64::from(u32::MAX));
         Self {
-            rig: Rig::over(temp, root, &projects),
+            rig,
             layout,
             places,
             _scope: scope,
@@ -339,7 +341,10 @@ fn research_and_planning_end_in_overview_and_roadmap_proposals() {
         Some("# Roadmap\n\n## V1\nship\n\n# Release process\n\ntags\n")
     );
     assert!(rig.held().is_empty());
-    let listed = agents.list("t", PROJECT.to_owned()).expect("agents").items;
+    let listed = agents
+        .list("t", PROJECT.to_owned(), 0)
+        .expect("agents")
+        .items;
     assert_eq!(listed.len(), 4);
     assert!(
         listed.iter().all(|agent| agent.state == "discarded"),

@@ -4,10 +4,12 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { press } from "./answer.ts";
 import { questions } from "./list.ts";
 
+const KINDS = ["questions.QuestionAsked", "questions.QuestionSettled"];
+
 /** Draws the Questions page of the project in the route. Inputs: the bound host and the render
  * input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  if (input.target.kind !== "project") return reply(stack(text("Open a project to see its questions.", "muted")));
+  if (input.target.kind !== "project") return reply(stack(text("Open a project to see its questions.", "muted")), KINDS);
   return questions(host, input.target.id);
 }
 

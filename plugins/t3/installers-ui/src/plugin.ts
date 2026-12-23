@@ -5,6 +5,15 @@ import { harnessAct, harnessSection } from "./harnesses.ts";
 import { installTool, toolSection } from "./tools.ts";
 import { SAVED, save, updateSection } from "./updates.ts";
 
+const KINDS = [
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "installer.HarnessUpdateEnded",
+  "installer.HarnessUpdateSettingsSaved",
+];
+
 let note = "";
 
 /** Draws Settings, Harnesses: the harnesses, the tools they need and the update settings.
@@ -17,7 +26,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
     await harnessSection(host),
     await toolSection(host),
     await updateSection(host),
-  ));
+  ), KINDS);
 }
 
 /** Runs one action; "check" changes nothing and the redraw reads again. Inputs: the bound host

@@ -16,7 +16,7 @@ use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings,
+    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings, Diff,
     LeftoverList, SignIn,
 };
 
@@ -26,19 +26,22 @@ use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 mod account_home;
 mod codex;
+mod diff;
 mod finished;
 mod git;
 pub(crate) mod host;
 mod land;
+mod page;
 mod records;
 mod sign_in;
 pub(crate) mod terminal;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod usage;
 
 use account_home::{Credential, Handoff, sign_in_home};
 use git::Git;
+use page::{at_work, paged};
 use records::{Record, Records, State};
 
 /// The most bytes of a task.
@@ -46,9 +49,6 @@ pub const TASK_BYTES_MAX: usize = 32 * 1024;
 
 /// The most agents running at once.
 pub const RUNNING_MAX: usize = 8;
-
-/// The most agents one list answers.
-const LIST_MAX: usize = 256;
 
 /// The folder of the agent records under the host's state folder.
 const RECORDS_FOLDER: &str = "agent-records";
@@ -107,6 +107,14 @@ pub trait Accounts: Send + Sync {
 
     /// Gives an account back when its agent stops. Input: the account's number.
     fn release(&self, account: u64);
+
+    /// Refuses any account but one that signs in with the harness's maker. Inputs: the
+    /// harness id and the account. Output: nothing, or a refusal code.
+    fn subscription(&self, harness: &str, account: u64) -> Result<(), &'static str>;
+
+    /// Records whether an account's sign-in with its maker holds. Inputs: the account and
+    /// whether it does.
+    fn record_sign_in(&self, account: u64, signed_in: bool);
 }
 
 /// One started harness: its run, its files, the sandbox it runs in and the account it
@@ -128,9 +136,9 @@ struct Held {
     records: Records,
     live: HashMap<String, Live>,
     owners: u64,
-    closing: bool,
     sign_ins: sign_in::SignIns,
     shells: terminal::Shells,
+    closing: bool,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -141,7 +149,7 @@ pub struct AgentCaps {
     exec: ExecCaps,
     runs: Arc<Runs>,
     projects: Box<dyn Projects>,
-    accounts: Box<dyn Accounts>,
+    accounts: Arc<dyn Accounts>,
     held: Mutex<Held>,
 }
 
@@ -160,14 +168,14 @@ impl AgentCaps {
             layout,
             runs: Arc::default(),
             projects,
-            accounts,
+            accounts: accounts.into(),
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
                 owners: 0,
-                closing: false,
                 sign_ins: sign_in::SignIns::default(),
                 shells: terminal::Shells::new(),
+                closing: false,
             }),
         })
     }
@@ -434,16 +442,23 @@ impl AgentCaps {
             agents: self.layout.agents(),
             codex,
         };
-        match Credential::hand(&handoff) {
+        let handed = match Credential::hand(&handoff) {
             Err(account_home::EXPIRED) => {
                 let (_, cli) = self.cli(&record.harness, picked.id)?;
-                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
-                Credential::hand(&handoff)
+                sign_in::renew(&self.runs, owner, &cli).and_then(|()| Credential::hand(&handoff))
             }
             handed => handed,
+        };
+        self.noted(picked.id, handed).map(Some)
+    }
+
+    /// Records the account as signed out when its sign-in is gone. Inputs: the account and
+    /// what reading its sign-in answered. Output: the answer as a call's.
+    fn noted<T>(&self, account: u64, answer: Result<T, &'static str>) -> Result<T, Refusal> {
+        if let Err(account_home::MISSING) = answer {
+            self.accounts.record_sign_in(account, false);
         }
-        .map(Some)
-        .map_err(failed)
+        answer.map_err(failed)
     }
 
     /// Replaces a lapsing sign-in copy of a live agent with the account's as it stands.
@@ -461,15 +476,15 @@ impl AgentCaps {
         };
         let source = sign_in_home(self.layout.state_root(), &record.harness, record.account);
         let codex = record.harness == "codex";
-        match credential.replace(&source, codex) {
+        let replaced = match credential.replace(&source, codex) {
             Err(account_home::EXPIRED) => {
                 let (_, cli) = self.cli(&record.harness, record.account)?;
-                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
-                credential.replace(&source, codex)
+                sign_in::renew(&self.runs, owner, &cli)
+                    .and_then(|()| credential.replace(&source, codex))
             }
             replaced => replaced,
-        }
-        .map_err(failed)
+        };
+        self.noted(record.account, replaced)
     }
 
     /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
@@ -677,18 +692,11 @@ impl agents::Provide for AgentCaps {
         started
     }
 
-    fn list(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
+    fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
         self.expire(&held);
-        let items = held
-            .records
-            .all()
-            .filter(|record| record.project == project)
-            .take(LIST_MAX)
-            .map(Self::view)
-            .collect();
-        Ok(AgentList { items })
+        Ok(Self::listed(&held, &project, after, |_| true))
     }
 
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
@@ -791,8 +799,12 @@ impl agents::Provide for AgentCaps {
         self.changed(&self.held(), &id, after)
     }
 
-    fn accept(&self, _: &'static str, id: String) -> Result<Accepted, Refusal> {
-        self.accepted(&mut self.held(), &id)
+    fn diff(&self, _: &'static str, id: String, after: u32) -> Result<Diff, Refusal> {
+        self.diffed(&self.held(), &id, after)
+    }
+
+    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
+        self.accepted(&mut self.held(), &id, &tree)
     }
 
     fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -818,7 +830,7 @@ impl agents::Provide for AgentCaps {
         let items = String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|line| line.strip_prefix("refs/heads/"))
-            .take(LIST_MAX)
+            .take(sdk::LIST_ITEMS_MAX)
             .map(str::to_owned)
             .collect();
         Ok(BranchList { items })
@@ -836,19 +848,13 @@ impl agents::Provide for AgentCaps {
         self.owner_committed(&root, message)
     }
 
-    fn finished(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
+    fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
         self.expire(&held);
-        let items = held
-            .records
-            .all()
-            .filter(|record| record.project == project)
-            .filter(|record| !matches!(record.state, State::Running | State::Stopped))
-            .take(LIST_MAX)
-            .map(Self::view)
-            .collect();
-        Ok(AgentList { items })
+        Ok(Self::listed(&held, &project, after, |record| {
+            !at_work(record)
+        }))
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -910,10 +916,15 @@ impl agents::Provide for AgentCaps {
         Self::save_cleanup_settings(&self.held(), settings)
     }
 
-    fn leftovers(&self, _: &'static str, project: String) -> Result<LeftoverList, Refusal> {
+    fn leftovers(
+        &self,
+        _: &'static str,
+        project: String,
+        after: u32,
+    ) -> Result<LeftoverList, Refusal> {
         let root = self.project_root(&project)?;
-        let items = Self::orphans(&self.held(), &root);
-        Ok(LeftoverList { items })
+        let (items, more) = paged(Self::orphans(&self.held(), &root), after);
+        Ok(LeftoverList { items, more })
     }
 
     fn remove_leftover(
@@ -972,9 +983,14 @@ impl AgentCaps {
             accepted_at_ms: 0,
         };
         Self::put(held, record.clone())?;
-        self.checkout(&record, &Self::worktree(&record))
-            .map_err(failed)?;
-        self.launch(held, &record, picked, screen)?;
+        let launched = self
+            .checkout(&record, &Self::worktree(&record))
+            .map_err(failed)
+            .and_then(|()| self.launch(held, &record, picked, screen));
+        if let Err(refusal) = launched {
+            self.abandon(held, &record);
+            return Err(refusal);
+        }
         record.state = State::Running;
         Self::put(held, record.clone())?;
         Ok(Self::view(&record))

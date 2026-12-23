@@ -25,13 +25,12 @@ export async function readNames(host: Host): Promise<ReadonlyMap<string, string>
 }
 
 /** The projects folder section: the folders in it that are not projects yet, each with Add
- * project, a page at a time, or how to choose the folder while none is saved. Inputs: the
- * bound host and the project names. Output: the section or nothing. */
+ * project, a page at a time; nothing while no folder is saved, when Home asks for one first.
+ * Inputs: the bound host and the project names. Output: the section or nothing. */
 export async function foundSection(host: Host, names: ReadonlyMap<string, string> | null): Promise<Tree[]> {
   folders.shown = [];
   const saved = await home(host);
-  if (!saved.ok) return [];
-  if (!saved.value.set) return [stack(heading("Choose your projects folder"), button("Open settings", "go:settings:home"))];
+  if (!saved.ok || !saved.value.set) return [];
   const note = folders.note === "" ? [] : [text(folders.note, "accent")];
   const read = await found(host, folders.after, FOUND_PAGE);
   if (!read.ok || !read.value.readable || names === null) {

@@ -28,6 +28,7 @@ crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox" }
 crazyagent-kernel-security = { path = "../../crates/kernel/security" }
 crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
 crazyagent-landing = { path = "../../crates/landing" }
+crazyagent-plugin-agents = { path = "../../plugins/t2/agents" }
 crazyagent-plugin-harnesses = { path = "../../plugins/t2/harnesses" }
 crazyagent-plugin-context = { path = "../../plugins/t1/context" }
 crazyagent-plugin-app-settings = { path = "../../plugins/t2/app-settings" }

@@ -5,10 +5,12 @@ import { metricsAct, metricsPage } from "./metrics.ts";
 import { save } from "./money.ts";
 import { spendPage } from "./spend.ts";
 
+const KINDS = ["model.ModelChanged"];
+
 /** Draws the free resets settings for the page "spend", else the Metrics page. Inputs: the
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  return reply(input.page === "spend" ? await spendPage(host) : await metricsPage(host));
+  return reply(input.page === "spend" ? await spendPage(host) : await metricsPage(host), KINDS);
 }
 
 /** Saves a money choice, or does what the Metrics page asked; "retry" changes nothing and the

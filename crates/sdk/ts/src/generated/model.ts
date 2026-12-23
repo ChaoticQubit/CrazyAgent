@@ -909,3 +909,23 @@ export function setReset(
     () => null,
   );
 }
+
+/** The body of a `ModelChanged` event. */
+export type ModelChanged = { readonly changed: boolean };
+
+/** One event of the `model` stem, by kind. */
+export type ModelEvent = { readonly kind: "ModelChanged"; readonly body: ModelChanged };
+
+/** The event kinds the `model` stem emits. */
+export const MODEL_EVENT_KINDS = ["ModelChanged"] as const;
+
+/** Decodes one event body of the `model` stem. Inputs: the kind and the body as the
+ * kernel sent it. Output: the typed event, or `null` for a kind this stem does not emit. */
+export function decodeModelEvent(kind: string, body: Wire): ModelEvent | null {
+  switch (kind) {
+    case "ModelChanged":
+      return { kind: "ModelChanged", body: body as ModelChanged };
+    default:
+      return null;
+  }
+}

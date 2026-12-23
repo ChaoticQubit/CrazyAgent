@@ -1,14 +1,25 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
-import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
+import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { skip, skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
-import { firstAccounts } from "../../dashboard-ui/src/setup.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
+import { chooseFolder } from "../../settings-ui/src/home.ts";
+import { addAct, adding, addPage } from "../../models-ui/src/add.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
+import { firstAccounts, firstRun } from "./steps.ts";
+import type { StepId } from "./steps.ts";
 
-type StepId = "tools" | "harnesses" | "accounts";
+const KINDS = [
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "setup.SetupSkipped",
+  "model.ModelChanged",
+];
 
 const STEPS: readonly { id: StepId; label: string; title: string; intro: string }[] = [
   {
@@ -25,32 +36,40 @@ const STEPS: readonly { id: StepId; label: string; title: string; intro: string 
   },
 ];
 
-const skipped = new Set<StepId>();
 let note = "";
 
 /** The first-run steps, one at a time, until a harness is installed and an account is signed
- * in, or every step is done or skipped. A skip lasts while Home stays open. Inputs: the bound
- * host and the render input. Output: the reply, empty when nothing is left. */
+ * in, or every step is done or skipped. A skip is kept by the host. Inputs: the bound host and
+ * the render input. Output: the reply, empty when nothing is left. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
+  const folder = await home(host);
+  if (folder.ok && !folder.value.set) {
+    return reply(stack(
+      heading("Choose your projects folder"),
+      text("Start here. CrazyAgent keeps each project in its own folder inside the one you choose.", "muted"),
+      ...(note === "" ? [] : [text(clean(note), "warning")]),
+      button("Choose folder", "folder"),
+    ), KINDS);
+  }
   const listed = await list(host);
   const owned = await firstAccounts(host);
   const tools = await status(host);
-  if (!listed.ok) return reply(stack());
-  const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
-  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
-  const done: Record<StepId, boolean | null> = {
-    tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
-    harnesses: listed.value.every((one) => one.path !== null),
-    accounts: signedIn,
-  };
+  const left = await skipped(host);
+  if (!listed.ok) return reply(stack(), KINDS);
+  const { done, current: at } = firstRun(
+    listed.value,
+    owned,
+    tools.ok ? tools.value : null,
+    left.ok ? left.value : [],
+  );
   const shown = STEPS.filter((step) => done[step.id] !== null);
-  const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
-  if (current === undefined) return reply(stack());
+  const current = shown.find((step) => step.id === at);
+  if (current === undefined) return reply(stack(), KINDS);
   const body: Tree[] = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
-      : [button("Add account", "go:settings:accounts")];
+      : [adding() ? await addPage(host) : button("Add account", "add-open")];
   return reply(stack(
     row(...shown.map((step) => text(
       `${step.label}${done[step.id] === true ? ": done" : ""}`,
@@ -60,17 +79,27 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(button("Check again", "check"), button("Skip for now", `skip:${current.id}`)),
-  ));
+    row(
+      ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
+      button("Skip for now", `skip:${current.id}`),
+    ),
+  ), KINDS);
 }
 
 /** Skips a step or queues an install; "check" changes nothing and the redraw reads again.
  * Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: { readonly [name: string]: string } }): Promise<void> {
   note = "";
-  if (action.id.startsWith("skip:")) {
+  if (action.id.startsWith("add-") || action.id.startsWith("signin-")) {
+    await addAct(host, action.id, action.inputs ?? {});
+  } else if (action.id.startsWith("skip:")) {
+    if (adding()) await addAct(host, "add-close", {});
     const step = STEPS.find((each) => `skip:${each.id}` === action.id);
-    if (step !== undefined) skipped.add(step.id);
-  } else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
+    if (step !== undefined) {
+      const kept = await skip(host, step.id);
+      if (!kept.ok) note = "Couldn't skip this step. Try again.";
+    }
+  } else if (action.id === "folder") note = (await chooseFolder(host))?.text ?? "";
+  else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else if (action.id.startsWith("install")) note = await installHarnesses(host, action.id, action.inputs ?? {});
 }
