@@ -1192,8 +1192,7 @@ async function accountsPage(host      )                {
   if (adding()) return addPage(host);
   const read = await allAccounts(host, after);
   if (!read.ok) return failed("Couldn't load accounts.");
-  const held          = [];
-  for (const account of read.value.items) held.push(await entry(host, account));
+  const held = await Promise.all(read.value.items.map((account) => entry(host, account)));
   const head = [
     heading("Accounts"),
     hint("ChatGPT, Claude, API key and local model accounts your agents can use."),
