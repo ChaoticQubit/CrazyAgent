@@ -135,3 +135,69 @@ fn the_host_runs_an_owner_capability_only_with_the_token_the_terminal_mints() {
         assert_eq!(with["uncertain"], false);
     });
 }
+
+#[test]
+fn a_subscription_account_shows_its_sign_in_state_and_asks_the_owner_to_start() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    host.serving();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    LocalSet::new().block_on(&runtime, async {
+        let endpoint = bus_gateway::listener::host_endpoint(&state_root(&base));
+        let session = Session::new(Ok(endpoint), Box::new(|| false), Timing::default());
+        let session = session.for_terminal();
+        let draft = serde_json::json!({ "draft": {
+            "provider": "claude", "method": "subscription", "name": "Mine",
+            "url": null, "model": null, "with_key": false,
+        }});
+        let added = session
+            .call("models-ui", Phase::Act, "model.add", &draft)
+            .await;
+        println!("{added}");
+        let mut driver = driver(&base);
+        driver.app.go(
+            crazyagent_tui::app::route::Route::Settings {
+                area: "accounts".into(),
+            },
+            Instant::now(),
+        );
+        let list = until(&mut driver, |shown| shown.contains("Mine")).await;
+        println!("{list}");
+        assert!(list.contains("Not signed in"), "{list}");
+        let row = |shown: &str| {
+            let line = shown.lines().find(|line| line.contains("Mine"));
+            line.map(str::to_owned)
+        };
+        let unfocused = row(&list);
+        for _ in 0..40 {
+            if row(&text(&mut driver)) != unfocused {
+                break;
+            }
+            driver.app.key(&Key::Tab, Instant::now());
+        }
+        assert_ne!(row(&text(&mut driver)), unfocused, "the row takes focus");
+        driver.app.key(&Key::Enter, Instant::now());
+        let drawer = until(&mut driver, |shown| shown.contains("Get ready for agents")).await;
+        println!("{drawer}");
+        for words in ["It isn't signed in.", "[ Sign in ]"] {
+            assert!(drawer.contains(words), "{words}: {drawer}");
+        }
+        driver.app.key(&Key::PageDown, Instant::now());
+        let lower = until(&mut driver, |shown| shown.contains("Open pools")).await;
+        println!("{lower}");
+        assert!(lower.contains("No project uses a pool"), "{lower}");
+        let start = serde_json::json!({
+            "harness": "claude-code", "account": "1", "device_code": false,
+        });
+        let bare = session
+            .call("models-ui", Phase::Act, "harness.sign_in", &start)
+            .await;
+        assert!(
+            bare.to_string().contains("capability_needs_owner"),
+            "{bare}"
+        );
+    });
+}
