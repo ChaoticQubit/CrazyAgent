@@ -3,7 +3,11 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 1] = ["allow-shell-status"];
+const PERMISSIONS_ALLOWED: [&str; 3] = [
+    "allow-shell-status",
+    "allow-host-call",
+    "allow-session-close",
+];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
 fn root() -> PathBuf {

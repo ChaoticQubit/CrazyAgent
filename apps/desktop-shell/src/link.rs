@@ -5,13 +5,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bus_gateway::listener;
-
 /// How long a start waits for the host's serving line, far above any start the host makes.
 const START_WAIT: Duration = Duration::from_secs(30);
-
-/// The probe every host answers with a frame: a close of the all-zero session.
-const PROBE: &[u8] = b"{\"op\":\"close\",\"session\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
 
 /// Why a sidecar did not come up.
 #[derive(Debug)]
@@ -232,33 +227,15 @@ impl Sidecar {
         })
     }
 
+    /// Whether the started host has since ended.
+    pub fn exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
+    }
+
     /// Where the host serves. Output: the endpoint path.
     pub fn endpoint(&self) -> &Path {
         &self.endpoint
     }
-}
-
-/// Whether the host at `endpoint` answers the probe over the link.
-/// Input: where the host serves. Output: nothing when a reply frame arrives, else why not.
-///
-/// # Errors
-///
-/// What [`listener::exchange`] refuses.
-pub async fn reach(endpoint: &Path) -> io::Result<()> {
-    request_within(
-        endpoint,
-        PROBE,
-        Duration::from_millis(listener::EXCHANGE_MS),
-    )
-    .await
-    .map(drop)
-}
-
-/// One framed exchange with the host under a deadline. Inputs: the endpoint, the request body
-/// and the deadline, connect included. Output: the reply body, or what
-/// [`listener::exchange`] refuses.
-async fn request_within(endpoint: &Path, body: &[u8], wait: Duration) -> io::Result<Vec<u8>> {
-    listener::exchange(endpoint, body, wait).await
 }
 
 /// Stops `child` and reaps it, whether or not it already exited.
@@ -274,24 +251,6 @@ pub const FAILURE_BYTES_MAX: usize = 1_024;
 pub enum Link {
     Serving(PathBuf),
     Failed(String),
-}
-
-impl Link {
-    /// The link's status for the page. Output: an object with `connected`, true when a started
-    /// host answers, and `failure`, the start or request failure's reason or null. The page never receives
-    /// the endpoint or a socket.
-    pub async fn status(&self) -> serde_json::Value {
-        match self {
-            Self::Serving(endpoint) => match reach(endpoint).await {
-                Ok(()) => serde_json::json!({ "connected": true, "failure": null }),
-                Err(error) => serde_json::json!({
-                    "connected": false,
-                    "failure": clipped(&format!("host_request_failed {error}")),
-                }),
-            },
-            Self::Failed(reason) => serde_json::json!({ "connected": false, "failure": reason }),
-        }
-    }
 }
 
 fn clipped(reason: &str) -> String {
@@ -328,13 +287,15 @@ impl Drop for Sidecar {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::session::{Phase, Session, State, Timing};
     use std::collections::BTreeMap;
     use std::process::Command;
     use std::sync::OnceLock;
 
-    fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
+    pub(crate) fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -342,7 +303,7 @@ mod tests {
             .block_on(work)
     }
 
-    fn host_binary() -> &'static Path {
+    pub(crate) fn host_binary() -> &'static Path {
         static BUILT: OnceLock<PathBuf> = OnceLock::new();
         BUILT.get_or_init(|| {
             let cargo = std::env::var_os("CARGO").expect("cargo sets CARGO for a test");
@@ -376,7 +337,7 @@ mod tests {
         })
     }
 
-    fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
+    pub(crate) fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
         BTreeMap::from([
             ("HOME", base.to_path_buf()),
             ("XDG_DATA_HOME", base.to_path_buf()),
@@ -385,7 +346,7 @@ mod tests {
         ])
     }
 
-    fn host_over(base: &Path) -> Command {
+    pub(crate) fn host_over(base: &Path) -> Command {
         let mut command = Command::new(host_binary());
         command.envs(fixture_env(base));
         command
@@ -569,28 +530,35 @@ mod tests {
             endpoint.with_file_name("host.lock").is_file(),
             "the host's single-instance lock file exists"
         );
-        assert_eq!(
-            block_on(listener::exchange(
-                sidecar.endpoint(),
-                PROBE,
-                Duration::from_secs(10)
-            ))
-            .unwrap(),
-            br#"{"closed":false}"#
-        );
-        assert!(
-            block_on(reach(&endpoint)).is_ok(),
-            "the link reports connected"
-        );
         drop(sidecar);
-        assert!(
-            block_on(reach(&endpoint)).is_err(),
-            "the link reports the stop"
-        );
-        let gone = block_on(listener::connect(&endpoint, Duration::from_secs(2)));
+        let gone = block_on(bus_gateway::listener::connect(
+            &endpoint,
+            Duration::from_secs(2),
+        ));
         assert!(gone.is_err(), "nothing answers once the sidecar is dropped");
         let again = Sidecar::launch(host_over(base.path())).unwrap();
         assert_eq!(again.endpoint(), endpoint);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_connects_with_the_desktop_capability() {
+        let base = tempfile::tempdir().unwrap();
+        let sidecar = Sidecar::launch(host_over(base.path())).unwrap();
+        let session = Session::new(
+            Ok(sidecar.endpoint().to_path_buf()),
+            Box::new(|| false),
+            Timing::default(),
+        );
+        block_on(async {
+            assert_eq!(session.status().await["state"], "connected");
+            let input = serde_json::json!({});
+            let answer = session
+                .call("keys-help", Phase::Render, "workflow.runs", &input)
+                .await;
+            assert!(answer["reply"]["refused"].is_object(), "{answer}");
+            assert_eq!(session.state(), State::Connected);
+        });
     }
 
     #[test]
@@ -716,81 +684,6 @@ mod tests {
         out.read_to_end(&mut rest).unwrap();
     }
 
-    #[cfg(unix)]
-    mod served {
-        use super::*;
-        use std::io::{Read, Write};
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-
-        fn serve_with<F>(handler: fn(Vec<u8>) -> F, wait: Duration) -> io::Result<Vec<u8>>
-        where
-            F: std::future::Future<Output = Vec<u8>> + Send + 'static,
-        {
-            let base = tempfile::tempdir().unwrap();
-            let run = base.path().join("run");
-            std::fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
-            let endpoint = run.join("host.sock");
-            block_on(async {
-                let limits = listener::ClientLimits::default();
-                let bound = listener::bind(&endpoint, &limits).await.unwrap();
-                let server = tokio::spawn(listener::serve(bound, limits, handler));
-                let reply = request_within(&endpoint, PROBE, wait).await;
-                server.abort();
-                reply
-            })
-        }
-
-        async fn small(_frame: Vec<u8>) -> Vec<u8> {
-            b"ok".to_vec()
-        }
-
-        async fn stalled(_frame: Vec<u8>) -> Vec<u8> {
-            std::future::pending().await
-        }
-
-        #[test]
-        fn a_reply_within_its_bound_is_read() {
-            let reply = serve_with(small, Duration::from_secs(20)).unwrap();
-            assert_eq!(reply, b"ok");
-        }
-
-        #[test]
-        fn a_reply_over_its_bound_is_an_error() {
-            let base = tempfile::tempdir().unwrap();
-            let endpoint = base.path().join("host.sock");
-            let raw = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
-            std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let host = std::thread::spawn(move || {
-                let (mut stream, _) = raw.accept().unwrap();
-                let mut request = [0u8; 4];
-                stream.read_exact(&mut request).unwrap();
-                let over = u32::try_from(listener::REPLY_BYTES_MAX + 1).unwrap();
-                stream.write_all(&over.to_be_bytes()).unwrap();
-                let _ = stream.read_to_end(&mut Vec::new());
-            });
-            let error =
-                block_on(request_within(&endpoint, PROBE, Duration::from_secs(20))).unwrap_err();
-            assert_eq!(error.to_string(), "reply_too_long");
-            host.join().unwrap();
-        }
-
-        #[test]
-        fn a_stopped_host_ends_the_request_at_its_deadline() {
-            let error = serve_with(stalled, Duration::from_millis(300)).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        }
-    }
-
-    #[test]
-    fn a_failed_request_is_the_failure_the_window_shows() {
-        let base = tempfile::tempdir().unwrap();
-        let link = Link::Serving(base.path().join("absent.sock"));
-        let status = block_on(link.status());
-        assert_eq!(status["connected"], false);
-        let reason = status["failure"].as_str().unwrap();
-        assert!(reason.starts_with("host_request_failed"), "{reason}");
-    }
-
     #[test]
     fn the_host_program_sits_beside_the_shell() {
         let program = host_program_beside(Path::new("/x/shell"));
@@ -801,6 +694,13 @@ mod tests {
         );
     }
 
+    fn failure_of(link: Link) -> String {
+        match link {
+            Link::Failed(reason) => reason,
+            Link::Serving(endpoint) => panic!("serving at {}", endpoint.display()),
+        }
+    }
+
     #[test]
     fn a_start_error_becomes_a_failed_status_with_its_reason() {
         let base = tempfile::tempdir().unwrap();
@@ -808,9 +708,7 @@ mod tests {
         std::fs::write(&exe, b"").unwrap();
         let (sidecar, link) = open(Ok(exe));
         assert!(sidecar.is_none());
-        let status = block_on(link.status());
-        assert_eq!(status["connected"], false);
-        let reason = status["failure"].as_str().unwrap();
+        let reason = failure_of(link);
         assert!(reason.starts_with("host_spawn_failed"), "{reason}");
     }
 
@@ -818,12 +716,10 @@ mod tests {
     fn an_unresolvable_shell_path_becomes_a_failed_status() {
         let (sidecar, link) = open(Err(io::Error::other("no exe")));
         assert!(sidecar.is_none());
-        let status = block_on(link.status());
-        assert_eq!(status["failure"], "host_program_unresolved no exe");
+        assert_eq!(failure_of(link), "host_program_unresolved no exe");
         let gone = tempfile::tempdir().unwrap().path().join("absent");
         let (_, link) = open(Ok(gone));
-        let status = block_on(link.status());
-        let reason = status["failure"].as_str().unwrap();
+        let reason = failure_of(link);
         assert!(reason.starts_with("host_program_unresolved"), "{reason}");
     }
 
@@ -839,9 +735,7 @@ mod tests {
         std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (sidecar, link) = open(Ok(exe));
         assert!(sidecar.is_none());
-        let status = block_on(link.status());
-        assert_eq!(status["connected"], false);
-        let reason = status["failure"].as_str().unwrap();
+        let reason = failure_of(link);
         assert!(reason.contains("host_already_running"), "{reason}");
     }
 

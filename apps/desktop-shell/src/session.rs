@@ -1,0 +1,503 @@
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use bus_gateway::listener;
+use bus_gateway::owner_client::packet::owner_packet;
+use bus_gateway::owner_client::{open_root, read_capability};
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
+
+/// The most sessions held at once, the host's own session table size.
+pub const SESSIONS_MAX: usize = 32;
+
+/// The most exchanges with the host in flight at once, half of what the host serves.
+pub const EXCHANGES_MAX: usize = 8;
+
+/// The most bytes of a capability name.
+const CAPABILITY_BYTES_MAX: usize = 128;
+
+/// The plugin whose session the connect probe opens and closes.
+const PROBE_PLUGIN: &str = "keys-help";
+
+/// The capability file slot of the desktop app.
+const DESKTOP_SLOT: u8 = 1;
+
+/// How long one exchange may take and how long a read waits before its one retry.
+#[derive(Clone, Copy)]
+pub struct Timing {
+    pub exchange: Duration,
+    pub retry: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            exchange: Duration::from_millis(listener::EXCHANGE_MS),
+            retry: Duration::from_millis(100),
+        }
+    }
+}
+
+/// What the last exchanges with a serving host showed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Starting,
+    Connected,
+    HostSilent,
+    Refused,
+    WireMismatch,
+}
+
+impl State {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::Connected => "connected",
+            Self::HostSilent => "host_silent",
+            Self::Refused => "refused",
+            Self::WireMismatch => "wire_mismatch",
+        }
+    }
+}
+
+/// Why an exchange gave no usable reply.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The host, or the shell's own check, refused with a fixed code.
+    Refused(String),
+    /// The request never reached the host.
+    NotSent(&'static str),
+    /// The request may have reached the host and no reply frame came back.
+    NoFrame(&'static str),
+}
+
+impl Lost {
+    /// The fixed code of the loss.
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Refused(code) => code,
+            Self::NotSent(code) | Self::NoFrame(code) => code,
+        }
+    }
+}
+
+/// The export of a plugin a host call comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Render,
+    Act,
+}
+
+impl Phase {
+    /// The phase of its wire word, or none.
+    pub fn of(word: &str) -> Option<Self> {
+        match word {
+            "render" => Some(Self::Render),
+            "act" => Some(Self::Act),
+            _ => None,
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Render => "render",
+            Self::Act => "act",
+        }
+    }
+}
+
+/// One plugin's session: its id once opened, and a count of the releases that end waiting calls.
+#[derive(Default)]
+pub struct Slot {
+    id: tokio::sync::Mutex<Option<Zeroizing<String>>>,
+    generation: AtomicU64,
+}
+
+/// A plugin call waiting to be sent: its slot and the release count it began under.
+struct Waiting {
+    slot: Arc<Slot>,
+    generation: u64,
+}
+
+impl Waiting {
+    /// Whether the call may still be sent: its plugin not released since, and the host not
+    /// known to be silent.
+    fn check(&self, state: State) -> Result<(), Lost> {
+        if self.slot.generation.load(Ordering::SeqCst) != self.generation {
+            return Err(Lost::Refused("sdk_call_ended".to_owned()));
+        }
+        if state == State::HostSilent {
+            return Err(Lost::NotSent("host_unanswered"));
+        }
+        Ok(())
+    }
+}
+
+/// The shell's sessions with its host. The owner capability, every token and every session id
+/// stay inside; nothing here returns one.
+pub struct Session {
+    host: Result<PathBuf, String>,
+    exited: Box<dyn Fn() -> bool + Send + Sync>,
+    state: Mutex<State>,
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
+    permits: Semaphore,
+    timing: Timing,
+}
+
+/// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether a text is a plugin's bundle name: 1 to 64 of a-z, 0-9 and `-`.
+pub fn is_plugin_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// A refusal code as the host words one, so no reply byte of another shape reaches the page.
+fn code_of(value: &Value) -> Lost {
+    let code = value.as_str().filter(|code| {
+        (1..=64).contains(&code.len())
+            && code
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+    });
+    Lost::Refused(code.unwrap_or("host_reply_malformed").to_owned())
+}
+
+/// The reply a plugin reads for a call that the bus did not complete.
+fn failed(code: &str) -> Value {
+    json!({ "refused": { "kind": "failed", "code": code } })
+}
+
+/// The one field a handshake reply must carry: 64 hex digits under `key`, borrowed from the
+/// reply so the secret is copied nowhere else.
+fn secret_of<'a>(reply: &'a [u8], key: &str) -> Result<&'a str, Lost> {
+    let malformed = || Lost::Refused("host_reply_malformed".to_owned());
+    let fields: HashMap<&str, &str> = serde_json::from_slice(reply).map_err(|_| malformed())?;
+    if let Some(code) = fields.get("refused") {
+        return Err(code_of(&Value::from(*code)));
+    }
+    fields
+        .get(key)
+        .copied()
+        .filter(|secret| secret.len() == 64 && secret.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(malformed)
+}
+
+fn lost(error: &io::Error) -> Lost {
+    use io::ErrorKind::{NotFound, PermissionDenied};
+    if matches!(
+        error.kind(),
+        NotFound | PermissionDenied | io::ErrorKind::ConnectionRefused
+    ) {
+        return Lost::NotSent("host_connect_failed");
+    }
+    Lost::NoFrame(match error.to_string().as_str() {
+        "reply_truncated" => "reply_truncated",
+        "invalid_frame_length" => "invalid_frame_length",
+        "reply_too_long" => "reply_too_long",
+        "exchange_timed_out" => "exchange_timed_out",
+        _ => "host_unanswered",
+    })
+}
+
+impl Session {
+    /// The sessions over a host that serves at `host`, or that never started for the reason
+    /// given. `exited` says whether the started host has since ended.
+    pub fn new(
+        host: Result<PathBuf, String>,
+        exited: Box<dyn Fn() -> bool + Send + Sync>,
+        timing: Timing,
+    ) -> Self {
+        Self {
+            host,
+            exited,
+            state: Mutex::new(State::Starting),
+            slots: Mutex::new(HashMap::new()),
+            permits: Semaphore::new(EXCHANGES_MAX),
+            timing,
+        }
+    }
+
+    /// What the last exchanges showed.
+    pub fn state(&self) -> State {
+        *lock(&self.state)
+    }
+
+    fn set(&self, state: State) {
+        *lock(&self.state) = state;
+    }
+
+    /// The link as the page draws it, with no probe: `state`, `connected` and `failure`, the
+    /// reason a host never started.
+    pub fn link(&self) -> Value {
+        let (state, failure) = match &self.host {
+            Err(reason) => ("host_failed", Some(reason.as_str())),
+            Ok(_) if (self.exited)() => ("host_stopped", None),
+            Ok(_) => (self.state().name(), None),
+        };
+        json!({ "state": state, "connected": state == "connected", "failure": failure })
+    }
+
+    /// Runs the connect probe, then answers as [`Session::link`] does.
+    pub async fn status(&self) -> Value {
+        if self.host.is_ok() && !(self.exited)() {
+            self.probe().await;
+        }
+        self.link()
+    }
+
+    /// Opens and closes a session of the probe plugin, which leaves the state it found.
+    async fn probe(&self) {
+        let Ok(id) = self.open_session(PROBE_PLUGIN).await else {
+            return;
+        };
+        self.send_close(&id).await;
+    }
+
+    async fn send_close(&self, id: &str) {
+        let body = Zeroizing::new(format!(r#"{{"op":"close","session":"{id}"}}"#));
+        let _ = self.read(body.as_bytes(), None).await;
+    }
+
+    /// One exchange under one of the permits. A plugin call is checked again once its permit
+    /// is held, so one that waited past its release or the host's silence is never sent. A
+    /// frame marks the host connected.
+    async fn send(&self, body: &[u8], call: Option<&Waiting>) -> Result<Zeroizing<Vec<u8>>, Lost> {
+        let Ok(endpoint) = &self.host else {
+            return Err(Lost::NotSent("host_connect_failed"));
+        };
+        if body.len() > listener::FRAME_BYTES_MAX {
+            return Err(Lost::Refused("invalid_frame_length".to_owned()));
+        }
+        let _permit = self.permits.acquire().await.expect("never closed");
+        if let Some(call) = call {
+            call.check(self.state())?;
+        }
+        match listener::exchange(endpoint, body, self.timing.exchange).await {
+            Ok(reply) => {
+                self.set(State::Connected);
+                Ok(Zeroizing::new(reply))
+            }
+            Err(error) => Err(lost(&error)),
+        }
+    }
+
+    /// [`Session::send`] for a request safe to repeat: one retry after a loss, then the host
+    /// counts as silent.
+    async fn read(&self, body: &[u8], call: Option<&Waiting>) -> Result<Zeroizing<Vec<u8>>, Lost> {
+        match self.send(body, call).await {
+            Err(Lost::NotSent(_) | Lost::NoFrame(_)) => {}
+            done => return done,
+        }
+        tokio::time::sleep(self.timing.retry).await;
+        let again = self.send(body, call).await;
+        if let Err(Lost::NotSent(_) | Lost::NoFrame(_)) = again {
+            self.set(State::HostSilent);
+        }
+        again
+    }
+
+    /// The hello body for a plugin, its owner packet read fresh from the host's state root,
+    /// since a restarted host makes new capability files.
+    fn hello(&self, plugin: &str) -> Result<Zeroizing<String>, Lost> {
+        const UNREADABLE: Lost = Lost::NotSent("host_capability_unreadable");
+        let endpoint = self.host.as_ref().map_err(|_| UNREADABLE)?;
+        let folder = endpoint.parent().ok_or(UNREADABLE)?;
+        let root = open_root(folder).map_err(|_| UNREADABLE)?;
+        let token = read_capability(&root, usize::from(DESKTOP_SLOT)).map_err(|_| UNREADABLE)?;
+        let packet = owner_packet(b"CAO1", DESKTOP_SLOT, &token);
+        let mut body = Zeroizing::new(String::with_capacity(256));
+        body.push_str(r#"{"op":"hello","wire":"#);
+        body.push_str(&listener::WIRE_VERSION.to_string());
+        body.push_str(r#","packet":""#);
+        for byte in packet.iter() {
+            for nibble in [byte >> 4, byte & 15] {
+                body.push(char::from_digit(u32::from(nibble), 16).expect("a nibble is a digit"));
+            }
+        }
+        body.push_str(r#"","plugin":""#);
+        body.push_str(plugin);
+        body.push_str(r#""}"#);
+        Ok(body)
+    }
+
+    /// Says hello and opens a session, once more when the host refuses the packet or the
+    /// token. Output: the session id.
+    async fn open_session(&self, plugin: &str) -> Result<Zeroizing<String>, Lost> {
+        assert!(is_plugin_name(plugin), "a checked name goes into the hello");
+        let mut again = true;
+        loop {
+            let hello = self.hello(plugin)?;
+            let reply = self.read(hello.as_bytes(), None).await?;
+            let opened = match secret_of(&reply, "token") {
+                Ok(token) => {
+                    let open = Zeroizing::new(format!(r#"{{"op":"open","token":"{token}"}}"#));
+                    let reply = self.read(open.as_bytes(), None).await?;
+                    secret_of(&reply, "session").map(|id| Zeroizing::new(id.to_owned()))
+                }
+                Err(refused) => Err(refused),
+            };
+            let Err(refused) = opened else {
+                return opened;
+            };
+            match refused.code() {
+                "hello_refused" | "session_token_refused" if again => again = false,
+                "hello_refused" | "session_token_refused" => {
+                    self.set(State::Refused);
+                    return Err(refused);
+                }
+                "wire_version" => {
+                    self.set(State::WireMismatch);
+                    return Err(refused);
+                }
+                _ => return Err(refused),
+            }
+        }
+    }
+
+    /// The plugin's slot, made on its first use.
+    pub fn slot(&self, plugin: &str) -> Result<Arc<Slot>, Lost> {
+        let mut slots = lock(&self.slots);
+        if !slots.contains_key(plugin) && slots.len() >= SESSIONS_MAX {
+            return Err(Lost::Refused("session_limit".to_owned()));
+        }
+        let slot = slots.entry(plugin.to_owned()).or_default();
+        let slot = Arc::clone(slot);
+        assert!(slots.len() <= SESSIONS_MAX);
+        Ok(slot)
+    }
+
+    /// Sends one request under a plugin's session, opening it first when there is none, and
+    /// once more under a new session when the host forgot the old one, which it says before it
+    /// runs anything. An `act` is otherwise sent exactly once.
+    ///
+    /// `request` builds the body from the session id. Output: the reply's JSON.
+    pub async fn on_session(
+        &self,
+        plugin: &str,
+        phase: Phase,
+        request: impl Fn(&str) -> Zeroizing<String>,
+    ) -> Result<Value, Lost> {
+        let slot = self.slot(plugin)?;
+        let call = Waiting {
+            generation: slot.generation.load(Ordering::SeqCst),
+            slot,
+        };
+        let mut reopened = false;
+        loop {
+            let id = {
+                let mut held = call.slot.id.lock().await;
+                call.check(self.state())?;
+                match held.as_ref() {
+                    Some(id) => id.clone(),
+                    None => {
+                        let id = self.open_session(plugin).await.map_err(|lost| match lost {
+                            Lost::NoFrame(code) => Lost::NotSent(code),
+                            other => other,
+                        })?;
+                        *held = Some(id.clone());
+                        id
+                    }
+                }
+            };
+            let body = request(&id);
+            let sent = match phase {
+                Phase::Render => self.read(body.as_bytes(), Some(&call)).await,
+                Phase::Act => self.send(body.as_bytes(), Some(&call)).await,
+            };
+            if phase == Phase::Act && matches!(sent, Err(Lost::NoFrame(_))) {
+                self.set(State::HostSilent);
+            }
+            let value: Value = serde_json::from_slice(&sent?)
+                .map_err(|_| Lost::Refused("host_reply_malformed".to_owned()))?;
+            if value["refused"] != "session_unknown" || reopened {
+                return Ok(value);
+            }
+            reopened = true;
+            let mut held = call.slot.id.lock().await;
+            if held.as_deref() == Some(&*id) {
+                *held = None;
+            }
+        }
+    }
+
+    /// Runs one capability as a plugin. `input` is the call's input object.
+    ///
+    /// Output: `reply`, the value the plugin's host call resolves to, and `uncertain`, true
+    /// only for an `act` that was sent and got no reply frame.
+    pub async fn call(&self, plugin: &str, phase: Phase, capability: &str, input: &Value) -> Value {
+        let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
+        if !is_plugin_name(plugin)
+            || capability.is_empty()
+            || capability.len() > CAPABILITY_BYTES_MAX
+            || !input.is_object()
+        {
+            return refused("sdk_input_invalid");
+        }
+        let capability = Value::from(capability).to_string();
+        let input = Value::from(input.to_string()).to_string();
+        let answered = self
+            .on_session(plugin, phase, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"call","session":"{id}","capability":{capability},"phase":"{}","input":{input}}}"#,
+                    phase.word()
+                ))
+            })
+            .await;
+        let reply = match answered {
+            Ok(mut value) => {
+                if let Some(output) = value.get_mut("output") {
+                    json!({ "ok": output.take() })
+                } else if value["refusal"].is_object() {
+                    json!({ "refused": value["refusal"].take() })
+                } else {
+                    failed(code_of(&value["refused"]).code())
+                }
+            }
+            Err(lost) => {
+                let uncertain = phase == Phase::Act && matches!(lost, Lost::NoFrame(_));
+                return json!({ "reply": failed(lost.code()), "uncertain": uncertain });
+            }
+        };
+        json!({ "reply": reply, "uncertain": false })
+    }
+
+    /// Ends a plugin's calls that are still waiting to be sent. With `release`, also closes its
+    /// session, since its last page is gone.
+    pub async fn close(&self, plugin: &str, release: bool) {
+        let slot = {
+            let mut slots = lock(&self.slots);
+            let found = if release {
+                slots.remove(plugin)
+            } else {
+                slots.get(plugin).map(Arc::clone)
+            };
+            let Some(slot) = found else {
+                return;
+            };
+            slot.generation.fetch_add(1, Ordering::SeqCst);
+            slot
+        };
+        if !release {
+            return;
+        }
+        let id = slot.id.lock().await.take();
+        if let Some(id) = id {
+            self.send_close(&id).await;
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "session_tests.rs"]
+pub(crate) mod tests;

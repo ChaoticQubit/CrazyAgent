@@ -1021,6 +1021,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]

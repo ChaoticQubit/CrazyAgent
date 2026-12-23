@@ -1,11 +1,15 @@
 mod link;
+mod session;
 
 use std::borrow::Cow;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use serde_json::Value;
 use tauri::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use tauri::http::{HeaderValue, Request, Response};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+
+use session::{Phase, Session, Timing};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
 /// nothing else, so the worker reaches no network (the IPC endpoint included), starts no
@@ -14,14 +18,52 @@ const PLUGIN_WORKER_CSP: &str =
     "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'; base-uri 'none'";
 
 /// The host daemon the shell owns, taken out and stopped when the app exits.
-struct Host(Mutex<Option<link::Sidecar>>);
+struct Host(Arc<Mutex<Option<link::Sidecar>>>);
 
-/// Reports the host link's status to the page.
-/// Output: an object with `connected` and `failure`. The page never receives the endpoint or a
-/// socket.
+/// Probes the host and reports the link to the page: `state`, `connected` and `failure`.
 #[tauri::command]
-async fn shell_status(link: tauri::State<'_, link::Link>) -> Result<serde_json::Value, String> {
-    Ok(link.status().await)
+async fn shell_status(session: tauri::State<'_, Session>) -> Result<Value, String> {
+    Ok(session.status().await)
+}
+
+/// Runs one host call of a plugin, the plugin and the phase named by the page's runner.
+/// Output: `reply` and `uncertain`, as [`Session::call`].
+#[tauri::command]
+async fn host_call(
+    session: tauri::State<'_, Session>,
+    plugin: String,
+    phase: String,
+    capability: String,
+    input: Value,
+) -> Result<Value, String> {
+    let phase = Phase::of(&phase).ok_or("phase_unknown")?;
+    Ok(session.call(&plugin, phase, &capability, &input).await)
+}
+
+/// Ends a plugin's waiting calls and, with `release`, its session.
+#[tauri::command]
+async fn session_close(
+    session: tauri::State<'_, Session>,
+    plugin: String,
+    release: bool,
+) -> Result<(), String> {
+    session.close(&plugin, release).await;
+    Ok(())
+}
+
+/// The session store over a started link and the host process it watches.
+fn session_over(link: link::Link, host: Arc<Mutex<Option<link::Sidecar>>>) -> Session {
+    let endpoint = match link {
+        link::Link::Serving(endpoint) => Ok(endpoint),
+        link::Link::Failed(reason) => Err(reason),
+    };
+    let exited = move || {
+        host.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .is_some_and(link::Sidecar::exited)
+    };
+    Session::new(endpoint, Box::new(exited), Timing::default())
 }
 
 /// Sets the plugin worker policy on every response that is not the HTML page, replacing any
@@ -57,13 +99,16 @@ fn secure(_request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u8]>
 /// Output: the process exit code.
 fn main() {
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![shell_status])
+        .invoke_handler(tauri::generate_handler![
+            shell_status,
+            host_call,
+            session_close
+        ])
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());
-            if sidecar.is_some() {
-                app.manage(Host(Mutex::new(sidecar)));
-            }
-            app.manage(link);
+            let host = Arc::new(Mutex::new(sidecar));
+            app.manage(session_over(link, Arc::clone(&host)));
+            app.manage(Host(host));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)
