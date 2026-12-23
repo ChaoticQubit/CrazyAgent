@@ -15,6 +15,7 @@ crates/sdk/ts/src/fixture/** linguist-generated
 crates/sdk/ts/src/fixture_two/** linguist-generated
 crates/sdk/ts/src/fixture_wire/** linguist-generated
 apps/desktop-shell/frontend/sdk/** linguist-generated
+plugins/t3/settings-ui/dist/** linguist-generated
 plugins/t3/dashboard-ui/dist/** linguist-generated
 plugins/t3/keys-help/dist/** linguist-generated
 plugins/t3/projects-ui/dist/** linguist-generated

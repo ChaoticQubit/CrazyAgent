@@ -29,6 +29,7 @@ crazyagent-kernel-storage = { path = "../../crates/kernel/storage" }
 crazyagent-landing = { path = "../../crates/landing" }
 crazyagent-plugin-harnesses = { path = "../../plugins/t2/harnesses" }
 crazyagent-plugin-context = { path = "../../plugins/t1/context" }
+crazyagent-plugin-app-settings = { path = "../../plugins/t2/app-settings" }
 crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }

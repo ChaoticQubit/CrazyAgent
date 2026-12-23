@@ -129,6 +129,46 @@ interface agents {
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
 }
 
+interface app-settings-types {
+  enum on-quit {
+    keep-running,
+    stop,
+  }
+
+  enum left-running {
+    after-hours,
+    never,
+  }
+
+  enum update-channel {
+    stable,
+    dev,
+  }
+
+  record quit-choice {
+    on-quit: on-quit,
+    left-running: left-running,
+    hours: u16,
+  }
+
+  record found-update {
+    version: string,
+    current-version: string,
+    notes: option<string>,
+  }
+}
+
+interface app-settings {
+  use sdk-types.{refusal};
+  use app-settings-types.{found-update, quit-choice, update-channel};
+
+  save-quit: func(settings: quit-choice) -> result<_, refusal>;
+
+  check-update: func() -> result<option<found-update>, refusal>;
+
+  set-channel: func(channel: update-channel) -> result<_, refusal>;
+}
+
 interface context-types {
   enum mode {
     project-only,
@@ -1879,6 +1919,7 @@ interface workflow-graphs {
 
 world plugin {
   import agents;
+  import app-settings;
   import context;
   import context-rows;
   import editor;

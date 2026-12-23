@@ -1,0 +1,704 @@
+const __m0 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (label        , id        , inputs                    = [])       =>
+  el({ kind: "button", label, action: { id, inputs } });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [])              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m1 = (() => {
+const TEXT_BYTES_MAX = 8_192;
+const BYTES_MAX = 4_194_304;
+const LIST_ITEMS_MAX = 64;
+
+const U64_LIMIT = 1n << 64n;
+const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+async function call   (
+  host      ,
+  capability            ,
+  input                                  ,
+  decode                    ,
+)                     {
+  let reply           ;
+  try {
+    reply = await host.call(capability.name, input);
+  } catch {
+    return { ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } };
+  }
+  if ("refused" in reply) {
+    return { ok: false, refusal: reply.refused };
+  }
+  return { ok: true, value: decode(reply.ok) };
+}
+
+function subscribe   (
+  host      ,
+  kinds                   ,
+  decode                                        ,
+  after               ,
+  handler                                                                      ,
+)              {
+  if (kinds.length === 0 || kinds.length > LIST_ITEMS_MAX) {
+    throw new RangeError("sdk_subscribe_kinds");
+  }
+  const start = after === null ? null : encodeU64(after);
+  const wanted = new Set(kinds);
+  const undecodable = () =>
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_event_undecodable" } });
+  let last = after;
+  let open = true;
+  const onRecord = (record             )       => {
+    if (!open) {
+      return;
+    }
+    let seq        ;
+    try {
+      seq = decodeU64(record.seq);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (last !== null && seq <= last) {
+      return;
+    }
+    last = seq;
+    if (!wanted.has(record.kind)) {
+      return;
+    }
+    let event          ;
+    try {
+      event = decode(record.kind, record.body);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (event !== null) {
+      handler({ ok: true, value: { seq, event } });
+    }
+  };
+  let stop             ;
+  try {
+    stop = host.subscribe(kinds, start, onRecord);
+  } catch {
+    open = false;
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } });
+    return () => {};
+  }
+  return () => {
+    if (open) {
+      open = false;
+      stop();
+    }
+  };
+}
+
+function encodeU64(value        )         {
+  if (value < 0n || value >= U64_LIMIT) {
+    throw new RangeError("sdk_u64_out_of_range");
+  }
+  return value.toString(10);
+}
+
+function decodeU64(value      )         {
+  if (typeof value !== "string" || !DECIMAL.test(value)) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  const parsed = BigInt(value);
+  if (parsed >= U64_LIMIT) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  return parsed;
+}
+
+function encodeBytes(value            )         {
+  let text = "";
+  for (let index = 0; index < value.length; index += 3) {
+    const a = value[index] ;
+    const b = value[index + 1];
+    const c = value[index + 2];
+    text += ALPHABET[a >> 2] ;
+    text += ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)] ;
+    text += b === undefined ? "=" : ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)] ;
+    text += c === undefined ? "=" : ALPHABET[c & 63] ;
+  }
+  return text;
+}
+
+function decodeBytes(value      )             {
+  if (typeof value !== "string" || value.length % 4 !== 0) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  let at = 0;
+  for (let index = 0; index < value.length; index += 4) {
+    const quad = [0, 1, 2, 3].map((offset) => {
+      const char = value[index + offset] ;
+      return char === "=" && index + offset >= value.length - pad ? 0 : ALPHABET.indexOf(char);
+    });
+    if (quad.some((sextet) => sextet < 0)) {
+      throw new TypeError("sdk_wire_bytes");
+    }
+    const triple = (quad[0]  << 18) | (quad[1]  << 12) | (quad[2]  << 6) | quad[3] ;
+    for (const shift of [16, 8, 0]) {
+      if (at < out.length) {
+        out[at++] = (triple >> shift) & 255;
+      }
+    }
+  }
+  if (encodeBytes(out) !== value) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  return out;
+}
+return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
+})();
+
+const __m2 = (() => {
+const { call } = __m1;
+const SAVE_QUIT             = {
+  name: "app_settings.save_quit",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveQuit(host      , settings            )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const CHECK_UPDATE             = {
+  name: "app_settings.check_update",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function checkUpdate(host      )                                      {
+  return call(host, CHECK_UPDATE, {}, (value) => value                      );
+}
+
+const SET_CHANNEL             = {
+  name: "app_settings.set_channel",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function setChannel(host      , channel               )                        {
+  return call(host, SET_CHANNEL, { channel }, () => null);
+}
+return { SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel };
+})();
+
+const __m3 = (() => {
+const { call } = __m1;
+const SAVE_QUIT             = {
+  name: "settings.save_quit",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveQuit(host      , settings              )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const QUIT             = {
+  name: "settings.quit",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function quit(host      )                                {
+  return call(host, QUIT, {}, (value) => value                );
+}
+
+const SETTINGS_EVENT_KINDS = ["AgentQuitSaved"]         ;
+
+function decodeSettingsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "AgentQuitSaved":
+      return { kind: "AgentQuitSaved", body: body                   };
+    default:
+      return null;
+  }
+}
+return { SAVE_QUIT, saveQuit, QUIT, quit, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
+})();
+
+const __m4 = (() => {
+const { button, clean, el, heading, stack, text } = __m0;
+function codeOf(refusal         )         {
+  return "code" in refusal ? refusal.code : refusal.kind;
+}
+
+function failed(what        , refusal         , sentences                                   = {})       {
+  const code = codeOf(refusal);
+  return { tone: "danger", text: Object.hasOwn(sentences, code) ? sentences[code]  : clean(`${what} (${code})`) };
+}
+
+const top = (title        , line        )       => stack(heading(title), text(line, "muted"));
+
+const noted = (note      )         => (note === null ? [] : [el({ kind: "notice", text: note.text, tone: note.tone })]);
+
+const unread = (sentence        )       =>
+  stack(el({ kind: "load_error", text: sentence }), button("Try again", "retry"));
+return { codeOf, failed, top, noted, unread };
+})();
+
+const __m5 = (() => {
+const { saveQuit } = __m2;
+const { quit } = __m3;
+const { button, el, stack, text } = __m0;
+const { failed, noted, top, unread } = __m4;
+const HOURS_MIN = 1;
+const HOURS_MAX = 168;
+const HOURS_REFUSED = `Enter a whole number of hours from ${HOURS_MIN} to ${HOURS_MAX}.`;
+const ON_QUIT                                                 = [
+  ["keep_running", "Keep team agents running",
+    "They go on with their work, and CrazyAgent takes them over when it opens again. An agent under network None is frozen instead, until CrazyAgent opens again."],
+  ["stop", "Stop team agents", "Each agent stops as Stop would, and its task goes back to the queue."],
+];
+const LEFT_NOTE = "An agent still running when the time is up ends with its terminal. Opening CrazyAgent before then takes it over. The limit also covers agents left behind when CrazyAgent did not quit cleanly.";
+
+let note       = null;
+
+function typedHours(typed        )                {
+  if (!/^\d{1,3}$/u.test(typed.trim())) return null;
+  const hours = Number(typed.trim());
+  return hours >= HOURS_MIN && hours <= HOURS_MAX ? hours : null;
+}
+
+const after = (hours        )         => `${hours} ${hours === 1 ? "hour" : "hours"} after CrazyAgent quits`;
+
+async function draw(host      )                {
+  const title = top("Quitting", "What happens to team agents when CrazyAgent quits.");
+  const read = await quit(host);
+  if (!read.ok) return stack(title, unread("Couldn't load the quitting setting."));
+  const { on_quit, left_running, hours } = read.value;
+  return stack(
+    title,
+    el({ kind: "segmented", id: "on_quit", label: "When CrazyAgent quits",
+      choices: ON_QUIT.map(([value, label]) => ({ value, label })),
+      selected: Math.max(0, ON_QUIT.findIndex(([value]) => value === on_quit)) }),
+    ...ON_QUIT.map(([, label, help]) => text(`${label}: ${help}`, "muted")),
+    el({ kind: "segmented", id: "left_running", label: "End agents left running",
+      choices: [
+        { value: "after_hours", label: after(hours) },
+        { value: "never", label: "No limit, until CrazyAgent opens again" },
+      ],
+      selected: left_running === "never" ? 1 : 0 }),
+    text(LEFT_NOTE, "muted"),
+    el({ kind: "field", id: "hours", label: "Hours after CrazyAgent quits", value: String(hours), multiline: false }),
+    ...noted(note),
+    button("Save changes", "quit:save", ["on_quit", "left_running", "hours"]),
+  );
+}
+
+async function save(host      , inputs                                  )                {
+  const onQuit = ON_QUIT.find(([value]) => value === inputs.on_quit)?.[0];
+  const left                          = (["after_hours", "never"]         ).find((value) => value === inputs.left_running);
+  if (onQuit === undefined || left === undefined) return;
+  let hours = typedHours(inputs.hours ?? "");
+  if (hours === null && left === "never") {
+    const read = await quit(host);
+    hours = read.ok ? read.value.hours : null;
+  }
+  if (hours === null) {
+    note = { tone: "danger", text: HOURS_REFUSED };
+    return;
+  }
+  const saved = await saveQuit(host, { on_quit: onQuit, left_running: left, hours });
+  note = saved.ok
+    ? { tone: "success", text: "Quitting setting saved." }
+    : failed("Couldn't save the quitting setting.", saved.refusal);
+}
+
+function forget()       {
+  note = null;
+}
+return { draw, save, forget };
+})();
+
+const __m6 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeStoredSandboxSettings(value                       )       {
+  return {
+    settings: value.settings,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredSandboxSettings(value      )                        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_sandbox_settings");
+  }
+  const record = value                                    ;
+  return {
+    settings: record.settings                   ,
+    version: decodeU64(record.version),
+  };
+}
+
+const SAVE_SETTINGS             = {
+  name: "sandbox.save_settings",
+  tier: "kernel",
+  needs: "sandbox.settings_write",
+};
+
+function saveSettings(
+  host      ,
+  settings                 ,
+  version        ,
+)                        {
+  return call(host, SAVE_SETTINGS, { settings, version: encodeU64(version) }, () => null);
+}
+
+const SETTINGS             = {
+  name: "sandbox.settings",
+  tier: "kernel",
+  needs: "sandbox.settings_read",
+};
+
+function settings(host      )                                         {
+  return call(host, SETTINGS, {}, decodeStoredSandboxSettings);
+}
+
+const SANDBOX_EVENT_KINDS = ["SandboxSettingsSaved"]         ;
+
+function decodeSandboxEvent(kind        , body      )                      {
+  switch (kind) {
+    case "SandboxSettingsSaved":
+      return { kind: "SandboxSettingsSaved", body: body                         };
+    default:
+      return null;
+  }
+}
+return { encodeStoredSandboxSettings, decodeStoredSandboxSettings, SAVE_SETTINGS, saveSettings, SETTINGS, settings, SANDBOX_EVENT_KINDS, decodeSandboxEvent };
+})();
+
+const __m7 = (() => {
+const { saveSettings, settings: readSandbox } = __m6;
+const { button, el, stack, text } = __m0;
+const { failed, noted, top, unread } = __m4;
+const SOCKETS                        = [
+  ["tcp_only", "TCP only, names looked up over TCP (recommended)",
+    "Only TCP to the model's ports; names are looked up over TCP. A harness whose resolver ignores RES_OPTIONS, such as a musl build, cannot look names up, so it does not start. Wrappers are judged by their first file, a script by its interpreter, so one that starts a musl program still starts, then cannot look names up."],
+  ["refuse", "Do not start limited-network agents",
+    "No agent limited to its model starts on Linux, so the master is unavailable there."],
+  ["tcp_ports", "TCP ports only",
+    "Only the model's TCP ports are limited. Hosts and UDP are not limited: UDP, ping and other sockets reach any host."],
+];
+const SUPERVISOR                           = [
+  ["on", "On (recommended)",
+    "CrazyAgent checks some calls agents make and makes them for them, so ports on this computer, git repositories and signals stay within what you allow. Run as root, it starts none."],
+  ["off", "Off",
+    "Agents start as before: a port they may reach on this computer is open to them on every host, and they can make a git repository or, on older Linux, signal your programs."],
+];
+const STRICT                       = [
+  ["off", "Off",
+    "Agents start with what this Linux holds, and the lines under Agent access say what it cannot hold for them."],
+  ["on", "On",
+    "An agent on Linux starts only with a process space of its own, the call supervisor running and its network limits held. Otherwise the master, a plugin check or a context-mode check does not start, and says why."],
+];
+
+let shown                               = null;
+let note       = null;
+
+function choice                      (id        , label        , help        , options                , now       )         {
+  return [
+    el({ kind: "segmented", id, label, choices: options.map(([value, title]) => ({ value, label: title })),
+      selected: Math.max(0, options.findIndex(([value]) => value === now)) }),
+    text(help, "muted"),
+    ...options.map(([, title, detail]) => text(`${title}: ${detail}`, "muted")),
+  ];
+}
+
+const picked =                       (options                , value                    )                    =>
+  options.find(([known]) => known === value)?.[0];
+
+async function draw(host      )                {
+  const title = top("Sandbox", "What agents can reach while they work.");
+  const read = await readSandbox(host);
+  shown = read.ok ? read.value : null;
+  if (!read.ok) return stack(title, unread("Couldn't load the sandbox settings."));
+  const now = read.value.settings;
+  return stack(
+    title,
+    ...choice("linux_sockets", "Linux limited-network sockets",
+      "How an agent limited to its model reaches the network when CrazyAgent runs on Linux. Landlock limits TCP by port only.", SOCKETS, now.linux_sockets),
+    ...choice("linux_supervisor", "Linux call supervisor",
+      "Whether CrazyAgent checks the calls Landlock can't limit by itself when agents make them, when CrazyAgent runs on Linux.", SUPERVISOR, now.linux_supervisor),
+    ...choice("linux_strict", "Refuse agents without the full Linux sandbox",
+      "Whether CrazyAgent starts an agent on Linux when this computer cannot hold everything its sandbox can, when CrazyAgent runs on Linux.", STRICT, now.linux_strict),
+    ...noted(note),
+    button("Save changes", "sandbox:save", ["linux_sockets", "linux_supervisor", "linux_strict"]),
+  );
+}
+
+async function save(host      , inputs                                  )                {
+  const linux_sockets = picked(SOCKETS, inputs.linux_sockets);
+  const linux_supervisor = picked(SUPERVISOR, inputs.linux_supervisor);
+  const linux_strict = picked(STRICT, inputs.linux_strict);
+  if (shown === null || linux_sockets === undefined || linux_supervisor === undefined || linux_strict === undefined) return;
+  const now = shown.settings;
+  if (now.linux_sockets === linux_sockets && now.linux_supervisor === linux_supervisor && now.linux_strict === linux_strict) return;
+  const saved = await saveSettings(host, { linux_sockets, linux_supervisor, linux_strict }, shown.version);
+  note = saved.ok
+    ? { tone: "success", text: "Sandbox setting saved." }
+    : failed("Couldn't save the sandbox settings.", saved.refusal,
+      { stale_revision: "The sandbox settings changed elsewhere. Check them and save again." });
+}
+
+function forget()       {
+  note = null;
+}
+return { draw, save, forget };
+})();
+
+const __m8 = (() => {
+const { call } = __m1;
+const STATUS             = {
+  name: "service.status",
+  tier: "kernel",
+  needs: "service.read",
+};
+
+function status(host      )                                {
+  return call(host, STATUS, {}, (value) => value                );
+}
+
+const REPAIR             = {
+  name: "service.repair",
+  tier: "kernel",
+  needs: "service.write",
+};
+
+function repair(host      )                        {
+  return call(host, REPAIR, {}, () => null);
+}
+
+const INSTALL             = {
+  name: "service.install",
+  tier: "kernel",
+  needs: "service.write",
+};
+
+function install(host      )                        {
+  return call(host, INSTALL, {}, () => null);
+}
+
+const UNINSTALL             = {
+  name: "service.uninstall",
+  tier: "kernel",
+  needs: "service.write",
+};
+
+function uninstall(host      )                        {
+  return call(host, UNINSTALL, {}, () => null);
+}
+return { STATUS, status, REPAIR, repair, INSTALL, install, UNINSTALL, uninstall };
+})();
+
+const __m9 = (() => {
+const { repair, status } = __m8;
+const { button, el, stack } = __m0;
+const { failed, noted, top, unread } = __m4;
+const SENTENCES                                   = {
+  host_app_not_installed: "CrazyAgent isn't installed on this computer, so the service can't be repaired.",
+  host_newer_than_app: "The engine is newer than this app. Update CrazyAgent first.",
+  service_runs_this_host: "The service is running this engine, so it can't replace itself.",
+};
+
+let note       = null;
+
+const yes = (value         )         => (value ? "Yes" : "No");
+
+async function draw(host      )                {
+  const title = top("Service", "The login service that starts the engine when you log in.");
+  const read = await status(host);
+  if (!read.ok) return stack(title, unread("Couldn't load the service state."));
+  const { installed, running, current } = read.value;
+  return stack(
+    title,
+    el({ kind: "kv", rows: [
+      { key: "Set up", value: yes(installed), tone: "normal" },
+      { key: "Running", value: yes(running), tone: "normal" },
+      { key: "Up to date", value: yes(current), tone: "normal" },
+    ] }),
+    ...noted(note),
+    button("Repair service", "service:repair"),
+  );
+}
+
+async function fix(host      )                {
+  const done = await repair(host);
+  note = done.ok
+    ? { tone: "success", text: "The service was repaired." }
+    : failed("Couldn't repair the service.", done.refusal, SENTENCES);
+}
+
+function forget()       {
+  note = null;
+}
+return { draw, fix, forget };
+})();
+
+const __m10 = (() => {
+const { call } = __m1;
+const SETTINGS             = {
+  name: "update.settings",
+  tier: "kernel",
+  needs: "update.read",
+};
+
+function settings(host      )                                  {
+  return call(host, SETTINGS, {}, (value) => value                  );
+}
+
+const CHECK             = {
+  name: "update.check",
+  tier: "kernel",
+  needs: "update.write",
+};
+
+function check(host      )                                          {
+  return call(host, CHECK, {}, (value) => value                          );
+}
+
+const SET_CHANNEL             = {
+  name: "update.set_channel",
+  tier: "kernel",
+  needs: "update.write",
+};
+
+function setChannel(host      , channel               )                        {
+  return call(host, SET_CHANNEL, { channel }, () => null);
+}
+return { SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel };
+})();
+
+const __m11 = (() => {
+const { checkUpdate, setChannel } = __m2;
+const { settings: readUpdates } = __m10;
+const { button, clean, el, stack, text } = __m0;
+const { failed, noted, top, unread } = __m4;
+const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
+const SENTENCES                                   = {
+  update_check_failed: "Couldn't reach the update server. Check your connection and try again.",
+  update_stable_not_published: "No stable release is published yet.",
+  update_dev_not_published: "No dev release is published yet.",
+  update_channel_invalid: "The saved update channel isn't valid. Choose Stable or Dev again.",
+  update_io: "CrazyAgent couldn't save the update setting. Check that its data folder can be written.",
+  busy: "Another update step is still running. Wait for it to finish.",
+};
+
+let checked                                                = null;
+let note       = null;
+
+function found()         {
+  if (checked === null) return [button("Check now", "updates:check")];
+  if (checked.found === null) return [text("CrazyAgent is up to date."), button("Check now", "updates:check")];
+  const { version, current_version, notes } = checked.found;
+  return [
+    text(clean(`CrazyAgent ${version} is available. You have ${current_version}.`)),
+    ...(notes === null ? [] : [text(clean(notes), "muted")]),
+    button("Check again", "updates:check"),
+  ];
+}
+
+async function draw(host      )                {
+  const title = top("Updates", "Which CrazyAgent you run and how it gets new versions.");
+  const read = await readUpdates(host);
+  if (!read.ok) return stack(title, unread("Couldn't load the update settings."));
+  const { current_version, channel } = read.value;
+  return stack(
+    title,
+    text(clean(`CrazyAgent ${current_version}`)),
+    el({ kind: "segmented", id: "channel", label: "Update channel",
+      choices: CHANNELS.map(([value, label]) => ({ value, label })),
+      selected: channel === "dev" ? 1 : 0 }),
+    text("Stable gets tested releases. Dev gets every change as soon as it's merged.", "muted"),
+    button("Change channel", "updates:channel", ["channel"]),
+    ...found(),
+    ...noted(note),
+  );
+}
+
+async function check(host      )                {
+  note = null;
+  const answer = await checkUpdate(host);
+  checked = answer.ok ? { found: answer.value } : null;
+  if (!answer.ok) note = failed("Couldn't check for updates.", answer.refusal, SENTENCES);
+}
+
+async function change(host      , inputs                                  )                {
+  const channel = CHANNELS.find(([value]) => value === inputs.channel)?.[0];
+  const read = await readUpdates(host);
+  if (channel === undefined || !read.ok || read.value.channel === channel) return;
+  const saved = await setChannel(host, channel);
+  if (saved.ok) checked = null;
+  note = saved.ok
+    ? { tone: "success", text: "Update channel changed." }
+    : failed("Couldn't change the update channel.", saved.refusal, SENTENCES);
+}
+
+function forget()       {
+  note = null;
+}
+return { draw, check, change, forget };
+})();
+
+const { reply } = __m0;
+const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m5;
+const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m7;
+const { draw: drawService, fix: repairService, forget: forgetService } = __m9;
+const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates } = __m11;
+
+const PAGES = { quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService }         ;
+
+async function render(host      , input             )                       {
+  const page = Object.hasOwn(PAGES, input.page) ? PAGES[input.page                      ] : drawQuitting;
+  return reply(await page(host));
+}
+
+async function act(host      , action                                                                            )                {
+  if (action.id === "quit:save") await saveQuitting(host, action.inputs);
+  else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
+  else if (action.id === "updates:check") await checkUpdates(host);
+  else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
+  else if (action.id === "service:repair") await repairService(host);
+  else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates].forEach((forget) => forget());
+}
+
+export { render, act };

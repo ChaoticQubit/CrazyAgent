@@ -1,0 +1,21 @@
+enum OnQuit { keep_running, stop }
+enum LeftRunning { after_hours, never }
+type QuitChoice { on_quit: OnQuit, left_running: LeftRunning, hours: u16 }
+enum UpdateChannel { stable, dev }
+type FoundUpdate { version: text, current_version: text, notes: option<text> }
+capability app_settings.save_quit(settings: QuitChoice) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Change what team agents do when the app quits"
+capability app_settings.check_update() -> option<FoundUpdate>
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Ask the release feed whether a newer version of the app is out"
+capability app_settings.set_channel(channel: UpdateChannel) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  confirm: owner
+  words: "Change which update channel the app follows"

@@ -1,6 +1,6 @@
 use super::{
-    agents, context, context_rows, editor, events, exec, fs, harness, installer, landing,
-    message_rows, model, model_rows, model_store, net, process, programs, project_policy,
+    agents, app_settings, context, context_rows, editor, events, exec, fs, harness, installer,
+    landing, message_rows, model, model_rows, model_store, net, process, programs, project_policy,
     project_rows, projects, questions, sandbox, secrets, service, settings, setup, storage, update,
     workflow, workflow_graphs,
 };
@@ -104,6 +104,18 @@ pub trait Host {
         project: alloc::string::String,
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
+
+    /// Calls app_settings.save_quit (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_quit(&self, settings: app_settings::QuitChoice) -> Result<(), Refusal>;
+
+    /// Calls app_settings.check_update (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_check_update(
+        &self,
+    ) -> Result<core::option::Option<app_settings::FoundUpdate>, Refusal>;
+
+    /// Calls app_settings.set_channel (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_set_channel(&self, channel: app_settings::UpdateChannel)
+    -> Result<(), Refusal>;
 
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(

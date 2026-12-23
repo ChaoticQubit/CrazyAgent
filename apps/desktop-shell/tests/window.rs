@@ -340,6 +340,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "route.js"
             || name == "keys.js"
             || name == "settings.js"
+            || name == "theme.js"
         {
             &[]
         } else if name == "frame.js" {
@@ -351,6 +352,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./places.js",
                 "./route.js",
                 "./settings.js",
+                "./theme.js",
                 "./view.js",
             ]
         } else {
