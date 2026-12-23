@@ -40,11 +40,8 @@ impl Picking {
     }
 }
 
-/// The planned home move and the pick that names its target, held until it runs or is dropped.
-pub(super) struct Moving {
-    exchange: u64,
-    pick: PickHeld<'static>,
-}
+/// The pick of the planned home move, held until the move runs or is dropped.
+pub(super) type Moving = PickHeld<'static>;
 
 /// A picked folder by its real path, refused when it is no folder, a file system root, the
 /// owner's home folder or above it, or holds or lies in the host's own data.
@@ -199,7 +196,7 @@ impl Dispatch {
                     })
                     .map(|pick| {
                         let id = pick.id();
-                        *moving = Some(Moving { exchange, pick });
+                        *moving = Some(pick);
                         Some(id)
                     })
             }
