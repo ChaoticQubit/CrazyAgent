@@ -85,6 +85,7 @@ const MARKS = new Set(["linguist-generated", "linguist-generated=true"]);
  * the root `.gitattributes`, and a capgen-tested path also needs a `make capgen-check` line.
  */
 export const GENERATED = new Map([
+  ["plugins/t3/agents-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["apps/desktop/src-tauri/e2e_bridge/routes.rs", "apps/desktop/test/native/bridge-routes.test.mjs"],
   ["crates/sdk/rust/src/generated/", "crates/sdk/capgen/src/tests.rs::settings_cap_generates_the_checked_in_files"],
   ["crates/sdk/host/src/generated/", "crates/sdk/capgen/src/binding_tests.rs::host_mod_rs_equals_capgen_output"],

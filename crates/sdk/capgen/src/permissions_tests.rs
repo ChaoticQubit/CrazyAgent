@@ -101,7 +101,7 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;11]"));
+    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;12]"));
     assert!(flat.contains(
         "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
     ));

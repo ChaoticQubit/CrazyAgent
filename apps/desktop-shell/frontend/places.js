@@ -49,4 +49,6 @@ export const PLACES = Object.freeze(checkPlaces([
   }),
   Object.freeze({ route: "*", slot: "nav", plugin: "projects-ui", page: "nav", label: "Projects", target: null }),
   Object.freeze({ route: "home", slot: "main", plugin: "projects-ui", page: "projects", label: "Projects", target: null }),
+  Object.freeze({ route: "project/agents", slot: "tabs", plugin: "agents-ui", page: "agents", label: "Agents", target: null }),
+  Object.freeze({ route: "project/agents", slot: "main", plugin: "agents-ui", page: "agents", label: "Agents", target: "id" }),
 ]));
