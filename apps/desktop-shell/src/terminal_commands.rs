@@ -1,0 +1,229 @@
+//! The page's commands for the native terminals. The page names what to open and where its
+//! box is; typing and output never come through here.
+
+use std::sync::Arc;
+
+use native_terminal::host::{self, Command, NativeEvent, Open, WIRE_MAX};
+use native_terminal::style::{Style, Theme, css_color, font_for};
+use serde_json::{Value, json};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tokio::sync::mpsc;
+
+use crate::terminals::{self, Listed, Target, Terminals};
+use host_client::session::Session;
+
+/// The largest page coordinate a rect or a viewport may carry, in CSS pixels.
+const PLACE_MAX: f64 = 100_000.0;
+
+/// The font a terminal is drawn with and its size in CSS pixels.
+const FONT: &str = "JetBrains Mono";
+const FONT_PX: f64 = 13.0;
+
+/// The terminal's colours from the page's `--terminal-*` tokens, over the renderer's own.
+fn style() -> Result<Style, &'static str> {
+    let (family, source) = font_for(FONT)?;
+    let token = |text: &str| css_color(text).map(|(colour, _)| colour);
+    let mut theme = Theme::default();
+    theme.background = token("#111113").unwrap_or(theme.background);
+    theme.foreground = token("#e4e4e7").unwrap_or(theme.foreground);
+    theme.cursor = token("#f4f4f5").unwrap_or(theme.cursor);
+    theme.cursor_accent = theme.background;
+    Ok(Style {
+        family,
+        source,
+        font_px: FONT_PX,
+        blink: true,
+        theme,
+    })
+}
+
+/// A page box as x, y, width and height, with the page's viewport height.
+///
+/// # Errors
+///
+/// `native_terminal_rect_invalid` for a value that is not finite or is out of bounds.
+fn placed(rect: [f64; 4], viewport: f64) -> Result<(), &'static str> {
+    let bounded = rect
+        .iter()
+        .all(|side| side.is_finite() && side.abs() <= PLACE_MAX);
+    if bounded && rect[2] >= 0.0 && rect[3] >= 0.0 && (1.0..=PLACE_MAX).contains(&viewport) {
+        Ok(())
+    } else {
+        Err("native_terminal_rect_invalid")
+    }
+}
+
+/// Applies calls to one of the calling window's views on the main thread.
+async fn apply(
+    app: &AppHandle,
+    window: &str,
+    view: u64,
+    calls: Vec<Command>,
+) -> Result<(), String> {
+    let window = window.to_owned();
+    host::on_main(app, move |_| {
+        calls
+            .into_iter()
+            .try_for_each(|call| host::command(&window, view, call))
+    })
+    .await
+    .and_then(|done| done)
+    .map_err(str::to_owned)
+}
+
+/// Opens a terminal, or shows one already open, in a native view over the page's box. The
+/// view opens first, so the host starts the program at the grid the box holds.
+///
+/// Output: `view`, the id the other commands take, and `terminal`, the id in the shell's
+/// list.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn terminal_open(
+    window: WebviewWindow,
+    terminals: State<'_, Arc<Terminals>>,
+    session: State<'_, Session>,
+    target: Target,
+    title: String,
+    rect: [f64; 4],
+    viewport: f64,
+    events: Channel<NativeEvent>,
+) -> Result<Value, String> {
+    placed(rect, viewport)?;
+    let replayed = target.action(1, 1)?.is_none();
+    if !replayed && terminals.full() {
+        return Err("terminal_limit".to_owned());
+    }
+    let title = terminals::title_of(&title);
+    let (wire, asked) = mpsc::channel(WIRE_MAX);
+    let opening = Open {
+        window: window.label().to_owned(),
+        label: title.clone(),
+        rect,
+        viewport,
+        style: style()?,
+        covered: false,
+        events,
+        wire,
+    };
+    let opened = host::open_over(&window, opening).await?;
+    let app = window.app_handle().clone();
+    let terminal = match target.action(opened.rows, opened.cols)? {
+        Some(action) => match terminals::open_host(&session, &action).await {
+            Ok(terminal) => {
+                terminals.keep(&terminal, title);
+                terminal
+            }
+            Err(code) => {
+                let _ = apply(&app, window.label(), opened.view, vec![Command::Close]).await;
+                return Err(code);
+            }
+        },
+        None => match target {
+            Target::Open { terminal } => terminal,
+            _ => unreachable!("only an open terminal has no opening action"),
+        },
+    };
+    match terminals.shown(&terminal, opened.view) {
+        Ok(Some(old)) => {
+            let _ = apply(&app, window.label(), old, vec![Command::Close]).await;
+        }
+        Ok(None) => {}
+        Err(code) => {
+            let _ = apply(&app, window.label(), opened.view, vec![Command::Close]).await;
+            return Err(code.to_owned());
+        }
+    }
+    let shown = terminal.clone();
+    let listed = Arc::clone(&terminals);
+    tauri::async_runtime::spawn(async move {
+        let session = app.state::<Session>();
+        let tell = |fed| async {
+            host::feed(fed).await;
+        };
+        terminals::pump(&session, &shown, opened.view, replayed, asked, tell).await;
+        listed.view_gone(opened.view);
+    });
+    Ok(json!({ "view": opened.view, "terminal": terminal }))
+}
+
+/// Puts a view over the page's box, or hides it while something of the page covers it.
+#[tauri::command]
+pub async fn terminal_place(
+    window: WebviewWindow,
+    view: u64,
+    rect: [f64; 4],
+    viewport: f64,
+    covered: bool,
+) -> Result<(), String> {
+    placed(rect, viewport)?;
+    let calls = vec![Command::Cover(covered), Command::Place(rect, viewport)];
+    apply(window.app_handle(), window.label(), view, calls).await
+}
+
+/// Runs one thing the page asks of a view: `focus`, `copy` (the selection) or `jump` (to the
+/// latest output).
+#[tauri::command]
+pub async fn terminal_ask(window: WebviewWindow, view: u64, ask: String) -> Result<(), String> {
+    let call = match ask.as_str() {
+        "focus" => Command::Focus,
+        "copy" => Command::Copy(false),
+        "jump" => Command::Jump,
+        _ => return Err("terminal_ask_unknown".to_owned()),
+    };
+    apply(window.app_handle(), window.label(), view, vec![call]).await
+}
+
+/// Ends what runs in a terminal the shell opened and takes its view away.
+#[tauri::command]
+pub async fn terminal_close(
+    window: WebviewWindow,
+    terminals: State<'_, Arc<Terminals>>,
+    session: State<'_, Session>,
+    terminal: String,
+) -> Result<(), String> {
+    let Some(listed) = terminals.take(&terminal) else {
+        return Err("terminal_unknown".to_owned());
+    };
+    if let Some(view) = listed.view {
+        let _ = apply(
+            window.app_handle(),
+            window.label(),
+            view,
+            vec![Command::Close],
+        )
+        .await;
+    }
+    terminals::close_host(&session, &terminal).await;
+    Ok(())
+}
+
+/// The terminals the shell has open.
+#[tauri::command]
+pub fn terminal_list(terminals: State<'_, Arc<Terminals>>) -> Vec<Listed> {
+    terminals.list()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_style_is_one_the_renderer_takes() {
+        let style = style().expect("a style");
+        assert_eq!(style.family, font_for(FONT).expect("font").0);
+    }
+
+    #[test]
+    fn a_box_out_of_bounds_places_nothing() {
+        assert!(placed([0.0, 0.0, 10.0, 10.0], 800.0).is_ok());
+        for (rect, viewport) in [
+            ([f64::NAN, 0.0, 1.0, 1.0], 800.0),
+            ([0.0, 0.0, -1.0, 1.0], 800.0),
+            ([0.0, 0.0, 1e9, 1.0], 800.0),
+            ([0.0, 0.0, 1.0, 1.0], 0.0),
+        ] {
+            assert_eq!(placed(rect, viewport), Err("native_terminal_rect_invalid"));
+        }
+    }
+}

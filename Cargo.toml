@@ -9,6 +9,7 @@ members = [
     "crates/sdk/rust",
     "crates/sdk/host",
     "crates/sdk/ui",
+    "crates/native_terminal",
     "crates/kernel/bus_gateway",
     "crates/kernel/storage",
     "crates/kernel/processes",

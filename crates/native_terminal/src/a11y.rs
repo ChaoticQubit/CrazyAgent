@@ -1,5 +1,5 @@
 use super::ime::{slice_units, units};
-use alacritty_terminal::event::VoidListener;
+use crate::pane::Replies;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -69,7 +69,7 @@ pub struct Text {
 /// Reads the visible screen of a terminal: cells with their zero-width characters, the
 /// cursor cell even while the cursor is hidden (input methods and screen readers follow
 /// it), and the selection clamped to the screen. Input: the terminal. Output: the grid.
-pub fn visible(term: &Term<VoidListener>) -> Grid {
+pub fn visible(term: &Term<Replies>) -> Grid {
     let content = term.renderable_content();
     let (lines, columns) = (term.screen_lines(), term.columns());
     assert!(lines > 0 && columns > 0);
@@ -104,7 +104,7 @@ pub fn visible(term: &Term<VoidListener>) -> Grid {
 
 /// Reads the cursor cell (even while the cursor is hidden) and the selection of a terminal,
 /// both clamped to the screen. Input: the terminal. Output: the marks.
-pub fn marks(term: &Term<VoidListener>) -> Marks {
+pub fn marks(term: &Term<Replies>) -> Marks {
     let content = term.renderable_content();
     let (lines, columns) = (term.screen_lines(), term.columns());
     assert!(lines > 0 && columns > 0);
@@ -157,7 +157,7 @@ fn fold(hash: u64, value: u64) -> u64 {
 /// cell's characters as `visible` reads them and each row's kept width as `build` trims it,
 /// so a view posts a value change when what VoiceOver reads changed and not for a colour,
 /// blink phase, selection or marked text. Input: the terminal. Output: the hash.
-pub fn text_key(term: &Term<VoidListener>) -> u64 {
+pub fn text_key(term: &Term<Replies>) -> u64 {
     let content = term.renderable_content();
     let (lines, columns) = (term.screen_lines(), term.columns());
     assert!(lines > 0 && columns > 0);
@@ -356,21 +356,21 @@ pub fn cell_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_term::screen::GridSize;
+    use crate::screen::GridSize;
     use alacritty_terminal::index::{Column, Line, Point, Side};
     use alacritty_terminal::selection::{Selection, SelectionType};
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::Processor;
 
-    fn term(columns: usize, lines: usize, bytes: &[u8]) -> Term<VoidListener> {
+    fn term(columns: usize, lines: usize, bytes: &[u8]) -> Term<Replies> {
         let size = GridSize { columns, lines };
-        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut term = Term::new(Config::default(), &size, Replies::default());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, bytes);
         term
     }
 
-    fn select(term: &mut Term<VoidListener>, from: (i32, usize), to: (i32, usize)) {
+    fn select(term: &mut Term<Replies>, from: (i32, usize), to: (i32, usize)) {
         let start = Point::new(Line(from.0), Column(from.1));
         let mut selection = Selection::new(SelectionType::Simple, start, Side::Left);
         selection.update(Point::new(Line(to.0), Column(to.1)), Side::Right);

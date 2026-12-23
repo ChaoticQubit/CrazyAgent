@@ -4,7 +4,7 @@
   "apps/desktop/src-tauri/src/bridge/terminal.rs": 1874,
   "apps/desktop/src-tauri/src/ide.rs": 1882,
   "apps/desktop/src-tauri/src/lib.rs": 6391,
-  "apps/desktop/src-tauri/src/native_term/windows/rows.rs": 2688,
+  "crates/native_terminal/src/windows/rows.rs": 2687,
   "apps/desktop/src-tauri/tests/native_auth.rs": 1564,
   "apps/desktop/src/api-projects.ts": 1024,
   "apps/desktop/src/api.ts": 1657,

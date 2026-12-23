@@ -1,12 +1,15 @@
 use super::codec;
 use super::screen::GridSize;
-use alacritty_terminal::event::VoidListener;
+use crate::host::Ending;
+use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Processor;
+use kernel_processes::terminal::paste_keys;
 use kernel_processes::terminal::{INPUT_BYTES_MAX, PASTE_BYTES_MAX, SIZE_MAX, SIZE_MIN};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The largest pane side accepted, in cells: the engine transport's own bound.
 pub const GRID_MAX: usize = SIZE_MAX as usize;
@@ -151,14 +154,36 @@ pub enum Action {
     Nothing,
 }
 
+/// The most bytes of answers to a program's queries held between two sends.
+pub const REPLY_BYTES_MAX: usize = 4096;
+
+/// The terminal's listener. It keeps only the answers to the queries a program asks of its
+/// terminal (cursor position, device attributes, modes). A program's requests to write or
+/// read the clipboard, set the title or open a link are dropped here.
+#[derive(Clone, Debug, Default)]
+pub struct Replies(Arc<Mutex<Vec<u8>>>);
+
+impl EventListener for Replies {
+    fn send_event(&self, event: Event) {
+        let Event::PtyWrite(text) = event else {
+            return;
+        };
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if held.len() + text.len() <= REPLY_BYTES_MAX {
+            held.extend_from_slice(text.as_bytes());
+        }
+    }
+}
+
 /// One native view's mirror of its agent's pane: the terminal fed by the attach and then by
 /// live output, its local selection and scrollback, and whether its own keys go through.
 pub struct Pane {
-    term: Option<Term<VoidListener>>,
+    term: Option<Term<Replies>>,
     parser: Processor,
     pub dirty: bool,
     button_down: bool,
     keys: bool,
+    replies: Replies,
 }
 
 impl Pane {
@@ -172,6 +197,7 @@ impl Pane {
             dirty: false,
             button_down: false,
             keys,
+            replies: Replies::default(),
         };
         assert!(!pane.ready());
         assert_eq!(pane.keys, keys);
@@ -184,7 +210,7 @@ impl Pane {
     }
 
     /// The terminal, once attached, for drawing and reading.
-    pub fn term(&self) -> Option<&Term<VoidListener>> {
+    pub fn term(&self) -> Option<&Term<Replies>> {
         self.term.as_ref()
     }
 
@@ -199,7 +225,8 @@ impl Pane {
             return false;
         }
         let size = GridSize { columns, lines };
-        self.term = Some(Term::new(Config::default(), &size, VoidListener));
+        let replies = self.replies.clone();
+        self.term = Some(Term::new(Config::default(), &size, replies));
         self.parser = Processor::new();
         self.button_down = false;
         self.dirty = true;
@@ -220,6 +247,62 @@ impl Pane {
         self.parser.advance(term, bytes);
         self.dirty = true;
         true
+    }
+
+    /// Takes the answers the terminal owes its program since the last call. A view whose
+    /// keys are off owes nothing, since its program no longer reads.
+    pub fn take_replies(&mut self) -> Vec<u8> {
+        let mut held = self
+            .replies
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let taken = std::mem::take(&mut *held);
+        if self.keys { taken } else { Vec::new() }
+    }
+
+    /// Says on screen that output was lost: the half read sequence is forgotten, the colours
+    /// reset and a line names how many bytes are missing. Input: the count.
+    pub fn on_dropped(&mut self, dropped: u64) {
+        self.parser = Processor::new();
+        let line = format!("\x1b[0m\r\n[{dropped} bytes of earlier output were dropped]\r\n");
+        self.on_output(line.as_bytes());
+    }
+
+    /// Says on screen why the program no longer answers, and turns the view's typing off.
+    /// Input: the reason. Output: the fixed code a page is told.
+    pub fn on_ended(&mut self, ending: &Ending) -> String {
+        let (code, words) = match ending {
+            Ending::Exited(Some(exit)) => (
+                "terminal_ended".to_owned(),
+                format!("the program ended with code {exit}"),
+            ),
+            Ending::Exited(None) => ("terminal_ended".to_owned(), "the program ended".to_owned()),
+            Ending::Lost => (
+                "terminal_connection_lost".to_owned(),
+                "the connection to the app's service was lost".to_owned(),
+            ),
+            Ending::Refused(code) => (code.clone(), format!("the terminal stopped: {code}")),
+        };
+        self.parser = Processor::new();
+        self.on_output(format!("\x1b[0m\r\n[{words}]\r\n").as_bytes());
+        self.set_keys(false);
+        code
+    }
+
+    /// The bytes one paste types: control characters other than tab and line break removed,
+    /// line breaks as Enter, and the whole wrapped as a paste when the program asked for that.
+    /// Input: the text.
+    pub fn paste_bytes(&self, text: &str) -> Vec<u8> {
+        let keys = paste_keys(text);
+        let bracketed = self
+            .term
+            .as_ref()
+            .is_some_and(|t| t.mode().contains(TermMode::BRACKETED_PASTE));
+        if !bracketed || keys.is_empty() {
+            return keys;
+        }
+        [b"\x1b[200~".as_slice(), &keys, b"\x1b[201~"].concat()
     }
 
     /// Turns the view's own keys on or off; off, it still scrolls and selects locally but

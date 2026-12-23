@@ -1,7 +1,7 @@
 use super::a11y::ZERO_WIDTH_MAX;
 use super::ime::char_cells;
 use super::style::{Theme, blend};
-use alacritty_terminal::event::VoidListener;
+use crate::pane::Replies;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::Point;
 use alacritty_terminal::term::cell::{Cell, Flags};
@@ -299,7 +299,7 @@ fn push_char(
 /// text, and marked text replaces the cells from the terminal cursor on (clipped at the row
 /// end, in the foreground on the background, the cursor hidden while it shows).
 pub fn frame(
-    term: &Term<VoidListener>,
+    term: &Term<Replies>,
     theme: &Theme,
     cursor_shown: bool,
     marked: Option<&str>,
@@ -375,7 +375,7 @@ pub fn frame(
 /// fits, else the rows that end at the cursor's row, so the cursor stays in view; a cursor
 /// scrolled out of view counts as the last row. Inputs: the screen and how many rows the
 /// view fits. Output: the row.
-pub fn top_row(term: &Term<VoidListener>, shown: usize) -> usize {
+pub fn top_row(term: &Term<Replies>, shown: usize) -> usize {
     assert!(shown >= 1);
     let lines = term.screen_lines();
     if shown >= lines {
@@ -456,12 +456,12 @@ mod tests {
     use alacritty_terminal::term::Config;
     use alacritty_terminal::vte::ansi::Processor;
 
-    fn screen(bytes: &[u8]) -> Term<VoidListener> {
+    fn screen(bytes: &[u8]) -> Term<Replies> {
         let size = GridSize {
             columns: 10,
             lines: 2,
         };
-        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut term = Term::new(Config::default(), &size, Replies::default());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, bytes);
         term
@@ -476,7 +476,7 @@ mod tests {
             columns: 10,
             lines: 6,
         };
-        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut term = Term::new(Config::default(), &size, Replies::default());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, b"r0\r\nr1\r\nr2\r\n\x1b[41mr3\x1b[0m\r\nr4");
         let theme = Theme::default();
@@ -639,9 +639,9 @@ mod tests {
         assert_ne!(shown.keys[0], frame.keys[0]);
     }
 
-    fn sized(columns: usize, lines: usize, bytes: &[u8]) -> Term<VoidListener> {
+    fn sized(columns: usize, lines: usize, bytes: &[u8]) -> Term<Replies> {
         let size = GridSize { columns, lines };
-        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut term = Term::new(Config::default(), &size, Replies::default());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, bytes);
         term

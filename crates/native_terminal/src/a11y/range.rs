@@ -213,8 +213,8 @@ pub fn cell_near(
 mod tests {
     use super::super::{build, visible};
     use super::*;
-    use crate::native_term::screen::GridSize;
-    use alacritty_terminal::event::VoidListener;
+    use crate::pane::Replies;
+    use crate::screen::GridSize;
     use alacritty_terminal::index::{Column, Line, Point, Side};
     use alacritty_terminal::selection::{Selection, SelectionType};
     use alacritty_terminal::term::{Config, Term};
@@ -224,9 +224,9 @@ mod tests {
         build(&visible(&term(columns, lines, bytes)))
     }
 
-    fn term(columns: usize, lines: usize, bytes: &[u8]) -> Term<VoidListener> {
+    fn term(columns: usize, lines: usize, bytes: &[u8]) -> Term<Replies> {
         let size = GridSize { columns, lines };
-        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut term = Term::new(Config::default(), &size, Replies::default());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, bytes);
         term

@@ -2176,7 +2176,6 @@ fn the_host_platform_opens_draws_faults_and_dismisses_a_view_over_its_webview() 
         "rows",
         &style,
         events,
-        None,
     );
     let mut view = opened.expect("a view");
     assert!(!platform::shown(&view), "a view opens hidden");

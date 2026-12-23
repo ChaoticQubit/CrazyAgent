@@ -1,6 +1,6 @@
 use super::{COMMIT_BYTES_MAX, Ime, MARKED_UNITS_MAX, units};
-use crate::native_term::pane::Input;
-use crate::native_term::screen::Preedit;
+use crate::pane::Input;
+use crate::screen::Preedit;
 
 /// IMM32's GCS_COMPSTR: the composition string changed.
 pub const COMPOSING: u32 = 0x0008;

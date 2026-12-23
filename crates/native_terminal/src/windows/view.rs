@@ -289,6 +289,13 @@ impl View {
         }
     }
 
+    /// Gives the keyboard back to the webview's window when this view holds it.
+    pub fn blur(&self) {
+        if unsafe { GetFocus() } == self.hwnd && !self.webview.is_null() {
+            unsafe { SetFocus(self.webview) };
+        }
+    }
+
     /// Whether the view shows over its box. Output: the answer.
     pub fn shown(&self) -> bool {
         self.inner.shown.get()

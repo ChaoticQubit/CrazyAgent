@@ -1,9 +1,9 @@
 use super::{NativeEvent, SKIPPED};
-use crate::native_term::a11y::Geometry;
-use crate::native_term::render::Shared;
-use crate::native_term::screen::Frame;
-use crate::native_term::style::Style;
-use alacritty_terminal::event::VoidListener;
+use crate::a11y::Geometry;
+use crate::pane::Replies;
+use crate::render::Shared;
+use crate::screen::Frame;
+use crate::style::Style;
 use alacritty_terminal::term::Term;
 use tauri::ipc::Channel;
 
@@ -25,7 +25,6 @@ pub fn main() -> Option<Main> {
 pub struct View {
     pub(super) scale: u32,
     pub(super) events: Channel<NativeEvent>,
-    pub(super) project: Option<String>,
 }
 
 /// The webview a view opens over: never made, as every open is refused first.
@@ -55,13 +54,8 @@ pub fn open_view(
     _label: &str,
     _style: &Style,
     events: Channel<NativeEvent>,
-    project: Option<String>,
 ) -> Result<View, &'static str> {
-    Ok(View {
-        scale: key,
-        events,
-        project,
-    })
+    Ok(View { scale: key, events })
 }
 
 /// Gives a view focus; no view exists to focus. Input: the view.
@@ -114,7 +108,10 @@ pub fn marked(_view: &View) -> Option<String> {
 
 /// Hands assistive tools what a frame showed; nothing draws here. Inputs: the view, the
 /// geometry and the terminal.
-pub fn drawn(_view: &View, _geometry: Geometry, _term: &Term<VoidListener>) {}
+pub fn drawn(_view: &View, _geometry: Geometry, _term: &Term<Replies>) {}
+
+/// Gives the keyboard back; no view holds it here. Input: the view.
+pub fn blur_view(_view: &View) {}
 
 /// Takes a view down. Input: the view. Output: its events channel.
 pub fn dismiss_view(view: View) -> Channel<NativeEvent> {

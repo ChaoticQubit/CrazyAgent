@@ -252,7 +252,11 @@ function component(value           , at        )       {
     case "stack": case "list": return;
     case "heading": case "text": case "status_chip": case "notice": case "empty":
     case "loading": case "load_error": return text(value.text, at);
-    case "dialog": case "drawer": case "desktop_only": return text(value.title, at);
+    case "dialog": case "drawer": return text(value.title, at);
+    case "desktop_only":
+      text(value.title, at);
+      if (value.handle !== undefined) id(value.handle, at);
+      return;
     case "icon": return id(value.name, at);
     case "button":
       text(value.label, at);

@@ -22,8 +22,8 @@ fn a_panic_inside_a_guarded_call_on_a_live_device_goes_on() {
     assert_eq!(guarded(&lost, || 7_u8), Ok(7));
     let _ = guarded(&lost, || -> u8 { panic!("not a loss") });
 }
-use crate::native_term::codec::grid_for;
-use crate::native_term::style::font_for;
+use crate::codec::grid_for;
+use crate::style::font_for;
 
 fn metrics_of(list: &str) -> FaceEm {
     let (family, source) = font_for(list).expect("a known font");

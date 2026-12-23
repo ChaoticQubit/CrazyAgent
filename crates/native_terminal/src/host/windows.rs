@@ -1,10 +1,10 @@
 use super::{NativeEvent, SKIPPED, sink};
-use crate::native_term::a11y::{self, Geometry};
-use crate::native_term::render::{GPU_FAULT, Shared};
-use crate::native_term::screen::Frame;
-use crate::native_term::style::Style;
-use crate::native_term::windows::{View as Child, post_style, scale_key};
-use alacritty_terminal::event::VoidListener;
+use crate::a11y::{self, Geometry};
+use crate::pane::Replies;
+use crate::render::{GPU_FAULT, Shared};
+use crate::screen::Frame;
+use crate::style::Style;
+use crate::windows::{View as Child, post_style, scale_key};
 use alacritty_terminal::term::Term;
 use std::marker::PhantomData;
 use std::sync::OnceLock;
@@ -14,7 +14,7 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetParent, IsChild};
 
-pub use crate::native_term::windows::Clip;
+pub use crate::windows::Clip;
 
 /// The class wry gives the window each webview's WebView2 sits in, and the room read for a
 /// class name: one unit past it, so a longer name never matches.
@@ -74,7 +74,6 @@ pub struct View {
     child: Child,
     pub(super) scale: u32,
     pub(super) events: Channel<NativeEvent>,
-    pub(super) project: Option<String>,
 }
 
 /// The webview's window and the Tauri window that holds it, which the view joins.
@@ -127,7 +126,7 @@ pub fn parent_scale(parent: &Parent) -> f64 {
 /// hands it to the render thread, started on the first open in the host's style; the view
 /// is placed on its first layout, so the open rect is not read here. Inputs: the marker, the
 /// parent, the page id, the scale key, the open rect, the label, the style, the events
-/// channel and the wall window's project. Output: the view, or a plain code.
+/// channel. Output: the view, or a plain code.
 #[allow(clippy::too_many_arguments)]
 pub fn open_view(
     _mtm: Main,
@@ -138,14 +137,12 @@ pub fn open_view(
     _label: &str,
     style: &Style,
     events: Channel<NativeEvent>,
-    project: Option<String>,
 ) -> Result<View, &'static str> {
     let child = Child::new(parent.window, parent.webview, page, sink, style)?;
     Ok(View {
         child,
         scale: key,
         events,
-        project,
     })
 }
 
@@ -222,8 +219,13 @@ pub fn marked(view: &View) -> Option<String> {
 
 /// Hands UI Automation what a frame showed; it reads the cell size the render thread
 /// posted. Inputs: the view, the cell geometry and the terminal the frame came from.
-pub fn drawn(view: &View, _geometry: Geometry, term: &Term<VoidListener>) {
+pub fn drawn(view: &View, _geometry: Geometry, term: &Term<Replies>) {
     view.child.access(a11y::visible(term), a11y::text_key(term));
+}
+
+/// Gives the keyboard back to the webview when this view holds it. Input: the view.
+pub fn blur_view(view: &View) {
+    view.child.blur();
 }
 
 /// Takes a view down: marked text dropped, then its window, after its surface. Input: the

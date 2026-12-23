@@ -218,7 +218,7 @@ pub fn typed(unit: u16, held: Option<u16>) -> Typed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_term::pane::{ALT, CONTROL, SHIFT};
+    use crate::pane::{ALT, CONTROL, SHIFT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         VK_APPS, VK_F5, VK_OEM_1, VK_OEM_4, VK_OEM_MINUS, VK_Q, VK_SHIFT, VK_X,
     };

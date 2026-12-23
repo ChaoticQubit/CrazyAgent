@@ -1,4 +1,6 @@
 mod link;
+mod terminal_commands;
+mod terminals;
 mod updates;
 
 use std::borrow::Cow;
@@ -152,9 +154,21 @@ fn main() {
             session_close,
             session_feed,
             owner_answer,
-            owner_choose
+            owner_choose,
+            terminal_commands::terminal_open,
+            terminal_commands::terminal_place,
+            terminal_commands::terminal_ask,
+            terminal_commands::terminal_close,
+            terminal_commands::terminal_list
         ])
+        .on_page_load(|webview, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                native_terminal::host::window_gone(webview.app_handle(), webview.label());
+            }
+        })
         .setup(|app| {
+            #[cfg(windows)]
+            native_terminal::host::mark_main();
             let start = || link::open(std::env::current_exe());
             let (sidecar, link) = host_version::settle(start(), dialog::stop_agents, start);
             let host = Arc::new(Mutex::new(sidecar));
@@ -165,6 +179,7 @@ fn main() {
             app.manage(session_over(link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());
+            app.manage(Arc::new(terminals::Terminals::default()));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)

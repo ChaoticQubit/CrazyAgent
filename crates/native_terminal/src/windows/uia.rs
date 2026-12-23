@@ -735,17 +735,17 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native_term::screen::GridSize;
-    use alacritty_terminal::event::VoidListener;
+    use crate::pane::Replies;
+    use crate::screen::GridSize;
     use alacritty_terminal::term::{Config, Term};
     use alacritty_terminal::vte::ansi::Processor;
 
-    fn term(bytes: &[u8]) -> Term<VoidListener> {
+    fn term(bytes: &[u8]) -> Term<Replies> {
         let size = GridSize {
             columns: 10,
             lines: 3,
         };
-        let mut term = Term::new(Config::default(), &size, VoidListener);
+        let mut term = Term::new(Config::default(), &size, Replies::default());
         let mut parser: Processor = Processor::new();
         parser.advance(&mut term, bytes);
         term
