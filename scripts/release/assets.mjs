@@ -8,7 +8,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const TAURI = join(REPO, "apps/desktop/node_modules/@tauri-apps/cli/tauri.js");
+const TAURI = join(REPO, "apps/desktop-shell/node_modules/@tauri-apps/cli/tauri.js");
 const PRODUCT = "CrazyAgent";
 const STDERR_TAIL = 2000;
 const ELF_HEADER_BYTES = 64;
@@ -37,12 +37,12 @@ export function targetInfo(target) {
 
 /**
  * Lists the executables shipped beside the desktop app and in the CLI archive for `target`:
- * the engine, the rcli host, the runner, the bundled tmux on macOS and Linux (DEC-157), plus
+ * the host, the terminal app, the rcli host, the bundled tmux on macOS and Linux (DEC-157), plus
  * the Linux Landlock or Windows boundary helper.
  */
 export function sidecars(target) {
   const { os } = targetInfo(target);
-  const names = ["crazyagent", "crazyagent-rcli", "crazyagent-runner"];
+  const names = ["crazyagent-host", "crazyagent-tui", "crazyagent-rcli"];
   if (os !== "windows") names.push("crazyagent-tmux");
   if (os === "linux") names.push("crazyagent-landlock");
   if (os === "windows") names.push("crazyagent-win-boundary");

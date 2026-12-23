@@ -139,7 +139,7 @@ jobs:
         if: matrix.os == 'macos'
         run: |
           set -euo pipefail
-          car=apps/desktop/src-tauri/icons/Assets.car
+          car=apps/desktop-shell/icons/Assets.car
           info="$(assetutil --info "$car")" || { echo "::error::this runner's assetutil cannot read $car, so Tauri sets no CFBundleIconName (DEC-181)"; exit 1; }
           grep -Eq '"AssetType"[[:space:]]*:[[:space:]]*"Icon Image"' <<< "$info" || { echo "::error::this runner's assetutil lists no Icon Image in $car, so Tauri sets no CFBundleIconName (DEC-181)"; exit 1; }
           grep -Eq '"Name"[[:space:]]*:[[:space:]]*"Icon"' <<< "$info" || { echo "::error::this runner's assetutil names no Icon in $car, so Tauri sets no CFBundleIconName (DEC-181)"; exit 1; }
@@ -150,7 +150,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
+          cache-dependency-path: apps/desktop-shell/package-lock.json
       - id: bun
         name: Install pinned x64 bun for Linux
         if: matrix.os == 'linux'
@@ -395,7 +395,7 @@ jobs:
       - name: Set release version
         run: node scripts/release/version.mjs set "$VERSION"
       - name: Install desktop dependencies
-        working-directory: apps/desktop
+        working-directory: apps/desktop-shell
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install rcli source dependencies
         working-directory: .local-state/tools/rcli-source
@@ -405,9 +405,9 @@ jobs:
       - name: Build command line binaries
         run: |
           set -euo pipefail
-          cargo build --release --locked --target "$TARGET" -p crazyagent --bins
+          cargo build --release --locked --target "$TARGET" -p crazyagent-host -p crazyagent-tui
           if [ "$PLATFORM" = linux ]; then
-            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$TARGET" -p crazyagent --bin crazyagent-landlock --target-dir "${CARGO_TARGET_DIR:-target}/crt-static"
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target "$TARGET" -p crazyagent-kernel-sandbox --bin crazyagent-landlock --target-dir "${CARGO_TARGET_DIR:-target}/crt-static"
             install -m 0755 "${CARGO_TARGET_DIR:-target}/crt-static/$TARGET/release/crazyagent-landlock" "${CARGO_TARGET_DIR:-target}/$TARGET/release/crazyagent-landlock"
           fi
           if [ "$PLATFORM" = windows ]; then
@@ -451,7 +451,7 @@ jobs:
           set -euo pipefail
           tmux=()
           if [ "$PLATFORM" != windows ]; then tmux=(--tmux "$TMUX_SIDECAR"); fi
-          node scripts/release/assets.mjs stage --target "$TARGET" --cargo-dir "${CARGO_TARGET_DIR:-target}/$TARGET/release" --rcli "$RCLI_HOST" ${tmux[@]+"${tmux[@]}"} --tauri-dir apps/desktop/src-tauri
+          node scripts/release/assets.mjs stage --target "$TARGET" --cargo-dir "${CARGO_TARGET_DIR:-target}/$TARGET/release" --rcli "$RCLI_HOST" ${tmux[@]+"${tmux[@]}"} --tauri-dir apps/desktop-shell
       - name: Prepare Windows signing tools
         if: matrix.os == 'windows'
         env:
@@ -523,7 +523,7 @@ jobs:
           echo "status=$status" >> "$GITHUB_OUTPUT"
           echo "Platform signing: $status"
           if [ "$PLATFORM" = windows ]; then
-            for binary in apps/desktop/src-tauri/binaries/*.exe; do node scripts/release/sign-windows.mjs "$binary"; done
+            for binary in apps/desktop-shell/binaries/*.exe; do node scripts/release/sign-windows.mjs "$binary"; done
           fi
           if [ "$PLATFORM" = macos ]; then
             export TMPDIR="$RUNNER_TEMP/macos-tmp"
@@ -565,8 +565,8 @@ jobs:
           fi
           unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD
           rm -rf "${CARGO_TARGET_DIR:-target}/$TARGET/release/bundle"
-          cd apps/desktop
-          node node_modules/@tauri-apps/cli/tauri.js build --ci --target "$TARGET" --config src-tauri/binaries/release.conf.json
+          cd apps/desktop-shell
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --target "$TARGET" --config binaries/release.conf.json
       - name: Remove the signing keychain and Apple keys
         if: always() && matrix.os == 'macos'
         run: |
@@ -644,7 +644,7 @@ jobs:
           if [ "$PLATFORM" = macos ]; then
             node scripts/release/assets.mjs package --target "$TARGET" --version "$VERSION" --source "$bundle/macos/CrazyAgent.app/Contents/MacOS" --out dist --sign
           else
-            node scripts/release/assets.mjs package --target "$TARGET" --version "$VERSION" --source apps/desktop/src-tauri/binaries --suffixed --out dist --sign
+            node scripts/release/assets.mjs package --target "$TARGET" --version "$VERSION" --source apps/desktop-shell/binaries --suffixed --out dist --sign
           fi
           node scripts/release/assets.mjs collect --target "$TARGET" --version "$VERSION" --bundle-dir "$bundle" --out dist
           printf '%s\n' "$SIGNING_STATUS" > "signing/$TARGET.txt"

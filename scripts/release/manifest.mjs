@@ -91,7 +91,7 @@ export async function writeManifests({ dir, version, channel, commit, baseUrl, n
 }
 
 async function configuredPublicKey() {
-  const config = JSON.parse(await readFile(join(REPO, "apps/desktop/src-tauri/tauri.conf.json"), "utf8"));
+  const config = JSON.parse(await readFile(join(REPO, "apps/desktop-shell/tauri.conf.json"), "utf8"));
   const key = config?.plugins?.updater?.pubkey;
   if (typeof key !== "string" || key.length === 0) fail("release_public_key_missing");
   return key;
