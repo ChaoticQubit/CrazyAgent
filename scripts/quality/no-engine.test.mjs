@@ -40,14 +40,13 @@ function metadata(packages) {
   return { workspace_root: "/w", packages, workspace_members: packages.map((item) => item.id) };
 }
 
-/** The real workspace's packages, planted: the engine, the old desktop and every shipped one. */
+/** The real workspace's packages, planted: every shipped one and one more app. */
 function planted() {
   return [
-    pkg("crazyagent", "/w/crates/crazyagent/Cargo.toml", ["crazyagent", "crazyagent-runner", "crazyagent-landlock", "crazyagent-boundary-child"]),
     pkg("crazyagent-win-sandbox", "/w/crates/crazyagent-win-sandbox/Cargo.toml", ["crazyagent-win-boundary"]),
     pkg("crazyagent-desktop-shell", `/w/${DESKTOP_MANIFEST}`, ["crazyagent-desktop-shell"]),
     pkg("crazyagent-kernel-common", "/w/crates/kernel/common/Cargo.toml", []),
-    pkg("crazyagent-desktop", "/w/apps/desktop/src-tauri/Cargo.toml", ["crazyagent-desktop", "desktop-e2e-bridge"]),
+    pkg("crazyagent-bench", "/w/apps/bench/Cargo.toml", ["crazyagent-bench"]),
     pkg("crazyagent-host", "/w/apps/host/Cargo.toml", ["crazyagent-host"]),
     pkg("crazyagent-tui", "/w/apps/tui/Cargo.toml", ["crazyagent-tui"]),
     pkg("crazyagent-kernel-sandbox", "/w/crates/kernel/sandbox/Cargo.toml", ["crazyagent-landlock"]),
@@ -105,8 +104,6 @@ test("every shipped binary maps to one workspace package and the desktop package
   assert.equal(doubled.problems.length, 1);
   assert.match(doubled.problems[0], /^crazyagent-tui: built by 2 packages \(crazyagent-kernel-common, crazyagent-tui\)/);
 
-  assert(planted()[0].targets.some((target) => target.name === "crazyagent-landlock"), "the engine builds the helper too, and is not counted");
-
   const headless = planted().filter((item) => item.name !== "crazyagent-desktop-shell");
   const none = shippedPackages(metadata(headless), names);
   assert.equal(none.problems.length, 1);
@@ -121,7 +118,7 @@ test("a member under apps is checked before it ships", () => {
   const names = shippedNames();
   assert.deepEqual(shippedPackages(workspace, names).packages, SHIPPED);
   const checked = guard.checkedPackages(workspace, names);
-  assert.deepEqual(checked, { packages: ["crazyagent-desktop", ...SHIPPED].sort(), problems: [] });
+  assert.deepEqual(checked, { packages: ["crazyagent-bench", ...SHIPPED].sort(), problems: [] });
   assert.equal(checked.packages.filter((name) => name === "crazyagent-desktop-shell").length, 1);
 });
 
@@ -141,37 +138,30 @@ test("a failed, empty or foreign cargo tree listing fails closed", () => {
   assert.match(foreign[0], /^app: cargo tree listed other v2\.4\.4 \(\/w\/other\) first/);
 });
 
-test("the allowlist only shrinks", () => {
-  const listed = ["crazyagent-desktop"];
-  const checked = [...SHIPPED, "crazyagent-desktop"];
-  assert.equal(ALLOW_MAX, 1);
-  assert.deepEqual(ratchet(listed, checked, listed), []);
+test("the allowlist is empty for good, so every entry and every violator fails", () => {
+  assert.equal(ALLOW_MAX, 0);
+  const checked = [...SHIPPED];
+  assert.deepEqual(ratchet([], checked, []), []);
 
-  const grown = ratchet([...listed, "crazyagent-win-sandbox"], checked, listed);
-  assert.equal(grown.length, 1);
-  assert.match(grown[0], /^crazyagent-win-sandbox: reaches the engine crazyagent and is not in /);
+  const violator = ratchet(["crazyagent-win-sandbox"], checked, []);
+  assert.equal(violator.length, 1);
+  assert.match(violator[0], /^crazyagent-win-sandbox: reaches the engine crazyagent and is not in /);
 
-  const stale = ratchet([], checked, listed);
-  assert.equal(stale.length, 1);
-  assert.match(stale[0], /^crazyagent-desktop: .*no longer reaches the engine; remove its entry; the allowlist only shrinks$/);
+  const listed = ratchet(["crazyagent-win-sandbox"], checked, ["crazyagent-win-sandbox"]);
+  assert.equal(listed.length, 2);
+  assert.match(listed[0], /^crazyagent-win-sandbox: in .* but not one of ALLOW_NAMES /);
+  assert.match(listed[1], /holds 1 entries, over ALLOW_MAX 0; the allowlist only shrinks$/);
 
-  const unshipped = ratchet([], SHIPPED, listed);
-  assert.equal(unshipped.length, 1);
-  assert.match(unshipped[0], /^crazyagent-desktop: .*not a shipped package; remove its entry; the allowlist only shrinks$/);
-
-  const two = [...listed, "crazyagent-win-sandbox"];
-  const over = ratchet(two, checked, two);
-  assert.equal(over.length, 2);
-  assert.match(over[0], /^crazyagent-win-sandbox: in .* but not one of ALLOW_NAMES /);
-  assert.match(over[1], new RegExp(`holds 2 entries, over ALLOW_MAX ${ALLOW_MAX}; the allowlist only shrinks$`));
+  const unshipped = ratchet([], checked, ["crazyagent-gone"]);
+  assert.match(unshipped[0], /^crazyagent-gone: .*not a shipped package; remove its entry; the allowlist only shrinks$/);
 
   for (const bad of [{ crazyagent: true }, "crazyagent", null, [1], [""]]) {
-    const problems = ratchet(listed, checked, bad);
+    const problems = ratchet([], checked, bad);
     assert.equal(problems.length, 1, JSON.stringify(bad));
     assert.match(problems[0], new RegExp(`^${ALLOWLIST.replaceAll(".", "\\.")} must be a JSON array of package names`));
   }
-  const duplicate = ratchet(listed, checked, ["crazyagent-desktop", "crazyagent-desktop"]);
-  assert(duplicate.some((line) => /^crazyagent-desktop: listed twice in /.test(line)), duplicate.join("\n"));
+  const duplicate = ratchet([], checked, ["crazyagent-gone", "crazyagent-gone"]);
+  assert(duplicate.some((line) => /^crazyagent-gone: listed twice in /.test(line)), duplicate.join("\n"));
 });
 
 test("strict mode holds every violator whatever the allowlist says", () => {
@@ -181,7 +171,6 @@ test("strict mode holds every violator whatever the allowlist says", () => {
   ]);
   const packages = ["crazyagent-desktop", "crazyagent-win-sandbox"];
   const allow = ["crazyagent-desktop"];
-  assert.deepEqual(check(packages, listings, allow, false), { violators: allow, problems: [] });
   const strict = check(packages, listings, allow, true);
   assert.deepEqual(strict.violators, allow);
   assert.equal(strict.problems.length, 1);
@@ -235,16 +224,8 @@ test("CI runs the check and its script test on Linux after the Rust fetch", asyn
   assert(at("run: make no-engine-check") < at("run: make lint"), "the check runs before the lint");
 });
 
-test("an allowlist entry outside the fixed names fails even at the same size", async () => {
+test("no package may be named in the allowlist", async () => {
   const { ALLOW_NAMES } = await import("./no-engine.mjs");
-  assert.deepEqual(ALLOW_NAMES, ["crazyagent-desktop"]);
+  assert.deepEqual(ALLOW_NAMES, []);
   assert.ok(Object.isFrozen(ALLOW_NAMES));
-  const swapped = ["crazyagent-win-sandbox"];
-  assert.equal(swapped.length, ALLOW_MAX);
-  const problems = ratchet(swapped, [...SHIPPED, "crazyagent-desktop"], swapped);
-  assert.equal(problems.length, 1);
-  assert.match(
-    problems[0],
-    /^crazyagent-win-sandbox: in scripts\/quality\/no-engine-allow\.json but not one of ALLOW_NAMES \(crazyagent-desktop\); the allowlist only shrinks$/,
-  );
 });

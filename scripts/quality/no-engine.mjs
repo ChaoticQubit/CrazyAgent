@@ -10,10 +10,10 @@ import { sidecars, TARGETS } from "../release/assets.mjs";
 export const ALLOWLIST = "scripts/quality/no-engine-allow.json";
 
 /** The most entries the allowlist may hold; it only shrinks, so this only comes down. */
-export const ALLOW_MAX = 1;
+export const ALLOW_MAX = 0;
 
 /** The only package names the allowlist may hold, so a same-size swap for another package fails. */
-export const ALLOW_NAMES = Object.freeze(["crazyagent-desktop"]);
+export const ALLOW_NAMES = Object.freeze([]);
 
 /** The 2.4.4 engine package no shipped package may depend on. */
 export const ENGINE = "crazyagent";
@@ -60,7 +60,7 @@ export function shippedPackages(metadata, names) {
       .filter((item) => item.targets.some((target) => target.name === name && target.kind.includes("bin")))
       .map((item) => item.name)
       .sort();
-    const builders = all.length > 1 ? all.filter((builder) => builder !== ENGINE) : all;
+    const builders = all;
     if (NOT_CARGO.includes(name)) {
       if (builders.length > 0) {
         problems.push(`${name}: in NOT_CARGO as not built by cargo, yet ${builders.join(", ")} builds it`);

@@ -33,7 +33,7 @@ const SITE =
 const SANDBOX_FILE = /\b(?:ProjectSandbox|InstalledSandbox|WindowsSandbox)\b/;
 
 /** The most entries the allowlist may hold; it only shrinks, so this only comes down. */
-export const ALLOW_MAX = 8;
+export const ALLOW_MAX = 3;
 
 /** An allowlist guard that names a function: `path.rs#name`; any other text is a reason. */
 const NAMED = /^([\w./-]+\.rs)#(\w+)$/;
