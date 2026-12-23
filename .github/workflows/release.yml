@@ -116,6 +116,7 @@ jobs:
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.os }}
       CRAZYAGENT_BUNDLES_TMUX: ${{ matrix.os != 'windows' && '1' || '0' }}
+      CRAZYAGENT_COMMIT: ${{ github.sha }}
     steps:
       - name: Refuse to run under Rosetta
         if: matrix.os == 'macos'
