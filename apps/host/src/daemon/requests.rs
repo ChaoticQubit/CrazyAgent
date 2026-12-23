@@ -74,7 +74,8 @@ struct Lenient {
 /// token for a session id; `after` polls one stem's events after a seq; `close` ends a
 /// session; `call` runs one capability as the session's plugin in the phase of the export
 /// that made it, spending the owner's token when it carries one; `confirm` mints that token
-/// for one capability and input, after the owner's click.
+/// for one capability and input, after the owner's click; `terminal` is the owner's own use of
+/// a terminal, which no capability reaches.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
@@ -108,6 +109,10 @@ enum Request<'a> {
         session: &'a str,
         capability: &'a str,
         input: String,
+    },
+    Terminal {
+        session: &'a str,
+        action: serde_json::Value,
     },
 }
 
@@ -280,6 +285,15 @@ impl Requests {
                 };
                 self.dispatch
                     .call(plugin, phase, capability, input.as_bytes(), confirmed)
+            }
+            Request::Terminal { session, action } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                if self.sessions.touch(&id, now).is_none() {
+                    return refused(session::SESSION_UNKNOWN);
+                }
+                self.dispatch.terminal(action)
             }
             Request::Confirm {
                 session,

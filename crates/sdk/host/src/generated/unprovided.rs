@@ -161,6 +161,53 @@ impl agents::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn sign_in(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+        _device_code: bool,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_in_status(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_in_code(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+        _code: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_in_cancel(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn sign_out(
+        &self,
+        _caller: &'static str,
+        _harness: alloc::string::String,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {

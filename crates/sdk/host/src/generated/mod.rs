@@ -1329,6 +1329,106 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.sign_in (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        self.caller.call(
+            &agents::SIGN_IN,
+            (harness, account, device_code),
+            |(harness, account, device_code)| {
+                agents::check_sign_in_input(harness, account, device_code)
+            },
+            |(harness, account, device_code)| {
+                self.providers
+                    .agents
+                    .sign_in(self.caller.plugin(), harness, account, device_code)
+            },
+            agents::check_sign_in_output,
+        )
+    }
+
+    /// Calls agents.sign_in_status (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_status(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        self.caller.call(
+            &agents::SIGN_IN_STATUS,
+            (harness, account),
+            |(harness, account)| agents::check_sign_in_status_input(harness, account),
+            |(harness, account)| {
+                self.providers
+                    .agents
+                    .sign_in_status(self.caller.plugin(), harness, account)
+            },
+            agents::check_sign_in_status_output,
+        )
+    }
+
+    /// Calls agents.sign_in_code (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_code(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        code: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SIGN_IN_CODE,
+            (harness, account, code),
+            |(harness, account, code)| agents::check_sign_in_code_input(harness, account, code),
+            |(harness, account, code)| {
+                self.providers
+                    .agents
+                    .sign_in_code(self.caller.plugin(), harness, account, code)
+            },
+            agents::check_sign_in_code_output,
+        )
+    }
+
+    /// Calls agents.sign_in_cancel (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_cancel(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SIGN_IN_CANCEL,
+            (harness, account),
+            |(harness, account)| agents::check_sign_in_cancel_input(harness, account),
+            |(harness, account)| {
+                self.providers
+                    .agents
+                    .sign_in_cancel(self.caller.plugin(), harness, account)
+            },
+            agents::check_sign_in_cancel_output,
+        )
+    }
+
+    /// Calls agents.sign_out (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SIGN_OUT,
+            (harness, account),
+            |(harness, account)| agents::check_sign_out_input(harness, account),
+            |(harness, account)| {
+                self.providers
+                    .agents
+                    .sign_out(self.caller.plugin(), harness, account)
+            },
+            agents::check_sign_out_output,
+        )
+    }
+
     /// Calls context.bundle (context.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(

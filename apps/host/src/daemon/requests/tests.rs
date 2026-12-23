@@ -526,3 +526,19 @@ fn a_confirm_token_is_spent_once_by_its_own_call() {
     assert_eq!(call(&token, input)["refused"], "confirm_refused");
     assert_eq!(call("zz", input)["refused"], "confirm_refused");
 }
+
+#[test]
+fn a_terminal_request_needs_a_session_and_is_no_capability() {
+    let rig = rig();
+    let action = json!({"do": "read", "id": "x", "from": 0});
+    let unknown = rig.ask(&json!({"op": "terminal", "session": "00", "action": action}));
+    assert_eq!(unknown["refused"], session::SESSION_UNKNOWN);
+    let session = rig.session();
+    let reply = rig.ask(&json!({"op": "terminal", "session": session, "action": action}));
+    assert_eq!(reply["refused"], "terminal_unserved");
+    assert!(
+        sdk::CAPABILITIES
+            .iter()
+            .all(|known| !known.name.starts_with("terminal."))
+    );
+}

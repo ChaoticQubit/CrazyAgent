@@ -621,4 +621,35 @@ impl agents::Provide for Absent {
     fn remove_leftover(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
         Err(absent())
     }
+
+    fn sign_in(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u64,
+        _: bool,
+    ) -> Result<agents::SignIn, Refusal> {
+        Err(absent())
+    }
+
+    fn sign_in_status(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u64,
+    ) -> Result<agents::SignIn, Refusal> {
+        Err(absent())
+    }
+
+    fn sign_in_code(&self, _: &'static str, _: String, _: u64, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn sign_in_cancel(&self, _: &'static str, _: String, _: u64) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn sign_out(&self, _: &'static str, _: String, _: u64) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }
