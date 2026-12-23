@@ -23,6 +23,7 @@ use crate::theme::{Role, Theme};
 const NAV_CELLS: u16 = 30;
 const NAV_BESIDE_CELLS_MIN: u16 = 100;
 const PAGE_CELLS_MIN: u16 = 20;
+const KEY_BAR: &str = "Tab next   Enter press   [ ] section   ? keys   Ctrl-Q quit";
 const FROZEN: &str = "This page will not update by itself.";
 const UNCERTAIN: &str =
     "We couldn't confirm that change. The page shows what the app has now. Esc dismisses this.";
@@ -263,7 +264,7 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
     let head_focus = marked(&mut head, theme, glyphs);
     let mut body = body(app, width, theme, glyphs);
     let focus = marked(&mut body, theme, glyphs);
-    let room = usize::from(area.height).saturating_sub(head.len()).max(1);
+    let room = usize::from(area.height).saturating_sub(head.len() + 1).max(1);
     if app.follow {
         match focus {
             Some(line) if line < app.scroll => app.scroll = line.saturating_sub(1),
@@ -275,6 +276,8 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
     app.scroll = app.scroll.min(body.len().saturating_sub(room));
     let mut lines = head;
     lines.extend(body.into_iter().skip(app.scroll).take(room));
+    lines.resize(usize::from(area.height).saturating_sub(1), Line::default());
+    lines.push(styled(KEY_BAR, Role::Muted, theme));
     draw_lines(buffer, area, &lines);
     if !app.overlay {
         return;

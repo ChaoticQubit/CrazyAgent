@@ -103,19 +103,34 @@ fn the_tui_without_a_host_fails_and_says_so() {
 }
 
 #[test]
+fn the_tui_asks_the_socket_it_is_named() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    host.serving();
+    let endpoint = bus_gateway::listener::host_endpoint(&state_root(&base));
+    let (_other, elsewhere) = fixture_base();
+    let named = tui(&elsewhere, &[endpoint.to_str().unwrap()]);
+    assert!(named.status.success(), "{named:?}");
+    let silent = tui(&base, &[elsewhere.join("absent.sock").to_str().unwrap()]);
+    assert_eq!(silent.status.code(), Some(1));
+}
+
+#[test]
 fn the_tui_help_and_a_usage_error_are_plain() {
     let (_folder, base) = fixture_base();
     let help = tui(&base, &["--help"]);
     assert!(help.status.success());
-    assert_eq!(
-        String::from_utf8(help.stdout).unwrap(),
-        "usage: crazyagent-tui\n"
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(
+        help.starts_with("usage: crazyagent-tui [SOCKET]\n"),
+        "{help}"
     );
+    assert!(help.contains("Ctrl-Q to quit"), "{help}");
     let wrong = tui(&base, &["--nope"]);
     assert_eq!(wrong.status.code(), Some(2));
     assert_eq!(
         String::from_utf8(wrong.stderr).unwrap(),
-        "usage: crazyagent-tui\n"
+        "usage: crazyagent-tui [SOCKET]\n"
     );
 }
 

@@ -218,6 +218,7 @@ fn the_links_move_between_home_and_settings() {
     app.key(&Key::Enter, Instant::now());
     settle(&mut app);
     assert!(matches!(app.route(), Route::Settings { .. }));
+    assert!(text(&mut app, 90).contains("Ctrl-Q quit"));
     let shown = text(&mut app, 90);
     assert!(shown.contains("Coming in later builds"), "{shown}");
 }
