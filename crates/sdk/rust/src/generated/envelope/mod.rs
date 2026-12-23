@@ -89,6 +89,49 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(context::SearchOutput::from),
             )
         }
+        "context.process_text" => {
+            let (p0, p1) =
+                crate::wire::call_input::<context::ProcessTextInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_process_text(p0, p1)
+                    .map(context::ProcessTextOutput::from),
+            )
+        }
+        "context.save_process_text" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<context::SaveProcessTextInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_save_process_text(p0, p1, p2, p3)
+                    .map(context::SaveProcessTextOutput::from),
+            )
+        }
+        "context.default_process" => {
+            crate::wire::call_input::<context::DefaultProcessInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_default_process()
+                    .map(context::DefaultProcessOutput::from),
+            )
+        }
+        "context.items" => {
+            let (p0, p1) = crate::wire::call_input::<context::ItemsInput>(input)?.into_parts();
+            crate::wire::call_output(host.context_items(p0, p1).map(context::ItemsOutput::from))
+        }
+        "context.add_item" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<context::AddItemInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_add_item(p0, p1, p2)
+                    .map(context::AddItemOutput::from),
+            )
+        }
+        "context.delete_item" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<context::DeleteItemInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.context_delete_item(p0, p1, p2)
+                    .map(context::DeleteItemOutput::from),
+            )
+        }
         "context_rows.texts" => {
             let (p0, p1) = crate::wire::call_input::<context_rows::TextsInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -447,6 +490,12 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "context.save_settings" => Some(&super::context::SAVE_SETTINGS),
         "context.register_source" => Some(&super::context::REGISTER_SOURCE),
         "context.search" => Some(&super::context::SEARCH),
+        "context.process_text" => Some(&super::context::PROCESS_TEXT),
+        "context.save_process_text" => Some(&super::context::SAVE_PROCESS_TEXT),
+        "context.default_process" => Some(&super::context::DEFAULT_PROCESS),
+        "context.items" => Some(&super::context::ITEMS),
+        "context.add_item" => Some(&super::context::ADD_ITEM),
+        "context.delete_item" => Some(&super::context::DELETE_ITEM),
         "context_rows.texts" => Some(&super::context_rows::TEXTS),
         "context_rows.settings" => Some(&super::context_rows::SETTINGS),
         "context_rows.save_settings" => Some(&super::context_rows::SAVE_SETTINGS),

@@ -93,6 +93,80 @@ impl context::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn process_text(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _agent: core::option::Option<u64>,
+    ) -> Result<sdk::generated::context::ProcessText, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_process_text(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _agent: core::option::Option<u64>,
+        _chunks: alloc::vec::Vec<alloc::string::String>,
+        _version: u64,
+    ) -> Result<u64, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn default_process(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn items(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::context::ItemPage, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn add_item(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _id: alloc::string::String,
+        _text: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn delete_item(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _from: alloc::string::String,
+        _id: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl installer::Serve for Unserved {
@@ -396,6 +470,163 @@ impl sdk::Host for Bound<'_, '_> {
                 )
             },
             |output| context::check_search_output(output),
+        )
+    }
+
+    /// Calls context.process_text (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_process_text(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        agent: core::option::Option<u64>,
+    ) -> Result<sdk::generated::context::ProcessText, Refusal> {
+        self.caller.serve(
+            &context::PROCESS_TEXT,
+            (project, agent),
+            |(project, agent)| context::check_process_text_input(project, agent),
+            |provider, (project, agent)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .process_text(&host, self.caller.plugin(), project, agent)
+            },
+            context::check_process_text_output,
+        )
+    }
+
+    /// Calls context.save_process_text (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_save_process_text(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        agent: core::option::Option<u64>,
+        chunks: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal> {
+        self.caller.serve(
+            &context::SAVE_PROCESS_TEXT,
+            (project, agent, chunks, version),
+            |(project, agent, chunks, version)| {
+                context::check_save_process_text_input(project, agent, chunks, version)
+            },
+            |provider, (project, agent, chunks, version)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.context.save_process_text(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    agent,
+                    chunks,
+                    version,
+                )
+            },
+            context::check_save_process_text_output,
+        )
+    }
+
+    /// Calls context.default_process (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        self.caller.serve(
+            &context::DEFAULT_PROCESS,
+            (),
+            |_| context::check_default_process_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .default_process(&host, self.caller.plugin())
+            },
+            |output| context::check_default_process_output(output),
+        )
+    }
+
+    /// Calls context.items (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_items(
+        &self,
+        project: alloc::string::String,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::context::ItemPage, Refusal> {
+        self.caller.serve(
+            &context::ITEMS,
+            (project, after),
+            |(project, after)| context::check_items_input(project, after),
+            |provider, (project, after)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .items(&host, self.caller.plugin(), project, after)
+            },
+            context::check_items_output,
+        )
+    }
+
+    /// Calls context.add_item (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_add_item(
+        &self,
+        project: alloc::string::String,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &context::ADD_ITEM,
+            (project, id, text),
+            |(project, id, text)| context::check_add_item_input(project, id, text),
+            |provider, (project, id, text)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .add_item(&host, self.caller.plugin(), project, id, text)
+            },
+            context::check_add_item_output,
+        )
+    }
+
+    /// Calls context.delete_item (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_delete_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        self.caller.serve(
+            &context::DELETE_ITEM,
+            (project, from, id),
+            |(project, from, id)| context::check_delete_item_input(project, from, id),
+            |provider, (project, from, id)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .delete_item(&host, self.caller.plugin(), project, from, id)
+            },
+            context::check_delete_item_output,
         )
     }
 

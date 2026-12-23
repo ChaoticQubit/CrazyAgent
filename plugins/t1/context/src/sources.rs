@@ -30,7 +30,7 @@ const HEAD_BYTES: usize = 5;
 const SPEC_FOLDER: &str = "source/";
 
 /// The folder of the items in the plugin's namespace.
-const ITEM_FOLDER: &str = "item/";
+pub(crate) const ITEM_FOLDER: &str = "item/";
 
 /// The storage key of one registered source. Input: the registering plugin's id. Output:
 /// the key.
@@ -149,7 +149,7 @@ pub fn search(
 
 /// Lists the keys under a prefix, walking at most `KEYS_MAX` stored keys. Inputs: the host
 /// and the prefix. Output: the matching keys in order.
-fn item_keys(host: &dyn sdk::Host, prefix: &str) -> Result<Vec<String>, Refusal> {
+pub(crate) fn item_keys(host: &dyn sdk::Host, prefix: &str) -> Result<Vec<String>, Refusal> {
     let mut keys = Vec::new();
     let mut walked = 0;
     let mut after = Some(String::from(prefix));
@@ -173,7 +173,7 @@ fn item_keys(host: &dyn sdk::Host, prefix: &str) -> Result<Vec<String>, Refusal>
 
 /// Reads a stored item. Input: the stored bytes. Output: its source and text, or
 /// `RECORD_INVALID` for bytes that are short, of an unknown source or not text.
-fn read_item(value: &[u8]) -> Result<(Source, String), Refusal> {
+pub(crate) fn read_item(value: &[u8]) -> Result<(Source, String), Refusal> {
     let invalid = || Refusal::Failed {
         code: RECORD_INVALID.into(),
     };

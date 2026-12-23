@@ -1,7 +1,9 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
-use sdk::generated::context::{self, Bundle, Item, Order, Serve, Source, SourceSpec};
+use sdk::generated::context::{
+    self, Bundle, Item, ItemPage, Order, ProcessText, Serve, Source, SourceSpec,
+};
 use sdk::generated::context_rows;
 
 /// The context plugin's server for the `context` stem: it holds no state; every read and
@@ -72,6 +74,83 @@ impl Serve for Context {
         budget: u32,
     ) -> Result<Vec<Item>, Refusal> {
         crate::search(host, project, query, sources, budget)
+    }
+
+    /// Reads one saved text of the owner's with the version a save names. Inputs: the host,
+    /// the caller, the project and the agent. Output: the text or the refusal.
+    fn process_text(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: Option<String>,
+        agent: Option<u64>,
+    ) -> Result<ProcessText, Refusal> {
+        let scope = crate::Scope::of(project.as_deref(), agent)?;
+        let held = crate::read_text(&crate::Own(host), scope)?;
+        Ok(ProcessText {
+            chunks: held.chunks,
+            version: held.version,
+        })
+    }
+
+    /// Saves one text whole over the version read. Inputs: the host, the caller, the
+    /// project, the agent, the text in chunks and the version. Output: the new version or
+    /// the refusal.
+    fn save_process_text(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: Option<String>,
+        agent: Option<u64>,
+        chunks: Vec<String>,
+        version: u64,
+    ) -> Result<u64, Refusal> {
+        let scope = crate::Scope::of(project.as_deref(), agent)?;
+        crate::write_text(&crate::Own(host), scope, &chunks.concat(), version)
+    }
+
+    /// The default process in chunks. Inputs: the host and the caller. Output: the chunks.
+    fn default_process(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<Vec<String>, Refusal> {
+        Ok(crate::chunks(crate::DEFAULT_PROCESS))
+    }
+
+    /// Lists a project's items, as `items` does.
+    fn items(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        after: Option<String>,
+    ) -> Result<ItemPage, Refusal> {
+        crate::items(host, &project, after)
+    }
+
+    /// Adds an item under the plugin the gateway bound, as `add_item` does.
+    fn add_item(
+        &self,
+        host: &dyn sdk::Host,
+        caller: &'static str,
+        project: String,
+        id: String,
+        text: String,
+    ) -> Result<(), Refusal> {
+        crate::add_item(host, caller, &project, &id, &text)
+    }
+
+    /// Deletes an item, as `delete_item` does.
+    fn delete_item(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        from: String,
+        id: String,
+    ) -> Result<bool, Refusal> {
+        crate::delete_item(host, &project, &from, &id)
     }
 }
 

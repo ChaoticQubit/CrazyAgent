@@ -36,6 +36,48 @@ pub trait Host {
         budget: u32,
     ) -> Result<alloc::vec::Vec<context::Item>, Refusal>;
 
+    /// Calls context.process_text (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_process_text(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        agent: core::option::Option<u64>,
+    ) -> Result<context::ProcessText, Refusal>;
+
+    /// Calls context.save_process_text (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_save_process_text(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        agent: core::option::Option<u64>,
+        chunks: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls context.default_process (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls context.items (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_items(
+        &self,
+        project: alloc::string::String,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<context::ItemPage, Refusal>;
+
+    /// Calls context.add_item (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_add_item(
+        &self,
+        project: alloc::string::String,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls context.delete_item (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_delete_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<bool, Refusal>;
+
     /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_rows_texts(
         &self,
