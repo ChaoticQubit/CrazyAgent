@@ -1181,6 +1181,57 @@ return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
 const __m5 = (() => {
+const { pools, savePool } = __m3;
+const { actionable, button, clean, el, heading, stack, text } = __m2;
+const { codeOf } = __m4;
+const NONE = ":none";
+
+async function poolSection(host      , project        )                {
+  const listed = await pools(host);
+  if (!listed.ok) {
+    return stack(heading("Account pool"), el({ kind: "load_error", text: `Couldn't load your pools. (${clean(codeOf(listed.refusal))})` }), button("Try again", "retry"));
+  }
+  const offered = listed.value.pools.filter((pool) => actionable(pool.id));
+  if (offered.length === 0) {
+    return stack(heading("Account pool"), text("No pools yet. Make one under Settings, Pools. Agents can't start without one.", "muted"));
+  }
+  const choices = [{ value: NONE, label: "No pool" }, ...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) }))];
+  const held = offered.find((pool) => pool.projects.includes(project));
+  return stack(
+    heading("Account pool"),
+    ...(held === undefined ? [text("No pool. Agents in this project can't start until you pick one.", "muted")] : []),
+    el({ kind: "select", id: "project-pool", label: "Pool", choices, selected: held === undefined ? 0 : offered.indexOf(held) + 1 }),
+    button("Save pool", "save-pool", ["project-pool"]),
+  );
+}
+
+async function assignPool(host      , project        , chosen               )                           {
+  const listed = await pools(host);
+  if (!listed.ok) return listed;
+  const left = listed.value.pools.filter((pool) => pool.id !== chosen && pool.projects.includes(project));
+  const joined = listed.value.pools.filter((pool) => pool.id === chosen && !pool.projects.includes(project));
+  let last                  = listed;
+  for (const pool of left) {
+    last = await savePool(host, { ...pool, projects: pool.projects.filter((each) => each !== project) });
+    if (!last.ok) return last;
+  }
+  for (const pool of joined) {
+    last = await savePool(host, { ...pool, projects: [...pool.projects, project] });
+    if (!last.ok) return last;
+  }
+  return last;
+}
+
+async function savePoolChoice(host      , project        , inputs                                    )                  {
+  const chosen = inputs["project-pool"];
+  if (chosen === undefined) return "";
+  const saved = await assignPool(host, project, chosen === NONE ? null : chosen);
+  return saved.ok ? "" : `The pool wasn't saved (${clean(codeOf(saved.refusal))}). Try again.`;
+}
+return { poolSection, assignPool, savePoolChoice };
+})();
+
+const __m6 = (() => {
 const { button, clean, el, heading, stack, text } = __m2;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
@@ -1200,10 +1251,10 @@ const unread = (sentence        )       =>
 return { codeOf, failed, top, noted, unread };
 })();
 
-const __m6 = (() => {
+const __m7 = (() => {
 const { home } = __m1;
 const { button, stack, text } = __m2;
-const { codeOf, failed, noted, top, unread } = __m5;
+const { codeOf, failed, noted, top, unread } = __m6;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -1263,12 +1314,13 @@ function forget()       {
 return { chooseFolder, draw, change, forget };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { pools } = __m3;
 const { adopt, home, saveSetup } = __m1;
+const { assignPool } = __m5;
 const { actionable, button, clean, el, heading, row, stack, text } = __m2;
 const { PLATFORMS, codeOf, prose } = __m4;
-const { chooseFolder } = __m6;
+const { chooseFolder } = __m7;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
   { value: "competitor_research", label: "Competitor research" },
@@ -1392,6 +1444,10 @@ async function create(host      , draft       , made               )            
   if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
   const saved = await saveSetup(host, added.value.id, fields(draft));
   if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
+  if (draft.pool !== "") {
+    const pooled = await assignPool(host, added.value.id, draft.pool);
+    if (!pooled.ok) return back(problem("The project was added, but its pool wasn't saved.", pooled.refusal), draft.name);
+  }
   return { step: "created", id: added.value.id, name: added.value.name };
 }
 
@@ -1404,7 +1460,7 @@ async function createAct(host      , id        , inputs                         
 return { creating, createPage, createAct };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeRunView(value         )       {
   return {
@@ -1715,8 +1771,8 @@ function decodeWorkflowEvent(kind        , body      )                       {
 return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
 })();
 
-const __m9 = (() => {
-const { recovery, runs, status } = __m8;
+const __m10 = (() => {
+const { recovery, runs, status } = __m9;
 const { clean, el, heading, row, stack, text } = __m2;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
@@ -1753,8 +1809,8 @@ return { runsSection };
 
 const { list } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { createAct, createPage, creating } = __m7;
-const { runsSection } = __m9;
+const { createAct, createPage, creating } = __m8;
+const { runsSection } = __m10;
 
 const KINDS = ["projects.ProjectsChanged"];
 const RUN_KINDS = [

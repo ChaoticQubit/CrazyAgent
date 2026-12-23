@@ -2187,6 +2187,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 24] = [
         tier: Tier::T3,
         permissions: &[
             "model.read",
+            "model.write",
             "projects.events",
             "projects.read",
             "projects.write",

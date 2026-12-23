@@ -64,6 +64,7 @@ const creation = (more = {}) => ({
   "owner.new_project_folder": ok({}),
   "projects.adopt": ({ folder }) => ok({ id: "site-1", name: folder, repository_count: 0 }),
   "projects.save_setup": ok(null),
+  "model.save_pool": ok(null),
   ...more,
 });
 const FILLED = {
@@ -81,10 +82,11 @@ test("New project makes the folder, adds it, saves its setup and offers its Over
   assert.deepEqual(actions(desktop.page), ["new:create", "new:cancel"]);
   await plugin.act("new:create", FILLED);
   assert.deepEqual(writes(plugin), ["owner.new_project_folder", "projects.adopt", "projects.save_setup"]);
-  assert.deepEqual(plugin.calls.at(-1), ["projects.save_setup", { project: "site-1", setup: {
+  assert.deepEqual(plugin.calls.find(([name]) => name === "projects.save_setup"), ["projects.save_setup", { project: "site-1", setup: {
     about: "A site", tech_stack: ["Rust", "TypeScript"], platforms: ["website"],
     research: ["market_research"], pool: "pool-1",
   } }]);
+  assert.deepEqual(plugin.calls.find(([name]) => name === "model.save_pool")[1].pool.projects, ["site-1"], "the chosen pool takes the project");
   const done = (await plugin.render({ page: "projects" })).page;
   assert.ok(texts(done).includes("Created site"));
   assert.deepEqual(actions(done), ["go:project:overview:site-1", "new:cancel"]);
