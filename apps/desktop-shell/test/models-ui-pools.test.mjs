@@ -87,7 +87,11 @@ test("a pool is deleted only after yes", async () => {
   const { plugin, shown, last } = await open({ "model.remove_pool": ok(null) });
   await plugin.act("delete-yes");
   assert.equal(last("model.remove_pool"), undefined);
-  await plugin.act("delete");
+  await plugin.act("delete:main");
+  await plugin.act("delete-no");
+  await plugin.act("delete-yes");
+  assert.equal(last("model.remove_pool"), undefined);
+  await plugin.act("delete:main");
   assert.ok((await shown()).includes("Unassign and delete"));
   await plugin.act("delete-yes");
   assert.deepEqual(last("model.remove_pool"), { id: "main" });
@@ -129,4 +133,26 @@ test("a full pool of 15 among 64 accounts draws with no room to add", async () =
   assert.ok((await shown()).includes("A pool can hold up to 15 accounts. Remove one to add another."));
   await plugin.act("plan:15");
   assert.ok(texts((await draw()).page).includes("Save schedule"));
+});
+
+test("another pool is opened, edited and deleted without touching the first", async () => {
+  const night = pool("night", "Night", ["3"], { strategy: null, fallback_allowed: false });
+  const { plugin, shown, last } = await open({ "model.pools": ok({ pools: [MAIN, night] }), "model.remove_pool": ok(null) });
+  await plugin.act("pool:night");
+  await plugin.act("rename-save", { "name-night": "Late" });
+  assert.deepEqual(last("model.save_pool").pool, { ...night, name: "Late" });
+  await plugin.act("delete:night");
+  await plugin.act("pool:main");
+  assert.ok(!(await shown()).includes("Unassign and delete"));
+  await plugin.act("delete-yes");
+  assert.equal(last("model.remove_pool"), undefined);
+});
+
+test("an empty pool name is refused and two refused reads still draw one retry", async () => {
+  const { plugin, shown, last } = await open();
+  await plugin.act("rename-save", { "name-main": "  " });
+  assert.equal(last("model.save_pool"), undefined);
+  assert.ok((await shown()).includes("Name the pool."));
+  const broken = await open({ "model.accounts": refused(), "model.provider_retry": refused() });
+  assert.equal((await broken.shown()).filter((word) => word === "Try again").length, 1);
 });

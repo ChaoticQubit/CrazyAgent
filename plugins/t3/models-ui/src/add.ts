@@ -142,7 +142,10 @@ export async function addPage(host: Host): Promise<Tree> {
 async function addedLine(host: Host, account: bigint, method: string): Promise<string> {
   if (method === "api_key") return "Key saved. CrazyAgent will check it the first time an agent uses it.";
   const checked = await check(host, account);
-  if (!checked.ok) return `Saved. ${why(checked.refusal)}`;
+  if (!checked.ok) {
+    const unsupported = "code" in checked.refusal && checked.refusal.code === "account_check_unsupported";
+    return unsupported ? "Saved." : `Saved. ${why(checked.refusal)}`;
+  }
   if (!checked.value.reachable) return "Saved. Can't reach this URL. Check the address and that the server is running.";
   if (!checked.value.accepted) return "Saved. This URL didn't accept the key. Check it and try again.";
   const count = checked.value.models.length;

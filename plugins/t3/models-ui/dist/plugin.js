@@ -973,7 +973,10 @@ async function addPage(host      )                {
 async function addedLine(host      , account        , method        )                  {
   if (method === "api_key") return "Key saved. CrazyAgent will check it the first time an agent uses it.";
   const checked = await check(host, account);
-  if (!checked.ok) return `Saved. ${why(checked.refusal)}`;
+  if (!checked.ok) {
+    const unsupported = "code" in checked.refusal && checked.refusal.code === "account_check_unsupported";
+    return unsupported ? "Saved." : `Saved. ${why(checked.refusal)}`;
+  }
   if (!checked.value.reachable) return "Saved. Can't reach this URL. Check the address and that the server is running.";
   if (!checked.value.accepted) return "Saved. This URL didn't accept the key. Check it and try again.";
   const count = checked.value.models.length;
@@ -1380,8 +1383,8 @@ return { STRATEGIES, strategyLabel, planOf, heldLine, appChoices, planPanel, sav
 
 const __m7 = (() => {
 const { providerRetry, setProviderRetry } = __m2;
-const { heading, stack } = __m0;
-const { failed, form, hint, picker, why } = __m3;
+const { el, heading, stack } = __m0;
+const { form, hint, picker, why } = __m3;
 const CHOICES = [
   { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
   { value: "retry_briefly", label: "Retry briefly", summary: "Harnesses keep their own retries, but none waits for the network without end." },
@@ -1390,7 +1393,7 @@ const CHOICES = [
 
 async function retrySection(host      )                {
   const read = await providerRetry(host);
-  if (!read.ok) return failed("Couldn't load the setting for model providers that can't be reached.");
+  if (!read.ok) return el({ kind: "load_error", text: "Couldn't load the setting for model providers that can't be reached." });
   return stack(
     heading("When a model provider can't be reached"),
     form("form-retry", "Save changes", "retry-save", ["provider-retry"],
@@ -1418,7 +1421,7 @@ const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
 let selected                = null;
 let creating = false;
-let confirming = false;
+let confirming                = null;
 let scheduling                = null;
 let message = "";
 let problem = "";
@@ -1546,7 +1549,7 @@ function detail(
   return stack(
     heading(clean(pool.name)),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
-    ...(confirming ? [confirmDelete(pool)] : []),
+    ...(confirming === pool.id ? [confirmDelete(pool)] : []),
     form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
     ...order,
     ...(pool.members.length === 0 ? [text("No accounts yet. Use Add account to put one in this pool.")] : []),
@@ -1554,7 +1557,7 @@ function detail(
     ...pool.members.map((account, at) => member(pool, account, at, name(account), ranked, view)),
     ...scheduled,
     ...additions(pool, accounts),
-    row(button("Delete pool", "delete")),
+    row(button("Delete pool", `delete:${pool.id}`)),
   );
 }
 
@@ -1569,7 +1572,7 @@ async function poolsPage(host      )                {
   const current = list.find((pool) => pool.id === selected) ?? list[0];
   const items = accounts.ok ? accounts.value.items : [];
   const body         = [];
-  if (!accounts.ok) body.push(failed("Couldn't load accounts."));
+  if (!accounts.ok) body.push(el({ kind: "load_error", text: "Couldn't load accounts." }));
   if (creating) body.push(newPool(items));
   if (list.length === 0) {
     if (!creating) {
@@ -1594,6 +1597,8 @@ async function poolsPage(host      )                {
     if (!ranked.ok) body.push(hint("Couldn't load the account order."));
     body.push(detail(current, items, view, order));
   }
+  const retry = await retrySection(host);
+  const whole = accounts.ok && scheduled.ok && ranked.ok && retry.component.kind !== "load_error";
   return stack(
     heading("Pools"),
     hint("A pool is a group of accounts for a project. When one account runs out, agents move to the next one in the pool."),
@@ -1601,7 +1606,8 @@ async function poolsPage(host      )                {
     ...note(message, "success"),
     ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
     ...body,
-    await retrySection(host),
+    retry,
+    ...(whole ? [] : [button("Try again", "retry")]),
   );
 }
 
@@ -1658,6 +1664,10 @@ function changed(pool      , id        , inputs        )                        
   const [verb, word] = id.split(":");
   if (id === "rename-save") {
     const name = (inputs[`name-${pool.id}`] ?? "").trim();
+    if (name === "") {
+      problem = "Name the pool.";
+      return null;
+    }
     return { pool: { ...pool, name }, done: "Pool name saved." };
   }
   if (id === "order-save") {
@@ -1676,19 +1686,21 @@ function changed(pool      , id        , inputs        )                        
   return { pool: { ...pool, members: [...pool.members, account] }, done: "Added." };
 }
 
+async function destroy(host      , id        )                {
+  const list = await held(host);
+  const pool = list?.find((each) => each.id === id);
+  if (pool === undefined) return;
+  const removed = await removePool(host, id);
+  said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
+  if (removed.ok) selected = null;
+}
+
 async function onPool(host      , id        , inputs        )                {
   const list = await held(host);
   if (list === null) return;
   const pool = list.find((each) => each.id === selected) ?? list[0];
   if (pool === undefined) return;
   selected = pool.id;
-  if (id === "delete-yes" && confirming) {
-    const removed = await removePool(host, pool.id);
-    confirming = false;
-    said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
-    if (removed.ok) selected = null;
-    return;
-  }
   const next = changed(pool, id, inputs);
   if (next !== null) await store(host, next.pool, next.done);
 }
@@ -1696,15 +1708,20 @@ async function onPool(host      , id        , inputs        )                {
 async function poolsAct(host      , id        , inputs        )                {
   message = "";
   problem = "";
+  const asked = confirming;
+  confirming = null;
   if (id === "new") creating = true;
   else if (id === "new-cancel") creating = false;
   else if (id === "new-save") await create(host, inputs);
   else if (id.startsWith("pool:")) {
     selected = id.slice("pool:".length);
-    confirming = false;
     scheduling = null;
-  } else if (id === "delete") confirming = true;
-  else if (id === "delete-no") confirming = false;
+  } else if (id.startsWith("delete:")) {
+    confirming = id.slice("delete:".length);
+    selected = confirming;
+  } else if (id === "delete-yes") {
+    if (asked !== null) await destroy(host, asked);
+  }
   else if (id.startsWith("plan:")) {
     const account = BigInt(id.slice("plan:".length));
     scheduling = scheduling === account ? null : account;
@@ -1712,7 +1729,7 @@ async function poolsAct(host      , id        , inputs        )                {
     if (scheduling !== null) said(await savePlan(host, scheduling, inputs));
   } else if (id === "app-strategy" || id === "live-master") said(await saveChoice(host, id, inputs));
   else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
-  else if (id !== "retry") await onPool(host, id, inputs);
+  else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
 }
 return { poolsPage, poolsAct };
 })();

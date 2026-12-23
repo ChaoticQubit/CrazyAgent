@@ -12,7 +12,7 @@ const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
 let selected: string | null = null;
 let creating = false;
-let confirming = false;
+let confirming: string | null = null;
 let scheduling: bigint | null = null;
 let message = "";
 let problem = "";
@@ -142,7 +142,7 @@ function detail(
   return stack(
     heading(clean(pool.name)),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
-    ...(confirming ? [confirmDelete(pool)] : []),
+    ...(confirming === pool.id ? [confirmDelete(pool)] : []),
     form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
     ...order,
     ...(pool.members.length === 0 ? [text("No accounts yet. Use Add account to put one in this pool.")] : []),
@@ -150,7 +150,7 @@ function detail(
     ...pool.members.map((account, at) => member(pool, account, at, name(account), ranked, view)),
     ...scheduled,
     ...additions(pool, accounts),
-    row(button("Delete pool", "delete")),
+    row(button("Delete pool", `delete:${pool.id}`)),
   );
 }
 
@@ -165,7 +165,7 @@ export async function poolsPage(host: Host): Promise<Tree> {
   const current = list.find((pool) => pool.id === selected) ?? list[0];
   const items = accounts.ok ? accounts.value.items : [];
   const body: Tree[] = [];
-  if (!accounts.ok) body.push(failed("Couldn't load accounts."));
+  if (!accounts.ok) body.push(el({ kind: "load_error", text: "Couldn't load accounts." }));
   if (creating) body.push(newPool(items));
   if (list.length === 0) {
     if (!creating) {
@@ -190,6 +190,8 @@ export async function poolsPage(host: Host): Promise<Tree> {
     if (!ranked.ok) body.push(hint("Couldn't load the account order."));
     body.push(detail(current, items, view, order));
   }
+  const retry = await retrySection(host);
+  const whole = accounts.ok && scheduled.ok && ranked.ok && retry.component.kind !== "load_error";
   return stack(
     heading("Pools"),
     hint("A pool is a group of accounts for a project. When one account runs out, agents move to the next one in the pool."),
@@ -197,7 +199,8 @@ export async function poolsPage(host: Host): Promise<Tree> {
     ...note(message, "success"),
     ...(view === null ? [hint("Couldn't load account choice.")] : [appChoices(view)]),
     ...body,
-    await retrySection(host),
+    retry,
+    ...(whole ? [] : [button("Try again", "retry")]),
   );
 }
 
@@ -258,6 +261,10 @@ function changed(pool: Pool, id: string, inputs: Inputs): { readonly pool: Pool;
   const [verb, word] = id.split(":");
   if (id === "rename-save") {
     const name = (inputs[`name-${pool.id}`] ?? "").trim();
+    if (name === "") {
+      problem = "Name the pool.";
+      return null;
+    }
     return { pool: { ...pool, name }, done: "Pool name saved." };
   }
   if (id === "order-save") {
@@ -276,19 +283,21 @@ function changed(pool: Pool, id: string, inputs: Inputs): { readonly pool: Pool;
   return { pool: { ...pool, members: [...pool.members, account] }, done: "Added." };
 }
 
+async function destroy(host: Host, id: string): Promise<void> {
+  const list = await held(host);
+  const pool = list?.find((each) => each.id === id);
+  if (pool === undefined) return;
+  const removed = await removePool(host, id);
+  said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
+  if (removed.ok) selected = null;
+}
+
 async function onPool(host: Host, id: string, inputs: Inputs): Promise<void> {
   const list = await held(host);
   if (list === null) return;
   const pool = list.find((each) => each.id === selected) ?? list[0];
   if (pool === undefined) return;
   selected = pool.id;
-  if (id === "delete-yes" && confirming) {
-    const removed = await removePool(host, pool.id);
-    confirming = false;
-    said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
-    if (removed.ok) selected = null;
-    return;
-  }
   const next = changed(pool, id, inputs);
   if (next !== null) await store(host, next.pool, next.done);
 }
@@ -296,15 +305,20 @@ async function onPool(host: Host, id: string, inputs: Inputs): Promise<void> {
 export async function poolsAct(host: Host, id: string, inputs: Inputs): Promise<void> {
   message = "";
   problem = "";
+  const asked = confirming;
+  confirming = null;
   if (id === "new") creating = true;
   else if (id === "new-cancel") creating = false;
   else if (id === "new-save") await create(host, inputs);
   else if (id.startsWith("pool:")) {
     selected = id.slice("pool:".length);
-    confirming = false;
     scheduling = null;
-  } else if (id === "delete") confirming = true;
-  else if (id === "delete-no") confirming = false;
+  } else if (id.startsWith("delete:")) {
+    confirming = id.slice("delete:".length);
+    selected = confirming;
+  } else if (id === "delete-yes") {
+    if (asked !== null) await destroy(host, asked);
+  }
   else if (id.startsWith("plan:")) {
     const account = BigInt(id.slice("plan:".length));
     scheduling = scheduling === account ? null : account;
@@ -312,5 +326,5 @@ export async function poolsAct(host: Host, id: string, inputs: Inputs): Promise<
     if (scheduling !== null) said(await savePlan(host, scheduling, inputs));
   } else if (id === "app-strategy" || id === "live-master") said(await saveChoice(host, id, inputs));
   else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
-  else if (id !== "retry") await onPool(host, id, inputs);
+  else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
 }

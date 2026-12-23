@@ -1,8 +1,8 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { providerRetry, setProviderRetry } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { heading, stack } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { el, heading, stack } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { failed, form, hint, picker, why } from "./common.ts";
+import { form, hint, picker, why } from "./common.ts";
 
 const CHOICES = [
   { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
@@ -12,7 +12,7 @@ const CHOICES = [
 
 export async function retrySection(host: Host): Promise<Tree> {
   const read = await providerRetry(host);
-  if (!read.ok) return failed("Couldn't load the setting for model providers that can't be reached.");
+  if (!read.ok) return el({ kind: "load_error", text: "Couldn't load the setting for model providers that can't be reached." });
   return stack(
     heading("When a model provider can't be reached"),
     form("form-retry", "Save changes", "retry-save", ["provider-retry"],
