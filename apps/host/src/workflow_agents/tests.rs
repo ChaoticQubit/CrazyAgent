@@ -243,8 +243,10 @@ impl Host {
         let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
         let places = Places::new(folders, Some(home), host_finding_seed(&layout));
         let root = layout.state_root().to_path_buf();
+        let rig = Rig::over(temp, root.clone(), &projects);
+        crate::agents::tests::signed_in_as(&root, "claude-code", 1, u64::from(u32::MAX));
         Self {
-            rig: Rig::over(temp, root, &projects),
+            rig,
             layout,
             places,
             _scope: scope,

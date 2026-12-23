@@ -36,7 +36,7 @@ mod records;
 mod sign_in;
 pub(crate) mod terminal;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod usage;
 
 use account_home::{Credential, Handoff, sign_in_home};

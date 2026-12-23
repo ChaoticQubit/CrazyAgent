@@ -222,7 +222,12 @@ pub(super) fn signed_in(state_root: &Path, harness: &str, expires: u64) -> PathB
 }
 
 /// Signs an account in as [`signed_in`] does account 7.
-fn signed_in_as(state_root: &Path, harness: &str, account: u64, expires: u64) -> PathBuf {
+pub(crate) fn signed_in_as(
+    state_root: &Path,
+    harness: &str,
+    account: u64,
+    expires: u64,
+) -> PathBuf {
     let home = super::account_home::sign_in_home(state_root, harness, account);
     fs::create_dir_all(&home).expect("a sign-in home");
     let (name, record) = if harness == "codex" {
