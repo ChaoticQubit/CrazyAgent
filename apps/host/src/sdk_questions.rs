@@ -48,6 +48,16 @@ const REJECTED: [&str; 8] = [
     "questions_page_invalid",
 ];
 
+/// The switches of the host's own writes for an agent: no plugin is behind them, so none is
+/// off.
+struct HostsOwn;
+
+impl Switches for HostsOwn {
+    fn is_on(&self, _: &str) -> bool {
+        true
+    }
+}
+
 /// What settling a workflow run's question needs to finish the block the run waits on.
 #[derive(Clone, Copy)]
 pub struct Runs<'r> {
@@ -343,7 +353,7 @@ fn agent_words(
 /// # Errors
 ///
 /// `questions_read_only`, or the store's refusal of the question.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn agent_ask<'a, 'c>(
     log: &HostLog<'a, 'c>,
     at_ms: u64,
@@ -353,7 +363,7 @@ pub(crate) fn agent_ask<'a, 'c>(
     assert!(asker.starts_with(store::AGENT_ASKER_PREFIX));
     let none = Runs {
         grants: crate::gateway::bundled_grants(),
-        switches: &bus_gateway::AllOn,
+        switches: &HostsOwn,
         graphs: &crate::workflow_graphs::Graphs,
     };
     let caps = QuestionsCaps::new(log, at_ms, none);
@@ -371,7 +381,6 @@ pub(crate) fn agent_ask<'a, 'c>(
 /// # Errors
 ///
 /// The store's refusal; a question already settled is left as it is.
-#[cfg(unix)]
 pub(crate) fn agent_close<'a, 'c>(
     log: &HostLog<'a, 'c>,
     at_ms: u64,
@@ -380,7 +389,7 @@ pub(crate) fn agent_close<'a, 'c>(
 ) -> Result<(), Refusal> {
     let none = Runs {
         grants: crate::gateway::bundled_grants(),
-        switches: &bus_gateway::AllOn,
+        switches: &HostsOwn,
         graphs: &crate::workflow_graphs::Graphs,
     };
     let caps = QuestionsCaps::new(log, at_ms, none);

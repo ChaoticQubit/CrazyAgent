@@ -30,6 +30,7 @@ pub(crate) struct Briefing {
 }
 
 /// What an agent's launch and its questions need from the host's store.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) trait Desk: Send + Sync {
     /// The owner's instructions of a project. Input: the project id. Output: them, or the
     /// refusal, on which no agent starts.
@@ -53,6 +54,7 @@ pub(crate) trait Desk: Send + Sync {
 
 /// How an agent's question stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum Outcome {
     Waiting,
     Answered(String),

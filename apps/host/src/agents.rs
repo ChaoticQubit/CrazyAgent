@@ -31,6 +31,10 @@ use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 mod account_home;
 mod brief;
 mod briefed;
+#[cfg(unix)]
+mod channel;
+#[cfg(not(unix))]
+#[path = "agents/channel_absent.rs"]
 mod channel;
 mod codex;
 pub(crate) mod desk;
