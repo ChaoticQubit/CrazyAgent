@@ -12,6 +12,10 @@ path = "src/lib.rs"
 name = "crazyagent-tui"
 path = "src/main.rs"
 
+[[bin]]
+name = "crazyagent-cli"
+path = "src/compat.rs"
+
 [features]
 test-support = []
 

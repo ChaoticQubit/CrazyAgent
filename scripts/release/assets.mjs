@@ -49,6 +49,19 @@ export function sidecars(target) {
   return names;
 }
 
+/** Shipped names whose cargo executable is called something else, so no build writes over the
+ * 2.4.4 engine's `crazyagent`. */
+export const BUILT_AS = Object.freeze({ crazyagent: "crazyagent-cli" });
+
+/**
+ * Lists the executables shipped beside the desktop app for `target`: the `sidecars`, plus the
+ * `crazyagent` command that answers what a 2.4.4 install still calls. The CLI archive holds
+ * no `crazyagent`, so a 2.4.4 command line update is refused and leaves that install as it was.
+ */
+export function bundled(target) {
+  return ["crazyagent", ...sidecars(target)];
+}
+
 /**
  * Tells whether an x86_64 Linux executable needs the dynamic loader: true when one of its
  * program headers names an interpreter (PT_INTERP). Input: the file's bytes. Output: the
@@ -105,9 +118,9 @@ function run(command, args, options = {}) {
  */
 export async function stageSidecars({ target, cargoDir, rcli, tmux, tauriDir }) {
   const { exe } = targetInfo(target);
-  const names = sidecars(target);
+  const names = bundled(target);
   const given = { "crazyagent-rcli": rcli, "crazyagent-tmux": tmux };
-  const sources = names.map((name) => (Object.hasOwn(given, name) ? given[name] : join(cargoDir, `${name}${exe}`)));
+  const sources = names.map((name) => (Object.hasOwn(given, name) ? given[name] : join(cargoDir, `${BUILT_AS[name] ?? name}${exe}`)));
   for (const [index, source] of sources.entries()) if (typeof source !== "string" || !(await isFile(source))) fail(`release_sidecar_missing:${names[index]}`);
   if (targetInfo(target).os === "linux" && needsLoader(await readFile(sources[names.indexOf("crazyagent-landlock")]))) fail("release_helper_not_static");
   const out = join(tauriDir, "binaries");

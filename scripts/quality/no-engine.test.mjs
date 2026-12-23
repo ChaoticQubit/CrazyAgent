@@ -49,7 +49,7 @@ function planted() {
     pkg("crazyagent-kernel-common", "/w/crates/kernel/common/Cargo.toml", []),
     pkg("crazyagent-desktop", "/w/apps/desktop/src-tauri/Cargo.toml", ["crazyagent-desktop", "desktop-e2e-bridge"]),
     pkg("crazyagent-host", "/w/apps/host/Cargo.toml", ["crazyagent-host"]),
-    pkg("crazyagent-tui", "/w/apps/tui/Cargo.toml", ["crazyagent-tui"]),
+    pkg("crazyagent-tui", "/w/apps/tui/Cargo.toml", ["crazyagent-tui", "crazyagent-cli"]),
     pkg("crazyagent-kernel-sandbox", "/w/crates/kernel/sandbox/Cargo.toml", ["crazyagent-landlock"]),
   ];
 }
