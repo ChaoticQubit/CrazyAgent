@@ -865,7 +865,7 @@ fn the_capabilities_key_refuses_anything_but_distinct_snake_stems() {
 
 /// A `kind = "ui"` manifest text with the given tier, permissions, module and files.
 /// Inputs: the four values as TOML. Output: the text.
-fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
+pub(crate) fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
     format!(
         "plugin = \"keys-help\"\ntier = {tier}\nkind = \"ui\"\nversion = 1\n\
          permissions = {permissions}\nmodule = {module}\nfiles = {files}\n"

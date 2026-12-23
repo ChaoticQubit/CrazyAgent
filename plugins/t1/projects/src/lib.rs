@@ -9,8 +9,9 @@ use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{
-    CardPage, FoundPage, HomePick, HomeStatus, Overview, OverviewTabId, ProjectCard, ProjectMoved,
-    ProjectPage, ProjectView, ProjectsHomeMoved, RefreshSettings, Roadmap, Serve, SetupFields,
+    self, CardPage, FoundPage, HomePick, HomeStatus, Overview, OverviewTabId, ProjectCard,
+    ProjectMoved, ProjectPage, ProjectView, ProjectsChanged, ProjectsHomeMoved, RefreshSettings,
+    Roadmap, Serve, SetupFields,
 };
 
 mod edit;
@@ -142,6 +143,15 @@ pub struct Projects;
 /// The served provider the engine's generated `served()` names for the `projects` stem.
 pub static PROJECTS: Projects = Projects;
 
+/// Tells watchers of projects that something changed once a write lands. Inputs: the host and
+/// the write's outcome. Output: that outcome. A refused event costs only a redraw, so it never
+/// fails a write that landed.
+fn told<T>(host: &dyn sdk::Host, done: Result<T, Refusal>) -> Result<T, Refusal> {
+    let done = done?;
+    let _ = projects::emit_projects_changed(host, &ProjectsChanged { changed: true });
+    Ok(done)
+}
+
 impl Serve for Projects {
     /// Serves one page of projects to a calling plugin, read from the projects plugin's
     /// namespace with the host the gateway bound to it. Inputs: that host, the calling plugin's
@@ -236,7 +246,7 @@ impl Serve for Projects {
         project: String,
         fields: SetupFields,
     ) -> Result<(), Refusal> {
-        save_setup(host, project, fields)
+        told(host, save_setup(host, project, fields))
     }
 
     /// Serves `adopt`.
@@ -246,7 +256,7 @@ impl Serve for Projects {
         _caller: &'static str,
         folder: String,
     ) -> Result<ProjectView, Refusal> {
-        adopt(host, folder)
+        told(host, adopt(host, folder))
     }
 
     /// Serves `remove`.
@@ -256,7 +266,7 @@ impl Serve for Projects {
         _caller: &'static str,
         project: String,
     ) -> Result<bool, Refusal> {
-        remove(host, project)
+        told(host, remove(host, project))
     }
 
     /// Serves `move_project`: the kernel carries out only the move it holds as pending.
@@ -268,7 +278,7 @@ impl Serve for Projects {
         name: String,
     ) -> Result<ProjectMoved, Refusal> {
         let moved = move_project(host, project, name)?;
-        Ok(ProjectMoved { name: moved.name })
+        told(host, Ok(ProjectMoved { name: moved.name }))
     }
 
     /// Serves `move_home`: the target is the pick the kernel minted for this plugin, which
@@ -280,9 +290,12 @@ impl Serve for Projects {
         target: HomePick,
     ) -> Result<ProjectsHomeMoved, Refusal> {
         let moved = move_home(host, fs::Pick::from_kernel(target.kernel_id()))?;
-        Ok(ProjectsHomeMoved {
-            folders: moved.folders,
-        })
+        told(
+            host,
+            Ok(ProjectsHomeMoved {
+                folders: moved.folders,
+            }),
+        )
     }
 
     /// Serves `overview`.
@@ -305,7 +318,7 @@ impl Serve for Projects {
         text: Vec<u8>,
         version: u64,
     ) -> Result<u64, Refusal> {
-        overview_save(host, project, tab, text, version)
+        told(host, overview_save(host, project, tab, text, version))
     }
 
     /// Serves `overview_accept`.
@@ -318,7 +331,10 @@ impl Serve for Projects {
         version: u64,
         proposal_version: u64,
     ) -> Result<u64, Refusal> {
-        overview_accept(host, project, tab, version, proposal_version)
+        told(
+            host,
+            overview_accept(host, project, tab, version, proposal_version),
+        )
     }
 
     /// Serves `overview_reject`.
@@ -329,7 +345,7 @@ impl Serve for Projects {
         project: String,
         tab: OverviewTabId,
     ) -> Result<(), Refusal> {
-        overview_reject(host, project, tab)
+        told(host, overview_reject(host, project, tab))
     }
 
     /// Serves `roadmap`.
@@ -382,6 +398,6 @@ impl Serve for Projects {
         project: String,
         settings: RefreshSettings,
     ) -> Result<(), Refusal> {
-        save_refresh(host, project, settings)
+        told(host, save_refresh(host, project, settings))
     }
 }

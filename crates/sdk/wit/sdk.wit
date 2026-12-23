@@ -893,6 +893,10 @@ interface model-types {
     rows: list<model-usage>,
     more: bool,
   }
+
+  record model-changed {
+    changed: bool,
+  }
 }
 
 interface model {
@@ -1468,6 +1472,10 @@ interface projects-types {
     proposal: option<list<u8>>,
     proposal-version: u64,
   }
+
+  record projects-changed {
+    changed: bool,
+  }
 }
 
 interface projects {
@@ -1782,6 +1790,10 @@ interface setup-types {
   record setup-queued {
     id: string,
   }
+
+  record setup-skipped {
+    step: string,
+  }
 }
 
 interface setup {
@@ -1791,6 +1803,10 @@ interface setup {
   status: func() -> result<list<tool>, refusal>;
 
   run: func(id: string) -> result<_, refusal>;
+
+  skipped: func() -> result<list<string>, refusal>;
+
+  skip: func(step: string) -> result<_, refusal>;
 }
 
 interface storage-types {

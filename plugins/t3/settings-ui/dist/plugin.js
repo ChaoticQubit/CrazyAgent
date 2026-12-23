@@ -575,7 +575,31 @@ return { draw, fix, forget };
 })();
 
 const __m10 = (() => {
-const { call } = __m1;
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeUpdateProgress(value                )       {
+  return {
+    stage: value.stage,
+    version: value.version,
+    downloaded: encodeU64(value.downloaded),
+    total: value.total === null ? null : encodeU64(value.total),
+    failure: value.failure,
+  };
+}
+
+function decodeUpdateProgress(value      )                 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_update_progress");
+  }
+  const record = value                                    ;
+  return {
+    stage: record.stage               ,
+    version: record.version                 ,
+    downloaded: decodeU64(record.downloaded),
+    total: record.total === null ? null : decodeU64(record.total),
+    failure: record.failure                 ,
+  };
+}
+
 const SETTINGS             = {
   name: "update.settings",
   tier: "kernel",
@@ -605,7 +629,47 @@ const SET_CHANNEL             = {
 function setChannel(host      , channel               )                        {
   return call(host, SET_CHANNEL, { channel }, () => null);
 }
-return { SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel };
+
+const PROGRESS             = {
+  name: "update.progress",
+  tier: "kernel",
+  needs: "update.read",
+};
+
+function progress(host      )                                  {
+  return call(host, PROGRESS, {}, decodeUpdateProgress);
+}
+
+const INSTALL             = {
+  name: "update.install",
+  tier: "kernel",
+  needs: "update.apply",
+};
+
+function install(host      , version        )                        {
+  return call(host, INSTALL, { version }, () => null);
+}
+
+const RESTART             = {
+  name: "update.restart",
+  tier: "kernel",
+  needs: "update.apply",
+};
+
+function restart(host      )                        {
+  return call(host, RESTART, {}, () => null);
+}
+
+const LINK_CLI             = {
+  name: "update.link_cli",
+  tier: "kernel",
+  needs: "update.apply",
+};
+
+function linkCli(host      )                          {
+  return call(host, LINK_CLI, {}, (value) => value          );
+}
+return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel, PROGRESS, progress, INSTALL, install, RESTART, restart, LINK_CLI, linkCli };
 })();
 
 const __m11 = (() => {

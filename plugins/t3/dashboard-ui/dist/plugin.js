@@ -508,7 +508,18 @@ function saveRefresh(
 )                        {
   return call(host, SAVE_REFRESH, { project, settings }, () => null);
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh };
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -1583,7 +1594,18 @@ function setReset(
     () => null,
   );
 }
-return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
+
+const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
+
+function decodeModelEvent(kind        , body      )                    {
+  switch (kind) {
+    case "ModelChanged":
+      return { kind: "ModelChanged", body: body                 };
+    default:
+      return null;
+  }
+}
+return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m8 = (() => {
@@ -1608,24 +1630,43 @@ function run(host      , id        )                        {
   return call(host, RUN, { id }, () => null);
 }
 
-const SETUP_EVENT_KINDS = ["SetupQueued"]         ;
+const SKIPPED             = {
+  name: "setup.skipped",
+  tier: "t2",
+  needs: "setup.read",
+};
+
+function skipped(host      )                                     {
+  return call(host, SKIPPED, {}, (value) => value                     );
+}
+
+const SKIP             = {
+  name: "setup.skip",
+  tier: "t3",
+  needs: "setup.write",
+};
+
+function skip(host      , step        )                        {
+  return call(host, SKIP, { step }, () => null);
+}
+
+const SETUP_EVENT_KINDS = ["SetupQueued", "SetupSkipped"]         ;
 
 function decodeSetupEvent(kind        , body      )                    {
   switch (kind) {
     case "SetupQueued":
       return { kind: "SetupQueued", body: body                };
+    case "SetupSkipped":
+      return { kind: "SetupSkipped", body: body                 };
     default:
       return null;
   }
 }
-return { STATUS, status, RUN, run, SETUP_EVENT_KINDS, decodeSetupEvent };
+return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
 const __m9 = (() => {
-const { list } = __m6;
-const { accounts, pools } = __m7;
-const { status } = __m8;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { accounts } = __m7;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
 
@@ -1643,16 +1684,44 @@ async function firstAccounts(host      )                                     {
   return found;
 }
 
+function firstRun(
+  harnesses                              ,
+  owned                           ,
+  tools                        ,
+  skipped                   ,
+)           {
+  const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
+  const done                                 = {
+    tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
+    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    accounts: signedIn,
+  };
+  const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
+  const order                    = ["tools", "harnesses", "accounts"];
+  const current = over ? undefined : order.find((step) => done[step] === false && !skipped.includes(step));
+  return { done, current: current ?? null };
+}
+return { firstAccounts, firstRun };
+})();
+
+const __m10 = (() => {
+const { list } = __m6;
+const { accounts, pools } = __m7;
+const { skipped, status } = __m8;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { firstAccounts, firstRun } = __m9;
 async function readSetup(host      )                 {
   const owned = await firstAccounts(host);
   const grouped = await pools(host);
   const listed = await list(host);
   const tools = await status(host);
+  const left = await skipped(host);
   return {
     accounts: owned,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
+    skipped: left.ok ? left.value : [],
   };
 }
 
@@ -1685,6 +1754,7 @@ function toolBody(tools                 )         {
 
 function setupPanel(setup       , linked         )         {
   if (setup.accounts === null || setup.pools === null) return [];
+  if (firstRun(setup.harnesses, setup.accounts, setup.tools, setup.skipped).current !== null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
@@ -1701,13 +1771,25 @@ function setupPanel(setup       , linked         )         {
     ...steps.map((one) => one.card),
   )];
 }
-return { firstAccounts, readSetup, setupPanel };
+return { readSetup, setupPanel };
 })();
 
 const { reply, stack } = __m0;
 const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
-const { readSetup, setupPanel } = __m9;
+const { readSetup, setupPanel } = __m10;
+
+const KINDS = [
+  "questions.QuestionAsked",
+  "questions.QuestionSettled",
+  "projects.ProjectsChanged",
+  "model.ModelChanged",
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "setup.SetupSkipped",
+];
 
 let expanded = false;
 
@@ -1717,7 +1799,7 @@ async function render(host      , _input             )                       {
   const names = await readNames(host);
   const needs = needsList(waiting, names ?? new Map(), setup.accounts ?? [], expanded);
   const linked = setup.accounts?.some((account) => !account.signed_in) ?? false;
-  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)));
+  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
 }
 
 async function act(host      , action                         )                {

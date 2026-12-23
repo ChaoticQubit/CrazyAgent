@@ -10,7 +10,7 @@ const account = (signed_in) => ({ items: [{ id: "1", provider: "openai", label: 
 async function open(change = {}) {
   const state = {
     queue: [], tools: [tool("uv", "/bin/uv"), tool("node"), tool("git")],
-    rows: [harness("claude-code", "Claude Code"), harness("codex", "Codex")], accounts: { items: [], more: false }, ...change,
+    rows: [harness("claude-code", "Claude Code"), harness("codex", "Codex")], accounts: { items: [], more: false }, skipped: [], ...change,
   };
   const queue = (...ids) => {
     state.queue.push(...ids);
@@ -20,6 +20,11 @@ async function open(change = {}) {
     "harness.list": () => ok(state.rows),
     "model.accounts": () => ok(state.accounts),
     "setup.status": () => ok(state.tools),
+    "setup.skipped": () => ok(state.skipped),
+    "setup.skip": ({ step }) => {
+      state.skipped.push(step);
+      return ok(null);
+    },
     "setup.run": ({ id }) => queue(id),
     "installer.settings": ok({ mode: "check_and_update", when: "on_button", online: "off", install: "on" }),
     "installer.queued": () => ok(state.queue),
@@ -83,4 +88,19 @@ test("a failed install offers Try again for that harness", async () => {
   assert.ok(actions(await draw()).includes("install:codex"));
   await plugin.act("install:codex");
   assert.deepEqual(plugin.calls.at(-1), ["installer.install", { id: "codex" }]);
+});
+
+test("a skipped step stays skipped when the page's plugin starts again", async () => {
+  const first = await open();
+  await first.draw();
+  await first.plugin.act("skip:tools");
+  assert.deepEqual(first.plugin.calls.at(-1), ["setup.skip", { step: "tools" }]);
+  const second = await open({ skipped: first.state.skipped });
+  assert.ok(texts(await second.draw()).includes("Choose your harnesses"));
+});
+
+test("the accounts step has no Check again, since adding an account draws it again", async () => {
+  const { draw } = await open({ skipped: ["tools", "harnesses"] });
+  const page = await draw();
+  assert.deepEqual(actions(page), ["go:settings:accounts", "skip:accounts"]);
 });

@@ -1051,6 +1051,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<setup::RunInput>(input)?.into_parts();
             crate::wire::call_output(host.setup_run(p0).map(setup::RunOutput::from))
         }
+        "setup.skipped" => {
+            crate::wire::call_input::<setup::SkippedInput>(input)?.into_parts();
+            crate::wire::call_output(host.setup_skipped().map(setup::SkippedOutput::from))
+        }
+        "setup.skip" => {
+            let (p0,) = crate::wire::call_input::<setup::SkipInput>(input)?.into_parts();
+            crate::wire::call_output(host.setup_skip(p0).map(setup::SkipOutput::from))
+        }
         "storage.get" => {
             let (p0,) = crate::wire::call_input::<storage::GetInput>(input)?.into_parts();
             crate::wire::call_output(host.storage_get(p0).map(storage::GetOutput::from))
@@ -1326,6 +1334,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "settings.quit" => Some(&super::settings::QUIT),
         "setup.status" => Some(&super::setup::STATUS),
         "setup.run" => Some(&super::setup::RUN),
+        "setup.skipped" => Some(&super::setup::SKIPPED),
+        "setup.skip" => Some(&super::setup::SKIP),
         "storage.get" => Some(&super::storage::GET),
         "storage.put" => Some(&super::storage::PUT),
         "storage.remove" => Some(&super::storage::REMOVE),

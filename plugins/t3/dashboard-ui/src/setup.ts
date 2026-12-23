@@ -3,50 +3,35 @@ import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import type { HarnessRow } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
+import { skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-
-const ACCOUNTS_PAGE = 32;
-const ACCOUNT_PAGES = 2;
+import { firstAccounts, firstRun } from "../../first-run-ui/src/steps.ts";
 
 export type Setup = {
   readonly accounts: readonly Account[] | null;
   readonly pools: number | null;
   readonly harnesses: readonly HarnessRow[] | null;
   readonly tools: readonly Tool[] | null;
+  readonly skipped: readonly string[];
 };
 
-/** Up to 64 accounts, each read at the host's page size. Input: the bound host. Output: the
- * accounts, or null when a read is refused. */
-export async function firstAccounts(host: Host): Promise<readonly Account[] | null> {
-  const found: Account[] = [];
-  let after: Account["id"] | null = null;
-  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
-    const read = await accounts(host, after, ACCOUNTS_PAGE);
-    if (!read.ok) return null;
-    found.push(...read.value.items);
-    const last: Account | undefined = read.value.items.at(-1);
-    if (!read.value.more || last === undefined) break;
-    after = last.id;
-  }
-  return found;
-}
-
-/** What setup needs to know: the first accounts, how many pools there are, the
- * harnesses and the tools, each null when its read is refused. Input: the bound host. Output:
- * the reads. */
+/** What setup needs to know: the first accounts, how many pools there are, the harnesses, the
+ * tools and the skipped first-run steps, each read null or empty when refused. Input: the bound
+ * host. Output: the reads. */
 export async function readSetup(host: Host): Promise<Setup> {
   const owned = await firstAccounts(host);
   const grouped = await pools(host);
   const listed = await list(host);
   const tools = await status(host);
+  const left = await skipped(host);
   return {
     accounts: owned,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
+    skipped: left.ok ? left.value : [],
   };
 }
 
@@ -82,9 +67,11 @@ function toolBody(tools: readonly Tool[]): string {
  * keep it up, and a refused harness or tool read hides only that step. The account step has no
  * button when a row above already opens Accounts. One step opens Settings, Harnesses: tools
  * while one is missing, else harnesses. Inputs: the reads and whether a row above does.
- * Output: the panel or nothing. */
+ * The first-run steps replace it while
+ * they show. Output: the panel or nothing. */
 export function setupPanel(setup: Setup, linked: boolean): Tree[] {
   if (setup.accounts === null || setup.pools === null) return [];
+  if (firstRun(setup.harnesses, setup.accounts, setup.tools, setup.skipped).current !== null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);

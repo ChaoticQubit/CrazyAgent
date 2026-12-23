@@ -1,3 +1,5 @@
+events "Follow questions asked and answered"
+
 enum QuestionKind { single, multi, text }
 enum QuestionStatus { pending, answered, dismissed, answered_in_terminal }
 enum ClosedBy { asker, replaced, run_ended }

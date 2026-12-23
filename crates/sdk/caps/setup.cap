@@ -11,3 +11,14 @@ capability setup.run(id: text) -> unit
   access: write
   words: "Install a tool the agents need"
   emits: SetupQueued { id: text }
+capability setup.skipped() -> list<text>
+  tier: t2
+  needs: setup.read
+  access: read
+  words: "See which first-run steps you skipped"
+capability setup.skip(step: text) -> unit
+  tier: t3
+  needs: setup.write
+  access: write
+  words: "Skip a first-run step"
+  emits: SetupSkipped { step: text }

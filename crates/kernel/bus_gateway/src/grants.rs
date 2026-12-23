@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use kernel_plugin_host::permission::{self, BundledGrant, Permission};
+use kernel_plugin_host::permission::{self, BundledGrant, HOST_EVENT_STEMS, Permission};
 use sdk::Tier;
 
 /// The most plugins one grant table may hold.
@@ -48,7 +48,8 @@ fn kind_stems(
     permissions: &[Permission],
 ) -> KindStems {
     let mut kinds: KindStems = BTreeMap::new();
-    for (stem, provider) in served {
+    let host = HOST_EVENT_STEMS.iter().map(|stem| (stem, stem));
+    for (stem, provider) in served.iter().chain(host) {
         let emitting = permissions
             .iter()
             .filter(|p| p.name.split_once('.').map(|(s, _)| s) == Some(*stem));
@@ -62,7 +63,7 @@ fn kind_stems(
             }
         }
     }
-    assert!(kinds.len() <= served.len());
+    assert!(kinds.len() <= served.len() + HOST_EVENT_STEMS.len());
     kinds
 }
 
@@ -106,7 +107,8 @@ impl Grants {
                     let Some(stem) = held.strip_suffix(EVENTS_SUFFIX) else {
                         return Err("grants_unknown_permission");
                     };
-                    let served_stem = served.iter().any(|(served, _)| *served == stem);
+                    let served_stem = HOST_EVENT_STEMS.contains(&stem)
+                        || served.iter().any(|(served, _)| *served == stem);
                     let tier = events_tier(stem, permissions)
                         .filter(|_| served_stem)
                         .ok_or("grants_events_unknown_stem")?;
@@ -288,6 +290,13 @@ impl Grants {
     /// id, or `None` for a stem no plugin serves.
     pub fn provider_of(&self, stem: &str) -> Option<&'static str> {
         self.served.get(stem).copied()
+    }
+
+    /// The provider id a stem's events are stored under. Input: the stem. Output: the
+    /// serving plugin's id, the stem itself for a host stem that emits, or `None`.
+    pub fn event_source(&self, stem: &str) -> Option<&'static str> {
+        let host = HOST_EVENT_STEMS.iter().copied().find(|host| *host == stem);
+        self.provider_of(stem).or(host)
     }
 
     /// The served stem of a provider that emits a Kind. Inputs: the provider id and the

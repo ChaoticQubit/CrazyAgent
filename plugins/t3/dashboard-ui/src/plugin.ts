@@ -5,6 +5,18 @@ import { addFolder, folders, foundSection, readNames } from "./found.ts";
 import { needsList, readCounts } from "./needs.ts";
 import { readSetup, setupPanel } from "./setup.ts";
 
+const KINDS = [
+  "questions.QuestionAsked",
+  "questions.QuestionSettled",
+  "projects.ProjectsChanged",
+  "model.ModelChanged",
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "setup.SetupSkipped",
+];
+
 let expanded = false;
 
 /** Draws the top of Home: what needs the owner, the folders not yet added as projects and the
@@ -15,7 +27,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const names = await readNames(host);
   const needs = needsList(waiting, names ?? new Map(), setup.accounts ?? [], expanded);
   const linked = setup.accounts?.some((account) => !account.signed_in) ?? false;
-  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)));
+  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
 }
 
 /** Adds a found folder, opens the rest of the list or turns the folder pages; "retry" changes
