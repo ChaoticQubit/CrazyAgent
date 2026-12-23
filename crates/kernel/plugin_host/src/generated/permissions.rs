@@ -1557,10 +1557,12 @@ pub const BUNDLED_GRANTS: [BundledGrant; 14] = [
         plugin: "dashboard-ui",
         tier: Tier::T3,
         permissions: &[
+            "harness.read",
             "model.read",
             "projects.read",
             "projects.write",
             "questions.read",
+            "setup.read",
         ],
         essential: false,
         capabilities: &[],
