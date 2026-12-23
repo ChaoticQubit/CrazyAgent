@@ -1,58 +1,6 @@
 /// The most bytes one copy may put on the clipboard.
 pub const COPY_BYTES_MAX: usize = 1 << 20;
 
-/// Decodes a `%output` payload: tmux writes each byte below 32 and the backslash as a
-/// backslash and three octal digits. Input: the escaped payload. Output: the raw bytes; a
-/// backslash not followed by three octal digits stays as it is.
-#[cfg(any(unix, test))]
-pub fn unescape(escaped: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(escaped.len());
-    let mut at = 0;
-    while at < escaped.len() {
-        let byte = escaped[at];
-        let digits = escaped.get(at + 1..at + 4);
-        let octal = digits.filter(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)));
-        if byte == b'\\'
-            && let Some(d) = octal
-        {
-            let value =
-                u32::from(d[0] - b'0') * 64 + u32::from(d[1] - b'0') * 8 + u32::from(d[2] - b'0');
-            if let Ok(decoded) = u8::try_from(value) {
-                out.push(decoded);
-                at += 4;
-                continue;
-            }
-        }
-        out.push(byte);
-        at += 1;
-    }
-    assert!(out.len() <= escaped.len());
-    out
-}
-
-/// Encodes raw bytes the way tmux writes a `%output` payload, the inverse of `unescape`.
-/// Input: raw bytes. Output: the escaped payload.
-#[cfg(test)]
-pub fn escape(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(raw.len() * 2);
-    for byte in raw {
-        if *byte < 32 || *byte == b'\\' {
-            out.extend_from_slice(format!("\\{byte:03o}").as_bytes());
-        } else {
-            out.push(*byte);
-        }
-    }
-    assert!(out.len() >= raw.len());
-    out
-}
-
-/// Whether a target is a plain pane id such as `%12`. Input: the target. Output: the answer.
-#[cfg(any(unix, test))]
-pub fn pane_id_valid(target: &str) -> bool {
-    let digits = target.strip_prefix('%').unwrap_or("");
-    !digits.is_empty() && digits.len() <= 9 && digits.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// The scrollback offset after a wheel move, kept inside the history. Inputs: the offset
 /// (0 = live screen), the move in lines (up is positive) and the history length. Output: the
 /// new offset, between 0 and the history length.
@@ -129,32 +77,6 @@ pub fn grid_for(width: f64, height: f64, cell: (f64, f64), limit: usize) -> (usi
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn unescape_decodes_octal_and_keeps_text() {
-        assert_eq!(
-            unescape(br"e\010echo z\033[?2004l\015\015\012"),
-            b"e\x08echo z\x1b[?2004l\r\r\n"
-        );
-        assert_eq!(unescape(br"a\134b"), b"a\\b");
-        assert_eq!(unescape(br"tail\01"), br"tail\01");
-        assert_eq!(unescape(br"\999"), br"\999");
-        assert_eq!(unescape(b""), b"");
-    }
-
-    #[test]
-    fn escape_round_trips_every_byte() {
-        let raw: Vec<u8> = (0..=255u8).collect();
-        assert_eq!(unescape(&escape(&raw)), raw);
-    }
-
-    #[test]
-    fn ids() {
-        assert!(pane_id_valid("%0"));
-        assert!(!pane_id_valid("%"));
-        assert!(!pane_id_valid("%1;kill-server"));
-        assert!(!pane_id_valid("%1234567890"));
-    }
 
     #[test]
     fn scroll_and_cells() {

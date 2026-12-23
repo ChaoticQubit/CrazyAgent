@@ -25,15 +25,14 @@ pub enum Step {
     Read,
 }
 
-/// What a trial reads after its step: the visible rows, whether the direct path draws the
-/// view, whether the view is its window's first responder, whether the app is active and its
+/// What a trial reads after its step: the visible rows,
+/// whether the view is its window's first responder, whether the app is active and its
 /// window key, the window's backing scale (0 with no window), the marked text, the private
 /// pasteboard's text, the view's frame as x, y, width and height in its webview's own
 /// coordinates, and that webview's height, both in points.
 #[derive(serde::Serialize, Debug, PartialEq)]
 pub struct Seen {
     pub rows: Vec<String>,
-    pub direct: bool,
     pub focused: bool,
     pub active: bool,
     pub key: bool,
@@ -148,7 +147,6 @@ fn seen(mtm: MainThreadMarker, look: Look) -> Seen {
         .is_some_and(|first| std::ptr::eq(&*first, responder));
     let seen = Seen {
         rows: look.rows,
-        direct: look.direct,
         focused,
         active: NSApplication::sharedApplication(mtm).isActive(),
         key: window.as_ref().is_some_and(|window| window.isKeyWindow()),

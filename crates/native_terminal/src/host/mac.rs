@@ -2,14 +2,14 @@
 use super::{Held, Native, with_native};
 use super::{NativeEvent, SKIPPED};
 use super::{screen, sink};
-use crate::native_term::a11y::{self, Geometry};
+use crate::a11y::{self, Geometry};
 #[cfg(feature = "native-webdriver")]
-use crate::native_term::pane::GRID_MAX;
-use crate::native_term::render::{GPU_FAULT, Shared, Surface};
-use crate::native_term::screen::Frame;
-use crate::native_term::style::Style;
-use crate::native_term::view::TermView;
-use alacritty_terminal::event::VoidListener;
+use crate::pane::GRID_MAX;
+use crate::pane::Replies;
+use crate::render::{GPU_FAULT, Shared, Surface};
+use crate::screen::Frame;
+use crate::style::Style;
+use crate::view::TermView;
 use alacritty_terminal::term::Term;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -20,7 +20,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use tauri::ipc::Channel;
 
-pub use crate::native_term::clip::Clip;
+pub use crate::clip::Clip;
 
 /// The proof that code runs on the main thread, which every AppKit call needs.
 pub type Main = MainThreadMarker;
@@ -34,15 +34,13 @@ pub fn main() -> Option<Main> {
 }
 
 /// A view's AppKit and drawing parts: its NSView above the webview, the webview its place
-/// is measured in, its surface and the backing scale key it was made at, its events channel
-/// and the wall window's project a reopen needs.
+/// is measured in, its surface and the backing scale key it was made at and its events channel.
 pub struct View {
     ns: Retained<TermView>,
     webview: Retained<NSView>,
     surface: Option<Surface>,
     pub(super) scale: u32,
     pub(super) events: Channel<NativeEvent>,
-    pub(super) project: Option<String>,
 }
 
 /// The webview a view opens over and the NSView that holds it, which the view joins.
@@ -70,7 +68,7 @@ pub fn parent_scale(parent: &Parent) -> f64 {
 /// Makes a hidden view above its webview, labelled for VoiceOver, its events going to the
 /// host's sink; macOS places it on its first layout, so the open rect is not read here.
 /// Inputs: the marker, the parent, the page id, the scale key, the open rect, the label,
-/// the events channel and the wall window's project. Output: the view; a macOS open never
+/// the events channel. Output: the view; a macOS open never
 /// fails here.
 #[allow(clippy::too_many_arguments)]
 pub fn open_view(
@@ -82,7 +80,6 @@ pub fn open_view(
     label: &str,
     _style: &Style,
     events: Channel<NativeEvent>,
-    project: Option<String>,
 ) -> Result<View, &'static str> {
     let Parent { webview, host } = parent;
     let ns = TermView::new(mtm, page, sink, screen);
@@ -95,7 +92,6 @@ pub fn open_view(
         surface: None,
         scale: key,
         events,
-        project,
     })
 }
 
@@ -197,9 +193,22 @@ pub fn marked(view: &View) -> Option<String> {
 
 /// Hands VoiceOver and the input method what a frame showed. Inputs: the view, the cell
 /// geometry and the terminal the frame came from.
-pub fn drawn(view: &View, geometry: Geometry, term: &Term<VoidListener>) {
+pub fn drawn(view: &View, geometry: Geometry, term: &Term<Replies>) {
     view.ns
         .drawn(geometry, a11y::marks(term), a11y::text_key(term));
+}
+
+/// Gives the keyboard back to the webview when this view holds it, so a covered view is
+/// typed into by nobody. Input: the view.
+pub fn blur_view(view: &View) {
+    let ns: &NSResponder = &view.ns;
+    if let Some(window) = view.ns.window()
+        && window
+            .firstResponder()
+            .is_some_and(|held| std::ptr::eq(&*held, ns))
+    {
+        let _ = window.makeFirstResponder(Some(&view.webview));
+    }
 }
 
 /// Takes a view's AppKit parts down in the order nothing can reach it after: marked text
@@ -245,13 +254,12 @@ fn backing(view: &NSView) -> f64 {
 }
 
 /// What a native-webdriver trial reads of one view: its NSView, the webview it is placed
-/// over, its visible rows, whether the direct path draws it and the private pasteboard's text.
+/// over, its visible rows and the private pasteboard's text.
 #[cfg(feature = "native-webdriver")]
 pub struct Look {
     pub view: Retained<TermView>,
     pub webview: Retained<NSView>,
     pub rows: Vec<String>,
-    pub direct: bool,
     pub pasteboard: Option<String>,
 }
 
@@ -276,7 +284,6 @@ pub fn look(window: &str, page: u64) -> Result<Look, &'static str> {
             view: entry.platform.ns.clone(),
             webview: entry.platform.webview.clone(),
             rows,
-            direct: entry.direct,
             pasteboard: clip.read(),
         })
     });
@@ -287,13 +294,28 @@ pub fn look(window: &str, page: u64) -> Result<Look, &'static str> {
     }
 }
 
+/// Moves a y counted from the top of a page to one counted from the top of the view the page
+/// draws in. On macOS that view reaches under the title bar and the page starts below it, so
+/// they differ by how much shorter the page is; a page read mid-resize that is taller than its
+/// view moves nothing. Inputs: the y, the view's height and the page's, in logical points.
+/// Output: the moved y.
+fn page_to_view_y(y: f64, view_height: f64, viewport: f64) -> f64 {
+    assert!(y.is_finite(), "a finite page y: {y}");
+    let heights = view_height.is_finite() && viewport.is_finite();
+    assert!(
+        heights,
+        "finite view and page heights: {view_height} {viewport}"
+    );
+    y + (view_height - viewport).max(0.0)
+}
+
 /// The frame a view gets in its webview's own coordinates for its host's page rect: the
 /// rect moved below the part of the webview the page does not reach, under the title bar on
 /// macOS. Inputs: the page rect, the webview's height and the page's viewport height, in
 /// points. Output: the frame.
 fn page_frame(rect: [f64; 4], webview_height: f64, viewport: f64) -> NSRect {
     let [x, y, width, height] = rect;
-    let top = crate::page_to_view_y(y, webview_height, viewport);
+    let top = page_to_view_y(y, webview_height, viewport);
     assert!(
         width >= 0.0 && height >= 0.0,
         "a page rect with no negative side"

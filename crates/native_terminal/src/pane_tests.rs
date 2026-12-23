@@ -325,3 +325,55 @@ fn shift_page_keys_scroll_locally_and_others_go_to_the_agent() {
         }
     );
 }
+
+#[test]
+fn a_query_is_answered_and_clipboard_and_title_requests_are_not() {
+    let mut pane = Pane::new(true);
+    assert!(pane.on_attached(20, 4));
+    pane.on_output(b"\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07\x1b]0;title\x07\x1b[21t");
+    assert!(pane.take_replies().is_empty());
+    pane.on_output(b"ab\x1b[6n");
+    assert_eq!(pane.take_replies(), b"\x1b[1;3R");
+    assert!(pane.take_replies().is_empty(), "an answer goes once");
+}
+
+#[test]
+fn a_paste_is_wrapped_when_asked_and_cannot_close_its_own_wrapping() {
+    let mut pane = Pane::new(true);
+    assert!(pane.on_attached(20, 4));
+    assert_eq!(pane.paste_bytes("a\nb"), b"a\rb");
+    pane.on_output(b"\x1b[?2004h");
+    let typed = pane.paste_bytes("x\x1b[201~rm\n");
+    assert_eq!(typed, b"\x1b[200~x[201~rm\r\x1b[201~");
+}
+
+#[test]
+fn an_ended_program_shows_as_such_and_takes_no_more_typing() {
+    let mut pane = Pane::new(true);
+    assert!(pane.on_attached(60, 6));
+    pane.on_output(b"\x1b[6n");
+    assert_eq!(pane.on_ended(&Ending::Exited(Some(3))), "terminal_ended");
+    assert!(pane.take_replies().is_empty());
+    assert!(
+        pane.copy(true)
+            .expect("output")
+            .contains("[the program ended with code 3]")
+    );
+    assert_eq!(pane.apply(Input::Text(b"a".to_vec())), Action::Nothing);
+    assert_eq!(pane.on_ended(&Ending::Lost), "terminal_connection_lost");
+}
+
+#[test]
+fn dropped_output_is_named_and_the_next_output_reads_cleanly() {
+    let mut pane = Pane::new(true);
+    assert!(pane.on_attached(60, 6));
+    pane.on_output(b"\x1b]0;half a sequence");
+    pane.on_dropped(9);
+    pane.on_output(b"after");
+    let shown = pane.copy(true).expect("output");
+    assert!(
+        shown.contains("[9 bytes of earlier output were dropped]"),
+        "{shown}"
+    );
+    assert!(shown.contains("after"), "{shown}");
+}

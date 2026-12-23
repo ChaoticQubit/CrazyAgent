@@ -2,33 +2,25 @@
 use super::a11y;
 use super::a11y::Geometry;
 use super::codec;
-use super::control::{Control, Event};
-use super::ended::ended_final;
 use super::event::{MouseKind, ViewEvent};
-#[cfg(unix)]
-use super::pane::GRID_MIN;
 #[cfg(windows)]
 use super::pane::Pane;
 use super::pane::{Action, GRID_MAX, Input};
 use super::render::{GPU_FAULT, Shared};
 use super::screen;
 use super::style::Style;
-use super::table::{Direct, Entry, Outbox, Table, Told, VIEWS_MAX, changes};
-use crate::bridge::BridgeError;
-use crate::bridge::feed::{EngineFeed, Fed, FeedEvent, Opener, Opening, Wake};
-use crate::bridge::terminal::{NATIVE_OVERFLOW, Reservation, Session, ViewKey};
-use alacritty_terminal::event::VoidListener;
+use super::table::{Entry, Outbox, Table, Told, VIEWS_MAX, changes};
+use crate::pane::Replies;
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::Term;
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry as Slot;
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
+use tauri::AppHandle;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager};
 use tokio::sync::mpsc;
 
 /// The macOS halves of the host: the AppKit view, its place, focus and drawing hand-off.
@@ -54,11 +46,20 @@ use platform::View;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub use platform::{Look, look, trial_scale};
 
-/// The most engine feed events waiting for the main thread.
-const INBOX_MAX: usize = 4096;
+/// The most output messages waiting for the main thread; a feeder waits past it.
+const INBOX_MAX: usize = 64;
 
-/// The most events one drain applies before it lets the main loop run again.
-const DRAIN_MAX: usize = 512;
+/// The most messages one drain applies before it lets the main loop run again.
+const DRAIN_MAX: usize = 16;
+
+/// The most bytes of output one [`Fed::Output`] carries.
+pub const OUTPUT_BYTES_MAX: usize = 64 * 1024;
+
+/// The most messages a view's [`Wire`] holds before the view ends as overflowed.
+pub const WIRE_MAX: usize = 256;
+
+/// The end code of a view whose typing outran its program.
+pub const INPUT_OVERFLOW: &str = "native_terminal_input_overflow";
 
 /// The most rounds the outermost host call spends on events AppKit sent meanwhile.
 const SETTLE_ROUNDS: usize = 8;
@@ -72,17 +73,6 @@ const LATER_TRIES: u8 = 8;
 
 /// The cursor blink half period, as the xterm panel blinks.
 const BLINK: Duration = Duration::from_millis(600);
-
-/// The engine feed codes an open can answer with, kept as they are; any other is
-/// `native_terminal_open_failed`.
-const OPEN_CODES: [&str; 4] = [
-    "terminal_size_bounds",
-    "native_view_opened",
-    "native_view_unbound",
-    "terminal_state_failed",
-];
-
-const _: () = assert!(SETTLE_ROUNDS > 0 && DRAIN_MAX > 0 && DRAIN_MAX < INBOX_MAX);
 
 /// The code a host's `paint` gives for a frame it did not draw and that leaves the view
 /// dirty for the next pass: no surface yet, or a draw the GPU skipped without a fault.
@@ -99,17 +89,61 @@ thread_local! {
 }
 
 static APP: OnceLock<AppHandle> = OnceLock::new();
+static INBOX: OnceLock<mpsc::Sender<Fed>> = OnceLock::new();
 static SCHEDULED: AtomicBool = AtomicBool::new(false);
 static BLINKING: AtomicBool = AtomicBool::new(false);
 
-/// What a native view tells its panel, as `NativeEvent` in native-terminal.ts.
+/// What a native view asks of the program behind it. The view's sender drops when the view
+/// is gone.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Wire {
+    /// Bytes to type: what the owner typed or pasted, or the terminal's answer to a query.
+    Input(Vec<u8>),
+    /// The grid the view now draws.
+    Resize { cols: u16, rows: u16 },
+}
+
+/// Why a view's program no longer answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// The program ended, with its exit code when it has one.
+    Exited(Option<i32>),
+    /// The connection to the host was lost.
+    Lost,
+    /// The host refused, with its fixed code.
+    Refused(String),
+}
+
+/// What a view is told about its program.
+#[derive(Debug)]
+pub enum Fed {
+    /// Output, after `dropped` bytes the bounded buffer no longer held.
+    Output {
+        view: u64,
+        bytes: Vec<u8>,
+        dropped: u64,
+    },
+    /// The program no longer answers; the view keeps what it shows and types nothing more.
+    Ended { view: u64, ending: Ending },
+}
+
+/// Hands a view something its program did, from any thread. It waits while the main loop is
+/// behind. Input: the message. Output: whether a host takes messages at all.
+pub async fn feed(fed: Fed) -> bool {
+    let Some(inbox) = INBOX.get() else {
+        return false;
+    };
+    if inbox.send(fed).await.is_err() {
+        return false;
+    }
+    schedule();
+    true
+}
+
+/// What a native view tells its page.
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum NativeEvent {
-    Ready {
-        cols: u16,
-        rows: u16,
-    },
     Menu {
         x: f64,
         y: f64,
@@ -120,10 +154,11 @@ pub enum NativeEvent {
     Behind {
         behind: bool,
     },
+    /// The view's program no longer answers (`closed` false), or the view itself is gone
+    /// (`closed` true).
     Ended {
         code: String,
-        #[serde(rename = "final")]
-        last: bool,
+        closed: bool,
     },
 }
 
@@ -131,25 +166,26 @@ pub enum NativeEvent {
 /// refused.
 pub const LABEL_BYTES_MAX: usize = 256;
 
-/// One open checked off the main thread: the calling window, the agent window name, the
-/// screen reader label, the place the shared gate took, the tmux program and engine socket
-/// when the direct path may draw it, the page place and the page's viewport height, the
-/// style, whether it opens covered, whether its keys go through, the wall window's project
-/// and the events channel.
+/// One open checked off the main thread: the calling window, the screen reader label, the
+/// page place and the page's viewport height, the style, whether it opens covered, the events
+/// channel and where the view's typing goes.
 pub struct Open {
     pub window: String,
-    pub name: String,
     pub label: String,
-    pub place: Reservation,
-    pub direct: Option<(PathBuf, PathBuf)>,
     pub rect: [f64; 4],
     pub viewport: f64,
     pub style: Style,
     pub covered: bool,
-    pub keys: bool,
-    pub tile: bool,
-    pub project: Option<String>,
     pub events: Channel<NativeEvent>,
+    pub wire: mpsc::Sender<Wire>,
+}
+
+/// A view's id and the grid it opened with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Opened {
+    pub view: u64,
+    pub cols: u16,
+    pub rows: u16,
 }
 
 /// One page call on an open view.
@@ -160,7 +196,6 @@ pub enum Command {
     Copy(bool),
     Paste(String),
     Jump,
-    Keys(bool),
     Close,
 }
 
@@ -174,11 +209,7 @@ enum Held {
 
 /// Everything the native terminals hold on the main thread.
 pub struct Native {
-    app: AppHandle,
-    feed: EngineFeed,
     inbox: mpsc::Receiver<Fed>,
-    control: Option<Control>,
-    direct: Arc<Mutex<Direct<Event>>>,
     table: Table<View>,
     shared: HashMap<u32, Shared>,
     style: Option<Style>,
@@ -190,16 +221,6 @@ fn scale_key(scale: f64) -> u32 {
     let key = (scale.clamp(1.0, 4.0) * 100.0).round() as u32;
     assert!((100..=400).contains(&key));
     key
-}
-
-fn io_code(error: &std::io::Error) -> &'static str {
-    let text = error.to_string();
-    let code = OPEN_CODES
-        .into_iter()
-        .find(|code| *code == text)
-        .unwrap_or("native_terminal_open_failed");
-    assert!(!code.is_empty());
-    code
 }
 
 /// Asks the main loop for one drain, coalesced: a burst of events costs one wake. Runs on
@@ -314,26 +335,29 @@ pub async fn on_main<T: Send + 'static>(
 }
 
 /// Opens one view above the calling page's webview; on the main thread. Inputs: the app,
-/// the marker, the WKWebView pointer and the checked open. Output: the page's view id, or
-/// a plain code with the place given back.
+/// the marker, the webview pointer and the checked open. Output: the view and its grid.
+///
+/// # Errors
+///
+/// A plain code when no view can be made.
 pub fn open(
     app: &AppHandle,
     mtm: platform::Main,
     pointer: platform::Webview,
     open: Open,
-) -> Result<u64, &'static str> {
+) -> Result<Opened, &'static str> {
     let _ = APP.set(app.clone());
     NATIVE.with(|cell| {
         if let Ok(mut held) = cell.try_borrow_mut()
             && held.is_none()
         {
-            *held = Some(Native::started(app));
+            *held = Some(Native::started());
         }
     });
     let opened = with_native(|native| native.open(mtm, pointer, open));
-    let page = opened.map_err(|_| "native_terminal_main_busy")??;
-    assert!(page > 0);
-    Ok(page)
+    let opened = opened.map_err(|_| "native_terminal_main_busy")??;
+    assert!(opened.view > 0);
+    Ok(opened)
 }
 
 /// Applies one page call to a view the calling window opened; on the main thread. A
@@ -350,7 +374,7 @@ pub fn command(window: &str, page: u64, call: Command) -> Result<(), &'static st
 }
 
 /// Takes out every view a window opened, telling no page, as that window's page reloads
-/// or the window closes; their feeds and direct paths close with them. It runs on the main
+/// or the window closes; their wires drop with them. It runs on the main
 /// thread after work queued before it, so a view the new page opens later stays. Inputs:
 /// the app and the window label.
 pub fn window_gone(app: &AppHandle, window: &str) {
@@ -409,36 +433,21 @@ fn start_blink() {
 }
 
 impl Native {
-    fn started(app: &AppHandle) -> Native {
-        let terminals = Arc::clone(&app.state::<crate::TerminalState>().0);
-        let opening = app.clone();
-        let opener: Opener = Arc::new(
-            move |key: ViewKey, grid: (u16, u16), kind: Session| -> Opening {
-                let app = opening.clone();
-                Box::pin(async move {
-                    let state = app.state::<crate::NativeState>();
-                    let mut bridge = crate::lock(&state).await?;
-                    bridge
-                        .open_terminal(key.agent, key.pane, Some(grid), kind)
-                        .await
-                })
-            },
-        );
+    fn started() -> Native {
         let (sender, inbox) = mpsc::channel(INBOX_MAX);
-        let wake: Wake = Arc::new(schedule);
+        let inbox = match INBOX.set(sender) {
+            Ok(()) => inbox,
+            Err(_) => unreachable!("the native state is made once"),
+        };
         let native = Native {
-            app: app.clone(),
-            feed: EngineFeed::new(terminals, opener, sender, wake),
             inbox,
-            control: None,
-            direct: Arc::new(Mutex::new(Direct::default())),
             table: Table::default(),
             shared: HashMap::new(),
             style: None,
             shown: true,
             clip: platform::Clip::new(),
         };
-        assert!(native.table.is_empty() && native.control.is_none());
+        assert!(native.table.is_empty());
         native
     }
 
@@ -456,7 +465,7 @@ impl Native {
                 return;
             }
             for page in over {
-                self.end(page, NATIVE_OVERFLOW);
+                self.end(page, INPUT_OVERFLOW);
             }
             for (page, event) in events {
                 self.on_view(page, event);
@@ -473,8 +482,7 @@ impl Native {
         assert!(self.table.pages().len() <= VIEWS_MAX);
     }
 
-    /// Takes waiting engine feed and direct-path events, a bounded batch, and asks for
-    /// another drain when more wait.
+    /// Takes waiting output, a bounded batch, and asks for another drain when more wait.
     fn drain(&mut self) {
         let mut taken = 0;
         while taken < DRAIN_MAX {
@@ -482,36 +490,54 @@ impl Native {
                 break;
             };
             taken += 1;
-            if let Some(event) = self.feed.take(fed) {
-                self.on_feed(event);
-            }
+            self.on_fed(fed);
         }
-        let (direct, lost) = self
-            .direct
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(DRAIN_MAX);
-        let more = taken == DRAIN_MAX || direct.len() == DRAIN_MAX;
-        for event in direct {
-            self.on_direct(event);
-        }
-        if lost {
-            self.on_direct(Event::Closed);
-        }
-        if more {
+        if taken == DRAIN_MAX {
             schedule();
         }
         assert!(taken <= DRAIN_MAX);
     }
-}
 
-impl Native {
+    fn on_fed(&mut self, fed: Fed) {
+        match fed {
+            Fed::Output {
+                view,
+                bytes,
+                dropped,
+            } => {
+                assert!(bytes.len() <= OUTPUT_BYTES_MAX);
+                let Some(entry) = self.table.get_mut(view) else {
+                    return;
+                };
+                if dropped > 0 {
+                    entry.pane.on_dropped(dropped);
+                }
+                entry.pane.on_output(&bytes);
+                let replies = entry.pane.take_replies();
+                if !replies.is_empty() {
+                    self.send(view, Wire::Input(replies));
+                }
+                self.tell(view);
+            }
+            Fed::Ended { view, ending } => {
+                let Some(entry) = self.table.get_mut(view) else {
+                    return;
+                };
+                let code = entry.pane.on_ended(&ending);
+                let _ = entry.platform.events.send(NativeEvent::Ended {
+                    code,
+                    closed: false,
+                });
+            }
+        }
+    }
+
     fn open(
         &mut self,
         mtm: platform::Main,
         pointer: platform::Webview,
         open: Open,
-    ) -> Result<u64, &'static str> {
+    ) -> Result<Opened, &'static str> {
         if self.table.full() {
             return Err("native_terminal_views_full");
         }
@@ -520,26 +546,10 @@ impl Native {
             self.restyle(open.style.clone())?;
         }
         let key = scale_key(platform::parent_scale(&parent));
-        let grid = self.grid(key, open.rect)?;
-        let direct = match &open.direct {
-            Some((tmux, socket)) => self.ensure_control(tmux, socket),
-            None => false,
-        };
+        let (cols, rows) = self.grid(key, open.rect)?;
         let style = self.style.as_ref().ok_or("native_terminal_style_invalid")?;
         let page = self.table.fresh();
-        let kind = match (direct, open.tile) {
-            (true, true) => Session::Follow,
-            (true, false) => Session::Input,
-            (false, _) => Session::Full,
-        };
-        self.feed
-            .bind(page, open.place, kind)
-            .map_err(|error| error.code)?;
-        if let Err(error) = self.feed.open(page, grid) {
-            self.feed.close(page);
-            return Err(io_code(&error));
-        }
-        let opened = platform::open_view(
+        let platform = platform::open_view(
             mtm,
             parent,
             page,
@@ -548,36 +558,34 @@ impl Native {
             &open.label,
             style,
             open.events,
-            open.project,
-        );
-        let platform = match opened {
-            Ok(platform) => platform,
-            Err(code) => {
-                self.feed.close(page);
-                return Err(code);
-            }
-        };
+        )?;
+        let mut pane = super::pane::Pane::new(true);
+        if !pane.on_attached(cols, rows) {
+            let _ = platform::dismiss_view(platform);
+            return Err("terminal_size_bounds");
+        }
         let entry = Entry {
             window: open.window,
-            name: open.name,
-            pane: super::pane::Pane::new(open.keys),
-            feed: page,
-            direct,
-            tile: open.tile,
-            asked: grid,
+            pane,
+            asked: (cols, rows),
             rect: open.rect,
             viewport: open.viewport,
             covered: open.covered,
             told: Told::default(),
             carry: 0.0,
+            wire: open.wire,
             platform,
         };
         self.table.insert(page, entry);
         if self.style.as_ref().is_some_and(|style| style.blink) {
             start_blink();
         }
-        assert!(self.table.page_of(page) == Some(page));
-        Ok(page)
+        self.layout(page);
+        Ok(Opened {
+            view: page,
+            cols,
+            rows,
+        })
     }
 
     fn grid(&mut self, key: u32, rect: [f64; 4]) -> Result<(u16, u16), &'static str> {
@@ -591,36 +599,6 @@ impl Native {
         assert!(grid.0 >= 2 && grid.1 >= 2);
         assert!(usize::from(grid.0) <= GRID_MAX && usize::from(grid.1) <= GRID_MAX);
         Ok(grid)
-    }
-
-    fn ensure_control(&mut self, tmux: &std::path::Path, socket: &std::path::Path) -> bool {
-        assert!(tmux.is_absolute());
-        assert!(socket.is_absolute());
-        if self.control.is_some() {
-            return true;
-        }
-        let queue = Arc::clone(&self.direct);
-        let sink = move |event: Event| {
-            let kept = queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push(event);
-            schedule();
-            kept
-        };
-        self.control = Control::attach(tmux, socket, sink).ok();
-        self.control.is_some()
-    }
-
-    /// Lets the direct path's client go: its drop detaches it and joins its reader, and
-    /// what that reader left is forgotten, so no stale `Closed` reaches the next client.
-    fn drop_control(&mut self) {
-        self.control = None;
-        self.direct
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
-        assert!(self.control.is_none());
     }
 
     fn restyle(&mut self, style: Style) -> Result<(), &'static str> {
@@ -682,6 +660,9 @@ impl Native {
             }
             Command::Cover(covered) => {
                 entry.covered = covered;
+                if covered {
+                    platform::blur_view(&entry.platform);
+                }
                 Action::Nothing
             }
             Command::Focus => {
@@ -700,10 +681,6 @@ impl Native {
                 entry.pane.jump();
                 Action::Local
             }
-            Command::Keys(on) => {
-                entry.pane.set_keys(on);
-                return Ok(());
-            }
             Command::Close => {
                 self.dismiss(page);
                 assert!(self.table.get(page).is_none());
@@ -718,178 +695,14 @@ impl Native {
 }
 
 impl Native {
-    fn on_feed(&mut self, event: FeedEvent) {
-        match event {
-            FeedEvent::Attached { view, cols, rows } => self.attached(view, cols, rows),
-            FeedEvent::Output { view, bytes } => {
-                let Some(page) = self.table.page_of(view) else {
-                    return;
-                };
-                if let Some(entry) = self.table.get_mut(page) {
-                    entry.pane.on_output(&bytes);
-                }
-                self.tell(page);
-            }
-            FeedEvent::Ended { view, code } => {
-                if let Some(page) = self.table.page_of(view) {
-                    self.end(page, &code);
-                }
-            }
-        }
-    }
-
-    fn attached(&mut self, feed: u64, cols: u16, rows: u16) {
-        assert!(feed > 0);
-        let Some(page) = self.table.page_of(feed) else {
-            return;
-        };
-        let Some(entry) = self.table.get_mut(page) else {
-            return;
-        };
-        if !entry.pane.on_attached(cols, rows) {
-            self.end(page, "terminal_size_bounds");
-            return;
-        }
-        let bound = match (entry.direct, self.control.as_mut()) {
-            (true, Some(control)) => control.bind(page, &entry.name).is_ok(),
-            (direct, _) => !direct,
-        };
-        entry.told = Told::default();
-        let _ = entry
-            .platform
-            .events
-            .send(NativeEvent::Ready { cols, rows });
-        if !bound {
-            self.reopen(page);
-        }
-        self.layout(page);
-        assert!(self.table.get(page).is_none_or(|e| e.pane.ready()));
-    }
-
-    /// Applies one direct-path event. A refused view reopens engine-fed, and a closed
-    /// client, including one that bound a view after it closed, reopens every direct view
-    /// engine-fed, so no view waits for output from a client that is gone. A pane's new size
-    /// reaches only the views that follow it; one no mirror holds reopens them engine-fed.
-    /// Input: the event.
-    fn on_direct(&mut self, event: Event) {
-        match event {
-            #[cfg(unix)]
-            Event::Restored { view, bytes, grid } => {
-                if let Some(entry) = self.table.get_mut(view).filter(|e| e.direct) {
-                    if entry.follows() {
-                        entry.pane.resize(grid);
-                    }
-                    entry.pane.on_output(&bytes);
-                }
-                self.tell(view);
-            }
-            #[cfg(unix)]
-            Event::Sized { views, grid } => {
-                let fits = [grid.0, grid.1]
-                    .iter()
-                    .all(|side| (GRID_MIN..=GRID_MAX).contains(side));
-                for page in views {
-                    let Some(entry) = self.table.get_mut(page).filter(|e| e.follows()) else {
-                        continue;
-                    };
-                    if !fits {
-                        self.reopen(page);
-                        continue;
-                    }
-                    entry.pane.resize(grid);
-                    self.tell(page);
-                }
-            }
-            #[cfg(unix)]
-            Event::Output { views, bytes } => {
-                for page in views {
-                    if let Some(entry) = self.table.get_mut(page).filter(|e| e.direct) {
-                        entry.pane.on_output(&bytes);
-                    }
-                    self.tell(page);
-                }
-            }
-            #[cfg(unix)]
-            Event::Refused { view, .. } => self.reopen(view),
-            Event::Closed => {
-                self.drop_control();
-                for page in self.table.direct_pages() {
-                    self.reopen(page);
-                }
-                assert!(self.table.direct_pages().is_empty());
-            }
-        }
-    }
-
-    /// Drops a view whose direct path was refused to engine-fed output: its input-only
-    /// session closes, and a full session opens under a fresh feed id through the shared
-    /// gate again; the page keeps its id. Input: the page id.
-    fn reopen(&mut self, page: u64) {
-        let Some(entry) = self.table.get(page).filter(|e| e.direct) else {
-            return;
-        };
-        let old = entry.feed;
-        let (window, name) = (entry.window.clone(), entry.name.clone());
-        let project = entry.platform.project.clone();
-        self.feed.close(old);
-        if let Some(control) = self.control.as_mut() {
-            control.close(page);
-        }
-        let Some((_, new)) = self.table.refeed(page) else {
-            return;
-        };
-        assert!(new > old);
-        let app = self.app.clone();
-        tauri::async_runtime::spawn(async move {
-            let placed = crate::native_place(&app, &window, &name, project.as_deref()).await;
-            later(&app, LATER_TRIES, move |native| {
-                native.reopened(page, new, placed)
-            });
-        });
-        assert!(
-            self.table
-                .get(page)
-                .is_some_and(|e| !e.direct && e.feed == new)
-        );
-    }
-
-    fn reopened(&mut self, page: u64, feed: u64, placed: Result<Reservation, BridgeError>) {
-        let Some(entry) = self.table.get(page).filter(|e| e.feed == feed) else {
-            return;
-        };
-        let (rect, key) = (entry.rect, entry.platform.scale);
-        let place = match placed {
-            Ok(place) => place,
-            Err(error) => return self.end(page, error.code),
-        };
-        let grid = match self.grid(key, rect) {
-            Ok(grid) => grid,
-            Err(code) => return self.end(page, code),
-        };
-        if let Err(error) = self.feed.bind(feed, place, Session::Full) {
-            return self.end(page, error.code);
-        }
-        if let Err(error) = self.feed.open(feed, grid) {
-            self.end(page, io_code(&error));
-        }
-        assert!(self.table.get(page).is_none_or(|e| !e.direct));
-    }
-
-    /// Takes a view out in the order nothing can reach it after: its feed and direct path
-    /// closed, marked text dropped, its surface before its NSView. Input: the page id.
-    /// Output: its events channel, if it was open.
+    /// Takes a view out: its wire dropped, marked text dropped, its surface before its
+    /// NSView. Input: the page id. Output: its events channel, if it was open.
     fn dismiss(&mut self, page: u64) -> Option<Channel<NativeEvent>> {
         let entry = self.table.remove(page)?;
-        self.feed.close(entry.feed);
-        if let Some(control) = self.control.as_mut() {
-            control.close(page);
-        }
         let events = platform::dismiss_view(entry.platform);
         if self.table.is_empty() {
-            self.drop_control();
             BLINKING.store(false, Ordering::Release);
         }
-        assert!(self.table.page_of(entry.feed).is_none());
         assert!(self.table.get(page).is_none());
         Some(events)
     }
@@ -897,10 +710,9 @@ impl Native {
     fn end(&mut self, page: u64, code: &str) {
         assert!(!code.is_empty());
         if let Some(events) = self.dismiss(page) {
-            let last = ended_final(code);
             let _ = events.send(NativeEvent::Ended {
                 code: code.to_owned(),
-                last,
+                closed: true,
             });
         }
         assert!(self.table.get(page).is_none());
@@ -926,6 +738,9 @@ impl Native {
         let Some(entry) = table.get_mut(page) else {
             return;
         };
+        if !heard(entry.covered, &event) {
+            return;
+        }
         let action = match event {
             ViewEvent::Key(input) => entry.pane.apply(input),
             ViewEvent::Wheel {
@@ -974,27 +789,32 @@ impl Native {
         };
         self.act(page, action);
         self.tell(page);
-        assert!(self.table.get(page).is_none_or(|e| e.feed > 0));
     }
 
-    /// Sends what an input asks for through the engine feed. A refusal needs no answer
-    /// here: a full typing queue ends the view through the feed's own `Ended`, and input
-    /// before the attach or after an end has no session to reach. Inputs: the page id and
-    /// the action.
+    /// Sends what an input asks for down the view's wire. Inputs: the page id and the
+    /// action.
     fn act(&mut self, page: u64, action: Action) {
-        let Some(feed) = self.table.get(page).map(|entry| entry.feed) else {
+        let Some(entry) = self.table.get(page) else {
             return;
         };
-        assert!(feed > 0);
-        let sent = match action {
-            Action::Input { bytes, wheel } => self.feed.input(feed, &bytes, wheel),
-            Action::Paste { text } => self.feed.paste(feed, text.as_bytes()),
-            Action::Local | Action::Nothing => Ok(()),
+        let bytes = match action {
+            Action::Input { bytes, .. } => bytes,
+            Action::Paste { text } => entry.pane.paste_bytes(&text),
+            Action::Local | Action::Nothing => return,
         };
-        match sent {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => schedule(),
-            Err(_) => {}
+        if !bytes.is_empty() {
+            self.send(page, Wire::Input(bytes));
+        }
+    }
+
+    /// Puts one message on a view's wire; a full wire ends the view, since dropping typed
+    /// bytes would change what the program reads. Inputs: the page id and the message.
+    fn send(&mut self, page: u64, wire: Wire) {
+        let Some(entry) = self.table.get(page) else {
+            return;
+        };
+        if let Err(mpsc::error::TrySendError::Full(_)) = entry.wire.try_send(wire) {
+            self.end(page, INPUT_OVERFLOW);
         }
     }
 
@@ -1017,6 +837,12 @@ impl Native {
         entry.told = now;
         assert_eq!(entry.told, now);
     }
+}
+
+/// Whether a covered or uncovered view takes an event. A covered view is not the terminal
+/// the owner sees, so nothing types into it or reads its board.
+fn heard(covered: bool, event: &ViewEvent) -> bool {
+    !covered || matches!(event, ViewEvent::Focus(_) | ViewEvent::Marked)
 }
 
 /// The copy chord of a host without Cmd (Ctrl+C, Ctrl+Shift+C), as the panel off a Mac: a
@@ -1080,7 +906,7 @@ fn mouse(
 /// fits its pane, else as many as fit, ending at the cursor's row, as for a wall tile whose
 /// window a sizer holds taller. Inputs: the view's page rect, its mirror and the cell size.
 /// Output: the first row and the count.
-fn view_rows(rect: [f64; 4], term: &Term<VoidListener>, cell: (f64, f64)) -> (usize, usize) {
+fn view_rows(rect: [f64; 4], term: &Term<Replies>, cell: (f64, f64)) -> (usize, usize) {
     let lines = term.screen_lines();
     let fit = codec::grid_for(rect[2], rect[3], cell, GRID_MAX)
         .1
@@ -1164,7 +990,6 @@ impl Native {
         let Native {
             table,
             shared,
-            feed,
             style,
             ..
         } = self;
@@ -1191,17 +1016,17 @@ impl Native {
         };
         let made = platform::fit(view, shared, pixels);
         let grid = codec::grid_for(width, height, shared.cell_points(), GRID_MAX);
-        if entry.follows() {
-            let size = (
-                u16::try_from(grid.0).unwrap_or(u16::MAX),
-                u16::try_from(grid.1).unwrap_or(u16::MAX),
-            );
-            if size != entry.asked && feed.resize(entry.feed, size).is_ok() {
-                entry.asked = size;
-            }
-        } else if let Some(size) = entry.pane.resize(grid) {
+        let _ = entry.pane.resize(grid);
+        let size = (
+            u16::try_from(grid.0).unwrap_or(u16::MAX),
+            u16::try_from(grid.1).unwrap_or(u16::MAX),
+        );
+        let resize = Wire::Resize {
+            cols: size.0,
+            rows: size.1,
+        };
+        if size != entry.asked && entry.wire.try_send(resize).is_ok() {
             entry.asked = size;
-            let _ = feed.resize(entry.feed, size);
         }
         entry.pane.dirty = true;
         if !made {
@@ -1267,6 +1092,19 @@ impl Native {
             self.end(page, code);
             assert!(self.table.get(page).is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod heard_tests {
+    use super::{Input, ViewEvent, heard};
+
+    #[test]
+    fn a_covered_view_takes_no_typing_and_no_paste() {
+        let key = ViewEvent::Key(Input::Text(b"a".to_vec()));
+        assert!(heard(false, &key) && heard(false, &ViewEvent::Paste));
+        assert!(!heard(true, &key) && !heard(true, &ViewEvent::Paste));
+        assert!(heard(true, &ViewEvent::Marked));
     }
 }
 
