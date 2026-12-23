@@ -784,6 +784,7 @@ fn dropping_an_idle_proxy_stops_its_accept_thread_at_once() {
 /// Answers `GET /hop` with a redirect to a private name and any other request with a fixed
 /// body, one connection at a time.
 #[cfg(target_os = "macos")]
+#[expect(clippy::disallowed_methods, reason = "a test fixture")]
 fn web_fixture() -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -833,6 +834,7 @@ fn fixture_or_public(address: IpAddr) -> bool {
 /// changed lookup, and cannot connect to anything without the proxy.
 #[cfg(target_os = "macos")]
 #[test]
+#[expect(clippy::disallowed_methods, reason = "a test fixture")]
 fn a_sandboxed_program_reaches_the_web_only_as_the_proxy_rule_allows() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap();
