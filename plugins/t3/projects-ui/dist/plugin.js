@@ -1862,9 +1862,91 @@ async function createAct(host      , id        , inputs                         
 return { creating, createPage, createAct };
 })();
 
+const __m10 = (() => {
+const { adopt } = __m1;
+const { button, clean, el, heading, row, stack, text } = __m2;
+const SENTENCES                                   = {
+  projects_home_unset: "Choose your projects folder first, on Home.",
+  home_source_missing: "That folder isn't there anymore. Choose it again.",
+  home_source_not_folder: "Choose a folder, not a file or a link.",
+  home_source_invalid: "Choose a folder, not a file or a link.",
+  home_source_in_home: "This folder is already in your projects folder. Add it from New project by its name.",
+  home_source_unsafe: "This is your home folder, a system folder or the app's data, or holds one, so it can't be added.",
+  home_source_owner: "This folder belongs to another user, so it can't be added.",
+  home_source_hidden: "Hidden folders can't be added. Rename the folder so it has a plain name first.",
+  home_source_name: "Rename the folder so it has a plain name first.",
+  home_source_added: "This folder holds, or sits inside, a folder you already added.",
+  home_destination_exists: "You already have a folder with this name. Rename one of them first.",
+  home_places_full: "No more folders can be added where they are. Copy it in instead.",
+  home_copy_linked_checkout: "This folder is a git worktree or submodule of another repository, so a copy would still share it. Use it where it is instead.",
+  home_copy_special_file: "The folder holds a device or pipe file that can't be copied.",
+  home_copy_too_large: "The folder has too many files or levels to copy. Use it where it is instead.",
+  home_copy_unverified: "The copy didn't match the original, so only the original was kept.",
+  home_copy_failed: "Couldn't copy the folder. The original is untouched. Try again.",
+  folder_dialog_failed: "The folder window couldn't open.",
+  projects_folder_unknown: "The copy isn't there yet. Try Add project again in a moment. If it never appears, the copy failed and the original is untouched.",
+  projects_exists: "Another project already uses that name. Rename the folder first.",
+};
+
+let flow       = { step: "closed" };
+
+const adding = ()          => flow.step !== "closed";
+
+function said(code        )         {
+  if (code === "owner_declined") return "";
+  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : `That didn't work (${code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+function existingPage()       {
+  const title = heading("Add an existing folder");
+  if (flow.step === "added") {
+    return stack(title, text(`${clean(flow.name)} is added.`),
+      row(button("Open project", `go:project:overview:${flow.id}`), button("Done", "existing:close")));
+  }
+  const note = flow.step !== "closed" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : [];
+  if (flow.step === "copying") {
+    return stack(title, text(`${clean(flow.folder)} is still copying into your projects folder.`), ...note,
+      row(button("Add project", "existing:adopt"), button("Close", "existing:close")));
+  }
+  return stack(title,
+    text("Set up a project you already have where it is, or copy it into your projects folder. The original is never changed by a copy.", "muted"),
+    ...note,
+    row(button("Use where it is", "existing:here"), button("Copy it in", "existing:copy"), button("Cancel", "existing:close")));
+}
+
+async function add(host      , folder        , copying         )                {
+  const added = await adopt(host, folder);
+  if (added.ok) return { step: "added", id: added.value.id, name: added.value.name };
+  const refusal = added.refusal;
+  const note = said("code" in refusal ? refusal.code : refusal.kind);
+  return copying ? { step: "copying", folder, note } : { step: "open", note };
+}
+
+async function pick(host      , capability        )                {
+  const answer = await host.call(capability, {});
+  if (!("ok" in answer)) {
+    const refusal = answer.refused;
+    return { step: "open", note: said("code" in refusal ? refusal.code : refusal.kind) };
+  }
+  const { folder, copying } = (answer.ok ?? {})                                                       ;
+  if (typeof folder !== "string") return { step: "open", note: said("sdk_reply_invalid") };
+  return copying === true ? { step: "copying", folder, note: "" } : add(host, folder, false);
+}
+
+async function existingAct(host      , id        )                {
+  if (id === "existing:open") flow = { step: "open", note: "" };
+  else if (id === "existing:close") flow = { step: "closed" };
+  else if (id === "existing:here") flow = await pick(host, "owner.add_folder_in_place");
+  else if (id === "existing:copy") flow = await pick(host, "owner.copy_folder_in");
+  else if (id === "existing:adopt" && flow.step === "copying") flow = await add(host, flow.folder, true);
+}
+return { adding, existingPage, existingAct };
+})();
+
 const { list } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
 const { createAct, createPage, creating } = __m9;
+const { adding, existingAct, existingPage } = __m10;
 const { runAct, runsSection } = __m8;
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -1913,7 +1995,7 @@ function failed()       {
 async function grid(host      )                {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = button("New project", "new:open");
+  const create = row(button("New project", "new:open"), button("Add an existing folder", "existing:open"));
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
@@ -1959,11 +2041,13 @@ async function nav(host      )                {
 async function render(host      , input             )                       {
   if (input.page === "nav") return reply(await nav(host), KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
-  return creating() ? reply(await createPage(host), [...KINDS, ...RUN_KINDS]) : reply(await grid(host), KINDS);
+  if (creating()) return reply(await createPage(host), [...KINDS, ...RUN_KINDS]);
+  return reply(adding() ? existingPage() : await grid(host), KINDS);
 }
 
 async function act(host      , action                                                                             )                {
   if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  else if (action.id.startsWith("existing:")) await existingAct(host, action.id);
   else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;
   else if (action.id.startsWith("more:")) after = action.id.slice("more:".length);

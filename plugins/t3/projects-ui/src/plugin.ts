@@ -4,6 +4,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
+import { adding, existingAct, existingPage } from "./existing.ts";
 import { runAct, runsSection } from "./runs.ts";
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -58,7 +59,7 @@ function failed(): Tree {
 async function grid(host: Host): Promise<Tree> {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = button("New project", "new:open");
+  const create = row(button("New project", "new:open"), button("Add an existing folder", "existing:open"));
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
@@ -109,13 +110,15 @@ async function nav(host: Host): Promise<Tree> {
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "nav") return reply(await nav(host), KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
-  return creating() ? reply(await createPage(host), [...KINDS, ...RUN_KINDS]) : reply(await grid(host), KINDS);
+  if (creating()) return reply(await createPage(host), [...KINDS, ...RUN_KINDS]);
+  return reply(adding() ? existingPage() : await grid(host), KINDS);
 }
 
 /** Runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
  * reads again. Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
   if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  else if (action.id.startsWith("existing:")) await existingAct(host, action.id);
   else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;
   else if (action.id.startsWith("more:")) after = action.id.slice("more:".length);
