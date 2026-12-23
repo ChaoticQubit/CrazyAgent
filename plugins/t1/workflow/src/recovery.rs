@@ -1,13 +1,15 @@
 //! Recovery of stopped runs: the record the banner reads, and the owner's retry and
 //! dismiss. A run whose last block failed is kept, paused, instead of ended.
 
-use crate::codec::{Reader, put_text};
-use crate::graph::Graph;
+use crate::codec::{Reader, decode_delta, put_text};
+use crate::graph::{BlockKind, Graph};
 use crate::head::{
     EndReason, HEAD_WORKFLOW_BYTES_MAX, Head, PAUSED_BYTES_MAX, PROJECT_BYTES_MAX, decode_head,
     encode_head, head_identity,
 };
+use crate::serve::RUNS_LIVE_MAX;
 use crate::serve::{GRAPH_CHANGED, emitted, end, failed, load, rejected, run_key};
+use crate::state::merge;
 use crate::transit::{Event, Outcome, announces};
 use crate::{NAME_BYTES_MAX, VALUE_BYTES_MAX};
 use alloc::vec::Vec;
@@ -26,6 +28,88 @@ pub const RECOVERY_MAX: usize = sdk::LIST_ITEMS_MAX;
 
 /// The record listing the stopped runs, read whole by one `storage.get`.
 const RECORD_KEY: &str = "recovery";
+
+/// The record of what failed runs have tried, per run: the fan-out items that failed and
+/// the block a retry sent out again.
+const TRIES_KEY: &str = "recovery/tries";
+
+/// The bytes of one tries entry: the run, the item mask and the block.
+const TRY_BYTES: usize = 8 + 8 + 1;
+
+/// The block index of a run no retry is out for.
+const NO_BLOCK: u8 = u8::MAX;
+
+const _: () = assert!(RUNS_LIVE_MAX as usize * TRY_BYTES <= VALUE_BYTES_MAX);
+
+/// What one run has tried: a bit per failed item of its current fan-out, and the block a
+/// retry sent out again, [`NO_BLOCK`] for none.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Tried {
+    failed: u64,
+    retried: u8,
+}
+
+impl Tried {
+    const NONE: Self = Self {
+        failed: 0,
+        retried: NO_BLOCK,
+    };
+}
+
+/// Reads the tries record. Input: the host. Output: its entries.
+fn tries(host: &dyn sdk::Host) -> Result<Vec<(u64, Tried)>, Refusal> {
+    let bytes = storage::get(host, TRIES_KEY.into())?.unwrap_or_default();
+    let mut reader = Reader::new(&bytes);
+    let count = bytes.len() / TRY_BYTES;
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let run = u64::from_le_bytes(reader.array().map_err(failed)?);
+        let mask = u64::from_le_bytes(reader.array().map_err(failed)?);
+        let retried = reader.u8().map_err(failed)?;
+        entries.push((
+            run,
+            Tried {
+                failed: mask,
+                retried,
+            },
+        ));
+    }
+    reader.finish().map_err(failed)?;
+    Ok(entries)
+}
+
+/// What a run has tried. Inputs: the host and the run. Output: it, none tried for a run
+/// the record does not hold.
+fn tried(host: &dyn sdk::Host, run: u64) -> Result<Tried, Refusal> {
+    Ok(tries(host)?
+        .into_iter()
+        .find(|(known, _)| *known == run)
+        .map_or(Tried::NONE, |(_, tried)| tried))
+}
+
+/// Sets what a run has tried, dropping its entry when nothing is, and writes only on a
+/// change. Inputs: the host, the run and the value. Output: Ok, or the bus refusal.
+fn keep_tried(host: &dyn sdk::Host, run: u64, value: Tried) -> Result<(), Refusal> {
+    let mut entries = tries(host)?;
+    let at = entries.iter().position(|(known, _)| *known == run);
+    match (at, value == Tried::NONE) {
+        (None, true) => return Ok(()),
+        (Some(at), true) => {
+            entries.remove(at);
+        }
+        (Some(at), false) if entries[at].1 == value => return Ok(()),
+        (Some(at), false) => entries[at].1 = value,
+        (None, false) => entries.push((run, value)),
+    }
+    assert!(entries.len() <= RUNS_LIVE_MAX as usize);
+    let mut out = Vec::with_capacity(entries.len() * TRY_BYTES);
+    for (run, tried) in entries {
+        out.extend_from_slice(&run.to_le_bytes());
+        out.extend_from_slice(&tried.failed.to_le_bytes());
+        out.push(tried.retried);
+    }
+    storage::put(host, TRIES_KEY.into(), out)
+}
 
 /// The most bytes of one encoded entry: the id and four length-prefixed texts.
 const ENTRY_BYTES_MAX: usize =
@@ -117,10 +201,13 @@ pub(crate) fn remember_changed(
     remember(host, run, project, workflow, "", GRAPH_CHANGED).map(|_| ())
 }
 
-/// Keeps a run that a failed or refused block would end: the head stays as it stood,
-/// paused, and the end event is dropped. A step limit ends the run, since a retry would
-/// meet it again. Inputs: the host, the run, its graph, the head before the step, the head
-/// after it and the step's events. Output: the head to commit and the events to emit.
+/// Keeps a run that would end after a failed or refused block: the head stays as it
+/// stood, paused, with every failed fan-out item left to run, and the end event is dropped.
+/// The run ends instead when the block already had its one retry, when the step limit ends
+/// it, since a retry would meet it again, or when the banner is full. An `ask_owner` block
+/// the owner dismissed is no failure. Inputs: the host, the run, its graph, the head before
+/// the step, the head after it and the step's events. Output: the head to commit and the
+/// events to emit.
 pub(crate) fn hold_failed(
     host: &dyn sdk::Host,
     run: u64,
@@ -129,31 +216,73 @@ pub(crate) fn hold_failed(
     next: Option<Head>,
     mut events: Vec<Event>,
 ) -> Result<(Option<Head>, Vec<Event>), Refusal> {
-    let block = events.iter().find_map(|event| match event {
-        Event::Stepped { block, outcome, .. } if *outcome != Outcome::Done => Some(*block),
+    let finished = events.iter().find_map(|event| match event {
+        Event::Stepped {
+            block,
+            outcome,
+            item,
+            delta,
+            ..
+        } => Some((*block, *outcome != Outcome::Done, *item, delta.clone())),
         _ => None,
     });
-    let ends = events.iter().any(|event| {
-        matches!(event, Event::RunEnded { reason }
-            if EndReason::of_code(reason) != Some(EndReason::StepLimit))
-    });
-    let (Some(block), true) = (block, ends) else {
+    let Some((block, failure, item, delta)) = finished else {
         return Ok((next, events));
     };
+    let asks = matches!(
+        graph.blocks[usize::from(block)].kind,
+        BlockKind::AskOwner { .. }
+    );
+    let bit = match item {
+        Some(at) if failure => 1_u64 << at,
+        _ => 0,
+    };
+    let reason = events.iter().find_map(|event| match event {
+        Event::RunEnded { reason } => EndReason::of_code(reason),
+        _ => None,
+    });
+    let mut tried = tried(host, run)?;
+    let Some(reason) = reason else {
+        let advanced = events
+            .iter()
+            .any(|event| matches!(event, Event::BlockStarted { .. }));
+        if advanced {
+            tried = Tried::NONE;
+        } else {
+            tried.failed |= bit;
+        }
+        keep_tried(host, run, tried)?;
+        return Ok((next, events));
+    };
+    let mask = tried.failed | bit;
+    let hold =
+        (failure || mask != 0) && !asks && reason != EndReason::StepLimit && tried.retried != block;
     let name = &graph.blocks[usize::from(block)].name;
-    if !remember(
-        host,
-        run,
-        &before.project,
-        &before.workflow,
-        name,
-        RUN_FAILED,
-    )? {
+    if !hold
+        || !remember(
+            host,
+            run,
+            &before.project,
+            &before.workflow,
+            name,
+            RUN_FAILED,
+        )?
+    {
+        keep_tried(host, run, Tried::NONE)?;
         return Ok((next, events));
     }
+    keep_tried(host, run, Tried::NONE)?;
     events.retain(|event| !matches!(event, Event::RunEnded { .. }));
     let mut held = before.clone();
     held.paused = Some(RUN_FAILED.into());
+    if let Some(join) = held.join.as_mut() {
+        if let (Some(at), false) = (item, failure) {
+            join.done |= 1 << at;
+            let delta = decode_delta(graph, &delta).map_err(failed)?;
+            merge(graph, &mut held.state, &delta).map_err(failed)?;
+        }
+        join.done &= !mask;
+    }
     Ok((Some(held), events))
 }
 
@@ -165,8 +294,8 @@ pub fn recovery_banner(host: &dyn sdk::Host, project: &str) -> Result<RecoveryBa
     Ok(RecoveryBanner { runs })
 }
 
-/// Announces a failed run's block again at a new step, so a late finish of the old one is
-/// stale, and takes it off the banner, all or nothing. Inputs: the host and the run.
+/// Announces a failed run's block again at a new step, once, so a late finish of the old
+/// one is stale, and takes it off the banner, all or nothing. Inputs: the host and the run.
 /// Output: Ok, or `workflow_run_unknown`, `workflow_recovery_not_retryable`,
 /// `workflow_graph_changed`, or the bus refusal.
 pub fn recovery_retry(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
@@ -196,6 +325,13 @@ pub fn recovery_retry(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
     let batch = emitted(&loaded.graph, run, &head.project, head.gaps, events);
     workflow::emit_batch(host, &batch)?;
     storage::put(host, key, encode_head(&head).map_err(rejected)?)?;
+    if let Some(live) = head.live {
+        let retried = match (head.join, &loaded.graph.blocks[usize::from(live)].kind) {
+            (Some(_), BlockKind::FanOut { block, .. }) => *block,
+            _ => live,
+        };
+        keep_tried(host, run, Tried { failed: 0, retried })?;
+    }
     items.remove(at);
     write(host, &items)
 }
@@ -220,6 +356,7 @@ pub fn recovery_dismiss(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
         )?;
         end(host, run)?;
     }
+    keep_tried(host, run, Tried::NONE)?;
     items.remove(at);
     write(host, &items)
 }

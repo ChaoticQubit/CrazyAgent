@@ -123,6 +123,36 @@ fn a_retry_of_a_fan_out_announces_only_the_failed_item() {
     assert_eq!(again[0].item.as_deref(), Some("design_research"));
 }
 
+/// An item that fails before the last one finishes is held too, and only it runs again.
+#[test]
+fn an_early_failed_item_is_kept_and_retried() {
+    let (_root, mut db, serving) = rig();
+    let run = start(&mut db, &serving, "research", two_kinds());
+    let started = announced(&db);
+    finish(&mut db, &serving, &started[0], Outcome::Failed);
+    finish(&mut db, &serving, &started[1], Outcome::Done);
+    assert_eq!(ended(&db), Vec::<String>::new());
+    assert_eq!(banner(&mut db, &serving, "p1").len(), 1);
+    retry(&mut db, &serving, run).expect("the run retries");
+    let again = announced(&db).split_off(2);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].item.as_deref(), Some("market_research"));
+    finish(&mut db, &serving, &again[0], Outcome::Done);
+    assert_eq!(ended(&db), ["end"]);
+}
+
+/// A retried block that fails again lets the run go: it ends and leaves the banner.
+#[test]
+fn a_second_failure_ends_the_run() {
+    let (_root, mut db, serving) = rig();
+    let run = failed_planning(&mut db, &serving);
+    retry(&mut db, &serving, run).expect("the run retries");
+    let again = announced(&db).pop().unwrap();
+    finish(&mut db, &serving, &again, Outcome::Failed);
+    assert_eq!(ended(&db), ["end"]);
+    assert!(banner(&mut db, &serving, "p1").is_empty());
+}
+
 /// Dismiss ends the run and the next banner read is empty; a second dismiss is refused.
 #[test]
 fn a_dismissed_run_stays_off_the_banner() {

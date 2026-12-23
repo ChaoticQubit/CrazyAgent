@@ -13,6 +13,7 @@ use sdk_host::{Bound, Providers};
 
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::sdk_emit::HostEmits;
+use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::sdk_storage::StorageCaps;
 use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
@@ -63,7 +64,14 @@ pub(crate) fn write<T>(
         let storage = StorageCaps::new(&log, at_ms);
         let emits = HostEmits::bundled(&log, at_ms);
         let gateway = Gateway::new(bundled_grants(), host_refusals(), switches).with_emits(&emits);
+        let runs = Runs {
+            grants: bundled_grants(),
+            switches,
+            graphs: &Graphs,
+        };
+        let questions = QuestionsCaps::new(&log, at_ms, runs);
         let providers = Providers {
+            questions: &questions,
             storage: &storage,
             workflow_graphs: &Graphs,
             ..Providers::NONE

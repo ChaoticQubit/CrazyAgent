@@ -40,10 +40,10 @@ pub(crate) const GRAPH_CHANGED: &str = "workflow_graph_changed";
 const EMIT_BUDGET: &str = "capability_emit_budget";
 
 /// The most `storage.keys` pages one walk over the head records reads: the live runs and
-/// the two counters and the recovery record, 64 keys a page.
+/// the two counters and the two recovery records, 64 keys a page.
 const KEY_PAGES_MAX: usize = 5;
 
-const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 3);
+const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 4);
 
 /// The `Rejected` refusal of a code. Input: the code. Output: the refusal.
 pub(crate) fn rejected(code: &str) -> Refusal {

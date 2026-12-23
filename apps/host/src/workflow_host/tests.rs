@@ -1,16 +1,23 @@
 use super::{STORE_BUSY, resume, write};
+use crate::gateway::HostRefusals;
+use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{Job, Tick, resume_job};
-use bus_gateway::{AllOn, Switches};
+use crate::workflow_graphs::Graphs;
+use bus_gateway::{AllOn, Gateway, Grants, Switches};
 use crazyagent_plugin_workflow::{
     Caller, Delta, Pending, Value, decode_head, encode_delta, encode_head, serve,
 };
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use rusqlite::Connection;
+use sdk::Tier;
 use sdk::generated::envelope::workflow::{WorkflowBlockStartedStored, WorkflowRunEndedStored};
+use sdk::generated::questions;
 use sdk::generated::storage;
 use sdk::generated::workflow::{self, BlockDone, Outcome};
+use sdk_host::{Bound, Providers};
 use std::sync::Arc;
 
 /// The rows of the recovery banner, retry and dismiss.
@@ -157,6 +164,84 @@ fn the_tick_resumes_a_run_once() {
         runtime.block_on(tick.once(|name, code| panic!("{name} {code}")));
         assert_eq!(announced(&db).len(), 2, "round {round}");
     }
+}
+
+/// Answering the question a team run waits on lets it continue to its landing block.
+#[test]
+fn answering_a_question_lets_the_waiting_run_continue() {
+    let (_root, mut db, serving) = rig();
+    let ask_first = encode_delta(&Delta {
+        sets: vec![(1, Value::Bool(true))],
+    });
+    let run = start(&mut db, &serving, "team", ask_first);
+    let master = announced(&db).pop().expect("the master is announced");
+    write(&mut db, &AllOn, &serving, &workflow::BLOCK_DONE, |host| {
+        serve::block_done(
+            host,
+            run,
+            master.step,
+            master.block.clone(),
+            None,
+            Outcome::Done,
+            encode_delta(&Delta {
+                sets: vec![(3, Value::Bool(true))],
+            }),
+            Caller::Plugin,
+        )
+    })
+    .expect("the master finishes");
+    assert_eq!(announced(&db).pop().unwrap().block, "approve");
+    let (id, version): (i64, i64) = db
+        .query_row("SELECT id, version FROM questions", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("one question is asked");
+    let grants = Grants::new_serving(
+        &[
+            ("questions-ui", Tier::T3, &["questions.answer"]),
+            (
+                "workflow",
+                Tier::T1,
+                &[
+                    "questions.ask",
+                    "storage.read",
+                    "storage.write",
+                    "workflow_graphs.read",
+                ],
+            ),
+        ],
+        &[("workflow", "workflow")],
+        &PERMISSIONS,
+    )
+    .expect("the row grants build");
+    let tx = db.transaction().unwrap();
+    {
+        let log = crate::serving::writing(&tx, &serving);
+        let runs = Runs {
+            grants: &grants,
+            switches: &AllOn,
+            graphs: &Graphs,
+        };
+        let caps = QuestionsCaps::new(&log, 6_000, runs);
+        let providers = Providers {
+            questions: &caps,
+            ..Providers::NONE
+        };
+        let refusals = HostRefusals::new();
+        let gateway = Gateway::new(&grants, &refusals, &AllOn);
+        let owner = Bound::new(gateway.bind("questions-ui"), &providers);
+        let told = questions::answer(
+            &owner,
+            u64::try_from(id).unwrap(),
+            u64::try_from(version).unwrap(),
+            vec![0],
+            None,
+        );
+        assert_eq!(told, Ok(questions::Settlement::Settled));
+    }
+    tx.commit().unwrap();
+    let next = announced(&db).pop().unwrap();
+    assert_eq!((next.run, next.block.as_str()), (run, "land"));
 }
 
 /// A switched-off workflow plugin resumes nothing.

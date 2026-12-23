@@ -4,10 +4,11 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::workflow_host::write;
 use bus_gateway::{AllOn, Grants};
-use crazyagent_plugin_workflow::{Delta, encode_delta, serve};
+use crazyagent_plugin_workflow::recovery::recovery_dismiss;
+use crazyagent_plugin_workflow::{Caller, Delta, encode_delta, serve};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::Tier;
-use sdk::generated::workflow;
+use sdk::generated::workflow::{self, Outcome};
 use serde_json::{Value, json};
 
 /// A dispatcher over a fresh host store, its switches loaded after the seed ran. Input: the
@@ -207,16 +208,65 @@ fn a_started_run_reads_its_status_through_a_call() {
     assert_eq!(status["output"]["block"], "planner", "{status}");
 }
 
-/// The recovery banner reads through a render call.
+/// A failed run reads on the banner through a render call, and is gone after its dismiss,
+/// on the same host and on one that opened the store again.
 #[test]
-fn the_recovery_banner_reads_through_a_call() {
-    let (_root, _writer, dispatch) = viewer_rig();
-    let reply = call(
-        &dispatch,
-        "viewer",
-        Phase::Render,
-        "workflow.recovery",
-        r#"{"project":"p1"}"#,
+fn the_recovery_banner_follows_a_dismiss_through_a_call() {
+    let (root, mut writer, dispatch) = viewer_rig();
+    let serving = std::sync::Arc::new(crate::serving::Serving::new());
+    let banner = |dispatch: &Dispatch| {
+        call(
+            dispatch,
+            "viewer",
+            Phase::Render,
+            "workflow.recovery",
+            r#"{"project":"p1"}"#,
+        )["output"]["runs"]
+            .as_array()
+            .expect("a list of runs")
+            .len()
+    };
+    let input = encode_delta(&Delta { sets: Vec::new() });
+    let run = write(&mut writer, &AllOn, &serving, &workflow::START, |host| {
+        serve::start(host, "p1".to_owned(), "planning".to_owned(), input)
+    })
+    .expect("the run starts");
+    let step = write(&mut writer, &AllOn, &serving, &workflow::STATUS, |host| {
+        serve::status(host, run)
+    })
+    .expect("the status reads")
+    .step;
+    write(
+        &mut writer,
+        &AllOn,
+        &serving,
+        &workflow::BLOCK_DONE,
+        |host| {
+            serve::block_done(
+                host,
+                run,
+                step,
+                "planner".to_owned(),
+                None,
+                Outcome::Failed,
+                Vec::new(),
+                Caller::Plugin,
+            )
+        },
+    )
+    .expect("the block fails");
+    assert_eq!(banner(&dispatch), 1);
+    write(&mut writer, &AllOn, &serving, &workflow::DISMISS, |host| {
+        recovery_dismiss(host, run)
+    })
+    .expect("the run is dismissed");
+    assert_eq!(banner(&dispatch), 0);
+    drop(writer);
+    let reopened = store::open(root.path()).unwrap();
+    let again = Dispatch::new(
+        root.path().to_path_buf(),
+        dispatch.grants,
+        HostSwitches::load(&reopened),
     );
-    assert_eq!(reply["output"], json!({"runs":[]}), "{reply}");
+    assert_eq!(banner(&again), 0);
 }
