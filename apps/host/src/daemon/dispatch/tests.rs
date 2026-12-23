@@ -1,14 +1,34 @@
-use super::{CALL_IN_RENDER, Dispatch, Phase, WRITE_UNSERVED};
+use super::{CALL_IN_RENDER, Dispatch, NEEDS_OWNER, Phase};
 use crate::gateway::{bundled_grants, host_refusals};
+use crate::sdk_storage::StorageCaps;
+use crate::serving::{self, Serving};
+use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 use bus_gateway::Grants;
-use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use crazyagent_plugin_workflow::{EndReason, Head, Pending, State, encode_head};
+use kernel_plugin_host::generated::permissions::{CONFIRMED, PERMISSIONS};
 use sdk::Tier;
+use sdk::generated::storage::Provide;
 use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+
+/// A dispatcher over the host store of a state root. Inputs: the root, the grants and the
+/// flag its writes are fenced by. Output: the dispatcher.
+fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
+    let writer = store::open(root).unwrap();
+    Dispatch::new(
+        root.to_path_buf(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        Arc::clone(serving),
+    )
+}
 
 /// A dispatcher over a fresh host store, its switches loaded after the seed ran. Input: the
-/// seed, run on the store's writer first. Output: the folder that holds the store, the writer
+/// seed, run on the store's writer first. Output: the folder that holds the store, a writer
 /// and the dispatcher.
 fn seeded(
     seed: impl FnOnce(&rusqlite::Connection),
@@ -16,11 +36,7 @@ fn seeded(
     let root = tempfile::tempdir().unwrap();
     let writer = store::open(root.path()).unwrap();
     seed(&writer);
-    let dispatch = Dispatch::new(
-        root.path().to_path_buf(),
-        bundled_grants(),
-        HostSwitches::load(&writer),
-    );
+    let dispatch = over(root.path(), bundled_grants(), &Arc::new(Serving::new()));
     (root, writer, dispatch)
 }
 
@@ -52,7 +68,8 @@ fn a_phase_is_render_or_act() {
 }
 
 /// The render rule keys on a capability's access: every write capability the SDK names is
-/// refused in render and unserved in act, and no read capability is.
+/// refused in render, only the ones the owner confirms are refused in act, and no read
+/// capability is refused.
 #[test]
 fn the_render_rule_follows_each_capabilitys_access() {
     let (_root, _writer, dispatch) = rig();
@@ -62,7 +79,11 @@ fn the_render_rule_follows_each_capabilitys_access() {
         match known.access {
             sdk::Access::Write => {
                 assert_eq!(render["refused"], CALL_IN_RENDER, "{}", known.name);
-                assert_eq!(act["refused"], WRITE_UNSERVED, "{}", known.name);
+                if CONFIRMED.contains(&known.name) {
+                    assert_eq!(act["refused"], NEEDS_OWNER, "{}", known.name);
+                } else {
+                    assert!(act["refused"].is_null(), "{}", known.name);
+                }
             }
             sdk::Access::Read => {
                 assert!(render["refused"].is_null(), "{}", known.name);
@@ -131,6 +152,8 @@ fn a_missing_store_is_a_fixed_refusal() {
         "/nonexistent/host/state".into(),
         bundled_grants(),
         HostSwitches::load(&rusqlite::Connection::open_in_memory().unwrap()),
+        rusqlite::Connection::open_in_memory().unwrap(),
+        Arc::new(Serving::new()),
     );
     let reply = call(
         &dispatch,
@@ -142,28 +165,32 @@ fn a_missing_store_is_a_fixed_refusal() {
     assert_eq!(reply, json!({"refused":"session_store_failed"}));
 }
 
-/// A served capability runs its served code through the gateway for a caller with the
-/// permission, under a test grant table, and answers its output.
-#[test]
-fn a_served_read_call_answers_its_output_under_a_test_grant() {
-    let grants: &'static Grants = Box::leak(Box::new(
+/// A test grant table: the workflow plugin serving its namespace, and a viewer that reads
+/// and resumes runs. Output: the table.
+fn viewer_grants() -> &'static Grants {
+    Box::leak(Box::new(
         Grants::new_serving(
             &[
                 ("workflow", Tier::T1, &["storage.read", "storage.write"]),
-                ("viewer", Tier::T3, &["workflow.read"]),
+                (
+                    "viewer",
+                    Tier::T3,
+                    &["workflow.read", "workflow.resume", "workflow.events"],
+                ),
             ],
             &[("workflow", "workflow")],
             &PERMISSIONS,
         )
         .unwrap(),
-    ));
+    ))
+}
+
+/// A served capability runs its served code through the gateway for a caller with the
+/// permission, under a test grant table, and answers its output.
+#[test]
+fn a_served_read_call_answers_its_output_under_a_test_grant() {
     let root = tempfile::tempdir().unwrap();
-    let _writer = store::open(root.path()).unwrap();
-    let dispatch = Dispatch::new(
-        root.path().to_path_buf(),
-        grants,
-        HostSwitches::load(&_writer),
-    );
+    let dispatch = over(root.path(), viewer_grants(), &Arc::new(Serving::new()));
     let reply = call(
         &dispatch,
         "viewer",
@@ -172,4 +199,160 @@ fn a_served_read_call_answers_its_output_under_a_test_grant() {
         r#"{"after":null,"limit":10}"#,
     );
     assert!(reply["output"].is_object(), "{reply}");
+}
+
+/// Stores records of the workflow plugin in one committed write. Inputs: the state root and
+/// the records.
+fn stored(root: &Path, records: &[(&str, Vec<u8>)]) {
+    let mut db = store::open(root).unwrap();
+    let tx = db.transaction().unwrap();
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        for (key, value) in records {
+            storage
+                .put("workflow", (*key).to_owned(), value.clone())
+                .unwrap();
+        }
+    }
+    tx.commit().unwrap();
+}
+
+/// The head of a run that owes its end and nothing else. Output: its encoding.
+fn owing_end() -> Vec<u8> {
+    encode_head(&Head {
+        project: "p".into(),
+        workflow: "w".into(),
+        graph_hash: [1; 32],
+        step: 1,
+        live: None,
+        join: None,
+        parent: None,
+        depth: 0,
+        paused: None,
+        gaps: 0,
+        pending: Some(Pending::End(EndReason::End)),
+        state: State { values: Vec::new() },
+    })
+    .unwrap()
+}
+
+/// How many log records of one kind the store holds. Inputs: a connection and the kind.
+/// Output: the number.
+fn logged(db: &rusqlite::Connection, kind: &str) -> i64 {
+    db.query_row(
+        "SELECT COUNT(*) FROM state_log WHERE kind = ?1",
+        [kind],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+const RUN_ONE: &str = "run/00000000000000000001";
+const RUN_TWO: &str = "run/00000000000000000002";
+const RESUME: &str = "{}";
+const ENDED: &str = "plugin.workflow.WorkflowRunEnded";
+
+/// A served write in the act phase commits its records and its event, and the event is on
+/// the next poll of a session that may read it.
+#[test]
+fn an_act_write_that_emits_is_seen_by_the_next_after() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = store::open(root.path()).unwrap();
+    stored(
+        root.path(),
+        &[
+            ("runs/count", 1u64.to_le_bytes().to_vec()),
+            (RUN_ONE, owing_end()),
+        ],
+    );
+    let dispatch = over(root.path(), viewer_grants(), &Arc::new(Serving::new()));
+    let sessions = SessionStore::new(
+        store::reader(root.path()).unwrap(),
+        viewer_grants(),
+        |_| Some("viewer"),
+        system_fill,
+    );
+    let token = sessions.mint("viewer", 1).unwrap();
+    let id = sessions.open(&token, 1).unwrap();
+
+    let reply = call(&dispatch, "viewer", Phase::Act, "workflow.resume", RESUME);
+
+    assert_eq!(reply, json!({"output":0}));
+    assert_eq!(logged(&writer, ENDED), 1);
+    let page = sessions
+        .after(&id, "workflow", &["WorkflowRunEnded"], 0, 2)
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+}
+
+/// A write that fails after it wrote and emitted leaves neither a record nor an event.
+#[test]
+fn a_failed_act_leaves_no_row() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = store::open(root.path()).unwrap();
+    stored(
+        root.path(),
+        &[
+            ("runs/count", 2u64.to_le_bytes().to_vec()),
+            (RUN_ONE, owing_end()),
+            (RUN_TWO, vec![0xff]),
+        ],
+    );
+    let dispatch = over(root.path(), viewer_grants(), &Arc::new(Serving::new()));
+
+    let reply = call(&dispatch, "viewer", Phase::Act, "workflow.resume", RESUME);
+
+    assert!(reply["refusal"].is_object(), "{reply}");
+    assert_eq!(logged(&writer, ENDED), 0);
+    let kept = call(
+        &dispatch,
+        "workflow",
+        Phase::Render,
+        "storage.get",
+        &format!(r#"{{"key":"{RUN_ONE}"}}"#),
+    );
+    assert!(!kept["output"].is_null(), "{kept}");
+}
+
+/// A host that has stopped serving refuses a write at its fence and keeps nothing.
+#[test]
+fn a_stopped_host_writes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let stopped = Arc::new(Serving::new());
+    let dispatch = over(root.path(), bundled_grants(), &stopped);
+    stopped.stop();
+    let put = call(
+        &dispatch,
+        "workflow",
+        Phase::Act,
+        "storage.put",
+        r#"{"key":"k","value":""}"#,
+    );
+    assert!(put["refusal"].is_object(), "{put}");
+    let get = call(
+        &dispatch,
+        "workflow",
+        Phase::Render,
+        "storage.get",
+        r#"{"key":"k"}"#,
+    );
+    assert_eq!(get, json!({"output":null}));
+}
+
+/// A call the gateway refuses is logged as one `CallRefused` event, once for its pair.
+#[test]
+fn a_refused_call_appends_one_call_refused_event() {
+    let (_root, writer, dispatch) = rig();
+    for _ in 0..2 {
+        let reply = call(
+            &dispatch,
+            "keys-help",
+            Phase::Act,
+            "storage.put",
+            r#"{"key":"k","value":""}"#,
+        );
+        assert_eq!(reply["refusal"]["kind"], "not_granted");
+    }
+    assert_eq!(logged(&writer, "CallRefused"), 1);
 }

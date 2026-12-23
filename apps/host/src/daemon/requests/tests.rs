@@ -3,6 +3,7 @@ use crate::daemon::dispatch::Dispatch;
 use crate::gateway::bundled_grants;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerKeys};
 use crate::sdk_storage::HostLog;
+use crate::serving::Serving;
 use crate::session::{self, SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
@@ -79,6 +80,8 @@ fn rig() -> Rig {
             state.path().to_path_buf(),
             bundled_grants(),
             HostSwitches::load(&writer),
+            store::open(state.path()).unwrap(),
+            Arc::new(Serving::new()),
         ),
     );
     Rig {
@@ -425,10 +428,10 @@ fn a_call_without_the_grant_is_the_gateways_refusal() {
     assert!(reply["refused"].is_null());
 }
 
-/// A write capability is refused in the render phase before the gateway and in the act phase
-/// until a write path is served, whoever calls it.
+/// A write capability is refused in the render phase before the gateway, a capability the
+/// owner confirms is refused in act, and another write runs through the gateway.
 #[test]
-fn a_write_call_is_refused_in_render_and_unserved_in_act() {
+fn a_write_call_is_refused_in_render_and_written_in_act() {
     let rig = rig();
     let id = rig.session();
     let input = r#"{"project":"p","workflow":"w","input":""}"#;
@@ -439,12 +442,13 @@ fn a_write_call_is_refused_in_render_and_unserved_in_act() {
     let act = rig.ask(&json!({
         "op":"call","session":id,"capability":"workflow.start","phase":"act","input":input
     }));
-    assert_eq!(act["refused"], "call_write_unserved");
+    assert_eq!(act["refused"], "capability_needs_owner");
     let put = rig.ask(&json!({
         "op":"call","session":id,"capability":"storage.put","phase":"act",
         "input":r#"{"key":"k","value":""}"#
     }));
-    assert_eq!(put["refused"], "call_write_unserved");
+    assert!(put["output"].is_null() && put["refused"].is_null(), "{put}");
+    assert!(put.as_object().unwrap().contains_key("output"), "{put}");
 }
 
 /// A call names no plugin and trusts no id: an unknown, malformed or closed session is
