@@ -233,6 +233,30 @@ function decodeOverview(value      )           {
   };
 }
 
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -341,6 +365,60 @@ function moveHome(host      , target          )                                 
   return call(host, MOVE_HOME, { target }, (value) => value                     );
 }
 
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
 const OVERVIEW             = {
   name: "projects.overview",
   tier: "t1",
@@ -430,7 +508,7 @@ function saveRefresh(
 )                        {
   return call(host, SAVE_REFRESH, { project, settings }, () => null);
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh };
 })();
 
 const __m3 = (() => {
@@ -1548,15 +1626,30 @@ const { list } = __m6;
 const { accounts, pools } = __m7;
 const { status } = __m8;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
+
+async function firstAccounts(host      )                                     {
+  const found            = [];
+  let after                       = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last                      = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
 
 async function readSetup(host      )                 {
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const grouped = await pools(host);
   const listed = await list(host);
   const tools = await status(host);
   return {
-    accounts: owned.ok ? owned.value.items : null,
+    accounts: owned,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
@@ -1608,7 +1701,7 @@ function setupPanel(setup       , linked         )         {
     ...steps.map((one) => one.card),
   )];
 }
-return { readSetup, setupPanel };
+return { firstAccounts, readSetup, setupPanel };
 })();
 
 const { reply, stack } = __m0;

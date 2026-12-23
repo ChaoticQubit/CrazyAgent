@@ -1,0 +1,12 @@
+workflow = "overview"
+
+[blocks]
+writer = { agent = { role = "overview" } }
+
+[[edges]]
+from = "start"
+to = "writer"
+
+[[edges]]
+from = "writer"
+to = "end"

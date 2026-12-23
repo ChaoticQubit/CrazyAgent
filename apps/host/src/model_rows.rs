@@ -6,6 +6,7 @@ use sdk::generated::model_rows::{
     Window,
 };
 
+mod prices;
 pub mod record;
 #[cfg(test)]
 mod record_tests;

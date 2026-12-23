@@ -14,7 +14,11 @@ use kernel_processes::host_root::{
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::engine_root::EngineRoot;
 use kernel_sandbox::error::{SandboxError, invalid};
+#[cfg(unix)]
+use kernel_sandbox::ide_shell;
 use kernel_sandbox::net::SandboxNetwork;
+#[cfg(unix)]
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
 use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings};
@@ -586,6 +590,38 @@ pub(crate) fn agent_sandbox(
     )
 }
 
+/// The command of the owner's login shell confined to one project: the project's folder is
+/// writable, the host's state is guarded, and it has a home of its own and no network.
+/// Inputs: the layout, the project's id and folder and the shell. Output: the command, or
+/// the refusal, which every platform but macOS gives.
+#[cfg(unix)]
+pub(crate) fn project_shell(
+    layout: &HostLayout,
+    project: &str,
+    root: &Path,
+    shell: &Path,
+) -> Result<std::process::Command, SandboxError> {
+    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
+    let terminal = [("TERM".into(), "xterm-256color".into())];
+    ide_shell::command(
+        &HOST_HOOKS,
+        &ide_shell::Launch {
+            root: &engine,
+            project,
+            folder: root,
+            cwd: root,
+            shell,
+            arguments: &[],
+            incoming: &terminal,
+            extra_reads: &[],
+            level: AgentAccess::Sandboxed,
+            network: AgentNetwork::None,
+            kept_ports: &[],
+            agent_files: Default::default(),
+        },
+    )
+}
+
 /// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
 /// folder of the program's real file, and the `node` beside a Node harness, are also
 /// readable. Inputs: those of [`agent_sandbox`] and the program. Output: the installed
@@ -995,7 +1031,7 @@ static HOST_TOOLCHAIN: ToolchainHooks = ToolchainHooks {
     #[cfg(unix)]
     sandboxed_git: host_sandboxed_git,
     #[cfg(unix)]
-    remove_shell_startup: |_, _| Err("host_ide_shell_unused"),
+    remove_shell_startup: crate::agents::terminal::remove_shell_startup,
     mates_home: |home| home.with_file_name("host-mates"),
     launch_state: LAUNCH_STATE,
     remove_agent_tree,

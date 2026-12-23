@@ -335,6 +335,44 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agents::RemoveLeftoverOutput::from),
             )
         }
+        "agents.sign_in" => {
+            let (p0, p1, p2) = crate::wire::call_input::<agents::SignInInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_sign_in(p0, p1, p2)
+                    .map(agents::SignInOutput::from),
+            )
+        }
+        "agents.sign_in_status" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agents::SignInStatusInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_sign_in_status(p0, p1)
+                    .map(agents::SignInStatusOutput::from),
+            )
+        }
+        "agents.sign_in_code" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agents::SignInCodeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_sign_in_code(p0, p1, p2)
+                    .map(agents::SignInCodeOutput::from),
+            )
+        }
+        "agents.sign_in_cancel" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agents::SignInCancelInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_sign_in_cancel(p0, p1)
+                    .map(agents::SignInCancelOutput::from),
+            )
+        }
+        "agents.sign_out" => {
+            let (p0, p1) = crate::wire::call_input::<agents::SignOutInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_sign_out(p0, p1)
+                    .map(agents::SignOutOutput::from),
+            )
+        }
         "app_settings.save_quit" => {
             let (p0,) = crate::wire::call_input::<app_settings::SaveQuitInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1009,6 +1047,34 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(projects::MoveHomeOutput::from),
             )
         }
+        "projects.roadmap" => {
+            let (p0,) = crate::wire::call_input::<projects::RoadmapInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_roadmap(p0).map(projects::RoadmapOutput::from))
+        }
+        "projects.roadmap_accept" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<projects::RoadmapAcceptInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_accept(p0, p1, p2)
+                    .map(projects::RoadmapAcceptOutput::from),
+            )
+        }
+        "projects.roadmap_reject" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::RoadmapRejectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_reject(p0)
+                    .map(projects::RoadmapRejectOutput::from),
+            )
+        }
+        "projects.overview_refresh" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::OverviewRefreshInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_refresh(p0)
+                    .map(projects::OverviewRefreshOutput::from),
+            )
+        }
         "projects.overview" => {
             let (p0,) = crate::wire::call_input::<projects::OverviewInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1287,6 +1353,11 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.save_cleanup" => Some(&super::agents::SAVE_CLEANUP),
         "agents.leftovers" => Some(&super::agents::LEFTOVERS),
         "agents.remove_leftover" => Some(&super::agents::REMOVE_LEFTOVER),
+        "agents.sign_in" => Some(&super::agents::SIGN_IN),
+        "agents.sign_in_status" => Some(&super::agents::SIGN_IN_STATUS),
+        "agents.sign_in_code" => Some(&super::agents::SIGN_IN_CODE),
+        "agents.sign_in_cancel" => Some(&super::agents::SIGN_IN_CANCEL),
+        "agents.sign_out" => Some(&super::agents::SIGN_OUT),
         "app_settings.save_quit" => Some(&super::app_settings::SAVE_QUIT),
         "app_settings.check_update" => Some(&super::app_settings::CHECK_UPDATE),
         "app_settings.set_channel" => Some(&super::app_settings::SET_CHANNEL),
@@ -1399,6 +1470,10 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.remove" => Some(&super::projects::REMOVE),
         "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
         "projects.move_home" => Some(&super::projects::MOVE_HOME),
+        "projects.roadmap" => Some(&super::projects::ROADMAP),
+        "projects.roadmap_accept" => Some(&super::projects::ROADMAP_ACCEPT),
+        "projects.roadmap_reject" => Some(&super::projects::ROADMAP_REJECT),
+        "projects.overview_refresh" => Some(&super::projects::OVERVIEW_REFRESH),
         "projects.overview" => Some(&super::projects::OVERVIEW),
         "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),
         "projects.overview_accept" => Some(&super::projects::OVERVIEW_ACCEPT),

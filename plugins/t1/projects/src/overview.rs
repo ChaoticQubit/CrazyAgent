@@ -21,7 +21,7 @@ const PROPOSAL: &str = "n/";
 const REFRESH: &str = "r/";
 
 /// The most bytes one tab's text holds, as in 2.4.4.
-const TAB_BYTES_MAX: usize = 24 * 1024;
+pub(crate) const TAB_BYTES_MAX: usize = 24 * 1024;
 
 /// The tabs in the order a key numbers them and the overview lists them.
 const TABS: [OverviewTabId; 4] = [
@@ -48,13 +48,22 @@ struct Text {
     text: String,
 }
 
-/// The key of a tab's record under a prefix.
-fn key(prefix: &str, project: &str, tab: OverviewTabId) -> String {
+/// The slot of the roadmap, past the tabs'.
+pub(crate) const ROADMAP_SLOT: usize = TABS.len();
+
+/// The key prefix of a project's proposal counter; the project id follows it.
+const COUNTER: &str = "c/";
+
+/// The number a key gives a tab.
+fn slot(tab: OverviewTabId) -> usize {
     let number = TABS.iter().position(|known| *known == tab);
-    format!(
-        "{prefix}{project}/{}",
-        number.expect("every tab is numbered")
-    )
+    number.expect("every tab is numbered")
+}
+
+/// The key of a document's record under a prefix.
+fn key(prefix: &str, project: &str, slot: usize) -> String {
+    assert!(slot <= ROADMAP_SLOT);
+    format!("{prefix}{project}/{slot}")
 }
 
 /// Reads a tab's record. Inputs: the plugin's host and the key. Output: the record, none
@@ -75,23 +84,18 @@ fn read(host: &dyn sdk::Host, key: String) -> Result<Option<Text>, Refusal> {
     }))
 }
 
-/// Writes a saved tab. Inputs: the plugin's host, the project, the tab and the record.
-fn write(
-    host: &dyn sdk::Host,
-    project: &str,
-    tab: OverviewTabId,
-    saved: &Text,
-) -> Result<(), Refusal> {
+/// Writes a record. Inputs: the plugin's host, the key and the record.
+fn write(host: &dyn sdk::Host, at: String, saved: &Text) -> Result<(), Refusal> {
     assert!(saved.text.len() <= TAB_BYTES_MAX);
     let mut record = Writer::new();
     record.number(saved.version);
     record.byte(u8::from(saved.edited));
     record.text(&saved.text);
-    storage::put(host, key(TAB, project, tab), record.finish())
+    storage::put(host, at, record.finish())
 }
 
 /// Reads a project's refresh settings, the first choice of each where none were saved.
-fn settings(host: &dyn sdk::Host, project: &str) -> Result<RefreshSettings, Refusal> {
+pub(crate) fn settings(host: &dyn sdk::Host, project: &str) -> Result<RefreshSettings, Refusal> {
     let Some(bytes) = storage::get(host, format!("{REFRESH}{project}"))? else {
         return Ok(RefreshSettings {
             overview: REFRESHES[0],
@@ -118,8 +122,8 @@ pub fn overview(host: &dyn sdk::Host, project: String) -> Result<Overview, Refus
     registered(host, &project)?;
     let mut tabs = Vec::with_capacity(TABS.len());
     for tab in TABS {
-        let saved = read(host, key(TAB, &project, tab))?;
-        let proposal = read(host, key(PROPOSAL, &project, tab))?;
+        let saved = read(host, key(TAB, &project, slot(tab)))?;
+        let proposal = read(host, key(PROPOSAL, &project, slot(tab)))?;
         let version = saved.as_ref().map_or(0, |saved| saved.version);
         let edited = saved.as_ref().is_some_and(|saved| saved.edited);
         tabs.push(OverviewTab {
@@ -159,7 +163,20 @@ pub fn overview_save(
         return Err(rejected("overview_tab_invalid"));
     }
     registered(host, &project)?;
-    let current = read(host, key(TAB, &project, tab))?.map_or(0, |saved| saved.version);
+    save(host, &project, slot(tab), text, version)
+}
+
+/// Writes the owner's text over the version the owner read. Output: the new version, or
+/// `overview_tab_changed`.
+pub(crate) fn save(
+    host: &dyn sdk::Host,
+    project: &str,
+    slot: usize,
+    text: String,
+    version: u64,
+) -> Result<u64, Refusal> {
+    let at = key(TAB, project, slot);
+    let current = read(host, at.clone())?.map_or(0, |saved| saved.version);
     if current != version {
         return Err(rejected("overview_tab_changed"));
     }
@@ -169,7 +186,7 @@ pub fn overview_save(
         edited: true,
         text,
     };
-    write(host, &project, tab, &saved)?;
+    write(host, at, &saved)?;
     Ok(next)
 }
 
@@ -185,12 +202,24 @@ pub fn overview_accept(
     proposal_version: u64,
 ) -> Result<u64, Refusal> {
     registered(host, &project)?;
-    let at = key(PROPOSAL, &project, tab);
-    let proposal = read(host, at.clone())?.ok_or_else(|| rejected("overview_no_proposal"))?;
+    accept(host, &project, slot(tab), version, proposal_version)
+}
+
+/// [`overview_accept`] for a document of a registered project.
+pub(crate) fn accept(
+    host: &dyn sdk::Host,
+    project: &str,
+    slot: usize,
+    version: u64,
+    proposal_version: u64,
+) -> Result<u64, Refusal> {
+    let from = key(PROPOSAL, project, slot);
+    let proposal = read(host, from.clone())?.ok_or_else(|| rejected("overview_no_proposal"))?;
     if proposal.version != proposal_version {
         return Err(rejected("overview_proposal_changed"));
     }
-    let current = read(host, key(TAB, &project, tab))?.map_or(0, |saved| saved.version);
+    let at = key(TAB, project, slot);
+    let current = read(host, at.clone())?.map_or(0, |saved| saved.version);
     if current != version {
         return Err(rejected("overview_tab_changed"));
     }
@@ -200,8 +229,8 @@ pub fn overview_accept(
         edited: false,
         text: proposal.text,
     };
-    write(host, &project, tab, &saved)?;
-    storage::remove(host, at)?;
+    write(host, at, &saved)?;
+    storage::remove(host, from)?;
     Ok(next)
 }
 
@@ -213,11 +242,109 @@ pub fn overview_reject(
     tab: OverviewTabId,
 ) -> Result<(), Refusal> {
     registered(host, &project)?;
-    if storage::remove(host, key(PROPOSAL, &project, tab))? {
+    reject(host, &project, slot(tab))
+}
+
+/// Drops a document's proposal. Output: nothing, or `overview_no_proposal`.
+pub(crate) fn reject(host: &dyn sdk::Host, project: &str, slot: usize) -> Result<(), Refusal> {
+    if storage::remove(host, key(PROPOSAL, project, slot))? {
         Ok(())
     } else {
         Err(rejected("overview_no_proposal"))
     }
+}
+
+/// Keeps an agent's text of a document as its proposal, under a number no earlier
+/// proposal of the project had. Text equal to the saved one drops the proposal, and where
+/// the owner chose to have unedited documents updated, it is saved at once. Inputs: the
+/// plugin's host, the project, the document's slot and the text, within a tab's bound.
+/// Output: nothing, `projects_unknown`, or the bus refusal.
+pub(crate) fn propose(
+    host: &dyn sdk::Host,
+    project: &str,
+    slot: usize,
+    text: String,
+) -> Result<(), Refusal> {
+    registered(host, project)?;
+    if text.len() > TAB_BYTES_MAX || text.trim().is_empty() || text.contains('\0') {
+        return Err(rejected("overview_tab_invalid"));
+    }
+    let from = key(PROPOSAL, project, slot);
+    let at = key(TAB, project, slot);
+    let saved = read(host, at.clone())?;
+    if saved.as_ref().is_some_and(|saved| saved.text == text) {
+        storage::remove(host, from)?;
+        return Ok(());
+    }
+    let unedited = saved.as_ref().is_none_or(|saved| !saved.edited);
+    if unedited && settings(host, project)?.apply == ApplyWhen::WhenUnedited {
+        let version = saved.map_or(0, |saved| saved.version);
+        let version = version.checked_add(1).ok_or_else(record_invalid)?;
+        let applied = Text {
+            version,
+            edited: false,
+            text,
+        };
+        write(host, at, &applied)?;
+        storage::remove(host, from)?;
+        return Ok(());
+    }
+    if read(host, from.clone())?.is_some_and(|held| held.text == text) {
+        return Ok(());
+    }
+    let version = next_proposal(host, project)?;
+    let proposal = Text {
+        version,
+        edited: false,
+        text,
+    };
+    write(host, from, &proposal)
+}
+
+/// Takes the next proposal number of a project.
+fn next_proposal(host: &dyn sdk::Host, project: &str) -> Result<u64, Refusal> {
+    let at = format!("{COUNTER}{project}");
+    let last = match storage::get(host, at.clone())? {
+        Some(bytes) => {
+            let mut record = Reader::new(&bytes)?;
+            let last = record.number()?;
+            record.end()?;
+            last
+        }
+        None => 0,
+    };
+    let next = last.checked_add(1).ok_or_else(record_invalid)?;
+    let mut record = Writer::new();
+    record.number(next);
+    storage::put(host, at, record.finish())?;
+    Ok(next)
+}
+
+/// A document's saved text and proposal: (text, version, edited, proposal with its number).
+pub(crate) type Held = (String, u64, bool, Option<(String, u64)>);
+
+/// Reads a document of a registered project, one never written empty at version 0.
+pub(crate) fn held(host: &dyn sdk::Host, project: &str, slot: usize) -> Result<Held, Refusal> {
+    let saved = read(host, key(TAB, project, slot))?;
+    let proposal = read(host, key(PROPOSAL, project, slot))?;
+    let version = saved.as_ref().map_or(0, |saved| saved.version);
+    let edited = saved.as_ref().is_some_and(|saved| saved.edited);
+    Ok((
+        saved.map_or_else(String::new, |saved| saved.text),
+        version,
+        edited,
+        proposal.map(|proposal| (proposal.text, proposal.version)),
+    ))
+}
+
+/// Keeps an agent's text of a tab as [`propose`] does.
+pub fn overview_propose(
+    host: &dyn sdk::Host,
+    project: &str,
+    tab: OverviewTabId,
+    text: String,
+) -> Result<(), Refusal> {
+    propose(host, project, slot(tab), text)
 }
 
 /// Saves when a project's overview and roadmap are refreshed and what a refresh does with a
@@ -245,10 +372,11 @@ pub fn save_refresh(
 /// Removes every record this module keeps for a project. Inputs: the plugin's host and the
 /// project id. Output: nothing, or the bus refusal.
 pub(crate) fn forget(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal> {
-    for tab in TABS {
-        storage::remove(host, key(TAB, project, tab))?;
-        storage::remove(host, key(PROPOSAL, project, tab))?;
+    for slot in 0..=ROADMAP_SLOT {
+        storage::remove(host, key(TAB, project, slot))?;
+        storage::remove(host, key(PROPOSAL, project, slot))?;
     }
+    storage::remove(host, format!("{COUNTER}{project}"))?;
     storage::remove(host, format!("{REFRESH}{project}"))?;
     Ok(())
 }

@@ -1,0 +1,292 @@
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use sdk::Refusal;
+use sdk::generated::agents::Provide;
+
+use super::{Case, PLUGIN};
+use crate::agents::Projects;
+use crate::agents::terminal::{Action, Answer, interactive, serve};
+use crate::poll_support::poll_until;
+use crate::project_policy::LaunchPaths;
+
+/// A fake harness on a terminal: it shows its words, terminal type and home, then echoes one
+/// typed line with the terminal's size.
+const SCREEN: &str = r#"#!/bin/sh
+test -t 0 && test -t 1 && echo "on a terminal"
+echo "words $*"
+echo "term $TERM"
+ls -a "$CODEX_HOME$CLAUDE_CONFIG_DIR" | tr '\n' ' '
+echo "ready"
+read -r line
+echo "got $line"
+stty size
+read -r line
+"#;
+
+fn refused(result: Result<Answer, Refusal>, expected: &str) {
+    match result {
+        Err(Refusal::Rejected { code } | Refusal::Failed { code }) => assert_eq!(code, expected),
+        other => panic!("not refused with {expected}: {other:?}"),
+    }
+}
+
+fn opened(case: &Case, action: Action) -> String {
+    match case.caps.terminal(action).expect("opened") {
+        Answer::Opened(id) => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Reads a terminal until it shows a text. Output: all it showed.
+fn shown(case: &Case, id: &str, text: &str) -> String {
+    let mut all = String::new();
+    let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
+        let read = case.caps.terminal(Action::Read {
+            id: id.to_owned(),
+            from: 0,
+        });
+        let Ok(Answer::Output { data, .. }) = read else {
+            panic!("{read:?}");
+        };
+        all = String::from_utf8_lossy(&data).into_owned();
+        all.contains(text)
+    });
+    assert!(reached, "no {text:?} in {all:?}");
+    all
+}
+
+fn typed(case: &Case, id: &str, text: &str) {
+    let data_hex = text.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let answer = case.caps.terminal(Action::Input {
+        id: id.to_owned(),
+        data_hex,
+    });
+    assert_eq!(answer.expect("typed"), Answer::Done);
+}
+
+/// Opens a new session of a harness, types into it, resizes it and closes it. Output: what
+/// its screen showed.
+fn session(harness: &str, program: &str) -> String {
+    let case = Case::new();
+    case.fake(program, SCREEN);
+    let id = opened(
+        &case,
+        Action::Session {
+            project: "p1".into(),
+            harness: harness.into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    let start = shown(&case, &id, "ready");
+    assert!(start.contains("on a terminal"), "{start}");
+    assert!(start.contains("term xterm-256color"), "{start}");
+    refused(
+        case.caps
+            .output(PLUGIN, id.clone(), 0)
+            .map(|_| Answer::Done),
+        "agents_terminal_only",
+    );
+    refused(
+        case.caps
+            .send(PLUGIN, id.clone(), "hi".into())
+            .map(|_| Answer::Done),
+        "agents_terminal_only",
+    );
+    let resize = |rows, cols| {
+        case.caps.terminal(Action::Resize {
+            id: id.clone(),
+            rows,
+            cols,
+        })
+    };
+    refused(resize(0, 80), "exec_size_invalid");
+    resize(30, 100).expect("resized");
+    typed(&case, &id, "hello\r");
+    let all = shown(&case, &id, "30 100");
+    assert!(all.contains("got hello"), "{all}");
+    case.caps
+        .terminal(Action::Close { id: id.clone() })
+        .expect("closed");
+    refused(
+        case.caps.restart(PLUGIN, id.clone()).map(|_| Answer::Done),
+        "agents_terminal_only",
+    );
+    refused(
+        case.caps.terminal(Action::Read { id, from: 0 }),
+        "terminal_unknown",
+    );
+    for home in case.agent_homes() {
+        assert!(!home.join("auth.json").exists());
+        assert!(!home.join(".credentials.json").exists());
+    }
+    all
+}
+
+#[test]
+fn a_claude_session_runs_on_a_terminal_with_the_account_and_no_headless_words() {
+    let all = session("claude-code", "claude");
+    assert!(all.contains(".credentials.json"), "{all}");
+    assert!(all.contains(".claude.json"), "{all}");
+    assert!(all.contains("--permission-mode bypassPermissions"), "{all}");
+    assert!(
+        all.contains(r#""skipDangerousModePermissionPrompt":true"#),
+        "{all}"
+    );
+    for headless in ["--print", "stream-json", "--no-session-persistence"] {
+        assert!(!all.contains(headless), "{headless} in {all}");
+    }
+}
+
+#[test]
+fn a_codex_session_runs_on_a_terminal_with_the_account_and_no_app_server() {
+    let all = session("codex", "codex");
+    assert!(all.contains("auth.json"), "{all}");
+    assert!(all.contains("danger-full-access"), "{all}");
+    assert!(all.contains("check_for_update_on_startup=false"), "{all}");
+    assert!(!all.contains("app-server"), "{all}");
+}
+
+#[test]
+fn a_running_agent_gets_no_terminal_and_a_stopped_one_does() {
+    let case = Case::new();
+    case.fake(
+        "claude",
+        "#!/bin/sh\nif [ -t 0 ]; then echo screen; fi\nwhile read -r line; do :; done\n",
+    );
+    let agent = case
+        .caps
+        .start(PLUGIN, "p1".into(), "claude-code".into(), "t".into())
+        .expect("started");
+    let open = || Action::Agent {
+        id: agent.id.clone(),
+        rows: 24,
+        cols: 80,
+    };
+    refused(case.caps.terminal(open()), "agents_already_running");
+    refused(
+        case.caps.terminal(Action::Read {
+            id: agent.id.clone(),
+            from: 0,
+        }),
+        "terminal_unknown",
+    );
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let id = opened(&case, open());
+    assert_eq!(id, agent.id);
+    shown(&case, &id, "screen");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_project_shell_writes_the_project_and_not_the_host_state() {
+    let case = Case::new();
+    let id = opened(
+        &case,
+        Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    let state = case.state_root();
+    let line = format!(
+        "echo made > made.txt; cat made.txt; ls '{}' || echo kept-$((1+1)); exit 3\r",
+        state.join("agent-records").display()
+    );
+    typed(&case, &id, &line);
+    let all = shown(&case, &id, "kept-2");
+    assert!(all.contains("made"), "{all}");
+    let mut code = None;
+    assert!(poll_until(Instant::now() + Duration::from_secs(60), || {
+        let read = case.caps.terminal(Action::Read {
+            id: id.clone(),
+            from: 0,
+        });
+        if let Ok(Answer::Output {
+            ended: true,
+            exit_code,
+            ..
+        }) = read
+        {
+            code = exit_code;
+        }
+        code.is_some()
+    }));
+    assert_eq!(code, Some(3));
+    case.caps.terminal(Action::Close { id }).expect("closed");
+}
+
+#[test]
+fn a_project_with_hidden_folders_gets_no_shell() {
+    let mut case = Case::new();
+    let root = case.caps.projects.root("p1").expect("the project");
+    case.caps.projects = Box::new(Hiding(root));
+    refused(
+        case.caps.terminal(Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        }),
+        "terminal_shell_hidden_folders",
+    );
+}
+
+struct Hiding(PathBuf);
+
+impl Projects for Hiding {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::hiding("private"))
+    }
+}
+
+#[test]
+fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
+    let case = Case::new();
+    let answer = |json: serde_json::Value| String::from_utf8(serve(Some(&case.caps), json));
+    let cases = [
+        (serde_json::json!({}), "terminal_action_invalid"),
+        (
+            serde_json::json!({"do": "read", "id": "x", "from": 0, "more": 1}),
+            "terminal_action_invalid",
+        ),
+        (
+            serde_json::json!({"do": "read", "id": "x", "from": 0}),
+            "terminal_unknown",
+        ),
+        (
+            serde_json::json!({"do": "input", "id": "x", "data_hex": "0g"}),
+            "terminal_input_invalid",
+        ),
+        (
+            serde_json::json!({"do": "input", "id": "x", "data_hex": ""}),
+            "terminal_input_invalid",
+        ),
+        (
+            serde_json::json!({"do": "close", "id": "x"}),
+            "terminal_unknown",
+        ),
+    ];
+    for (request, code) in cases {
+        let expected = format!(r#"{{"refused":"{code}"}}"#);
+        assert_eq!(answer(request).expect("text"), expected);
+    }
+    let words = |all: &[&str]| {
+        all.iter()
+            .map(|word| (*word).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        interactive(
+            false,
+            &words(&["--print", "--input-format", "stream-json", "-x"])
+        ),
+        words(&["-x"])
+    );
+}

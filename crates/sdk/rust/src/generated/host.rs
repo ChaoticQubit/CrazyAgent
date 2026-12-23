@@ -235,6 +235,39 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agents.sign_in (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<agents::SignIn, Refusal>;
+
+    /// Calls agents.sign_in_status (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_status(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<agents::SignIn, Refusal>;
+
+    /// Calls agents.sign_in_code (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_code(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+        code: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.sign_in_cancel (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_in_cancel(
+        &self,
+        harness: alloc::string::String,
+        account: u64,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
+
     /// Calls app_settings.save_quit (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_quit(&self, settings: app_settings::QuitChoice) -> Result<(), Refusal>;
 
@@ -848,6 +881,26 @@ pub trait Host {
         &self,
         target: projects::HomePick,
     ) -> Result<projects::ProjectsHomeMoved, Refusal>;
+
+    /// Calls projects.roadmap (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::Roadmap, Refusal>;
+
+    /// Calls projects.roadmap_accept (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_accept(
+        &self,
+        project: alloc::string::String,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls projects.roadmap_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_reject(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls projects.overview_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_refresh(&self, project: alloc::string::String) -> Result<(), Refusal>;
 
     /// Calls projects.overview (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview(

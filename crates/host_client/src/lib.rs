@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod feed;
+pub mod picker;
 pub mod session;
 
 /// Runs one future to its end on a runtime of its own. Input: the future. Output: its value.

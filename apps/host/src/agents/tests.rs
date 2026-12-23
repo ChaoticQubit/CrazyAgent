@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use bus_gateway::Grants;
 use crazyagent_plugin_harnesses::launch::Account;
 use kernel_common::names::ENGINE_DATABASE;
@@ -32,6 +33,12 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::store;
 use crate::switches::HostSwitches;
+
+mod account_home;
+mod codex;
+mod sign_in;
+mod terminal;
+mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
 pub(super) const PLUGIN: &str = "agents-ui";
@@ -139,6 +146,8 @@ impl Case {
         let layout = layout_of(&env);
         layout.prepare().expect("prepared");
         state(layout.state_root());
+        signed_in(layout.state_root(), "claude-code", u64::MAX / 2);
+        signed_in(layout.state_root(), "codex", u64::MAX / 2);
         let scope = LayoutScope::enter(&layout);
         let accounts = Counted::default();
         let caps = provider(&env, &bin, &project, &accounts);
@@ -151,6 +160,25 @@ impl Case {
             _scope: scope,
             _root: root,
         }
+    }
+
+    pub(super) fn state_root(&self) -> PathBuf {
+        layout_of(&self.env).state_root().to_path_buf()
+    }
+
+    /// The private home of every run that has files.
+    pub(super) fn agent_homes(&self) -> Vec<PathBuf> {
+        fs::read_dir(layout_of(&self.env).agents())
+            .expect("the agents folder")
+            .map(|entry| entry.expect("an entry").path().join("home"))
+            .collect()
+    }
+
+    /// Puts a fake program of a name where the harness is found.
+    pub(super) fn fake(&self, name: &str, script: &str) {
+        fs::write(self.bin.join(name), script).expect("the fake harness");
+        fs::set_permissions(self.bin.join(name), fs::Permissions::from_mode(0o755))
+            .expect("executable");
     }
 
     /// The provider a restarted host would build.
@@ -185,6 +213,45 @@ impl Case {
         });
         assert!(found, "the agent printed {seen:?}");
     }
+}
+
+/// Signs account 7 of a harness in with a made-up record whose access token lapses at
+/// `expires`, in seconds since the epoch. Output: the sign-in home.
+pub(super) fn signed_in(state_root: &Path, harness: &str, expires: u64) -> PathBuf {
+    signed_in_as(state_root, harness, 7, expires)
+}
+
+/// Signs an account in as [`signed_in`] does account 7.
+fn signed_in_as(state_root: &Path, harness: &str, account: u64, expires: u64) -> PathBuf {
+    let home = super::account_home::sign_in_home(state_root, harness, account);
+    fs::create_dir_all(&home).expect("a sign-in home");
+    let (name, record) = if harness == "codex" {
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!(r#"{{"exp":{expires}}}"#));
+        let record = serde_json::json!({
+            "OPENAI_API_KEY": "key-never-copied",
+            "tokens": {
+                "access_token": format!("head.{claims}.sig"),
+                "account_id": "acct",
+                "id_token": "head.claims.signature-never-copied",
+                "refresh_token": "refresh-never-copied",
+            },
+        });
+        ("auth.json", record)
+    } else {
+        let record = serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "access-value",
+                "expiresAt": expires.saturating_mul(1000),
+                "refreshToken": "refresh-never-copied",
+                "scopes": ["user:inference"],
+            },
+            "mcpOAuth": { "other": "other-never-copied" },
+        });
+        (".credentials.json", record)
+    };
+    fs::write(home.join(name), record.to_string()).expect("a record");
+    home
 }
 
 /// The host's state tables, so settings can be saved and read.
@@ -291,15 +358,8 @@ fn start_refuses_what_it_must_not_run() {
         start("p2", "claude-code", "t"),
         rejected("agents_project_unknown")
     );
-    assert_eq!(
-        start("p1", "codex", "t"),
-        rejected("agents_harness_unserved")
-    );
     assert_eq!(start("p1", "nope", "t"), rejected("harness_unknown"));
-    assert_eq!(
-        case.accounts.0.lock().expect("log").as_slice(),
-        ["pick codex", "release 7"]
-    );
+    assert!(case.accounts.0.lock().expect("log").is_empty());
 }
 
 #[test]
@@ -677,7 +737,8 @@ fn started_agent_reads(hide: bool) -> String {
     let state_root = layout.state_root().to_path_buf();
     let _scope = LayoutScope::enter(&layout);
     let writer = store::open(&state_root).expect("the store");
-    seed(&state_root, &projects, hide.then_some(&private));
+    let account = seed(&state_root, &projects, hide.then_some(&private));
+    signed_in_as(&state_root, "claude-code", account, u64::MAX / 2);
     let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
     let places = Places::new(folders, Some(home), host_finding_seed(&layout));
     let agents = AgentCaps::new(
@@ -736,11 +797,11 @@ const PROBE: &str = "#!/bin/sh\n\
 
 /// Records the projects folder, one project and its hidden folder, and one signed-in
 /// Claude account in a pool of that project, as the host's plugins store them.
-fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) {
+fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) -> u64 {
     let mut db = store::open(state_root).expect("the store");
     let tx = db.transaction().expect("a write");
     home::set_home(&tx, projects).expect("the projects folder");
-    {
+    let account = {
         let log = serving::writing(&tx, &Arc::new(Serving::new()));
         let storage = StorageCaps::new(&log, 1);
         let mut head = vec![1, 6];
@@ -787,6 +848,8 @@ fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) {
             fallback_allowed: false,
         };
         model_store::Provide::save_pool(&rows, "model-access", pool).expect("the pool");
-    }
+        account
+    };
     tx.commit().expect("committed");
+    account
 }

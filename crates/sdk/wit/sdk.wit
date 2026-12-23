@@ -178,6 +178,14 @@ interface agents-types {
     copied,
   }
 
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
   record agent {
     id: string,
     project: string,
@@ -250,6 +258,14 @@ interface agents-types {
     continued: bool,
     lines: list<u8>,
   }
+
+  record sign-in {
+    state: sign-in-state,
+    url: string,
+    code: string,
+    wants-code: bool,
+    error: string,
+  }
 }
 
 interface agents {
@@ -264,6 +280,7 @@ interface agents {
     cleanup-settings,
     diff as agents-diff,
     leftover-list,
+    sign-in as agents-sign-in,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
@@ -309,6 +326,20 @@ interface agents {
   leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+
+  sign-in: func(
+    harness: string,
+    account: u64,
+    device-code: bool,
+  ) -> result<agents-sign-in, refusal>;
+
+  sign-in-status: func(harness: string, account: u64) -> result<agents-sign-in, refusal>;
+
+  sign-in-code: func(harness: string, account: u64, code: string) -> result<_, refusal>;
+
+  sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
+
+  sign-out: func(harness: string, account: u64) -> result<_, refusal>;
 }
 
 interface app-settings-types {
@@ -1611,6 +1642,14 @@ interface projects-types {
     tabs: list<overview-tab>,
     refresh: refresh-settings,
   }
+
+  record roadmap {
+    text: list<u8>,
+    version: u64,
+    edited: bool,
+    proposal: option<list<u8>>,
+    proposal-version: u64,
+  }
 }
 
 interface projects {
@@ -1627,6 +1666,7 @@ interface projects {
     project-view,
     projects-home-moved,
     refresh-settings,
+    roadmap as projects-roadmap,
     setup-fields,
   };
 
@@ -1649,6 +1689,18 @@ interface projects {
   move-project: func(project: string, name: string) -> result<project-moved, refusal>;
 
   move-home: func(target: home-pick) -> result<projects-home-moved, refusal>;
+
+  roadmap: func(project: string) -> result<projects-roadmap, refusal>;
+
+  roadmap-accept: func(
+    project: string,
+    version: u64,
+    proposal-version: u64,
+  ) -> result<u64, refusal>;
+
+  roadmap-reject: func(project: string) -> result<_, refusal>;
+
+  overview-refresh: func(project: string) -> result<_, refusal>;
 
   overview: func(project: string) -> result<projects-overview, refusal>;
 

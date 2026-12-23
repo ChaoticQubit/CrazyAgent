@@ -162,6 +162,32 @@ impl agents::Provide for Seen {
     fn remove_leftover(&self, _: &'static str, p: String, name: String) -> Result<(), Refusal> {
         self.unit(format!("remove_leftover {p} {name}"))
     }
+    fn sign_in(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u64,
+        _: bool,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(absent())
+    }
+    fn sign_in_status(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u64,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(absent())
+    }
+    fn sign_in_code(&self, _: &'static str, _: String, _: u64, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+    fn sign_in_cancel(&self, _: &'static str, _: String, _: u64) -> Result<(), Refusal> {
+        Err(absent())
+    }
+    fn sign_out(&self, _: &'static str, _: String, _: u64) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }
 
 fn grants() -> Grants {

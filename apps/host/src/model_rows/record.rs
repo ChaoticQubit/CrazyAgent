@@ -2,6 +2,8 @@ use kernel_storage::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
+use super::prices;
+
 const HOUR_MS: u64 = 3_600_000;
 /// The longest model name kept.
 const MODEL_BYTES_MAX: usize = 128;
@@ -326,7 +328,7 @@ fn codex_line(
             session: run.to_owned(),
             item,
             model: codex.model.clone(),
-            counts: codex_counts(usage),
+            counts: codex_counts(&codex.model, usage),
         })
     };
     match (value["type"].as_str(), payload["type"].as_str()) {
@@ -364,18 +366,15 @@ fn codex_line(
 
 /// A Codex usage object in the store's terms: its input counts the cached and written
 /// parts, which are taken out here.
-fn codex_counts(usage: &Value) -> Counts {
+fn codex_counts(model: &str, usage: &Value) -> Counts {
     let count = |key: &str| usage[key].as_u64().unwrap_or(0).min(TOKENS_MAX);
     let cached = count("cached_input_tokens");
     let uncached = count("input_tokens").saturating_sub(cached);
     let written = count("cache_write_input_tokens").min(uncached);
-    [
-        uncached - written,
-        count("output_tokens"),
-        cached,
-        written,
-        0,
-    ]
+    let tokens = [uncached - written, count("output_tokens"), cached, written];
+    let cost = prices::cost_nanos(model, count("input_tokens"), tokens).min(COST_NANOS_MAX);
+    let [fresh, output, read, wrote] = tokens;
+    [fresh, output, read, wrote, cost]
 }
 
 fn codex_window(value: &Value, now_ms: u64) -> Option<Reading> {

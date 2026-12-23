@@ -144,8 +144,8 @@ fn a_refused_start_leaves_no_agent_copy_or_branch() {
         .start(PLUGIN, "p1".into(), "codex".into(), "task".into());
     assert_eq!(
         refused,
-        Err(Refusal::Rejected {
-            code: "agents_harness_unserved".into()
+        Err(Refusal::Failed {
+            code: "exec_program_missing".into()
         })
     );
     let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("list");
