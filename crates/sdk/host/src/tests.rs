@@ -600,6 +600,25 @@ impl sdk::generated::update::Provide for UnusedUpdate {
     ) -> Result<(), Refusal> {
         panic!("the update provider was reached by {caller}");
     }
+
+    fn progress(
+        &self,
+        caller: &'static str,
+    ) -> Result<sdk::generated::update::UpdateProgress, Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
+
+    fn install(&self, caller: &'static str, _: String) -> Result<(), Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
+
+    fn restart(&self, caller: &'static str) -> Result<(), Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
+
+    fn link_cli(&self, caller: &'static str) -> Result<String, Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
 }
 
 impl net::Provide for UnusedNet {
@@ -1253,6 +1272,17 @@ fn each_none_provider_answers_provider_absent() {
     seen(sdk::generated::storage::Provide::remove(none.storage, "plugin", String::new()).map(drop));
     seen(sdk::generated::storage::Provide::keys(none.storage, "plugin", None).map(drop));
     seen(sdk::generated::update::Provide::settings(none.update, "plugin").map(drop));
+    seen(sdk::generated::update::Provide::progress(none.update, "plugin").map(drop));
+    seen(sdk::generated::update::Provide::install(
+        none.update,
+        "plugin",
+        String::new(),
+    ));
+    seen(sdk::generated::update::Provide::restart(
+        none.update,
+        "plugin",
+    ));
+    seen(sdk::generated::update::Provide::link_cli(none.update, "plugin").map(drop));
     seen(sdk::generated::update::Provide::check(none.update, "plugin").map(drop));
     seen(
         sdk::generated::update::Provide::set_channel(
@@ -1275,5 +1305,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 98);
+    assert_eq!(kernel, 102);
 }

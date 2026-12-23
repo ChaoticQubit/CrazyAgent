@@ -173,6 +173,7 @@ fn a_request_that_does_not_parse_gets_no_bytes() {
         b"{}",
         br#"{"op":"nope"}"#,
         br#"{"op":"open","token":"x","extra":1}"#,
+        br#"{"op":"version","newer":true}"#,
         br#"{"op":"after","session":"x","stem":"s","kinds":[],"after":-1}"#,
     ] {
         let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
@@ -388,6 +389,57 @@ fn a_hello_of_another_wire_version_is_refused_before_its_packet_is_checked() {
     assert!(admitted["token"].is_string());
 }
 
+/// `version` answers the host's version with no session and takes no other field.
+#[test]
+fn version_answers_the_hosts_version_without_a_session() {
+    let rig = rig();
+    assert_eq!(
+        rig.ask(&json!({"op":"version"})),
+        json!({
+            "version": kernel_processes::version::VERSION,
+            "build": kernel_processes::version::commit(),
+            "agents": 0,
+        })
+    );
+}
+
+/// `stop` ends the host only for the owner packet of this start, and only a host that can
+/// be ended.
+#[test]
+fn stop_takes_the_owner_packet_before_it_ends_the_host() {
+    let rig = rig();
+    let wrong = Rig::packet(b"CAO1", 1, &[9; 32]);
+    let ends = Arc::new(AtomicBool::new(false));
+    let stop = |packet: &str| json!({"op":"stop","packet":packet,"agents":true});
+    assert_eq!(
+        rig.ask(&stop(&rig.capability()))["refused"],
+        "host_stop_unserved"
+    );
+    let flag = Arc::clone(&ends);
+    let Rig {
+        _state,
+        _owners,
+        _created,
+        owners_path,
+        writer,
+        unchanged,
+        requests,
+    } = rig;
+    let rig = Rig {
+        requests: requests.stopping_with(Box::new(move || flag.store(true, Ordering::SeqCst))),
+        _state,
+        _owners,
+        _created,
+        owners_path,
+        writer,
+        unchanged,
+    };
+    assert_eq!(rig.ask(&stop(&wrong))["refused"], HELLO_REFUSED);
+    assert!(!ends.load(Ordering::SeqCst));
+    assert_eq!(rig.ask(&stop(&rig.capability())), json!({"stopping":true}));
+    assert!(ends.load(Ordering::SeqCst));
+}
+
 /// Only a tier-3 bundled plugin may open a client session.
 #[test]
 fn only_a_tier_three_bundled_plugin_opens_a_client_session() {
@@ -525,4 +577,32 @@ fn a_confirm_token_is_spent_once_by_its_own_call() {
     assert_eq!(call(&token, input)["refusal"]["kind"], "tier_too_high");
     assert_eq!(call(&token, input)["refused"], "confirm_refused");
     assert_eq!(call("zz", input)["refused"], "confirm_refused");
+}
+
+/// A paste for a plugin that keeps no key, or with a key that is no hex, empty or too long, is
+/// refused before any call runs, and no reply carries what was sent.
+#[test]
+fn a_paste_that_cannot_be_taken_is_refused_without_echoing_it() {
+    let rig = rig();
+    let id = rig.session();
+    let long = "61".repeat(1025);
+    let cases = [
+        ("keys-help", "736b"),
+        ("no-such-plugin", "736b"),
+        ("model-access", ""),
+        ("model-access", "73k"),
+        ("model-access", "zz"),
+        ("model-access", long.as_str()),
+    ];
+    for (plugin, secret) in cases {
+        let reply = rig.ask(&json!({
+            "op":"paste","session":id,"capability":"model.add","input":"{}",
+            "plugin":plugin,"hosts":[],"secret":secret
+        }));
+        assert_eq!(
+            reply,
+            json!({"refused":"paste_refused"}),
+            "{plugin} {secret}"
+        );
+    }
 }

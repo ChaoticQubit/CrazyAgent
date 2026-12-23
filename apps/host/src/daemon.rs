@@ -1,9 +1,10 @@
+use background::BACKGROUND;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
@@ -29,6 +30,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
 
+mod background;
 pub(crate) mod dispatch;
 mod requests;
 
@@ -40,10 +42,17 @@ use requests::{HostOwner, Requests, SocketCheck};
 pub const ENDPOINT_NAME: &str = "host.sock";
 
 /// What the host prints for its help form and for any other argument.
-const USAGE: &str = "usage: crazyagent-host [--stop-with-stdin]\n";
+const USAGE: &str = "usage: crazyagent-host [--stop-with-stdin | --background]\n";
 
 /// The argument a parent that owns the host passes, so the host ends when its stdin closes.
 const STOP_WITH_STDIN: &str = "--stop-with-stdin";
+
+/// Why a host that `stop` ended says it stopped. It exits with success, so no service
+/// manager starts it again.
+const STOPPED_BY_OWNER: &str = "host_stopped_by_owner";
+
+/// How long a stopping host keeps serving, so the answer to `stop` reaches its client.
+const REPLY_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// The exit code of a usage error, the plain form 2.4.4 uses for one.
 const USAGE_CODE: u8 = 2;
@@ -70,8 +79,10 @@ const ROOT_MISMATCH: &str = "host_service_root_mismatch";
 /// [`kernel_processes::finding::record_engine_root`]).
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
+    let background = args.len() == 1 && args[0] == BACKGROUND;
     let (service_root, stop_with_stdin) = match args.as_slice() {
         [] => (None, false),
+        [_] if background => (None, false),
         [one] if one == STOP_WITH_STDIN => (None, true),
         [one] if one == "--help" => {
             print!("{USAGE}");
@@ -85,10 +96,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::from(USAGE_CODE);
         }
     };
-    let ended = stopped(service_root.as_deref(), stop_with_stdin);
+    let ended = stopped(service_root.as_deref(), stop_with_stdin, background);
     let _ = writeln!(std::io::stderr(), "{ended}");
     let settled = ended == ALREADY_RUNNING || ended == ROOT_MISMATCH;
-    match settled && service_root.is_some() {
+    match settled && service_root.is_some() || ended == STOPPED_BY_OWNER {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     }
@@ -96,7 +107,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
 
 /// Serves until something stops the host, every step under the instance lock.
 /// Output: why it stopped, which a start always reaches.
-fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
+fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool) -> String {
     let layout = match HostLayout::current() {
         Ok(layout) => layout,
         Err(refusal) => return refusal.to_owned(),
@@ -106,7 +117,13 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
     }
     let _lock = match layout.lock_instance() {
         Ok(lock) => lock,
-        Err(refusal) => return refusal.to_owned(),
+        Err(refusal) => {
+            if refusal == ALREADY_RUNNING {
+                let endpoint = layout.state_root().join(ENDPOINT_NAME);
+                eprintln!("host_running endpoint_hex={}", hex_of(&endpoint));
+            }
+            return refusal.to_owned();
+        }
     };
     if let Err(refusal) = layout.prepare() {
         return refusal.to_owned();
@@ -188,7 +205,24 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
                 dispatch
             }
         };
-        let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
+        let (asked, stop_asked) = oneshot::channel();
+        let asked = Mutex::new(Some(asked));
+        let requests =
+            Requests::new(sessions, owners, socket, dispatch).stopping_with(Box::new(move || {
+                if let Some(asked) = asked.lock().unwrap_or_else(PoisonError::into_inner).take() {
+                    let _ = asked.send(());
+                }
+            }));
+        let requests = Arc::new(requests);
+        let (answered, stopped_by_owner) = oneshot::channel();
+        tokio::spawn(async move {
+            if stop_asked.await.is_ok() {
+                tokio::time::sleep(REPLY_GRACE).await;
+                let _ = answered.send(());
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
         let parent = match stop_with_stdin.then(stdin_end).transpose() {
             Ok(parent) => parent,
             Err(error) => {
@@ -214,6 +248,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             async move { jobs.serve(running).await }
         });
         serving(&endpoint);
+        if background && let Err(error) = background::detach(layout.state_root()) {
+            eprintln!("host_log_unavailable {error}");
+        }
         let serve = listener::serve(listener, limits, move |frame: Vec<u8>| {
             let requests = Arc::clone(&requests);
             async move {
@@ -222,14 +259,15 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
                     .unwrap_or_default()
             }
         });
-        let served = until(parent, serve).await;
+        let served = until(Some(stopped_by_owner), until(parent, serve)).await;
         running.stop();
         let _ = ticking.await;
         unlink(&root, &created);
         match served {
-            None => "host_stdin_closed".to_owned(),
-            Some(Ok(())) => "host_serve_ended".to_owned(),
-            Some(Err(error)) => format!("host_accept_failed {error}"),
+            None => STOPPED_BY_OWNER.to_owned(),
+            Some(None) => "host_stdin_closed".to_owned(),
+            Some(Some(Ok(()))) => "host_serve_ended".to_owned(),
+            Some(Some(Err(error))) => format!("host_accept_failed {error}"),
         }
     })
 }

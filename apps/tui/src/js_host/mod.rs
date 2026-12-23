@@ -20,6 +20,8 @@ const PLUGIN_STACK_BYTES_MAX: usize = 1024 * 1024;
 const JOBS_PER_PUMP_MAX: usize = 4_096;
 /// The largest plugin bundle the host loads.
 const SOURCE_BYTES_MAX: usize = 4 * 1024 * 1024;
+const HOST_CALLS_PER_CALL_MAX: usize = 256;
+const CAPABILITY_BYTES_MAX: usize = 128;
 
 /// The standard objects a plugin gets: no typed arrays, proxies, weak references or DOM
 /// exceptions. Eval stays: QuickJS needs it to compile the plugin's own module.
@@ -41,17 +43,49 @@ type Intrinsics = (
 /// neither.
 const PRELUDE: &str = r#"(() => {
   const P = Promise, resolve = P.resolve, then = P.prototype.then, freeze = Object.freeze;
-  const refused = freeze({
-    refused: freeze({ kind: "failed", code: "sdk_transport_failed" }),
-  });
-  const host = freeze({
-    call() { return resolve.call(P, refused); },
-    subscribe() { return function stop() {}; },
+  const stringify = JSON.stringify, parse = JSON.parse;
+  const refused = (code) => freeze({ refused: freeze({ kind: "failed", code }) });
+  const unbound = refused("sdk_transport_failed"), ended = refused("sdk_call_ended");
+  const stop = function stop() {};
+  const subscribe = () => stop;
+  const waiting = { __proto__: null };
+  let queued = [], next = 0, turn = 0, open = false;
+  const hostFor = (mine) => freeze({
+    call(capability, input) {
+      if (!open || mine !== turn) return resolve.call(P, ended);
+      return new P((done) => {
+        const id = next;
+        next += 1;
+        waiting[id] = done;
+        queued[queued.length] = [id, `${capability}`, stringify(input)];
+      });
+    },
+    subscribe,
   });
   Object.defineProperty(globalThis, "Host", {
-    value: host, enumerable: false, writable: false, configurable: false,
+    value: freeze({ call: () => resolve.call(P, unbound), subscribe }),
+    enumerable: false, writable: false, configurable: false,
   });
-  return (entry, input) => then.call(resolve.call(P), () => entry(host, input));
+  const run = (entry, input) => {
+    turn += 1;
+    open = true;
+    const host = hostFor(turn);
+    const running = then.call(resolve.call(P), () => entry(host, input));
+    return then.call(running,
+      (value) => { open = false; return value; },
+      (error) => { open = false; throw error; });
+  };
+  const take = () => {
+    const out = stringify(queued);
+    queued = [];
+    return out;
+  };
+  const answer = (id, reply) => {
+    const done = waiting[id];
+    delete waiting[id];
+    if (done) done(parse(reply));
+  };
+  return [run, take, answer];
 })()"#;
 
 /// The caps one plugin runs under: its memory and the wall-clock time of one render or act.
@@ -81,10 +115,23 @@ pub enum Stop {
 }
 
 /// What one pump found: still running, a checked reply, a finished act, or a stop.
+/// One call a running plugin made and waits on, for the frame to carry to the host.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostCall {
+    /// The number [`JsPlugin::answer`] takes back.
+    pub id: u64,
+    pub capability: String,
+    /// The input, always an object.
+    pub input: serde_json::Value,
+}
+
 #[derive(Debug)]
 pub enum Pump {
     Idle,
     Pending,
+    /// The calls made since the last pump, in order; the running entry waits on their
+    /// answers.
+    Calls(Vec<HostCall>),
     Drawn(CheckedReply),
     Acted,
     Stopped(Stop),
@@ -102,6 +149,7 @@ struct Running {
     promise: Persistent<Promise<'static>>,
     entry: Entry,
     started: Instant,
+    calls: usize,
 }
 
 /// One UI plugin in its own QuickJS runtime and context, created once when the plugin opens
@@ -112,6 +160,8 @@ pub struct JsPlugin {
     render: Persistent<Function<'static>>,
     act: Option<Persistent<Function<'static>>>,
     runner: Persistent<Function<'static>>,
+    take: Persistent<Function<'static>>,
+    answer: Persistent<Function<'static>>,
     stopped: Option<Stop>,
     limits: Limits,
     deadline: Rc<Cell<Option<Instant>>>,
@@ -148,13 +198,20 @@ impl JsPlugin {
         let context = Context::custom::<Intrinsics>(&runtime).map_err(|_| Stop::Memory)?;
         let loaded = context.with(|ctx| load(&ctx, name, source));
         deadline.set(None);
-        let (render, act, runner) =
-            loaded.map_err(|_| if fired.get() { Stop::Time } else { Stop::Threw })?;
+        let Loaded {
+            render,
+            act,
+            runner,
+            take,
+            answer,
+        } = loaded.map_err(|_| if fired.get() { Stop::Time } else { Stop::Threw })?;
         Ok(Self {
             running: None,
             render,
             act,
             runner,
+            take,
+            answer,
             stopped: None,
             limits,
             deadline,
@@ -257,6 +314,7 @@ impl JsPlugin {
             promise,
             entry,
             started: now,
+            calls: 0,
         });
         assert!(self.running());
         Ok(())
@@ -267,7 +325,7 @@ impl JsPlugin {
     /// its deadline is stopped. Input: the time now. Output: what the pump found.
     pub fn pump(&mut self, now: Instant) -> Pump {
         let Some(running) = &self.running else {
-            return Pump::Idle;
+            return self.stopped.map_or(Pump::Idle, Pump::Stopped);
         };
         let deadline = running.started + self.limits.wall;
         self.deadline.set(Some(deadline));
@@ -283,6 +341,23 @@ impl JsPlugin {
         }
         let promise = running.promise.clone();
         let entry = running.entry;
+        let made = running.calls;
+        if !failed {
+            match self.queued(made) {
+                Ok(calls) if calls.is_empty() => {}
+                Ok(calls) => {
+                    self.deadline.set(None);
+                    if let Some(running) = &mut self.running {
+                        running.calls += calls.len();
+                    }
+                    return Pump::Calls(calls);
+                }
+                Err(stop) => {
+                    self.deadline.set(None);
+                    return Pump::Stopped(self.stop(stop));
+                }
+            }
+        }
         let settled = self.context.with(|ctx| {
             if failed {
                 Settled::Rejected(message(&ctx))
@@ -309,6 +384,69 @@ impl JsPlugin {
 
     /// Why a call failed: the interrupt fired, the runtime ran out of memory, or the plugin
     /// threw. Input: the rejection's message. Output: the stop.
+    /// The calls queued since the last take. Input: how many the running entry had made.
+    /// Output: the calls, or why the plugin is stopped.
+    fn queued(&self, made: usize) -> Result<Vec<HostCall>, Stop> {
+        const UNREADABLE: Stop = Stop::Refused("ui_plugin_message");
+        let take = self.take.clone();
+        let text = self.context.with(|ctx| {
+            take.restore(&ctx)
+                .and_then(|take| take.call::<_, String>(()))
+        });
+        let text = text.map_err(|_| UNREADABLE)?;
+        let queued: Vec<(u64, String, String)> =
+            serde_json::from_str(&text).map_err(|_| UNREADABLE)?;
+        if made + queued.len() > HOST_CALLS_PER_CALL_MAX {
+            return Err(Stop::Refused("ui_plugin_host_calls"));
+        }
+        queued
+            .into_iter()
+            .map(|(id, capability, input)| {
+                let input: serde_json::Value =
+                    serde_json::from_str(&input).map_err(|_| UNREADABLE)?;
+                let named = (1..=CAPABILITY_BYTES_MAX).contains(&capability.len());
+                if !named || !input.is_object() {
+                    return Err(UNREADABLE);
+                }
+                Ok(HostCall {
+                    id,
+                    capability,
+                    input,
+                })
+            })
+            .collect()
+    }
+
+    /// Hands the running plugin the reply of one call it made. Inputs: the call's number and
+    /// the reply. A number no call waits on changes nothing.
+    pub fn answer(&mut self, id: u64, reply: &serde_json::Value) {
+        if self.running.is_none() {
+            return;
+        }
+        let answer = self.answer.clone();
+        let reply = reply.to_string();
+        self.deadline.set(Some(Instant::now() + self.limits.wall));
+        let told = self.context.with(|ctx| {
+            answer
+                .restore(&ctx)
+                .and_then(|answer| answer.call::<_, ()>((id, reply)))
+                .map_err(|_| message(&ctx))
+        });
+        self.deadline.set(None);
+        if let Err(reason) = told {
+            let stop = self.cause(&reason);
+            self.stop(stop);
+        }
+    }
+
+    /// Restarts the wall clock of the running entry, for the time it waited on the owner
+    /// rather than on itself. Input: the time.
+    pub fn resume(&mut self, now: Instant) {
+        if let Some(running) = &mut self.running {
+            running.started = now;
+        }
+    }
+
     fn cause(&self, reason: &str) -> Stop {
         assert!(
             self.deadline.get().is_none(),
@@ -350,17 +488,19 @@ fn interrupt(
 }
 
 /// The handles `open` keeps: the render entry, the act entry if exported, and the runner.
-type Loaded = (
-    Persistent<Function<'static>>,
-    Option<Persistent<Function<'static>>>,
-    Persistent<Function<'static>>,
-);
+struct Loaded {
+    render: Persistent<Function<'static>>,
+    act: Option<Persistent<Function<'static>>>,
+    runner: Persistent<Function<'static>>,
+    take: Persistent<Function<'static>>,
+    answer: Persistent<Function<'static>>,
+}
 
-/// Adds `Host`, evaluates the plugin's module and takes its entries. A module that imports
-/// anything fails, since the host installs no module loader. Inputs: the context, the
-/// module name and its source. Output: the handles, or the evaluation error.
 fn load(ctx: &Ctx<'_>, name: &str, source: &str) -> rquickjs::Result<Loaded> {
-    let runner: Function = ctx.eval(PRELUDE)?;
+    let prelude: rquickjs::Array = ctx.eval(PRELUDE)?;
+    let runner: Function = prelude.get(0)?;
+    let take: Function = prelude.get(1)?;
+    let answer: Function = prelude.get(2)?;
     assert!(ctx.globals().contains_key("Host")?);
     let (module, done) = Module::declare(ctx.clone(), name, source)?.eval()?;
     if done.state() != PromiseState::Resolved {
@@ -369,14 +509,15 @@ fn load(ctx: &Ctx<'_>, name: &str, source: &str) -> rquickjs::Result<Loaded> {
     let render: Function = module.get("render")?;
     let act: Option<Function> = module.get("act")?;
     assert!(ctx.globals().contains_key("Host")?);
-    Ok((
-        Persistent::save(ctx, render),
-        act.map(|act| Persistent::save(ctx, act)),
-        Persistent::save(ctx, runner),
-    ))
+    Ok(Loaded {
+        render: Persistent::save(ctx, render),
+        act: act.map(|act| Persistent::save(ctx, act)),
+        runner: Persistent::save(ctx, runner),
+        take: Persistent::save(ctx, take),
+        answer: Persistent::save(ctx, answer),
+    })
 }
 
-/// A call's promise as read after a pump.
 enum Settled {
     Pending,
     Resolved(String),

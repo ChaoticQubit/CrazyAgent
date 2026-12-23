@@ -12,7 +12,7 @@ export const HELPER = "crates/kernel/bus_gateway/src/owner_client/packet.rs";
  * the host's, the bus gateway's and the desktop shell's sources.
  */
 export const SCOPE =
-  /^(crates\/crazyagent\/(src|tests)|apps\/host\/src|crates\/kernel\/bus_gateway\/src|apps\/desktop-shell\/src)\/.+\.rs$/;
+  /^(crates\/crazyagent\/(src|tests)|apps\/host\/src|crates\/kernel\/bus_gateway\/src|apps\/desktop-shell\/src|crates\/host_client\/src)\/.+\.rs$/;
 
 /**
  * The host's owner auth module and the bus gateway's owner client, where an owner token is
