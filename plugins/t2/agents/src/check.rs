@@ -29,6 +29,10 @@ fn prose(value: &str, max: usize) -> bool {
 }
 
 /// An agent's id, or a leftover copy's name, which is the id it was made under.
+///
+/// # Errors
+///
+/// `agents_unknown` otherwise.
 pub fn agent(id: &str) -> Result<(), Refusal> {
     refuse(
         id.starts_with(AGENT_PREFIX) && word(id, ID_BYTES_MAX),
@@ -36,6 +40,11 @@ pub fn agent(id: &str) -> Result<(), Refusal> {
     )
 }
 
+/// A project id: not empty, bounded, with no control character.
+///
+/// # Errors
+///
+/// `agents_project_unknown` otherwise.
 pub fn project(id: &str) -> Result<(), Refusal> {
     refuse(
         !id.is_empty() && id.len() <= PROJECT_BYTES_MAX && !id.chars().any(char::is_control),
@@ -43,22 +52,47 @@ pub fn project(id: &str) -> Result<(), Refusal> {
     )
 }
 
+/// A harness id: one bounded word.
+///
+/// # Errors
+///
+/// `agents_harness_unserved` otherwise.
 pub fn harness(id: &str) -> Result<(), Refusal> {
     refuse(word(id, ID_BYTES_MAX), "agents_harness_unserved")
 }
 
+/// A first task: text with something in it, within the provider bound and with no NUL.
+///
+/// # Errors
+///
+/// `agents_task_invalid` otherwise.
 pub fn task(text: &str) -> Result<(), Refusal> {
     refuse(prose(text, TASK_BYTES_MAX), "agents_task_invalid")
 }
 
+/// A message to a running agent, held to the same bounds as a task.
+///
+/// # Errors
+///
+/// `agents_message_invalid` otherwise.
 pub fn message(text: &str) -> Result<(), Refusal> {
     refuse(prose(text, TASK_BYTES_MAX), "agents_message_invalid")
 }
 
+/// The message of the commit of your own files, held to the same bounds as a task.
+///
+/// # Errors
+///
+/// `agents_commit_message_invalid` otherwise.
 pub fn commit_message(text: &str) -> Result<(), Refusal> {
     refuse(prose(text, TASK_BYTES_MAX), "agents_commit_message_invalid")
 }
 
+/// The days a finished agent keeps its copy: 1 to 365.
+///
+/// # Errors
+///
+/// `agents_cleanup_days_invalid` otherwise.
 pub fn days(days: u16) -> Result<(), Refusal> {
     refuse((1..=365).contains(&days), "agents_cleanup_days_invalid")
 }
