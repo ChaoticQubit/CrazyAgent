@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { choices, save } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
+import { choices, save, saveFullAccess } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import type { PolicyChoices, StoredPolicy, ToolchainRow } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -7,10 +7,12 @@ import { codeOf } from "./common.ts";
 
 type Level = { readonly value: string; readonly label: string; readonly means: string };
 
+const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+
 const LEVELS: readonly Level[] = [
   { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
   { value: "own_branch", label: "Own branch", means: "Own branch: full git on its own branch in its own git folder; its work reaches your branch only when you Accept." },
-  { value: "full", label: "Full access", means: "Full access: Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops." },
+  { value: "full", label: "Full access", means: `Full access: ${FULL_ACCESS_WARNING}` },
 ];
 const NETWORKS: readonly Level[] = [
   { value: "open", label: "Open", means: "Open: public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
@@ -101,10 +103,16 @@ function composed(held: StoredPolicy, read: PolicyChoices, inputs: { readonly [k
 export async function saveChoices(host: Host, project: string, held: StoredPolicy, inputs: { readonly [key: string]: string }): Promise<void> {
   if (shown === null) return;
   note = "";
-  const saved = await save(host, project, composed(held, shown, inputs), held.read_paths, held.hidden_paths, held.version);
+  const policy = composed(held, shown, inputs);
+  const raised = inputs.access === "full" && shown.access !== "full";
+  const saved = raised
+    ? await saveFullAccess(host, FULL_ACCESS_WARNING, project, policy, held.read_paths, held.hidden_paths, held.version)
+    : await save(host, project, policy, held.read_paths, held.hidden_paths, held.version);
   if (saved.ok) return;
   const code = codeOf(saved.refusal);
-  note = code === "stale_revision"
+  note = code === "sandbox_full_unavailable_windows"
+    ? "Full access isn't available on Windows in this version."
+    : code === "stale_revision"
     ? "Agent access changed since you opened it. The page now shows the saved access; make your change again."
     : `The access wasn't saved (${clean(code)}).`;
 }

@@ -4832,6 +4832,45 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.save_full_access (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_save_full_access(
+        &self,
+        warning: alloc::string::String,
+        project: alloc::string::String,
+        policy: alloc::string::String,
+        read_paths: alloc::vec::Vec<alloc::string::String>,
+        hidden_paths: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal> {
+        self.caller.call(
+            &project_policy::SAVE_FULL_ACCESS,
+            (warning, project, policy, read_paths, hidden_paths, version),
+            |(warning, project, policy, read_paths, hidden_paths, version)| {
+                project_policy::check_save_full_access_input(
+                    warning,
+                    project,
+                    policy,
+                    read_paths,
+                    hidden_paths,
+                    version,
+                )
+            },
+            |(warning, project, policy, read_paths, hidden_paths, version)| {
+                self.providers.project_policy.save_full_access(
+                    self.caller.plugin(),
+                    warning,
+                    project,
+                    policy,
+                    read_paths,
+                    hidden_paths,
+                    version,
+                )
+            },
+            project_policy::check_save_full_access_output,
+        )
+    }
+
     /// Calls project_policy.instruction_file (project_policy.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_instruction_file(

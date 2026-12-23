@@ -927,6 +927,19 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     seen(
+        sdk::generated::project_policy::Provide::save_full_access(
+            none.project_policy,
+            "plugin",
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            Vec::new(),
+            0,
+        )
+        .map(drop),
+    );
+    seen(
         sdk::generated::project_policy::Provide::save(
             none.project_policy,
             "plugin",
@@ -1305,5 +1318,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 111);
+    assert_eq!(kernel, 112);
 }

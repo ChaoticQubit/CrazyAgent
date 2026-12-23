@@ -57,6 +57,8 @@ pub(crate) use security::SavedKeys;
 #[cfg(test)]
 mod paste_tests;
 #[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod workflow_tests;
@@ -79,6 +81,7 @@ const OUTSIDE_THE_STORE: [&str; 8] = [
 
 /// The capability that forgets a project, whose host-owned policy record goes with it.
 const PROJECT_REMOVE: &str = "projects.remove";
+const PROJECT_ADOPT: &str = "projects.adopt";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -239,7 +242,7 @@ impl Dispatch {
         };
         self.log_refusals();
         #[cfg(unix)]
-        if capability == "project_policy.save"
+        if capability.starts_with("project_policy.save")
             && let Some(agents) = self.agents.as_deref()
         {
             agents.enforce_access();
@@ -396,6 +399,9 @@ impl Dispatch {
         let output = call_wire(&host, capability, input)?;
         if capability == PROJECT_REMOVE {
             project_policy::forget(&storage, input)?;
+        }
+        if capability == PROJECT_ADOPT {
+            project_policy::start(&storage, &output)?;
         }
         Ok(output)
     }

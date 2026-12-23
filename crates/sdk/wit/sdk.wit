@@ -1616,6 +1616,15 @@ interface project-policy {
     version: u64,
   ) -> result<u64, refusal>;
 
+  save-full-access: func(
+    warning: string,
+    project: string,
+    policy: string,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  ) -> result<u64, refusal>;
+
   instruction-file: func(
     project: string,
     name: string,

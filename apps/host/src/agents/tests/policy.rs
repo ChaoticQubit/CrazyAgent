@@ -38,6 +38,19 @@ impl Projects for Saved {
     }
 }
 
+/// A project whose hidden folder is the whole disk, which no sandbox can be built for.
+struct Unbuildable(PathBuf, AgentPolicy);
+
+impl Projects for Unbuildable {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::under_hiding(self.1.clone(), "/"))
+    }
+}
+
 /// A case whose project has a saved policy, and the policy to change.
 pub(super) fn under(policy: AgentPolicy) -> (Case, Arc<Mutex<AgentPolicy>>) {
     let mut case = Case::new();
@@ -181,4 +194,22 @@ fn lowering_the_level_ends_the_process_of_an_agent_started_above_it() {
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         || !alive()
     ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandbox_that_cannot_be_built_starts_nothing() {
+    for access in [AgentAccess::Sandboxed, AgentAccess::OwnBranch] {
+        let mut case = Case::new();
+        let policy = AgentPolicy {
+            access,
+            ..AgentPolicy::default()
+        };
+        case.caps.projects = Box::new(Unbuildable(case.project.clone(), policy));
+        case.fake("claude", "#!/bin/sh\necho ran > ran.txt\n");
+        let refused = case.start().expect_err("no sandbox");
+        assert!(!case.project.join("ran.txt").exists(), "{refused:?}");
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        assert!(listed.items.is_empty(), "{:?}", listed.items.len());
+    }
 }
