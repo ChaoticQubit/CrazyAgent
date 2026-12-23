@@ -458,6 +458,10 @@ impl update::Provide for Absent {
     fn restart(&self, _: &'static str) -> Result<(), Refusal> {
         Err(absent())
     }
+
+    fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
+        Err(absent())
+    }
 }
 
 #[cfg(test)]

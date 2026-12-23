@@ -4285,6 +4285,18 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls update.link_cli (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_link_cli(&self) -> Result<alloc::string::String, Refusal> {
+        self.caller.call(
+            &update::LINK_CLI,
+            (),
+            |_| update::check_link_cli_input(),
+            |_| self.providers.update.link_cli(self.caller.plugin()),
+            |output| update::check_link_cli_output(output),
+        )
+    }
+
     /// Calls workflow.start (workflow.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_start(

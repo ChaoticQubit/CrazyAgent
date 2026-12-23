@@ -1,3 +1,4 @@
+use kernel_processes::service::link_cli;
 use kernel_processes::update::{
     Channel, MANIFEST_BYTES_MAX, UpdateError, download, is_newer, not_published, read_channel,
     write_channel,
@@ -6,7 +7,8 @@ use kernel_processes::version::VERSION;
 use sdk::Refusal;
 use sdk::generated::update;
 use serde::Deserialize;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 #[cfg(test)]
@@ -115,8 +117,8 @@ impl update::Provide for UpdateCaps<'_> {
     }
 
     fn install(&self, _: &'static str, version: String) -> Result<(), Refusal> {
-        let newer = version.len() <= VERSION_BYTES_MAX
-            && is_newer(&version, VERSION).map_err(refusal)?;
+        let newer =
+            version.len() <= VERSION_BYTES_MAX && is_newer(&version, VERSION).map_err(refusal)?;
         newer.then_some(()).ok_or_else(|| Refusal::Failed {
             code: "update_not_newer".to_owned(),
         })
@@ -125,4 +127,37 @@ impl update::Provide for UpdateCaps<'_> {
     fn restart(&self, _: &'static str) -> Result<(), Refusal> {
         Ok(())
     }
+
+    fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
+        let var = |name: &str| std::env::var_os(name);
+        link_terminal(std::env::current_exe().ok(), var("HOME"), var("APPDIR"))
+    }
+}
+
+/// Links `~/.local/bin/crazyagent` to the terminal app that ships beside the host, as 2.4.4
+/// linked its command line tool. A file there that is not a link is kept.
+///
+/// Inputs: the host executable, the home folder and the AppImage mount, if the app runs from
+/// one. Output: the link's path, `update_link_cli_failed`, or `update_link_cli_unserved` on
+/// Windows and from an AppImage, whose files vanish when it closes.
+fn link_terminal(
+    host: Option<PathBuf>,
+    home: Option<OsString>,
+    appimage: Option<OsString>,
+) -> Result<String, Refusal> {
+    let refused = |code: &str| Refusal::Failed {
+        code: code.to_owned(),
+    };
+    if cfg!(windows) || appimage.is_some() {
+        return Err(refused("update_link_cli_unserved"));
+    }
+    let failed = || refused("update_link_cli_failed");
+    let tool = host
+        .and_then(|host| host.canonicalize().ok())
+        .ok_or_else(failed)?
+        .with_file_name(format!("crazyagent-tui{}", std::env::consts::EXE_SUFFIX));
+    let home = home.filter(|home| !home.is_empty()).ok_or_else(failed)?;
+    let bin = PathBuf::from(home).join(".local").join("bin");
+    let link = link_cli(&tool, &bin).map_err(|_| failed())?;
+    Ok(link.display().to_string())
 }

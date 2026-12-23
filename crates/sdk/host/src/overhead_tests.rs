@@ -328,6 +328,12 @@ impl sdk::generated::update::Provide for NoUpdate {
             code: "cap_provider_absent".to_owned(),
         })
     }
+
+    fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 /// A refusal sink the row never reaches: the bound plugin holds its grant.
@@ -577,6 +583,12 @@ impl sdk::generated::update::Provide for Saved {
     }
 
     fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
         Err(Refusal::Failed {
             code: "cap_provider_absent".to_owned(),
         })

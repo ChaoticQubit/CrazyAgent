@@ -830,6 +830,10 @@ impl update::Provide for Unprovided {
     fn restart(&self, _caller: &'static str) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn link_cli(&self, _caller: &'static str) -> Result<alloc::string::String, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl workflow_graphs::Provide for Unprovided {

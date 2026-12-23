@@ -1760,6 +1760,8 @@ interface update {
   install: func(version: string) -> result<_, refusal>;
 
   restart: func() -> result<_, refusal>;
+
+  link-cli: func() -> result<string, refusal>;
 }
 
 interface workflow-types {

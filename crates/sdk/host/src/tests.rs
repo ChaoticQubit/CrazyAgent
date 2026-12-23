@@ -615,6 +615,10 @@ impl sdk::generated::update::Provide for UnusedUpdate {
     fn restart(&self, caller: &'static str) -> Result<(), Refusal> {
         panic!("the update provider was reached by {caller}");
     }
+
+    fn link_cli(&self, caller: &'static str) -> Result<String, Refusal> {
+        panic!("the update provider was reached by {caller}");
+    }
 }
 
 impl net::Provide for UnusedNet {
@@ -1269,6 +1273,7 @@ fn each_none_provider_answers_provider_absent() {
         none.update,
         "plugin",
     ));
+    seen(sdk::generated::update::Provide::link_cli(none.update, "plugin").map(drop));
     seen(sdk::generated::update::Provide::check(none.update, "plugin").map(drop));
     seen(
         sdk::generated::update::Provide::set_channel(
@@ -1291,5 +1296,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 100);
+    assert_eq!(kernel, 101);
 }

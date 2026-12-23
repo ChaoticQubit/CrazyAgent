@@ -35,3 +35,9 @@ capability update.restart() -> unit
   access: write
   confirm: owner
   words: "Restart the app into the installed update"
+capability update.link_cli() -> text
+  tier: kernel
+  needs: update.write
+  access: write
+  confirm: owner
+  words: "Make `crazyagent` in Terminal open this app's terminal screens"

@@ -130,3 +130,49 @@ fn update_orders_are_answered_for_the_app_to_carry_out() {
     assert_eq!(refused(&"9".repeat(65)), "update_not_newer");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 }
+
+/// The Terminal command links to the terminal app beside the host, keeps a file the owner
+/// put there, and is refused where the app's own files would vanish.
+#[cfg(unix)]
+#[test]
+fn the_terminal_command_links_the_app_beside_the_host_and_keeps_the_owners_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let app = root.join("app");
+    std::fs::create_dir(&app).unwrap();
+    std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for name in ["crazyagent-host", "crazyagent-tui"] {
+        std::fs::write(app.join(name), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(app.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let home = root.join("home");
+    let link = |home: &std::path::Path, appimage| {
+        super::link_terminal(
+            Some(app.join("crazyagent-host")),
+            Some(home.as_os_str().to_owned()),
+            appimage,
+        )
+    };
+    let made = link(&home, None).unwrap();
+    assert_eq!(
+        made,
+        home.join(".local/bin/crazyagent").display().to_string()
+    );
+    assert_eq!(
+        std::fs::read_link(&made).unwrap(),
+        app.join("crazyagent-tui")
+    );
+    assert_eq!(
+        link(&home, Some("/tmp/mount".into())),
+        Err(failed("update_link_cli_unserved"))
+    );
+    let owned = root.join("owned");
+    std::fs::create_dir_all(owned.join(".local/bin")).unwrap();
+    std::fs::write(owned.join(".local/bin/crazyagent"), "mine").unwrap();
+    assert_eq!(link(&owned, None), Err(failed("update_link_cli_failed")));
+    assert_eq!(
+        std::fs::read_to_string(owned.join(".local/bin/crazyagent")).unwrap(),
+        "mine"
+    );
+}

@@ -230,6 +230,7 @@ export const CAPABILITIES: readonly Capability[] = [
   update.PROGRESS,
   update.INSTALL,
   update.RESTART,
+  update.LINK_CLI,
   workflow.START,
   workflow.STATUS,
   workflow.RUNS,

@@ -336,6 +336,12 @@ impl update::Provide for Noop {
             code: "cap_provider_absent".to_owned(),
         })
     }
+
+    fn link_cli(&self, _: &'static str) -> Result<std::string::String, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 /// A refusal sink the rows never reach: the bound plugin holds every grant.

@@ -57,6 +57,12 @@ impl update::Provide for UpdateProvider<'_> {
             code: "cap_provider_absent".to_owned(),
         })
     }
+
+    fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 /// The engine's provider of `service.*` for its own data folder. The caller is the running

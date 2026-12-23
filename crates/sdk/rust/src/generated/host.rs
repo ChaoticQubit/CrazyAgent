@@ -872,6 +872,9 @@ pub trait Host {
     /// Calls update.restart (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_restart(&self) -> Result<(), Refusal>;
 
+    /// Calls update.link_cli (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_link_cli(&self) -> Result<alloc::string::String, Refusal>;
+
     /// Calls workflow.start (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_start(
         &self,
