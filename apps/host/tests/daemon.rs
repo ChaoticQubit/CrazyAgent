@@ -477,7 +477,30 @@ fn a_call_through_the_real_host_is_the_gateways_answer_as_the_sessions_plugin() 
         &json!({"op":"call","session":id,"capability":"workflow.start","phase":"act",
             "input":r#"{"project":"p","workflow":"w","input":""}"#}),
     );
-    assert_eq!(act["refused"], "call_write_unserved");
+    assert_eq!(act["refusal"]["kind"], "not_granted", "{act}");
+
+    let exec = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"exec.start","phase":"act",
+            "input":r#"{"launch":{"kind":"pipe","program":"git","args":[],"folder":"/","env":[],"terminal":false,"rows":24,"cols":80}}"#}),
+    );
+    assert_eq!(exec["refusal"]["kind"], "not_granted", "{exec}");
+
+    let put = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"storage.put","phase":"act",
+            "input":r#"{"key":"k","value":""}"#}),
+    );
+    assert_eq!(put["refusal"]["kind"], "not_granted", "{put}");
+    let store = rusqlite::Connection::open(root.join(ENGINE_DATABASE)).unwrap();
+    let logged: i64 = store
+        .query_row(
+            "SELECT COUNT(*) FROM state_log WHERE kind = 'CallRefused'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(logged >= 1, "the refusals of this run are logged");
 
     call(&endpoint, &json!({"op":"close","session":id}));
     let closed = call(

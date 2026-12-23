@@ -4,18 +4,19 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bus_gateway::listener::{self, ClientLimits};
+use kernel_processes::finding::Places;
 
 use crate::gateway;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys};
-use crate::prune;
-use crate::sdk_exec;
+use crate::sdk_exec::{self, ExecCaps};
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
+use crate::tick::{self, Tick};
 
 mod dispatch;
 mod requests;
@@ -41,7 +42,8 @@ const ROOT_MISMATCH: &str = "host_service_root_mismatch";
 ///
 /// The help form, then the layout of this process's environment, this state root's
 /// single-instance lock, the host folders, the layout and data root every later call reads,
-/// the leftover runs of an earlier host, the periodic prune of plugin events, and the accept
+/// the leftover runs of an earlier host, the host tick, whose first job is the periodic
+/// prune of plugin events, and the accept
 /// loop on the endpoint, which only an accept failure ends. Input: the arguments after the program name. Output: success for the
 /// help form, 2 for any other argument, and failure with the reason on stderr for every
 /// refusal and for the end of the accept loop.
@@ -98,6 +100,10 @@ fn stopped(service_root: Option<&Path>) -> String {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
+    let calls = match store::open(layout.state_root()) {
+        Ok(db) => db,
+        Err(refusal) => return refusal.0,
+    };
     let reader = match store::reader(layout.state_root()) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
@@ -146,20 +152,21 @@ fn stopped(service_root: Option<&Path>) -> String {
                 return error.0;
             }
         };
+        let running = Arc::new(Serving::new());
         let dispatch = Dispatch::new(
             layout.state_root().to_path_buf(),
             gateway::bundled_grants(),
             switches,
-        );
+            calls,
+            Arc::clone(&running),
+        )
+        .with_exec(exec_provider(layout));
         let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
-        let running = Arc::new(Serving::new());
-        let pruner = match prune::spawn(writer, Arc::clone(&running)) {
-            Ok(pruner) => pruner,
-            Err(error) => {
-                unlink(&root, &created);
-                return format!("host_prune_unavailable {error}");
-            }
-        };
+        let jobs = Tick::new(tick::prune_job(writer));
+        let ticking = tokio::spawn({
+            let running = Arc::clone(&running);
+            async move { jobs.serve(running).await }
+        });
         serving(&endpoint);
         let served = listener::serve(listener, limits, move |frame: Vec<u8>| {
             let requests = Arc::clone(&requests);
@@ -171,13 +178,21 @@ fn stopped(service_root: Option<&Path>) -> String {
         })
         .await;
         running.stop();
-        let _ = pruner.join();
+        let _ = ticking.await;
         unlink(&root, &created);
         match served {
             Ok(()) => "host_serve_ended".to_owned(),
             Err(error) => format!("host_accept_failed {error}"),
         }
     })
+}
+
+/// The process's `exec` provider over the recorded layout, finding programs from this
+/// process's environment with the host's own folders set aside.
+fn exec_provider(layout: &HostLayout) -> ExecCaps {
+    let places =
+        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
+    ExecCaps::new(layout.clone(), places)
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier

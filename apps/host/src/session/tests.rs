@@ -109,7 +109,7 @@ impl Rig {
 
     /// An open session of a plugin. Input: the plugin. Output: its id.
     fn session(&self, plugin: &str) -> super::Secret {
-        let token = self.sessions.mint(plugin, AT).unwrap();
+        let token = self.sessions.mint(plugin, 0, AT).unwrap();
         self.sessions.open(&token, AT).unwrap()
     }
 }
@@ -118,7 +118,7 @@ impl Rig {
 #[test]
 fn a_token_opens_one_session_and_a_second_use_is_refused() {
     let rig = rig(system_fill);
-    let token = rig.sessions.mint(FLOW, AT).unwrap();
+    let token = rig.sessions.mint(FLOW, 0, AT).unwrap();
     let id = rig.sessions.open(&token, AT).unwrap();
     assert_eq!(rig.sessions.open(&token, AT).err().unwrap(), TOKEN_REFUSED);
     assert!(rig.sessions.close(&id));
@@ -129,8 +129,8 @@ fn a_token_opens_one_session_and_a_second_use_is_refused() {
 #[test]
 fn a_token_past_its_time_is_refused() {
     let mut table = Sessions::new(system_fill);
-    let late = table.mint(FLOW, AT).unwrap();
-    let early = table.mint(FLOW, AT).unwrap();
+    let late = table.mint(FLOW, 0, AT).unwrap();
+    let early = table.mint(FLOW, 0, AT).unwrap();
     assert!(table.open(&early, AT + TOKEN_TTL_MS - 1).is_ok());
     assert_eq!(
         table.open(&late, AT + TOKEN_TTL_MS).err().unwrap(),
@@ -142,7 +142,7 @@ fn a_token_past_its_time_is_refused() {
 #[test]
 fn a_token_that_differs_in_one_bit_is_refused_and_the_real_one_stays_valid() {
     let rig = rig(system_fill);
-    let token = rig.sessions.mint(FLOW, AT).unwrap();
+    let token = rig.sessions.mint(FLOW, 0, AT).unwrap();
     let mut wrong = secret_from_hex(&secret_hex(&token)).unwrap();
     wrong.bytes_mut()[SECRET_BYTES - 1] ^= 1;
     assert_eq!(rig.sessions.open(&wrong, AT).err().unwrap(), TOKEN_REFUSED);
@@ -153,7 +153,7 @@ fn a_token_that_differs_in_one_bit_is_refused_and_the_real_one_stays_valid() {
 #[test]
 fn the_session_id_is_not_the_token_and_the_token_is_no_id() {
     let rig = rig(system_fill);
-    let token = rig.sessions.mint(FLOW, AT).unwrap();
+    let token = rig.sessions.mint(FLOW, 0, AT).unwrap();
     let copy = secret_from_hex(&secret_hex(&token)).unwrap();
     let id = rig.sessions.open(&token, AT).unwrap();
     assert!(!id.same(&copy));
@@ -170,10 +170,10 @@ fn the_session_id_is_not_the_token_and_the_token_is_no_id() {
 fn tokens_are_limited_and_an_expired_one_frees_its_place() {
     let mut table = Sessions::new(system_fill);
     for _ in 0..TOKENS_MAX {
-        table.mint(FLOW, AT).unwrap();
+        table.mint(FLOW, 0, AT).unwrap();
     }
-    assert_eq!(table.mint(FLOW, AT).err().unwrap(), TOKEN_LIMIT);
-    assert!(table.mint(FLOW, AT + TOKEN_TTL_MS).is_ok());
+    assert_eq!(table.mint(FLOW, 0, AT).err().unwrap(), TOKEN_LIMIT);
+    assert!(table.mint(FLOW, 0, AT + TOKEN_TTL_MS).is_ok());
 }
 
 /// Open sessions are limited, a refused open uses its token up, and a close frees a place.
@@ -182,15 +182,15 @@ fn sessions_are_limited_and_a_refused_open_uses_its_token_up() {
     let mut table = Sessions::new(system_fill);
     let mut ids = Vec::new();
     for _ in 0..SESSIONS_MAX {
-        let token = table.mint(FLOW, AT).unwrap();
+        let token = table.mint(FLOW, 0, AT).unwrap();
         ids.push(table.open(&token, AT).unwrap());
     }
-    let token = table.mint(FLOW, AT).unwrap();
+    let token = table.mint(FLOW, 0, AT).unwrap();
     let again = secret_from_hex(&secret_hex(&token)).unwrap();
     assert_eq!(table.open(&token, AT).err().unwrap(), SESSION_LIMIT);
     assert!(table.close(&ids[0]));
     assert_eq!(table.open(&again, AT).err().unwrap(), TOKEN_REFUSED);
-    let fresh = table.mint(FLOW, AT).unwrap();
+    let fresh = table.mint(FLOW, 0, AT).unwrap();
     assert!(table.open(&fresh, AT).is_ok());
 }
 
@@ -215,7 +215,7 @@ fn a_closed_session_is_unknown() {
 fn an_unknown_plugin_gets_no_token() {
     let rig = rig(system_fill);
     assert_eq!(
-        rig.sessions.mint("stranger", AT).err().unwrap(),
+        rig.sessions.mint("stranger", 0, AT).err().unwrap(),
         PLUGIN_UNKNOWN
     );
 }
@@ -224,7 +224,7 @@ fn an_unknown_plugin_gets_no_token() {
 #[test]
 fn a_system_without_random_bytes_mints_nothing() {
     let rig = rig(dry);
-    assert_eq!(rig.sessions.mint(FLOW, AT).err().unwrap(), ENTROPY);
+    assert_eq!(rig.sessions.mint(FLOW, 0, AT).err().unwrap(), ENTROPY);
 }
 
 /// A random source that repeats trips the guard that no two secrets are equal.
@@ -232,15 +232,15 @@ fn a_system_without_random_bytes_mints_nothing() {
 #[should_panic(expected = "a fresh secret equals no held secret")]
 fn a_random_source_that_repeats_trips_the_uniqueness_assertion() {
     let mut table = Sessions::new(constant);
-    table.mint(FLOW, AT).unwrap();
-    let _ = table.mint(FLOW, AT);
+    table.mint(FLOW, 0, AT).unwrap();
+    let _ = table.mint(FLOW, 0, AT);
 }
 
 /// Hex text round trips, either case reads, and any other text is no secret.
 #[test]
 fn a_secret_reads_only_from_its_exact_hex() {
     let rig = rig(system_fill);
-    let token = rig.sessions.mint(FLOW, AT).unwrap();
+    let token = rig.sessions.mint(FLOW, 0, AT).unwrap();
     let text = secret_hex(&token);
     assert_eq!(text.len(), SECRET_BYTES * 2);
     let upper = text.to_ascii_uppercase();
@@ -363,14 +363,14 @@ fn thirty_two_abandoned_sessions_do_not_block_a_new_open_after_the_idle_window()
     let mut table = Sessions::new(system_fill);
     let mut ids = Vec::new();
     for _ in 0..SESSIONS_MAX {
-        let token = table.mint(FLOW, AT).unwrap();
+        let token = table.mint(FLOW, 0, AT).unwrap();
         ids.push(table.open(&token, AT).unwrap());
     }
     let near = AT + SESSION_IDLE_MS - 1;
-    let token = table.mint(FLOW, near).unwrap();
+    let token = table.mint(FLOW, 0, near).unwrap();
     assert_eq!(table.open(&token, near).err().unwrap(), SESSION_LIMIT);
     let due = AT + SESSION_IDLE_MS;
-    let token = table.mint(FLOW, due).unwrap();
+    let token = table.mint(FLOW, 0, due).unwrap();
     let fresh = table.open(&token, due).unwrap();
     assert!(table.touch(&fresh, due).is_some());
     assert!(ids.iter().all(|id| table.touch(id, due).is_none()));
@@ -440,4 +440,24 @@ fn a_touch_moves_the_idle_clock_and_an_expired_or_unknown_id_names_no_plugin() {
     assert_eq!(rig.sessions.touch(&never, at), None);
     assert!(rig.sessions.close(&touched));
     assert_eq!(rig.sessions.touch(&touched, at), None);
+}
+
+/// A confirm token belongs to its session: it dies with a close or an idle expiry.
+#[test]
+fn a_closed_or_expired_sessions_confirm_tokens_are_dropped() {
+    let rig = rig(system_fill);
+    let cap = "workflow.cancel";
+    let closed = rig.session(FLOW);
+    let (token, _) = rig.sessions.confirm(&closed, cap, b"{}", AT).unwrap();
+    assert!(rig.sessions.close(&closed));
+    assert!(rig.sessions.spend(&closed, &token, cap, b"{}", AT).is_err());
+    let idle = rig.session(FLOW);
+    let due = AT + SESSION_IDLE_MS;
+    let (token, _) = rig.sessions.confirm(&idle, cap, b"{}", due - 1).unwrap();
+    assert_eq!(rig.sessions.touch(&idle, due * 2), None);
+    assert!(
+        rig.sessions
+            .spend(&idle, &token, cap, b"{}", due - 1)
+            .is_err()
+    );
 }

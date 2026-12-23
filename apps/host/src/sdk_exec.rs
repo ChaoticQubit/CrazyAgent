@@ -176,7 +176,6 @@ impl ExecCaps {
     /// A provider over a prepared host layout and the places programs are found in; it fills
     /// the host's agent git once, and keeps none when another provider filled a different
     /// one. Inputs: the layout and the places. Output: the provider.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn new(layout: HostLayout, places: Places) -> Self {
         let found = if cfg!(target_os = "macos") {
             let tools = Path::new("/Library/Developer/CommandLineTools/usr/bin/git");

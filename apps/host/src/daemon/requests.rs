@@ -2,6 +2,7 @@ use super::dispatch::{Dispatch, Phase};
 use crate::owner_auth::packet::owner_packet_buffer;
 use crate::owner_auth::{Admitted, OwnerError, OwnerKeys};
 use crate::session::{self, SessionStore, hex_into, secret_from_hex, secret_hex};
+use bus_gateway::CONFIRM_REFUSED;
 use bus_gateway::endpoint::Wiping;
 use bus_gateway::listener::WIRE_VERSION;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
@@ -72,7 +73,8 @@ struct Lenient {
 /// in hex and the wire version and names the plugin the session is for; `open` trades the
 /// token for a session id; `after` polls one stem's events after a seq; `close` ends a
 /// session; `call` runs one capability as the session's plugin in the phase of the export
-/// that made it.
+/// that made it, spending the owner's token when it carries one; `confirm` mints that token
+/// for one capability and input, after the owner's click.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
@@ -98,6 +100,13 @@ enum Request<'a> {
         session: &'a str,
         capability: &'a str,
         phase: Phase,
+        input: String,
+        #[serde(default)]
+        confirm: Option<&'a str>,
+    },
+    Confirm {
+        session: &'a str,
+        capability: &'a str,
         input: String,
     },
 }
@@ -246,6 +255,7 @@ impl Requests {
                 capability,
                 phase,
                 input,
+                confirm,
             } => {
                 let Some(id) = secret_from_hex(session.as_bytes()) else {
                     return refused(session::SESSION_UNKNOWN);
@@ -253,8 +263,42 @@ impl Requests {
                 let Some(plugin) = self.sessions.touch(&id, now) else {
                     return refused(session::SESSION_UNKNOWN);
                 };
+                let confirmed = match confirm {
+                    None => None,
+                    Some(text) => {
+                        let spent = secret_from_hex(text.as_bytes())
+                            .ok_or(CONFIRM_REFUSED)
+                            .and_then(|token| {
+                                self.sessions
+                                    .spend(&id, &token, capability, input.as_bytes(), now)
+                            });
+                        match spent {
+                            Ok(confirmed) => Some(confirmed),
+                            Err(code) => return refused(code),
+                        }
+                    }
+                };
                 self.dispatch
-                    .call(plugin, phase, capability, input.as_bytes())
+                    .call(plugin, phase, capability, input.as_bytes(), confirmed)
+            }
+            Request::Confirm {
+                session,
+                capability,
+                input,
+            } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                match self
+                    .sessions
+                    .confirm(&id, capability, input.as_bytes(), now)
+                {
+                    Ok((token, client)) => {
+                        eprintln!("host_confirm_minted client={client}");
+                        secret_reply("confirm", &token)
+                    }
+                    Err(code) => refused(code),
+                }
             }
         }
     }
@@ -267,14 +311,10 @@ impl Requests {
         if !hex_into(packet.as_bytes(), &mut **bytes) {
             return refused(HELLO_REFUSED);
         }
-        if self
-            .owners
-            .authenticate(&bytes, || (self.socket)())
-            .is_err()
-        {
+        let Ok(owner) = self.owners.authenticate(&bytes, || (self.socket)()) else {
             return refused(HELLO_REFUSED);
-        }
-        match self.sessions.mint(plugin, now) {
+        };
+        match self.sessions.mint(plugin, owner.kind, now) {
             Ok(token) => secret_reply("token", &token),
             Err(code) => refused(code),
         }
