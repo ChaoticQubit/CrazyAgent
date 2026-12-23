@@ -387,6 +387,44 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(harness::ChoosePathOutput::from),
             )
         }
+        "harness.sign_in" => {
+            let (p0, p1, p2) = crate::wire::call_input::<harness::SignInInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.harness_sign_in(p0, p1, p2)
+                    .map(harness::SignInOutput::from),
+            )
+        }
+        "harness.sign_in_status" => {
+            let (p0, p1) =
+                crate::wire::call_input::<harness::SignInStatusInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.harness_sign_in_status(p0, p1)
+                    .map(harness::SignInStatusOutput::from),
+            )
+        }
+        "harness.sign_in_code" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<harness::SignInCodeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.harness_sign_in_code(p0, p1, p2)
+                    .map(harness::SignInCodeOutput::from),
+            )
+        }
+        "harness.sign_in_cancel" => {
+            let (p0, p1) =
+                crate::wire::call_input::<harness::SignInCancelInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.harness_sign_in_cancel(p0, p1)
+                    .map(harness::SignInCancelOutput::from),
+            )
+        }
+        "harness.sign_out" => {
+            let (p0, p1) = crate::wire::call_input::<harness::SignOutInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.harness_sign_out(p0, p1)
+                    .map(harness::SignOutOutput::from),
+            )
+        }
         "installer.settings" => {
             crate::wire::call_input::<installer::SettingsInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1171,6 +1209,11 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "harness.versions" => Some(&super::harness::VERSIONS),
         "harness.find" => Some(&super::harness::FIND),
         "harness.choose_path" => Some(&super::harness::CHOOSE_PATH),
+        "harness.sign_in" => Some(&super::harness::SIGN_IN),
+        "harness.sign_in_status" => Some(&super::harness::SIGN_IN_STATUS),
+        "harness.sign_in_code" => Some(&super::harness::SIGN_IN_CODE),
+        "harness.sign_in_cancel" => Some(&super::harness::SIGN_IN_CANCEL),
+        "harness.sign_out" => Some(&super::harness::SIGN_OUT),
         "installer.settings" => Some(&super::installer::SETTINGS),
         "installer.save_settings" => Some(&super::installer::SAVE_SETTINGS),
         "installer.install" => Some(&super::installer::INSTALL),

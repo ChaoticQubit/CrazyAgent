@@ -479,6 +479,14 @@ interface fs {
 }
 
 interface harness-types {
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
   record harness-row {
     id: string,
     name: string,
@@ -500,6 +508,14 @@ interface harness-types {
     latest: option<string>,
   }
 
+  record sign-in {
+    state: sign-in-state,
+    url: string,
+    code: string,
+    wants-code: bool,
+    error: string,
+  }
+
   record harness-path-chosen {
     id: string,
   }
@@ -507,7 +523,7 @@ interface harness-types {
 
 interface harness {
   use sdk-types.{refusal};
-  use harness-types.{harness-found, harness-row, harness-versions};
+  use harness-types.{harness-found, harness-row, harness-versions, sign-in as harness-sign-in};
 
   %list: func() -> result<list<harness-row>, refusal>;
 
@@ -516,6 +532,20 @@ interface harness {
   find: func(id: string) -> result<harness-found, refusal>;
 
   choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
+
+  sign-in: func(
+    harness: string,
+    account: u64,
+    device-code: bool,
+  ) -> result<harness-sign-in, refusal>;
+
+  sign-in-status: func(harness: string, account: u64) -> result<harness-sign-in, refusal>;
+
+  sign-in-code: func(harness: string, account: u64, code: string) -> result<_, refusal>;
+
+  sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
+
+  sign-out: func(harness: string, account: u64) -> result<_, refusal>;
 }
 
 interface installer-types {

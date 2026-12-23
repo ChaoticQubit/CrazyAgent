@@ -1,13 +1,20 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use sdk::Refusal;
+use bus_gateway::{Confirms, Grants};
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agents::{Provide, SignIn, SignInState};
+use sdk::{Refusal, Tier};
+use serde_json::Value;
+use std::sync::Arc;
 
 use super::{Case, PLUGIN, signed_in};
 use crate::agents::Accounts;
 use crate::agents::host::HostAccounts;
+use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::poll_support::poll_until;
+use crate::serving::Serving;
+use crate::switches::HostSwitches;
 
 const CODEX: &str = r#"#!/bin/sh
 case "$*" in
@@ -261,4 +268,71 @@ fn the_host_records_a_sign_in_on_a_subscription_account_of_the_harness_alone() {
     assert_eq!(flags(), [true, true]);
     accounts.record_sign_in(1, false);
     assert_eq!(flags(), [false, true]);
+}
+
+#[test]
+fn a_screen_signs_in_through_the_harness_plugin_only_with_the_owner_confirming() {
+    let case = Case::new();
+    case.fake("codex", CODEX);
+    let writer = crate::store::open(&case.state_root()).expect("the store");
+    let grants: &'static Grants = Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "harnesses",
+                    Tier::T2,
+                    &[
+                        "agents.manage",
+                        "programs.find",
+                        "storage.read",
+                        "storage.write",
+                    ],
+                ),
+                ("viewer", Tier::T3, &["harness.read", "harness.write"]),
+            ],
+            &[("harness", "harnesses")],
+            &PERMISSIONS,
+        )
+        .expect("grants"),
+    ));
+    let dispatch = Dispatch::new(
+        case.state_root(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        Arc::new(Serving::default()),
+    )
+    .with_agents(case.restarted());
+    let call = |capability: &str, input: &str, confirmed| -> Value {
+        let reply = dispatch.call(
+            "viewer",
+            Phase::Act,
+            capability,
+            input.as_bytes(),
+            confirmed,
+        );
+        serde_json::from_slice(&reply).expect("a reply")
+    };
+    let start = r#"{"harness":"codex","account":"3","device_code":true}"#;
+    let refused = call("harness.sign_in", start, None);
+    assert_eq!(
+        refused["refusal"]["code"], "capability_needs_owner",
+        "{refused}"
+    );
+    let mut table = Confirms::new();
+    table
+        .mint(b"t", b"s", "harness.sign_in", start.as_bytes(), 1)
+        .expect("minted");
+    let proof = table
+        .spend(b"t", b"s", "harness.sign_in", start.as_bytes(), 2)
+        .expect("spent");
+    let started = call("harness.sign_in", start, Some(proof));
+    assert!(started["output"]["state"].is_string(), "{started}");
+    let read = r#"{"harness":"codex","account":"3"}"#;
+    let shown = poll_until(Instant::now() + Duration::from_secs(60), || {
+        call("harness.sign_in_status", read, None)["output"]["code"] == "AB12-CD34"
+    });
+    assert!(shown, "no code reached the screen");
+    let cancelled = call("harness.sign_in_cancel", read, None);
+    assert!(cancelled.get("output").is_some(), "{cancelled}");
 }
