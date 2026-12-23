@@ -98,7 +98,7 @@ capability agent_desk.create_repository(project: text, commit: list<text>, left_
   needs: agent_desk.confirm
   access: write
   confirm: owner
-  words: "Remove agent work and commit your own files"
+  words: "Make your project a git repository; commit what is listed, keep out what is left out"
 capability agent_desk.commit_owner_files(project: text, message: text) -> Accepted
   tier: t2
   needs: agent_desk.confirm

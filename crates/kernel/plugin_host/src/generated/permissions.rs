@@ -1415,7 +1415,7 @@ pub const WORDS: [(&str, &str); 230] = [
     ),
     (
         "agent_desk.create_repository",
-        "Remove agent work and commit your own files",
+        "Make your project a git repository; commit what is listed, keep out what is left out",
     ),
     ("agent_desk.diff", "See your agents and what they changed"),
     (
