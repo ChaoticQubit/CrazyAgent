@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 /// How long a start waits for the host's serving line, far above any start the host makes.
 const START_WAIT: Duration = Duration::from_secs(30);
 
+/// The host argument that ends it when its stdin closes.
+const STOP_WITH_STDIN: &str = "--stop-with-stdin";
+
 /// Why a sidecar did not come up.
 #[derive(Debug)]
 pub enum LinkError {
@@ -167,17 +170,26 @@ fn await_serving(heard: &mpsc::Receiver<String>, deadline: Instant) -> Result<Pa
     }
 }
 
-/// A running host daemon owned by the shell.
+/// A running host daemon owned by the shell, which holds its stdin open.
 pub struct Sidecar {
     child: Child,
     endpoint: PathBuf,
 }
 
 impl Sidecar {
-    /// Starts the host at `program` with the shell's own environment.
+    /// Starts the host at `program` with the shell's own environment, to stop when the shell
+    /// does: the host ends once the stdin the sidecar holds closes, which the OS does for a
+    /// shell that dies.
     /// Input: the host program. Output: the sidecar once the host serves, or why it did not.
     pub fn start(program: &Path) -> Result<Self, LinkError> {
-        Self::launch(Command::new(program))
+        Self::launch(Self::owned(program))
+    }
+
+    /// The command that starts an owned host. Input: the host program. Output: the command.
+    fn owned(program: &Path) -> Command {
+        let mut command = Command::new(program);
+        command.arg(STOP_WITH_STDIN);
+        command
     }
 
     /// Starts the host `command` names and waits for its serving line on stderr.
@@ -193,7 +205,7 @@ impl Sidecar {
     /// refused or timed out is stopped and reaped before this returns.
     fn launch_within(mut command: Command, wait: Duration) -> Result<Self, LinkError> {
         command
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         let mut pending = Pending(Some(command.spawn().map_err(LinkError::Spawn)?));
@@ -559,6 +571,28 @@ pub(crate) mod tests {
             assert!(answer["reply"]["refused"].is_object(), "{answer}");
             assert_eq!(session.state(), State::Connected);
         });
+    }
+
+    #[test]
+    fn a_host_whose_owner_dies_stops_and_leaves_its_state_root_free() {
+        let base = tempfile::tempdir().unwrap();
+        let mut command = Sidecar::owned(host_binary());
+        command.envs(fixture_env(base.path()));
+        let mut orphan = Sidecar::launch(command).unwrap();
+        let capability = orphan.endpoint().with_file_name("owner-desktop.cap");
+        assert!(capability.is_file());
+        assert!(!orphan.exited(), "a held stdin keeps the host running");
+        drop(orphan.child.stdin.take().expect("the sidecar pipes stdin"));
+        let status = orphan.child.wait().unwrap();
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "the host ends itself with its stdin"
+        );
+        assert!(!capability.exists(), "the host unlinks what it made");
+        let mut command = Sidecar::owned(host_binary());
+        command.envs(fixture_env(base.path()));
+        Sidecar::launch(command).expect("the next shell starts its own host");
     }
 
     #[test]
