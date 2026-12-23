@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
-use sdk::generated::projects::{ProjectPage, ProjectView, Serve};
+use sdk::generated::projects::{CardPage, ProjectCard, ProjectPage, ProjectView, Serve};
 
 mod page;
 
@@ -119,7 +119,7 @@ fn plain(name: &str) -> bool {
         && !name.contains(['/', '\\', '\0', ':'])
 }
 
-/// The projects plugin's server for `projects.list`: it holds no state; every read goes
+/// The projects plugin's server for `projects.*`: it holds no state; every call goes
 /// through the host the gateway bound to the projects plugin.
 pub struct Projects;
 
@@ -150,6 +150,31 @@ impl Serve for Projects {
         assert!(items.len() <= usize::from(limit));
         Ok(ProjectPage {
             items,
+            more: page.more,
+        })
+    }
+
+    /// Serves one page of the cards Home shows, the id and name of each project. Inputs and
+    /// refusals as `list`. Output: the page.
+    fn cards(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<CardPage, Refusal> {
+        let page = page(host, after, limit)?;
+        let cards: Vec<ProjectCard> = page
+            .rows
+            .into_iter()
+            .map(|row| ProjectCard {
+                id: row.id,
+                name: row.name,
+            })
+            .collect();
+        assert!(cards.len() <= usize::from(limit));
+        Ok(CardPage {
+            cards,
             more: page.more,
         })
     }

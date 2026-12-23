@@ -1,7 +1,7 @@
 use bus_gateway::{Grants, Refusals, Switches};
 use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use kernel_plugin_host::permission::{BundledGrant, Tier};
-use sdk::generated::projects::{self, ProjectPage, ProjectView};
+use sdk::generated::projects::{self, CardPage, ProjectCard, ProjectPage, ProjectView};
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
 use std::cell::RefCell;
@@ -162,5 +162,68 @@ fn list_of_a_switched_off_projects_plugin_reads_no_storage() {
             code: "capability_provider_off".to_owned(),
         })
     );
+    assert_eq!(test.keys_calls.get(), 0);
+}
+
+/// Calls `projects.cards` as one plugin. Inputs: as `list`. Output: the served page or the
+/// refusal.
+fn cards(
+    test: &TestStorage,
+    refusals: &Recorded,
+    caller: &'static str,
+    after: Option<&str>,
+    limit: u16,
+) -> Result<CardPage, Refusal> {
+    served_call(
+        &storage_only(test),
+        &bus_gateway::AllOn,
+        refusals,
+        caller,
+        |host| projects::cards(host, after.map(str::to_owned), limit),
+    )
+}
+
+#[test]
+fn cards_carry_the_id_and_name_of_each_head_page_by_page() {
+    let test = TestStorage::new();
+    let refusals = Recorded::default();
+    for index in 0..33 {
+        test.seed(index);
+    }
+    let first = cards(&test, &refusals, READER, None, 32).unwrap();
+    assert!(first.more);
+    assert_eq!(first.cards.len(), 32);
+    assert_eq!(
+        first.cards[1],
+        ProjectCard {
+            id: "p001".to_owned(),
+            name: "Project 1".to_owned(),
+        }
+    );
+    let second = cards(&test, &refusals, READER, Some("p031"), 32).unwrap();
+    assert!(!second.more);
+    assert_eq!(second.cards.len(), 1);
+    assert_eq!(test.put_calls.get(), 0);
+}
+
+#[test]
+fn cards_refuse_a_caller_without_projects_read_and_a_size_out_of_bounds() {
+    let test = TestStorage::new();
+    let refusals = Recorded::default();
+    assert_eq!(
+        cards(&test, &refusals, BARE, None, 32),
+        Err(Refusal::NotGranted {
+            capability: "projects.cards",
+            needs: "projects.read",
+        })
+    );
+    for limit in [0, 33] {
+        assert_eq!(
+            cards(&test, &refusals, READER, None, limit),
+            Err(Refusal::Rejected {
+                code: "owner_page_limit".to_owned(),
+            })
+        );
+    }
     assert_eq!(test.keys_calls.get(), 0);
 }

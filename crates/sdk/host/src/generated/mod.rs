@@ -170,6 +170,18 @@ impl projects::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn cards(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _after: core::option::Option<alloc::string::String>,
+        _limit: u16,
+    ) -> Result<sdk::generated::projects::CardPage, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl workflow::Serve for Unserved {
@@ -1180,6 +1192,31 @@ impl sdk::Host for Bound<'_, '_> {
                     .list(&host, self.caller.plugin(), after, limit)
             },
             projects::check_list_output,
+        )
+    }
+
+    /// Calls projects.cards (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_cards(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<sdk::generated::projects::CardPage, Refusal> {
+        self.caller.serve(
+            &projects::CARDS,
+            (after, limit),
+            |(after, limit)| projects::check_cards_input(after, limit),
+            |provider, (after, limit)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .cards(&host, self.caller.plugin(), after, limit)
+            },
+            projects::check_cards_output,
         )
     }
 

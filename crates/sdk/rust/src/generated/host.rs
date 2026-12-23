@@ -266,6 +266,13 @@ pub trait Host {
         limit: u16,
     ) -> Result<projects::ProjectPage, Refusal>;
 
+    /// Calls projects.cards (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_cards(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<projects::CardPage, Refusal>;
+
     /// Calls sandbox.save_settings (sandbox.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn sandbox_save_settings(
         &self,

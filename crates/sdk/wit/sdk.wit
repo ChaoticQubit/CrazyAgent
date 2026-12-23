@@ -702,13 +702,25 @@ interface projects-types {
     items: list<project-view>,
     more: bool,
   }
+
+  record project-card {
+    id: string,
+    name: string,
+  }
+
+  record card-page {
+    cards: list<project-card>,
+    more: bool,
+  }
 }
 
 interface projects {
   use sdk-types.{refusal};
-  use projects-types.{project-page};
+  use projects-types.{card-page, project-page};
 
   %list: func(after: option<string>, limit: u16) -> result<project-page, refusal>;
+
+  cards: func(after: option<string>, limit: u16) -> result<card-page, refusal>;
 }
 
 interface sandbox-types {

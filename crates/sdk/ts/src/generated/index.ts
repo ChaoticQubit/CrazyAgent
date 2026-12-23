@@ -94,6 +94,7 @@ export const CAPABILITIES: readonly Capability[] = [
   process.INSTALL,
   project_rows.PAGE,
   projects.LIST,
+  projects.CARDS,
   sandbox.SAVE_SETTINGS,
   sandbox.SETTINGS,
   secrets.PUT_FROM_OWNER,

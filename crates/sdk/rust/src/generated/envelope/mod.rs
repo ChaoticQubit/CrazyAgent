@@ -324,6 +324,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<projects::ListInput>(input)?.into_parts();
             crate::wire::call_output(host.projects_list(p0, p1).map(projects::ListOutput::from))
         }
+        "projects.cards" => {
+            let (p0, p1) = crate::wire::call_input::<projects::CardsInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_cards(p0, p1).map(projects::CardsOutput::from))
+        }
         "sandbox.save_settings" => {
             let (p0, p1) =
                 crate::wire::call_input::<sandbox::SaveSettingsInput>(input)?.into_parts();
@@ -485,6 +489,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "process.install" => Some(&super::process::INSTALL),
         "project_rows.page" => Some(&super::project_rows::PAGE),
         "projects.list" => Some(&super::projects::LIST),
+        "projects.cards" => Some(&super::projects::CARDS),
         "sandbox.save_settings" => Some(&super::sandbox::SAVE_SETTINGS),
         "sandbox.settings" => Some(&super::sandbox::SETTINGS),
         "secrets.put_from_owner" => Some(&super::secrets::PUT_FROM_OWNER),
