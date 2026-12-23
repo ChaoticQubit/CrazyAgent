@@ -12,6 +12,10 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+/// The `context_rows` provider over the context plugin's own records.
+pub mod context_rows;
+#[cfg(test)]
+mod context_rows_tests;
 #[cfg(test)]
 mod context_sources_tests;
 /// The `landing.diff` provider: a landing diff read through the host's `exec` provider and

@@ -10,6 +10,7 @@ mod sections;
 mod served;
 mod settings;
 mod sources;
+mod store;
 
 pub use self::bundle::{
     BUDGET_OVER, GIVEN_BYTES_MAX, TOO_LARGE_APP, TOO_LARGE_PROJECT, bundle, given,
@@ -25,4 +26,9 @@ pub use self::settings::{BUDGET, BUDGET_FIXED, save, settings};
 pub use self::sources::{
     NAME_BYTES_MAX, RECORD_INVALID, SOURCE_NAME, SOURCE_RESERVED, SOURCE_WEIGHT, item_key,
     item_value, register_source, search, spec_key, spec_value,
+};
+pub use self::store::{
+    AGENT_NEEDS_PROJECT, Own, PROJECT_ID_BYTES_MAX, PROJECT_INVALID, Records, STALE, Scope,
+    StoredText, TEXT_INVALID, TEXT_TOO_LARGE, project_id, read_settings, read_text, read_texts,
+    write_settings, write_text,
 };

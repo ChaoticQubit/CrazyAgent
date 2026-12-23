@@ -10,6 +10,7 @@ use sdk::{Access, CAPABILITIES};
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 
+use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::sdk_fs::FsCaps;
@@ -101,7 +102,9 @@ impl Dispatch {
         let log = HostLog::reading(&tx);
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
+        let context_rows = ContextRows(&storage);
         let providers = Providers {
+            context_rows: &context_rows,
             storage: &storage,
             fs: &fs,
             ..Providers::NONE
