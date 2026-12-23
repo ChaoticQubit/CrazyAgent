@@ -932,6 +932,9 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<projects::ProjectMoved, Refusal>;
 
+    /// Calls projects.end_move (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_end_move(&self, finish: bool) -> Result<(), Refusal>;
+
     /// Calls projects.move_home (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_move_home(
         &self,

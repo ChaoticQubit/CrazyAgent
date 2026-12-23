@@ -355,6 +355,16 @@ function moveProject(
   return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
 }
 
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
 const MOVE_HOME             = {
   name: "projects.move_home",
   tier: "t1",
@@ -519,7 +529,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -557,9 +567,11 @@ const SENTENCES                                   = {
   home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
   home_move_unreadable: "Your projects folder can't be read. Check its permissions.",
   home_move_too_many: "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved.",
-  home_move_in_progress: "An earlier move stopped part way. Quit CrazyAgent and open it again to finish it, then try again.",
+  home_move_in_progress: "An earlier move stopped part way. Finish or undo it in Settings, under Projects folder.",
   move_project_in_progress: "A project is being moved. Try again when it is done.",
-  home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
+  home_move_partial: "Some projects were moved and couldn't be moved back. Finish or undo the move in Settings, under Projects folder.",
+  home_move_folder_missing: "A project folder is in neither place. Put it back into one of the two folders, then try again.",
+  home_copy_unverified: "Two copies of a project differ. Keep the one you want, then try again. Nothing was removed.",
   home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
 };
 
@@ -578,7 +590,16 @@ async function draw(host      )                {
   const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
   const status = await home(host);
   if (!status.ok) return unread("Couldn't read your projects folder.");
-  const { set, readable } = status.value;
+  const { set, readable, unfinished } = status.value;
+  if (unfinished) {
+    return stack(
+      head,
+      ...noted(note),
+      text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
+      button("Finish moving", "home:finish"),
+      button("Undo the move", "home:undo"),
+    );
+  }
   return stack(
     head,
     ...noted(note),
@@ -599,10 +620,17 @@ async function change(host      , move         )                {
     : problem("Couldn't move your projects folder.", answer.refused);
 }
 
+async function end(host      , finish         )                {
+  const answer = await host.call("projects.end_move", { finish });
+  note = "ok" in answer
+    ? { tone: "success", text: finish ? "Your projects moved to the new folder." : "The move was undone." }
+    : problem(finish ? "Couldn't finish the move." : "Couldn't undo the move.", answer.refused);
+}
+
 function forget()       {
   note = null;
 }
-return { chooseFolder, draw, change, forget };
+return { chooseFolder, draw, change, end, forget };
 })();
 
 const __m5 = (() => {
@@ -1142,7 +1170,7 @@ return { draw, check, change, forget };
 })();
 
 const { reply } = __m0;
-const { change: changeHome, draw: drawHome, forget: forgetHome } = __m4;
+const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m4;
 const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m7;
 const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m9;
 const { draw: drawService, fix: repairService, forget: forgetService } = __m11;
@@ -1163,6 +1191,8 @@ async function act(host      , action                                           
   else if (action.id === "service:repair") await repairService(host);
   else if (action.id === "home:set") await changeHome(host, false);
   else if (action.id === "home:move") await changeHome(host, true);
+  else if (action.id === "home:finish") await endMove(host, true);
+  else if (action.id === "home:undo") await endMove(host, false);
   else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
 }
 

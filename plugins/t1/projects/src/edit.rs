@@ -45,10 +45,12 @@ pub fn home(host: &dyn sdk::Host) -> Result<HomeStatus, Refusal> {
         Ok(page) => Ok(HomeStatus {
             set: true,
             readable: page.readable,
+            unfinished: page.unfinished,
         }),
         Err(Refusal::Failed { code }) if code == "fs_home_unset" => Ok(HomeStatus {
             set: false,
             readable: false,
+            unfinished: false,
         }),
         Err(refusal) => Err(refusal),
     }

@@ -1082,6 +1082,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(projects::MoveProjectOutput::from),
             )
         }
+        "projects.end_move" => {
+            let (p0,) = crate::wire::call_input::<projects::EndMoveInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_end_move(p0)
+                    .map(projects::EndMoveOutput::from),
+            )
+        }
         "projects.move_home" => {
             let (p0,) = crate::wire::call_input::<projects::MoveHomeInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1541,6 +1548,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.adopt" => Some(&super::projects::ADOPT),
         "projects.remove" => Some(&super::projects::REMOVE),
         "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
+        "projects.end_move" => Some(&super::projects::END_MOVE),
         "projects.move_home" => Some(&super::projects::MOVE_HOME),
         "projects.roadmap" => Some(&super::projects::ROADMAP),
         "projects.roadmap_accept" => Some(&super::projects::ROADMAP_ACCEPT),

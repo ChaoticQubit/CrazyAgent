@@ -236,6 +236,7 @@ export const CAPABILITIES: readonly Capability[] = [
   projects.ADOPT,
   projects.REMOVE,
   projects.MOVE_PROJECT,
+  projects.END_MOVE,
   projects.MOVE_HOME,
   projects.ROADMAP,
   projects.ROADMAP_ACCEPT,

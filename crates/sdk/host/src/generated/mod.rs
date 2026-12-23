@@ -1058,6 +1058,17 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn end_move(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _finish: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn move_home(
         &self,
         _host: &dyn sdk::Host,
@@ -4980,6 +4991,27 @@ impl sdk::Host for Bound<'_, '_> {
                     .move_project(&host, self.caller.plugin(), project, name)
             },
             projects::check_move_project_output,
+        )
+    }
+
+    /// Calls projects.end_move (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_end_move(&self, finish: bool) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::END_MOVE,
+            finish,
+            projects::check_end_move_input,
+            |provider, finish| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .end_move(&host, self.caller.plugin(), finish)
+            },
+            projects::check_end_move_output,
         )
     }
 

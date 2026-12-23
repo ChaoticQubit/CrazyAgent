@@ -144,6 +144,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "harness.sign_in",
         "harness.sign_out",
         "project_policy.save",
+        "projects.end_move",
         "projects.move_home",
         "projects.move_project",
         "projects.overview_refresh",
