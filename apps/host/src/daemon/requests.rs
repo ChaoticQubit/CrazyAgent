@@ -1,4 +1,4 @@
-use super::dispatch::{Dispatch, Phase};
+use super::dispatch::{Dispatch, Phase, Picking};
 use crate::owner_auth::packet::owner_packet_buffer;
 use crate::owner_auth::{Admitted, OwnerError, OwnerKeys};
 use crate::session::{self, SessionStore, hex_into, secret_from_hex, secret_hex};
@@ -21,6 +21,9 @@ const LENGTH_BYTES: usize = 4;
 /// The refusal of a hello that does not admit its client: one code for a wrong packet, a
 /// wrong capability, a replaced socket and a capability file that changed.
 pub const HELLO_REFUSED: &str = "hello_refused";
+
+/// The refusal of a pick from a session whose plugin may not change projects.
+pub const PICK_REFUSED: &str = "pick_refused";
 
 /// The refusal of a paste whose plugin or key cannot be taken.
 pub const PASTE_REFUSED: &str = "paste_refused";
@@ -80,7 +83,8 @@ struct Lenient {
 /// session; `call` runs one capability as the session's plugin in the phase of the export
 /// that made it, spending the owner's token when it carries one; `confirm` mints that token
 /// for one capability and input, after the owner's click; `paste` runs an `act` call with the
-/// key the owner typed, for the plugin that asked and the hosts the owner was shown.
+/// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
+/// acts on a folder or name the owner chose.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
@@ -122,6 +126,11 @@ enum Request<'a> {
         plugin: &'a str,
         hosts: Vec<String>,
         secret: &'a str,
+    },
+    Pick {
+        session: &'a str,
+        picking: Picking,
+        value: String,
     },
 }
 
@@ -315,6 +324,26 @@ impl Requests {
                 eprintln!("host_key_pasted plugin={}", entry.plugin);
                 self.dispatch
                     .paste(plugin, capability, input.as_bytes(), entry)
+            }
+            Request::Pick {
+                session,
+                picking,
+                value,
+            } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let Some(plugin) = self.sessions.touch(&id, now) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let may = BUNDLED_GRANTS.iter().any(|grant| {
+                    grant.plugin == plugin && grant.permissions.contains(&picking.needs())
+                });
+                if !may {
+                    return refused(PICK_REFUSED);
+                }
+                eprintln!("host_owner_pick plugin={plugin} picking={picking:?}");
+                self.dispatch.pick(picking, &value)
             }
             Request::Confirm {
                 session,

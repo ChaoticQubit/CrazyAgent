@@ -1,4 +1,6 @@
 use kernel_security::secrets::OwnerEntry;
+use owner_pick::Moving;
+pub use owner_pick::Picking;
 use paste::{Asking, Turn};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -41,6 +43,7 @@ use crate::workflow_graphs::Graphs;
 use super::requests::refused;
 use security::Security;
 
+mod owner_pick;
 mod paste;
 mod security;
 
@@ -94,6 +97,7 @@ pub struct Dispatch {
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
     security: Security,
     exec: Option<ExecCaps>,
+    moving: Mutex<Option<Moving>>,
 }
 
 impl Dispatch {
@@ -109,6 +113,7 @@ impl Dispatch {
         let security = Security::new(&state_root);
         Self {
             exec: None,
+            moving: Mutex::new(None),
             security,
             state_root,
             grants,
@@ -184,6 +189,11 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
         turn: &Turn,
     ) -> Vec<u8> {
+        if Self::moves_home(phase, capability) {
+            let reply = self.move_home(plugin, input, confirmed);
+            self.log_refusals();
+            return reply;
+        }
         let writes = CAPABILITIES
             .iter()
             .any(|known| known.name == capability && known.access == Access::Write);
