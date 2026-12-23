@@ -116,6 +116,15 @@ fn the_tui_asks_the_socket_it_is_named() {
 }
 
 #[test]
+fn the_2_4_4_tui_word_opens_the_screens_and_names_no_socket() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    host.serving();
+    let out = tui(&base, &["tui"]);
+    assert!(out.status.success(), "{out:?}");
+}
+
+#[test]
 fn the_tui_help_and_a_usage_error_are_plain() {
     let (_folder, base) = fixture_base();
     let help = tui(&base, &["--help"]);
