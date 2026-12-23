@@ -6,6 +6,7 @@ import { actionable, button, clean, el, heading, row, stack, text } from "../../
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
+import { runsSection } from "./runs.ts";
 
 const RESEARCH: readonly { readonly value: string; readonly label: string }[] = [
   { value: "market_research", label: "Market research" },
@@ -72,6 +73,7 @@ export async function createPage(host: Host): Promise<Tree> {
   if (flow.step === "created") {
     return stack(
       heading(clean(`Created ${flow.name}`)),
+      await runsSection(host, flow.id),
       row(
         ...(actionable(flow.id) ? [button("Open project", `go:project:overview:${flow.id}`)] : []),
         button("Back to projects", "new:cancel"),
@@ -101,7 +103,7 @@ export async function createPage(host: Host): Promise<Tree> {
     text("Platforms", "muted"),
     ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
     heading("What should agents start on?"),
-    text("Your picks are saved with the project. Starting research from here isn't in this build.", "muted"),
+    text("Your picks are saved with the project. You can start research once it is created.", "muted"),
     ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
     ...pool,
     row(button("Create project", "new:create", pool.length > 0 ? [...INPUTS, "pool"] : INPUTS), cancel),

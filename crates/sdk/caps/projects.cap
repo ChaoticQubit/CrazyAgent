@@ -21,7 +21,7 @@ capability projects.found(after: option<text>, limit: u16) -> FoundPage
   needs: projects.read
   access: read
   words: "See the folders in your projects folder"
-type HomeStatus { set: bool, readable: bool }
+type HomeStatus { set: bool, readable: bool, unfinished: bool }
 capability projects.home() -> HomeStatus
   tier: t1
   needs: projects.read
@@ -60,6 +60,13 @@ capability projects.move_project(project: text, name: text) -> ProjectMoved
   access: write
   confirm: owner
   words: "Move your projects and your projects folder"
+  emits: ProjectsChanged { changed: bool }
+capability projects.end_move(finish: bool) -> unit
+  tier: t1
+  needs: projects.move
+  access: write
+  confirm: owner
+  words: "Finish or undo a move of your projects folder"
   emits: ProjectsChanged { changed: bool }
 type ProjectsHomeMoved { folders: u32 }
 capability projects.move_home(target: HomePick) -> ProjectsHomeMoved

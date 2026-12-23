@@ -11,6 +11,8 @@ const reads = (extra = {}) => ({
   "projects.list": ok({ items: [], more: false }),
   "projects.home": ok({ set: true, readable: true }),
   "projects.found": ok({ folders: [], more: false, readable: true }),
+  "projects.overview": ok({ tabs: [], refresh: { overview: "off", apply: "always_ask", roadmap: "off" } }),
+  "projects.roadmap": ok({ text: "", version: "0", edited: false, proposal: null, proposal_version: "0" }),
   "harness.list": ok([{ id: "codex", name: "Codex", path: null, version: null, chosen: false }]),
   "setup.status": ok([{ id: "uv", path: "/bin/uv", version: null, installable: true }]),
   "setup.skipped": ok(["tools", "harnesses", "accounts"]),
@@ -131,4 +133,17 @@ test("Get set up waits while the first-run folder step shows", async () => {
   const fresh = { "model.pools": ok({ pools: [] }), "setup.skipped": ok(["harnesses", "accounts"]) };
   const unset = await loadPlugin("dashboard-ui", reads({ ...fresh, "projects.home": ok({ set: false, readable: true }) }));
   assert.ok(!texts(await drawn(unset)).includes("Get set up"));
+});
+
+test("Home lists each project with a waiting overview or roadmap proposal", async () => {
+  const tabs = (proposal) => ({ tabs: [{ tab: "features", text: "", version: "0", edited: false, proposal, proposal_version: "1" }], refresh: { overview: "off", apply: "always_ask", roadmap: "off" } });
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "projects.list": ok({ items: [{ id: "p1", name: "Atlas", repository_count: 1 }, { id: "p2", name: "Quiet", repository_count: 1 }], more: false }),
+    "projects.overview": ({ project }) => ok(tabs(project === "p1" ? "eA==" : null)),
+    "projects.roadmap": ({ project }) => ok({ text: "", version: "0", edited: false, proposal: project === "p1" ? "eA==" : null, proposal_version: "1" }),
+  }));
+  const page = await drawn(plugin);
+  assert.ok(texts(page).includes("Atlas: a proposed overview and roadmap wait for you."));
+  assert.ok(actions(page).includes("go:project:overview:p1"));
+  assert.ok(!actions(page).includes("go:project:overview:p2"));
 });

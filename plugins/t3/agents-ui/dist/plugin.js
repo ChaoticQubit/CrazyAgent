@@ -697,9 +697,20 @@ const page = {
   unserved: new Set        (),
   harnesses: new Map                (),
   read: new Map                    (),
+  desktop: false,
 };
 
 const harnessName = (id        )         => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
+
+function sessions(project        )         {
+  const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
+  if (!page.desktop || !actionable(project) || offered.length === 0) return [];
+  return [row(...offered.map((harness) => button(`Open ${harness.label} terminal`, `term:session:${harness.value}:${project}`)))];
+}
+
+function terminal(id        )         {
+  return page.desktop ? [button("Open terminal", `term:agent:${id}`)] : [];
+}
 
 function startForm()       {
   const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
@@ -723,7 +734,7 @@ function buttons(agent       )         {
   const kept = page.read.has(id) ? [output] : [];
   if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
   if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
-  return [...kept, button("Start again", `restart:${id}`)];
+  return [...kept, button("Start again", `restart:${id}`), ...terminal(id)];
 }
 
 async function card(host      , agent       )                {
@@ -797,6 +808,8 @@ async function agentsPage(host      , project        )                {
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     startForm(),
+    ...sessions(project),
+    ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
     ...pager("open", all.value.more && open.length === LIST_PAGE),
@@ -807,6 +820,7 @@ async function agentsPage(host      , project        )                {
 }
 
 async function render(host      , input             )                       {
+  page.desktop = input.client === "desktop";
   if (input.page === "cleanup") return reply(await settingsPage(host));
   if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }));
   if (input.target.id !== page.project) {
