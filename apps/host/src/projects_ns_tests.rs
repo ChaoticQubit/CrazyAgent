@@ -30,26 +30,27 @@ impl Refusals for Unreached {
 
 /// A `storage.*` provider over the kernel namespace on one in-memory store, listing the way
 /// the engine provider does: `page_keys` keys a call, 64 unless a row sets fewer, with
-/// `more`. It counts each call, refuses writes, and removes the key `remove_after_keys`
+/// `more`. It counts each call, refuses writes unless `writable`, and removes the key `remove_after_keys`
 /// names at the first `get` after a `keys` call, before that `get` reads. With
 /// `stale_after` set it lists from the first key whatever `after` names; with `endless`
 /// set it lists 64 head keys past `after` that hold no record, without end.
-struct TestStorage {
+pub(crate) struct TestStorage {
     db: RefCell<Connection>,
-    keys_calls: Cell<u32>,
-    get_calls: Cell<u32>,
-    put_calls: Cell<u32>,
-    remove_calls: Cell<u32>,
+    pub(crate) keys_calls: Cell<u32>,
+    pub(crate) get_calls: Cell<u32>,
+    pub(crate) put_calls: Cell<u32>,
+    pub(crate) remove_calls: Cell<u32>,
     remove_after_keys: RefCell<Option<String>>,
     page_keys: Cell<usize>,
     stale_after: Cell<bool>,
     endless: Cell<bool>,
+    pub(crate) writable: Cell<bool>,
 }
 
 impl TestStorage {
     /// Opens an empty store: the `state` row and `events` table an own write moves, and
     /// `plugin_records`. The first write makes the log table. Output: the provider.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
@@ -68,6 +69,7 @@ impl TestStorage {
             page_keys: Cell::new(sdk::LIST_ITEMS_MAX),
             stale_after: Cell::new(false),
             endless: Cell::new(false),
+            writable: Cell::new(false),
         }
     }
 
@@ -86,12 +88,12 @@ impl TestStorage {
 
     /// Writes one record of the projects namespace as a trusted seed, never through the
     /// gateway. Inputs: the key and the value. Output: nothing; a refused write panics.
-    fn put_record(&self, key: &str, value: &[u8]) {
+    pub(crate) fn put_record(&self, key: &str, value: &[u8]) {
         self.write(|log| namespace::put(log, &own(PLUGIN), key, value, AT_MS));
     }
 
     /// Seeds the head record of the row at an index. Input: the index. Output: nothing.
-    fn seed(&self, index: u16) {
+    pub(crate) fn seed(&self, index: u16) {
         let row = row(index);
         let value = record(&row.id, &row.name, row.repository_count);
         self.put_record(&format!("p/{}", row.id), &value);
@@ -114,15 +116,22 @@ impl storage::Provide for TestStorage {
         Ok(namespace::get(&tx, &own(caller), &key).unwrap())
     }
 
-    fn put(&self, _caller: &'static str, _key: String, _value: Vec<u8>) -> Result<(), Refusal> {
+    fn put(&self, caller: &'static str, key: String, value: Vec<u8>) -> Result<(), Refusal> {
         self.put_calls.set(self.put_calls.get() + 1);
+        if self.writable.get() {
+            self.write(|log| namespace::put(log, &own(caller), &key, &value, AT_MS));
+            return Ok(());
+        }
         Err(Refusal::Failed {
             code: READ_ONLY.to_owned(),
         })
     }
 
-    fn remove(&self, _caller: &'static str, _key: String) -> Result<bool, Refusal> {
+    fn remove(&self, caller: &'static str, key: String) -> Result<bool, Refusal> {
         self.remove_calls.set(self.remove_calls.get() + 1);
+        if self.writable.get() {
+            return Ok(self.write(|log| namespace::delete(log, &own(caller), &key, AT_MS)));
+        }
         Err(Refusal::Failed {
             code: READ_ONLY.to_owned(),
         })
@@ -211,7 +220,7 @@ fn rows(indexes: std::ops::Range<u16>) -> Vec<ProjectRow> {
 /// A version 1 head record: the version byte, the id with its `u8` length, the name with
 /// its `u16` LE length and the `u16` LE repository count. Inputs: the id, the name and the
 /// count. Output: the bytes.
-fn record(id: &str, name: &str, repository_count: u16) -> Vec<u8> {
+pub(crate) fn record(id: &str, name: &str, repository_count: u16) -> Vec<u8> {
     let mut bytes = vec![1, u8::try_from(id.len()).unwrap()];
     bytes.extend_from_slice(id.as_bytes());
     bytes.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());

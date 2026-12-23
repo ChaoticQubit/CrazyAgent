@@ -8,10 +8,20 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
-use sdk::generated::projects::{ProjectPage, ProjectView, Serve};
+use sdk::generated::projects::{
+    CardPage, FoundPage, HomePick, HomeStatus, Overview, OverviewTabId, ProjectCard, ProjectMoved,
+    ProjectPage, ProjectView, ProjectsHomeMoved, RefreshSettings, Serve, SetupFields,
+};
 
+mod edit;
+mod overview;
 mod page;
+mod record;
 
+pub use crate::edit::{adopt, home, remove, save_setup, setup};
+pub use crate::overview::{
+    overview, overview_accept, overview_reject, overview_save, save_refresh,
+};
 pub use crate::page::{HEADS_MAX, page};
 
 /// The page sizes the list takes, the engine's owner page bound.
@@ -119,7 +129,7 @@ fn plain(name: &str) -> bool {
         && !name.contains(['/', '\\', '\0', ':'])
 }
 
-/// The projects plugin's server for `projects.list`: it holds no state; every read goes
+/// The projects plugin's server for `projects.*`: it holds no state; every call goes
 /// through the host the gateway bound to the projects plugin.
 pub struct Projects;
 
@@ -127,8 +137,8 @@ pub struct Projects;
 pub static PROJECTS: Projects = Projects;
 
 impl Serve for Projects {
-    /// Serves one page of projects to a calling plugin, read through `project_rows.page`
-    /// with the host the gateway bound to the projects plugin. Inputs: that host, the calling plugin's
+    /// Serves one page of projects to a calling plugin, read from the projects plugin's
+    /// namespace with the host the gateway bound to it. Inputs: that host, the calling plugin's
     /// id, the id the page starts after and the page size, 1 to 32. Output: the page, or the refusal.
     fn list(
         &self,
@@ -137,7 +147,7 @@ impl Serve for Projects {
         after: Option<String>,
         limit: u16,
     ) -> Result<ProjectPage, Refusal> {
-        let page = list(host, after, limit)?;
+        let page = page(host, after, limit)?;
         let items: alloc::vec::Vec<ProjectView> = page
             .rows
             .into_iter()
@@ -152,5 +162,178 @@ impl Serve for Projects {
             items,
             more: page.more,
         })
+    }
+
+    /// Serves one page of the cards Home shows, the id and name of each project. Inputs and
+    /// refusals as `list`. Output: the page.
+    fn cards(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<CardPage, Refusal> {
+        let page = page(host, after, limit)?;
+        let cards: Vec<ProjectCard> = page
+            .rows
+            .into_iter()
+            .map(|row| ProjectCard {
+                id: row.id,
+                name: row.name,
+            })
+            .collect();
+        assert!(cards.len() <= usize::from(limit));
+        Ok(CardPage {
+            cards,
+            more: page.more,
+        })
+    }
+
+    /// Serves one page of the projects home's folders, as `fs.watch_home` pages them.
+    /// Inputs: the host, the caller, the name to start after and the size. Output: the
+    /// page, or the kernel's refusal.
+    fn found(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<FoundPage, Refusal> {
+        let page = fs::watch_home(host, after, limit)?;
+        Ok(FoundPage {
+            folders: page.folders,
+            more: page.more,
+            readable: page.readable,
+        })
+    }
+
+    /// Serves `home`.
+    fn home(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<HomeStatus, Refusal> {
+        home(host)
+    }
+
+    /// Serves `setup`.
+    fn setup(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<SetupFields, Refusal> {
+        setup(host, project)
+    }
+
+    /// Serves `save_setup`.
+    fn save_setup(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        fields: SetupFields,
+    ) -> Result<(), Refusal> {
+        save_setup(host, project, fields)
+    }
+
+    /// Serves `adopt`.
+    fn adopt(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        folder: String,
+    ) -> Result<ProjectView, Refusal> {
+        adopt(host, folder)
+    }
+
+    /// Serves `remove`.
+    fn remove(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<bool, Refusal> {
+        remove(host, project)
+    }
+
+    /// Serves `move_project`: the kernel carries out only the move it holds as pending.
+    fn move_project(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<ProjectMoved, Refusal> {
+        let moved = move_project(host, project, name)?;
+        Ok(ProjectMoved { name: moved.name })
+    }
+
+    /// Serves `move_home`: the target is the pick the kernel minted for this plugin, which
+    /// it checks again against the pending home move before any disk work.
+    fn move_home(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        target: HomePick,
+    ) -> Result<ProjectsHomeMoved, Refusal> {
+        let moved = move_home(host, fs::Pick::from_kernel(target.kernel_id()))?;
+        Ok(ProjectsHomeMoved {
+            folders: moved.folders,
+        })
+    }
+
+    /// Serves `overview`.
+    fn overview(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<Overview, Refusal> {
+        overview(host, project)
+    }
+
+    /// Serves `overview_save`.
+    fn overview_save(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        tab: OverviewTabId,
+        text: Vec<u8>,
+        version: u64,
+    ) -> Result<u64, Refusal> {
+        overview_save(host, project, tab, text, version)
+    }
+
+    /// Serves `overview_accept`.
+    fn overview_accept(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        tab: OverviewTabId,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal> {
+        overview_accept(host, project, tab, version, proposal_version)
+    }
+
+    /// Serves `overview_reject`.
+    fn overview_reject(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        tab: OverviewTabId,
+    ) -> Result<(), Refusal> {
+        overview_reject(host, project, tab)
+    }
+
+    /// Serves `save_refresh`.
+    fn save_refresh(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        settings: RefreshSettings,
+    ) -> Result<(), Refusal> {
+        save_refresh(host, project, settings)
     }
 }

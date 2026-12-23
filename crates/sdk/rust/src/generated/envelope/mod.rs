@@ -326,6 +326,91 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<projects::ListInput>(input)?.into_parts();
             crate::wire::call_output(host.projects_list(p0, p1).map(projects::ListOutput::from))
         }
+        "projects.cards" => {
+            let (p0, p1) = crate::wire::call_input::<projects::CardsInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_cards(p0, p1).map(projects::CardsOutput::from))
+        }
+        "projects.found" => {
+            let (p0, p1) = crate::wire::call_input::<projects::FoundInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_found(p0, p1).map(projects::FoundOutput::from))
+        }
+        "projects.home" => {
+            crate::wire::call_input::<projects::HomeInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_home().map(projects::HomeOutput::from))
+        }
+        "projects.setup" => {
+            let (p0,) = crate::wire::call_input::<projects::SetupInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_setup(p0).map(projects::SetupOutput::from))
+        }
+        "projects.save_setup" => {
+            let (p0, p1) = crate::wire::call_input::<projects::SaveSetupInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_save_setup(p0, p1)
+                    .map(projects::SaveSetupOutput::from),
+            )
+        }
+        "projects.adopt" => {
+            let (p0,) = crate::wire::call_input::<projects::AdoptInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_adopt(p0).map(projects::AdoptOutput::from))
+        }
+        "projects.remove" => {
+            let (p0,) = crate::wire::call_input::<projects::RemoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_remove(p0).map(projects::RemoveOutput::from))
+        }
+        "projects.move_project" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::MoveProjectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_move_project(p0, p1)
+                    .map(projects::MoveProjectOutput::from),
+            )
+        }
+        "projects.move_home" => {
+            let (p0,) = crate::wire::call_input::<projects::MoveHomeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_move_home(p0)
+                    .map(projects::MoveHomeOutput::from),
+            )
+        }
+        "projects.overview" => {
+            let (p0,) = crate::wire::call_input::<projects::OverviewInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview(p0)
+                    .map(projects::OverviewOutput::from),
+            )
+        }
+        "projects.overview_save" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<projects::OverviewSaveInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_save(p0, p1, p2, p3)
+                    .map(projects::OverviewSaveOutput::from),
+            )
+        }
+        "projects.overview_accept" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<projects::OverviewAcceptInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_accept(p0, p1, p2, p3)
+                    .map(projects::OverviewAcceptOutput::from),
+            )
+        }
+        "projects.overview_reject" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::OverviewRejectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_overview_reject(p0, p1)
+                    .map(projects::OverviewRejectOutput::from),
+            )
+        }
+        "projects.save_refresh" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::SaveRefreshInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_save_refresh(p0, p1)
+                    .map(projects::SaveRefreshOutput::from),
+            )
+        }
         "questions.ask" => {
             let (p0,) = crate::wire::call_input::<questions::AskInput>(input)?.into_parts();
             crate::wire::call_output(host.questions_ask(p0).map(questions::AskOutput::from))
@@ -540,6 +625,20 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "process.install" => Some(&super::process::INSTALL),
         "project_rows.page" => Some(&super::project_rows::PAGE),
         "projects.list" => Some(&super::projects::LIST),
+        "projects.cards" => Some(&super::projects::CARDS),
+        "projects.found" => Some(&super::projects::FOUND),
+        "projects.home" => Some(&super::projects::HOME),
+        "projects.setup" => Some(&super::projects::SETUP),
+        "projects.save_setup" => Some(&super::projects::SAVE_SETUP),
+        "projects.adopt" => Some(&super::projects::ADOPT),
+        "projects.remove" => Some(&super::projects::REMOVE),
+        "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
+        "projects.move_home" => Some(&super::projects::MOVE_HOME),
+        "projects.overview" => Some(&super::projects::OVERVIEW),
+        "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),
+        "projects.overview_accept" => Some(&super::projects::OVERVIEW_ACCEPT),
+        "projects.overview_reject" => Some(&super::projects::OVERVIEW_REJECT),
+        "projects.save_refresh" => Some(&super::projects::SAVE_REFRESH),
         "questions.ask" => Some(&super::questions::ASK),
         "questions.withdraw" => Some(&super::questions::WITHDRAW),
         "questions.list" => Some(&super::questions::LIST),
