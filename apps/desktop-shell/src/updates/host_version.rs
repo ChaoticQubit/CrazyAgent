@@ -1,73 +1,157 @@
 use std::io::ErrorKind;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use bus_gateway::listener;
-use kernel_processes::host_root::host_data_root_from;
+use bus_gateway::owner_client::packet::owner_packet;
+use bus_gateway::owner_client::{open_root, read_capability};
 use kernel_processes::update::is_newer;
-use kernel_processes::version::VERSION;
+use kernel_processes::version::{VERSION, commit};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
-use crate::link::Link;
+use crate::link::{Link, Sidecar};
 
 #[cfg(all(test, unix))]
 #[path = "host_version_tests.rs"]
 mod tests;
 
-const ASK: &[u8] = br#"{"op":"version"}"#;
-const ASK_WAIT: Duration = Duration::from_secs(5);
-const VERSION_BYTES_MAX: usize = 64;
-const HOST_RUNNING: &str = "host_already_running";
+const LOOK: &[u8] = br#"{"op":"version"}"#;
+const WAIT: Duration = Duration::from_secs(5);
+const REPLACE_WAIT: Duration = Duration::from_secs(20);
+const REPLACE_STEP: Duration = Duration::from_millis(100);
+const FIELD_BYTES_MAX: usize = 64;
+const DESKTOP_SLOT: u8 = 1;
 
-/// Judges the host that already serves at `endpoint`. A host of this version is used. One of
-/// another version is never used: its failure names which side is older. A host that answers
-/// but names no version predates this one.
-///
-/// Inputs: the endpoint and the start failure to keep when nothing can be reached. Output:
-/// the link.
-async fn judge(endpoint: PathBuf, failure: String) -> Link {
-    let reply = match listener::exchange(&endpoint, ASK, ASK_WAIT).await {
-        Ok(reply) => reply,
+const NEWER: &str = "host_newer_than_app: a newer CrazyAgent background service is running. \
+                     Update this app, or stop that service and open the app again.";
+const OLDER: &str = "host_older_than_app: an older CrazyAgent background service is running and \
+                     could not be replaced. Stop it, then open the app again.";
+
+/// The host an app of one build finds behind an endpoint.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    /// No host answers there.
+    Gone,
+    Same,
+    Newer,
+    /// Another build that is not newer, with the agents it runs.
+    Other(u64),
+    /// A host that names no version, which predates this exchange and cannot be stopped.
+    Mute,
+}
+
+fn judge(reply: &[u8], version: &str, build: &str) -> Found {
+    let reply: Value = serde_json::from_slice(reply).unwrap_or_default();
+    let field = |name: &str| {
+        reply[name]
+            .as_str()
+            .filter(|text| text.len() <= FIELD_BYTES_MAX)
+    };
+    let Some(running) = field("version") else {
+        return Found::Mute;
+    };
+    if running == version && field("build") == Some(build) {
+        Found::Same
+    } else if is_newer(running, version).unwrap_or(false) {
+        Found::Newer
+    } else {
+        reply["agents"].as_u64().map_or(Found::Mute, Found::Other)
+    }
+}
+
+async fn look(endpoint: &Path) -> Found {
+    match listener::exchange(endpoint, LOOK, WAIT).await {
+        Ok(reply) => judge(&reply, VERSION, commit()),
         Err(error)
             if matches!(
                 error.kind(),
                 ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
             ) =>
         {
-            return Link::Failed(failure);
+            Found::Gone
         }
-        Err(_) => Vec::new(),
-    };
-    let reply: Value = serde_json::from_slice(&reply).unwrap_or_default();
-    let running = reply["version"]
-        .as_str()
-        .filter(|version| version.len() <= VERSION_BYTES_MAX);
-    if running == Some(VERSION) {
-        return Link::Serving(endpoint);
+        Err(_) => Found::Mute,
     }
-    let newer = running.is_some_and(|running| is_newer(running, VERSION).unwrap_or(false));
-    Link::Failed(if newer {
-        "host_newer_than_app: a newer CrazyAgent host is already running. Update this app, or \
-         stop that host and open the app again."
-            .to_owned()
-    } else {
-        "host_older_than_app: an older CrazyAgent host is already running. Stop it, then open \
-         the app again."
-            .to_owned()
-    })
 }
 
-/// The link the app starts with. A start refused because another host already runs is judged
-/// by that host's version; every other link stands.
+/// The `stop` request, its owner packet read fresh from the state root beside the endpoint.
+fn stop_body(endpoint: &Path, stop_agents: bool) -> Option<Zeroizing<String>> {
+    let root = open_root(endpoint.parent()?).ok()?;
+    let token = read_capability(&root, usize::from(DESKTOP_SLOT)).ok()?;
+    let packet = owner_packet(b"CAO1", DESKTOP_SLOT, &token);
+    let mut body = Zeroizing::new(String::with_capacity(256));
+    body.push_str(r#"{"op":"stop","packet":""#);
+    for byte in packet.iter() {
+        for nibble in [byte >> 4, byte & 15] {
+            body.push(char::from_digit(u32::from(nibble), 16)?);
+        }
+    }
+    body.push_str(if stop_agents {
+        r#"","agents":true}"#
+    } else {
+        r#"","agents":false}"#
+    });
+    Some(body)
+}
+
+/// Asks the host to stop. A lost answer is not an error: the caller looks again.
+async fn stop(endpoint: &Path, stop_agents: bool) {
+    if let Some(body) = stop_body(endpoint, stop_agents) {
+        let _ = listener::exchange(endpoint, body.as_bytes(), WAIT).await;
+    }
+}
+
+/// The link the app starts with, once the host behind it is one this app may use.
 ///
-/// Input: the link of the started sidecar. Output: the link to use.
-pub fn settle(link: Link) -> Link {
-    let failure = match &link {
-        Link::Failed(reason) if reason.contains(HOST_RUNNING) => reason.clone(),
-        _ => return link,
+/// A host of this build is used. A newer one is left alone and the app says to update. A host
+/// of another build is replaced, at once when it runs no agent and otherwise only when
+/// `agree` says the owner lets those agents be stopped; without that word it keeps running
+/// with its agents and the app stays connected to it, asking again at the next start.
+///
+/// Inputs: the started sidecar and its link, the owner's answer for a count of running
+/// agents, and how to start this app's own host. Output: the sidecar and link to use.
+pub fn settle(
+    (sidecar, link): (Option<Sidecar>, Link),
+    agree: impl Fn(u64) -> bool,
+    start: impl Fn() -> (Option<Sidecar>, Link),
+) -> (Option<Sidecar>, Link) {
+    let Link::Serving(endpoint) = &link else {
+        return (sidecar, link);
     };
-    let Some(root) = host_data_root_from(|name| std::env::var_os(name)) else {
-        return link;
+    let endpoint = endpoint.clone();
+    let seen = |endpoint: &Path| tauri::async_runtime::block_on(look(endpoint));
+    let agents = match seen(&endpoint) {
+        Found::Same | Found::Gone => return (sidecar, link),
+        Found::Newer => return (None, Link::Failed(NEWER.to_owned())),
+        Found::Mute => return (None, Link::Failed(OLDER.to_owned())),
+        Found::Other(agents) => agents,
     };
-    tauri::async_runtime::block_on(judge(listener::host_endpoint(&root), failure))
+    if agents > 0 && !agree(agents) {
+        return (sidecar, link);
+    }
+    tauri::async_runtime::block_on(stop(&endpoint, agents > 0));
+    drop(sidecar);
+    let deadline = Instant::now() + REPLACE_WAIT;
+    loop {
+        match seen(&endpoint) {
+            Found::Gone => {
+                let (sidecar, link) = start();
+                if let Link::Serving(started) = &link
+                    && seen(started) == Found::Same
+                {
+                    return (sidecar, link);
+                }
+            }
+            Found::Same => return start(),
+            Found::Other(now) if now > 0 && agents == 0 => {
+                return (None, link);
+            }
+            Found::Other(_) | Found::Newer | Found::Mute => {}
+        }
+        if Instant::now() >= deadline {
+            return (None, Link::Failed(OLDER.to_owned()));
+        }
+        std::thread::sleep(REPLACE_STEP);
+    }
 }

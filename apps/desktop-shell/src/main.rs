@@ -11,7 +11,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 use host_client::feed::Feed;
 use host_client::session::{Phase, Session, Timing};
-use updates::{Updates, host_version};
+use updates::{Updates, dialog, host_version};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
 /// nothing else, so the worker reaches no network (the IPC endpoint included), starts no
@@ -153,8 +153,8 @@ fn main() {
             owner_choose
         ])
         .setup(|app| {
-            let (sidecar, link) = link::open(std::env::current_exe());
-            let link = host_version::settle(link);
+            let start = || link::open(std::env::current_exe());
+            let (sidecar, link) = host_version::settle(start(), dialog::stop_agents, start);
             let host = Arc::new(Mutex::new(sidecar));
             app.manage(Updates::over(app.handle().clone()));
             app.manage(session_over(link, Arc::clone(&host)));
@@ -240,8 +240,7 @@ mod tests {
                 invoke_key: tauri::test::INVOKE_KEY.to_string(),
             };
             let refused = tauri::test::get_ipc_response(&window, request)
-                .err()
-                .expect("the command is refused")
+                .expect_err("the command is refused")
                 .to_string();
             assert!(refused.contains("not allowed"), "{command}: {refused}");
         }

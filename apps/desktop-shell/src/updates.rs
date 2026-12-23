@@ -6,6 +6,7 @@ use kernel_processes::update::read_channel;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Runtime};
 
+pub mod dialog;
 pub mod host_version;
 pub mod release;
 
