@@ -41,7 +41,7 @@ const EMIT_BUDGET: &str = "capability_emit_budget";
 
 /// The most `storage.keys` pages one walk over the head records reads: the live runs and
 /// the two counters and the two recovery records, 64 keys a page.
-const KEY_PAGES_MAX: usize = 5;
+pub(crate) const KEY_PAGES_MAX: usize = 5;
 
 const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 4);
 
@@ -62,7 +62,7 @@ pub(crate) fn run_key(run: u64) -> String {
 }
 
 /// The run a head key names. Input: the key. Output: the run, or none for another key.
-fn key_run(key: &str) -> Option<u64> {
+pub(crate) fn key_run(key: &str) -> Option<u64> {
     let digits = key.strip_prefix(RUN_PREFIX)?;
     (digits.len() == 20).then(|| digits.parse().ok()).flatten()
 }

@@ -92,9 +92,9 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
 }
 
 /// A provider over a temp home, a temp repository and the fake harness.
-pub(super) struct Case {
-    pub(super) caps: AgentCaps,
-    pub(super) project: PathBuf,
+pub(crate) struct Case {
+    pub(crate) caps: AgentCaps,
+    pub(crate) project: PathBuf,
     pub(super) accounts: Counted,
     bin: PathBuf,
     env: Vec<(&'static str, OsString)>,
@@ -103,7 +103,7 @@ pub(super) struct Case {
 }
 
 impl Case {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().expect("a temp folder");
         let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
         let home = base.join("home");
@@ -144,7 +144,7 @@ impl Case {
     }
 
     /// The provider a restarted host would build.
-    pub(super) fn restarted(&self) -> AgentCaps {
+    pub(crate) fn restarted(&self) -> AgentCaps {
         provider(&self.env, &self.bin, &self.project, &self.accounts)
     }
 

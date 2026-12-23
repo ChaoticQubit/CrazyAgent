@@ -29,7 +29,7 @@ mod git;
 mod land;
 mod records;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use git::Git;
 use records::{Record, Records, State};

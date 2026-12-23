@@ -12,6 +12,7 @@ pub mod serve;
 mod state;
 mod step;
 mod transit;
+mod work;
 
 pub use crate::codec::{
     decode_delta, decode_graph, decode_state, encode_delta, encode_graph, encode_state,
@@ -28,6 +29,7 @@ pub use crate::transit::{
     Answer, Caller, EVENTS_MAX, Event, FAN_OUT_ITEM_BYTES_MAX, NOT_LIVE, Outcome, UNKNOWN,
     announces, decode_answer, encode_answer, finish, start,
 };
+pub use crate::work::{AgentStep, agent_steps};
 pub use sdk::LIST_ITEMS_MAX;
 
 /// The most bytes one plugin record holds in kernel storage; a run's head record is one.
