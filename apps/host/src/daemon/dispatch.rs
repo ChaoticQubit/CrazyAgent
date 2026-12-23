@@ -13,6 +13,7 @@ use serde::Deserialize;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_questions::QuestionsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::session::STORE_FAILED;
 use crate::store;
@@ -70,7 +71,7 @@ impl Dispatch {
     /// is refused before the gateway: `plugin_call_in_render` in the render phase and
     /// `call_write_unserved` in the act phase. Every other call runs on a read connection of
     /// its own in one deferred transaction that is never committed, through the gateway
-    /// bound to the plugin, with the storage and fs providers, the switches loaded at start and the
+    /// bound to the plugin, with the storage, fs and questions providers, the switches loaded at start and the
     /// served code of the four served namespaces.
     ///
     /// Inputs: the session's plugin, the phase, the capability name and its input envelope.
@@ -101,7 +102,9 @@ impl Dispatch {
         let log = HostLog::reading(&tx);
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
+        let questions = QuestionsCaps::new(&log, now_ms());
         let providers = Providers {
+            questions: &questions,
             storage: &storage,
             fs: &fs,
             ..Providers::NONE
