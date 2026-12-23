@@ -1,7 +1,7 @@
 use super::{
-    context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, model_store, net, process, project_policy, project_rows, projects, questions,
-    sandbox, secrets, service, settings, storage, update, workflow, workflow_graphs,
+    agents, context, context_rows, editor, events, exec, fs, installer, landing, message_rows,
+    model, model_rows, model_store, net, process, project_policy, project_rows, projects,
+    questions, sandbox, secrets, service, settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -9,6 +9,101 @@ use crate::Refusal;
 /// Only the kernel's bus gateway implements it; each plugin gets a host bound to
 /// its own id, so a plugin never names itself or reaches a provider.
 pub trait Host {
+    /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_start(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<agents::Agent, Refusal>;
+
+    /// Calls agents.list (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_list(&self, project: alloc::string::String) -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.output (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_output(
+        &self,
+        id: alloc::string::String,
+        from: u64,
+    ) -> Result<agents::AgentOutput, Refusal>;
+
+    /// Calls agents.send (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_send(
+        &self,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.stop (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_stop(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.interrupt (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_interrupt(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.restart (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restart(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.changes (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_changes(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::ChangeList, Refusal>;
+
+    /// Calls agents.accept (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_accept(&self, id: alloc::string::String) -> Result<agents::Accepted, Refusal>;
+
+    /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.undo (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_undo(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.update (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_update(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.branches (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_branches(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::BranchList, Refusal>;
+
+    /// Calls agents.commit_owner_files (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_commit_owner_files(
+        &self,
+        project: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<agents::Accepted, Refusal>;
+
+    /// Calls agents.finished (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_finished(&self, project: alloc::string::String)
+    -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.remove (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;
+
+    /// Calls agents.save_cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_cleanup(&self, settings: agents::CleanupSettings) -> Result<(), Refusal>;
+
+    /// Calls agents.leftovers (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_leftovers(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::LeftoverList, Refusal>;
+
+    /// Calls agents.remove_leftover (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove_leftover(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,

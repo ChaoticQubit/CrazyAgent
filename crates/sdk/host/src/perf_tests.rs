@@ -392,6 +392,7 @@ fn capability_calls() {
         editor: &Noop,
         exec: &crate::generated::Unprovided,
         questions: &crate::generated::Unprovided,
+        agents: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &Noop,
         fs: &Noop,

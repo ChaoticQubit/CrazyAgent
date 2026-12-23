@@ -1,0 +1,127 @@
+use std::fs;
+use std::path::Path;
+
+use sdk::Refusal;
+use sdk::generated::agents::{CleanupMode, CleanupSettings};
+use serde_json::{Value, json};
+
+use super::land::remove_real_folder;
+use super::records::State;
+use super::{AgentCaps, Held, failed, now_ms, rejected};
+
+/// The file of the cleanup choice, beside the records and never read as one.
+const CLEANUP_FILE: &str = "cleanup.settings";
+
+/// The bounds of the days a copy is kept, as 2.4.4 bounds them.
+const DAYS_MIN: u16 = 1;
+const DAYS_MAX: u16 = 365;
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// What every agent's folder name starts with.
+const PREFIX: &str = "ag-";
+
+/// The most leftovers one call lists.
+const LEFTOVERS_MAX: usize = 256;
+
+impl AgentCaps {
+    /// The saved choice; 2.4.4's default, after one day, when none is saved or readable.
+    pub(super) fn cleanup_settings(held: &Held) -> CleanupSettings {
+        let saved: Value = fs::read(held.records.folder().join(CLEANUP_FILE))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let mode = match saved["mode"].as_str() {
+            Some("once_landed") => CleanupMode::OnceLanded,
+            Some("manual") => CleanupMode::Manual,
+            _ => CleanupMode::AfterDays,
+        };
+        let days = saved["days"]
+            .as_u64()
+            .and_then(|days| u16::try_from(days).ok())
+            .filter(|days| (DAYS_MIN..=DAYS_MAX).contains(days))
+            .unwrap_or(DAYS_MIN);
+        CleanupSettings { mode, days }
+    }
+
+    pub(super) fn save_cleanup_settings(
+        held: &Held,
+        settings: CleanupSettings,
+    ) -> Result<(), Refusal> {
+        if !(DAYS_MIN..=DAYS_MAX).contains(&settings.days) {
+            return Err(rejected("agents_cleanup_days_invalid"));
+        }
+        let mode = match settings.mode {
+            CleanupMode::AfterDays => "after_days",
+            CleanupMode::OnceLanded => "once_landed",
+            CleanupMode::Manual => "manual",
+        };
+        let bytes = json!({ "mode": mode, "days": settings.days }).to_string();
+        fs::write(held.records.folder().join(CLEANUP_FILE), bytes)
+            .map_err(|_| failed("agents_record_write_failed"))
+    }
+
+    /// Removes the copies of agents accepted longer ago than the chosen days. Only accepted
+    /// agents lose a copy without being asked; unaccepted work stays.
+    pub(super) fn expire(&self, held: &Held) {
+        let settings = Self::cleanup_settings(held);
+        if settings.mode != CleanupMode::AfterDays {
+            return;
+        }
+        let before = now_ms().saturating_sub(u64::from(settings.days) * DAY_MS);
+        for record in held.records.all() {
+            if record.state == State::Accepted
+                && record.accepted_at_ms <= before
+                && Self::worktree(record).exists()
+                && let Err(code) = self.remove_copy(record)
+            {
+                eprintln!("agents_cleanup_failed id={} code={code}", record.id);
+            }
+        }
+    }
+
+    /// The agent folders of a project that no record names.
+    pub(super) fn orphans(held: &Held, root: &Path) -> Vec<String> {
+        let folder = root
+            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
+            .join("worktrees");
+        if kernel_sandbox::paths::canonical(&folder).ok().as_deref() != Some(folder.as_path()) {
+            return Vec::new();
+        }
+        let Ok(entries) = fs::read_dir(&folder) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.starts_with(PREFIX) && held.records.get(name).is_none())
+            .take(LEFTOVERS_MAX)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Removes one leftover. The name must be one [`Self::orphans`] lists now, so a caller's
+    /// text is never a path of its own.
+    pub(super) fn removed_orphan(
+        &self,
+        held: &Held,
+        root: &Path,
+        name: &str,
+    ) -> Result<(), Refusal> {
+        if !Self::orphans(held, root).iter().any(|have| have == name) {
+            return Err(rejected("agents_leftover_unknown"));
+        }
+        let folders = [
+            root.join(kernel_common::names::CRAZYAGENT_DIRECTORY)
+                .join("worktrees")
+                .join(name),
+            root.join(".git/worktrees").join(name),
+        ];
+        for folder in folders {
+            remove_real_folder(&folder).map_err(failed)?;
+        }
+        Ok(())
+    }
+}

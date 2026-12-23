@@ -16,7 +16,6 @@ use kernel_sandbox::profile::consts::{
     LINUX_NOT_FULL,
 };
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_sandbox::toolchains;
 use sdk::Refusal;
 use sdk::generated::exec::{self, EnvVar, Launch, LaunchKind, Output, Run};
@@ -119,7 +118,7 @@ pub struct RunBinding {
 pub struct ExecCaps {
     layout: HostLayout,
     places: Places,
-    git: Option<PathBuf>,
+    pub(crate) git: Option<PathBuf>,
     runs: Runs,
     seq: AtomicU64,
     held: Mutex<Held>,
@@ -140,11 +139,11 @@ struct Held {
 }
 
 /// One run's profile file and agent folders, and its owner.
-struct Leaves {
-    owner: Owner,
-    home: PathBuf,
-    profile: PathBuf,
-    folder: PathBuf,
+pub(crate) struct Leaves {
+    pub(crate) owner: Owner,
+    pub(crate) home: PathBuf,
+    pub(crate) profile: PathBuf,
+    pub(crate) folder: PathBuf,
 }
 
 /// A started run's files and the installed sandbox it runs in, kept alive until the files
@@ -258,7 +257,7 @@ impl ExecCaps {
     /// Whether the agent git is set, is the git every agent's copy names, and has a copy
     /// script, so every launch puts a sandboxed `git` first. Output: the answer.
     #[cfg(unix)]
-    fn agent_git_ready(&self) -> bool {
+    pub(crate) fn agent_git_ready(&self) -> bool {
         self.git.as_ref().is_some_and(|git| {
             SANDBOXED_GIT.get() == Some(git)
                 && toolchains::git_script(git, toolchains::GitCopy::Worker, false).is_some()
@@ -267,7 +266,7 @@ impl ExecCaps {
 
     /// The program and first words that start a pipe launch, as the finder resolves its
     /// name. Input: the name. Output: the program and its words, or `PROGRAM_MISSING`.
-    fn found(&self, name: &str) -> Result<(OsString, Vec<OsString>), &'static str> {
+    pub(crate) fn found(&self, name: &str) -> Result<(OsString, Vec<OsString>), &'static str> {
         let mut words = resolve_program(name, &self.places)
             .map_err(|_| PROGRAM_MISSING)?
             .argv()
@@ -280,7 +279,7 @@ impl ExecCaps {
     /// Makes a run's files: the profile file with no follow and no reuse, then the run folder
     /// and its home and temp folders; a name taken removes what this call made. Inputs: the
     /// run key and its owner. Output: the files, or `LAUNCH_TAKEN`.
-    fn reserve(&self, key: &str, owner: Owner) -> Result<Leaves, &'static str> {
+    pub(crate) fn reserve(&self, key: &str, owner: Owner) -> Result<Leaves, &'static str> {
         let profile = self.layout.profiles().join(format!("exec-{key}.sb"));
         let folder = self.layout.agents().join(key);
         let mut options = fs::OpenOptions::new();
@@ -333,8 +332,6 @@ impl ExecCaps {
             &leaves.folder.join("tmp"),
             SandboxNetwork::Only(Vec::new()),
             &leaves.profile,
-            LinuxSupervisor::On,
-            LinuxStrict::On,
             &binding.paths,
         )
         .map_err(|error| refusal_code(&error).unwrap_or(SANDBOX_REFUSED))?;
@@ -555,7 +552,10 @@ fn program_names(name: &str, windows: bool) -> Vec<String> {
 /// finder resolves, else the first miss that is more than not found (a refused file stays
 /// the answer when a later name is simply absent), else the first miss. Inputs: the name and
 /// the places. Output: the program, or why none was found.
-fn resolve_program(name: &str, places: &Places) -> Result<finding::Resolved, finding::Missing> {
+pub(crate) fn resolve_program(
+    name: &str,
+    places: &Places,
+) -> Result<finding::Resolved, finding::Missing> {
     let mut answer: Option<finding::Missing> = None;
     for file in program_names(name, cfg!(windows)) {
         match finding::resolve(&file, places) {
@@ -600,7 +600,7 @@ fn starts_git(piped: Option<&(OsString, Vec<OsString>)>) -> bool {
 
 /// The key of a run's files: the host's process id and the run's sequence number, which
 /// starts at 1 and never wraps. Inputs: the process id and the sequence. Output: the key.
-fn run_key(pid: u32, seq: u64) -> String {
+pub(crate) fn run_key(pid: u32, seq: u64) -> String {
     assert!((1..u64::MAX).contains(&seq), "the run key never wraps");
     format!("{pid}-{seq}")
 }
@@ -765,7 +765,7 @@ fn ended(live: Live) {
 /// names it, then the profile file, then the run folder. Each failure is logged and the
 /// rest still run. Inputs: the run folder, which holds the agent home, and the profile file.
 /// Output: whether every removal succeeded or found nothing.
-fn torn_down(folder: &Path, profile: &Path) -> bool {
+pub(crate) fn torn_down(folder: &Path, profile: &Path) -> bool {
     let tmp = removed(
         "tmp",
         toolchains::remove_tmp(HOST_HOOKS.toolchain, &folder.join("home")),

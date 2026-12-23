@@ -1,0 +1,352 @@
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use kernel_processes::exec::{Owner, RunId, Runs};
+use landing::{Identity, IdentityKey, Lease, Prefix, Verb};
+
+use crate::layout::{HostLayout, repo_sandbox};
+use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
+
+/// The failure of a git run that could not start in its sandbox.
+pub(crate) const SANDBOX: &str = "agents_git_sandbox_refused";
+
+/// The failure of a git run that ended with an error or printed more than the bound.
+pub(crate) const FAILED: &str = "agents_git_failed";
+
+/// The most bytes kept of one git run's output.
+const OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
+
+/// The longest one git run is waited for.
+const WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// The wait between two reads of a quiet run.
+const POLL: Duration = Duration::from_millis(2);
+
+/// The settings the host refuses a repository for, because git would start a program they
+/// name while it reads or writes files.
+const PROGRAM_SETTINGS: [(&str, &str); 5] = [
+    ("filter.", ".clean"),
+    ("filter.", ".smudge"),
+    ("filter.", ".process"),
+    ("merge.", ".driver"),
+    ("diff.", ".external"),
+];
+
+/// The host's git: every run is one landing verb, started through `exec_cap` with the git
+/// kind's variables inside a sandbox of its own over the project.
+pub(crate) struct Git<'a> {
+    pub(crate) layout: &'a HostLayout,
+    pub(crate) exec: &'a ExecCaps,
+    pub(crate) runs: &'a Runs,
+    pub(crate) root: &'a Path,
+}
+
+/// A git run's exit code and output, standard error included.
+pub(crate) struct Ran {
+    pub(crate) code: i32,
+    pub(crate) out: Vec<u8>,
+}
+
+impl Ran {
+    /// The output of a run that ended with 0. Output: the bytes, or [`FAILED`] with git's
+    /// output logged.
+    pub(crate) fn ok(self) -> Result<Vec<u8>, &'static str> {
+        if self.code == 0 {
+            return Ok(self.out);
+        }
+        eprintln!(
+            "agents_git_failed code={} out={}",
+            self.code,
+            String::from_utf8_lossy(&self.out[..self.out.len().min(2048)])
+        );
+        Err(FAILED)
+    }
+}
+
+impl Git<'_> {
+    /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.
+    pub(crate) fn output(&self, verb: &Verb) -> Result<Vec<u8>, &'static str> {
+        self.run(verb)?.ok()
+    }
+
+    /// The identity the repository names for the owner's commits, else the engine's.
+    /// Output: the identity.
+    pub(crate) fn owner_identity(&self) -> Result<Identity, &'static str> {
+        let read = |key| -> Result<Option<String>, &'static str> {
+            let ran = self.run(&Verb::IdentityGet { key })?;
+            let text = String::from_utf8_lossy(&ran.out);
+            Ok((ran.code == 0)
+                .then(|| text.lines().next_back().unwrap_or_default().to_owned())
+                .filter(|value| !value.trim().is_empty()))
+        };
+        Ok(
+            match (read(IdentityKey::Name)?, read(IdentityKey::Email)?) {
+                (Some(name), Some(email)) => Identity { name, email },
+                _ => landing::engine_identity(),
+            },
+        )
+    }
+
+    /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
+    /// failure code.
+    pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
+        let prefix = Prefix {
+            repo: self.root.to_path_buf(),
+            none: "/dev/null".to_owned(),
+        };
+        let words = landing::argv(&prefix, verb)?;
+        let program = self
+            .exec
+            .git
+            .clone()
+            .filter(|_| self.exec.agent_git_ready());
+        let program = program.ok_or(crate::sdk_exec::AGENT_GIT_NEEDS_TOOLS)?;
+        let owner = Owner(0);
+        let key = run_key(
+            std::process::id(),
+            super::SEQ.fetch_add(1, Ordering::Relaxed),
+        );
+        let leaves = self.exec.reserve(&key, owner)?;
+        let ran = self.confined(&leaves, program, words);
+        torn_down(&leaves.folder, &leaves.profile);
+        ran
+    }
+
+    /// Installs the run's sandbox, starts git in it, collects its output and ends it.
+    fn confined(
+        &self,
+        leaves: &Leaves,
+        program: PathBuf,
+        words: Vec<OsString>,
+    ) -> Result<Ran, &'static str> {
+        let installed = repo_sandbox(
+            self.layout,
+            self.root,
+            &leaves.home,
+            &leaves.folder.join("tmp"),
+            &leaves.profile,
+        )
+        .map_err(|error| {
+            eprintln!("{SANDBOX} {error}");
+            SANDBOX
+        })?;
+        let mut command = Command::new(program);
+        command.args(words).current_dir(self.root);
+        let confined = kernel_exec_cap::confined_git(&installed, self.root, &command)?;
+        let id = kernel_exec_cap::start(self.runs, leaves.owner, confined)?;
+        let ran = self.collected(leaves.owner, id);
+        let _ = self.runs.stop(leaves.owner, id);
+        ran
+    }
+
+    /// Reads a run until it ends. Output: its code and output, [`FAILED`] when bytes were
+    /// dropped, the bound passed or the wait ran out.
+    fn collected(&self, owner: Owner, id: RunId) -> Result<Ran, &'static str> {
+        let deadline = Instant::now() + WAIT_MAX;
+        let mut out = Vec::new();
+        let mut at = 0;
+        loop {
+            let read = self.runs.read(owner, id, at)?;
+            if read.dropped > 0 || out.len() + read.data.len() > OUTPUT_BYTES_MAX {
+                return Err(FAILED);
+            }
+            at = read.next;
+            let quiet = read.data.is_empty();
+            out.extend_from_slice(&read.data);
+            if read.ended && quiet {
+                return Ok(Ran {
+                    code: read.exit_code.unwrap_or(-1),
+                    out,
+                });
+            }
+            if quiet {
+                if Instant::now() >= deadline {
+                    return Err(FAILED);
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+    }
+
+    /// The object id a verb prints on its last line. Input: the verb. Output: the id.
+    pub(crate) fn id(&self, verb: &Verb) -> Result<String, &'static str> {
+        let out = self.run(verb)?.ok()?;
+        let text = String::from_utf8_lossy(&out);
+        let last = text.lines().next_back().unwrap_or_default();
+        landing::object_id(format!("{last}\n").as_bytes())
+    }
+
+    /// The branch the project is on. Output: its short name, or `agents_head_detached`.
+    pub(crate) fn current_branch(&self) -> Result<String, &'static str> {
+        let ran = self.run(&Verb::CurrentBranch)?;
+        let text = String::from_utf8(ran.out).map_err(|_| FAILED)?;
+        let name = text.lines().next_back().unwrap_or_default();
+        if ran.code != 0 || name.is_empty() {
+            return Err("agents_head_detached");
+        }
+        Ok(name.to_owned())
+    }
+
+    /// Refuses a repository or worktree whose settings, as git reads them there, name a
+    /// program to run over files. Input: the lease. Output: done, or
+    /// `agents_repo_runs_programs`.
+    pub(crate) fn no_programs(&self, lease: &Lease) -> Result<(), &'static str> {
+        let out = self
+            .run(&Verb::EffectiveConfig {
+                lease: lease.clone(),
+            })?
+            .ok()?;
+        let named = out.split(|byte| *byte == 0).any(|entry| {
+            let key = entry
+                .split(|byte| *byte == b'\n')
+                .next()
+                .unwrap_or_default();
+            let key = String::from_utf8_lossy(key).to_ascii_lowercase();
+            PROGRAM_SETTINGS
+                .iter()
+                .any(|(start, end)| key.starts_with(start) && key.ends_with(end))
+        });
+        if named {
+            return Err("agents_repo_runs_programs");
+        }
+        Ok(())
+    }
+
+    /// Makes the project's `worktrees` folder under its state folder, refusing a link or a
+    /// file anywhere on the way, and keeps the state folder out of the owner's history
+    /// through the repository's exclude file. Output: the worktrees folder.
+    pub(crate) fn worktrees_folder(&self) -> Result<PathBuf, &'static str> {
+        const UNSAFE: &str = "agents_project_folder_unsafe";
+        let real = |path: &Path| {
+            if fs::symlink_metadata(path).is_err() {
+                fs::create_dir(path).map_err(|_| UNSAFE)?;
+            }
+            fs::symlink_metadata(path)
+                .is_ok_and(|found| found.is_dir())
+                .then_some(())
+                .ok_or(UNSAFE)
+        };
+        let git = self.root.join(".git");
+        if !fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
+            return Err("agents_project_not_a_repo");
+        }
+        let state = self.root.join(kernel_common::names::CRAZYAGENT_DIRECTORY);
+        real(&state)?;
+        let worktrees = state.join("worktrees");
+        real(&worktrees)?;
+        let info = git.join("info");
+        real(&info)?;
+        let exclude = info.join("exclude");
+        let found = fs::symlink_metadata(&exclude);
+        if found.as_ref().is_ok_and(|found| !found.is_file()) {
+            return Err(UNSAFE);
+        }
+        let mut text = if found.is_ok() {
+            fs::read(&exclude).map_err(|_| UNSAFE)?
+        } else {
+            Vec::new()
+        };
+        let line = format!("/{}/", kernel_common::names::CRAZYAGENT_DIRECTORY);
+        if !text
+            .split(|byte| *byte == b'\n')
+            .any(|have| have == line.as_bytes())
+        {
+            if !text.is_empty() && !text.ends_with(b"\n") {
+                text.push(b'\n');
+            }
+            text.extend_from_slice(line.as_bytes());
+            text.push(b'\n');
+            fs::write(&exclude, text).map_err(|_| UNSAFE)?;
+        }
+        Ok(worktrees)
+    }
+}
+
+/// The owner's index held for one host change. Confined git may not write `.git/index`, so
+/// git works on a private copy in an admin folder of its own and the host puts the result
+/// in place under git's own `index.lock`, which keeps the owner's git out meanwhile.
+pub(crate) struct OwnerIndex {
+    root: PathBuf,
+    folder: PathBuf,
+    lock: fs::File,
+    held: bool,
+}
+
+impl OwnerIndex {
+    /// Locks the project's index and copies it. Inputs: the project folder, a host-made
+    /// name and the branch checked out. Output: the held index, or `agents_index_locked`
+    /// while another git holds it, or `agents_project_folder_unsafe`.
+    pub(crate) fn take(root: &Path, name: &str, branch: &str) -> Result<Self, &'static str> {
+        const UNSAFE: &str = "agents_project_folder_unsafe";
+        let git = root.join(".git");
+        let plain = |path: &Path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
+        if !plain(&git) {
+            return Err(UNSAFE);
+        }
+        let worktrees = git.join("worktrees");
+        if fs::symlink_metadata(&worktrees).is_err() {
+            fs::create_dir(&worktrees).map_err(|_| UNSAFE)?;
+        }
+        if !plain(&worktrees) {
+            return Err(UNSAFE);
+        }
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(git.join("index.lock"))
+            .map_err(|_| "agents_index_locked")?;
+        let held = Self {
+            root: root.to_path_buf(),
+            folder: worktrees.join(name),
+            lock,
+            held: true,
+        };
+        fs::create_dir(&held.folder).map_err(|_| UNSAFE)?;
+        fs::write(
+            held.folder.join("HEAD"),
+            format!("ref: refs/heads/{branch}\n"),
+        )
+        .map_err(|_| UNSAFE)?;
+        fs::write(held.folder.join("commondir"), "../..\n").map_err(|_| UNSAFE)?;
+        let index = git.join("index");
+        if fs::symlink_metadata(&index).is_ok_and(|found| found.is_file()) {
+            fs::copy(&index, held.folder.join("index")).map_err(|_| UNSAFE)?;
+        }
+        Ok(held)
+    }
+
+    /// The lease that runs git on the owner's files with the private index. Output: it.
+    pub(crate) fn lease(&self) -> Lease {
+        Lease {
+            gitdir: self.folder.clone(),
+            path: self.root.clone(),
+        }
+    }
+
+    /// Puts the private index in place of the owner's. Output: done, or
+    /// `agents_index_write_failed`.
+    pub(crate) fn install(mut self) -> Result<(), &'static str> {
+        const FAILED: &str = "agents_index_write_failed";
+        let bytes = fs::read(self.folder.join("index")).map_err(|_| FAILED)?;
+        self.lock.write_all(&bytes).map_err(|_| FAILED)?;
+        self.lock.sync_all().map_err(|_| FAILED)?;
+        let git = self.root.join(".git");
+        fs::rename(git.join("index.lock"), git.join("index")).map_err(|_| FAILED)?;
+        self.held = false;
+        Ok(())
+    }
+}
+
+impl Drop for OwnerIndex {
+    fn drop(&mut self) {
+        if self.held {
+            let _ = fs::remove_file(self.root.join(".git/index.lock"));
+        }
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}

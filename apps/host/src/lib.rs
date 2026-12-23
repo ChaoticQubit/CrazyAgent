@@ -12,6 +12,10 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+/// The `agents.*` provider: one agent per git worktree of a project, its harness run inside
+/// the host's agent sandbox, and its changes accepted or discarded by the owner.
+#[cfg(unix)]
+pub mod agents;
 /// The `context_rows` provider over the context plugin's own records.
 pub mod context_rows;
 #[cfg(test)]
