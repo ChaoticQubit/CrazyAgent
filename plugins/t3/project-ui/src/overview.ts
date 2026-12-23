@@ -4,6 +4,7 @@ import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../..
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } from "./common.ts";
+import { roadmapAct, roadmapSection } from "./roadmap.ts";
 
 const TABS: readonly { readonly id: OverviewTabId; readonly label: string }[] = [
   { id: "quick_info", label: "Quick info" },
@@ -92,6 +93,16 @@ function panel(read: Overview, about: string): Tree {
   );
 }
 
+/** The proposals waiting on this project, each with the button that opens its review. */
+function queue(read: Overview, roadmapWaits: boolean): Tree[] {
+  const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
+  const buttons = [
+    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
+    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
+  ];
+  return buttons.length === 0 ? [] : [heading("Proposals waiting for you"), row(...buttons)];
+}
+
 function refused(what: string, result: Result<unknown>): Tree {
   const code = result.ok ? "" : ` (${clean(codeOf(result.refusal))})`;
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
@@ -111,14 +122,17 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
   const name = await projectName(host, id);
   const read = await overview(host, id);
   const fields = await setup(host, id);
+  const plan = await roadmapSection(host, id);
   const tabs = TABS.map((each) => button(each.label, `tab:${each.id}`));
   const current = TABS.find((each) => each.id === selected)?.label ?? "Overview";
   return stack(
     heading(name === null ? "Project" : clean(name)),
+    ...(read.ok ? queue(read.value, plan.waiting) : []),
     row(...tabs),
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
+    plan.tree,
     fields.ok ? facts(fields.value) : refused("project details", fields),
     ...(read.ok && fields.ok ? [] : [button("Try again", "retry")]),
   );
@@ -136,7 +150,15 @@ async function settle(result: Promise<Result<unknown>>): Promise<string | null> 
  * refused and not overwritten. Inputs: the host, the action id and the named inputs. Output:
  * none. */
 export async function overviewAct(host: Host, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
+  if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
+  if (id.startsWith("roadmap:")) return roadmapAct(host, id);
   note = "";
+  if (id.startsWith("waiting:")) {
+    selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;
+    editing = null;
+    reviewing = true;
+    return;
+  }
   if (id.startsWith("tab:")) {
     selected = TABS.find((each) => each.id === id.slice("tab:".length))?.id ?? selected;
     editing = null;

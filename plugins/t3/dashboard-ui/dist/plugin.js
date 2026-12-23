@@ -958,6 +958,53 @@ return { readCounts, needsList };
 })();
 
 const __m6 = (() => {
+const { list, overview, roadmap } = __m2;
+const { actionable, button, clean, heading, row, stack, text } = __m0;
+const PAGE = 32;
+const PAGES = 2;
+
+async function waiting(host      , project        )                           {
+  const tabs = await overview(host, project);
+  const plan = await roadmap(host, project);
+  if (!tabs.ok || !plan.ok) return null;
+  return [
+    ...(tabs.value.tabs.some((tab) => tab.proposal !== null) ? ["overview"] : []),
+    ...(plan.value.proposal !== null ? ["roadmap"] : []),
+  ];
+}
+
+async function proposalsSection(host      )                  {
+  const lines         = [];
+  let after                = null;
+  let unread = false;
+  let more = false;
+  for (let page = 0; page < PAGES; page += 1) {
+    const listed = await list(host, after, PAGE);
+    if (!listed.ok) return [text("Couldn't check for waiting proposals.", "muted")];
+    for (const project of listed.value.items) {
+      const found = await waiting(host, project.id);
+      if (found === null) unread = true;
+      else if (found.length > 0 && actionable(project.id)) {
+        lines.push(row(
+          text(clean(`${project.name}: a proposed ${found.join(" and ")} ${found.length > 1 ? "wait" : "waits"} for you.`)),
+          button("Review", `go:project:overview:${project.id}`),
+        ));
+      }
+    }
+    const last = listed.value.items.at(-1);
+    more = listed.value.more && last !== undefined;
+    if (!more) break;
+    after = last .id;
+  }
+  if (unread) lines.push(text("Couldn't check some projects for waiting proposals.", "muted"));
+  if (lines.length === 0) return [];
+  if (more) lines.push(text("Only the first 64 projects are checked here.", "muted"));
+  return [stack(heading("Proposals"), ...lines)];
+}
+return { proposalsSection };
+})();
+
+const __m7 = (() => {
 const { call, encodeU64 } = __m1;
 const LIST             = {
   name: "harness.list",
@@ -1097,7 +1144,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeAccount(value         )       {
   return {
@@ -1698,7 +1745,7 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "setup.status",
@@ -1755,8 +1802,8 @@ function decodeSetupEvent(kind        , body      )                    {
 return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
-const __m9 = (() => {
-const { accounts } = __m7;
+const __m10 = (() => {
+const { accounts } = __m8;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
 
@@ -1794,13 +1841,13 @@ function firstRun(
 return { firstAccounts, firstRun };
 })();
 
-const __m10 = (() => {
-const { list } = __m6;
-const { accounts, pools } = __m7;
+const __m11 = (() => {
+const { list } = __m7;
+const { accounts, pools } = __m8;
 const { home } = __m2;
-const { skipped, status } = __m8;
+const { skipped, status } = __m9;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { firstAccounts, firstRun } = __m9;
+const { firstAccounts, firstRun } = __m10;
 async function readSetup(host      )                 {
   const owned = await firstAccounts(host);
   const grouped = await pools(host);
@@ -1870,7 +1917,8 @@ return { readSetup, setupPanel };
 const { reply, stack } = __m0;
 const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
-const { readSetup, setupPanel } = __m10;
+const { proposalsSection } = __m6;
+const { readSetup, setupPanel } = __m11;
 
 const KINDS = [
   "questions.QuestionAsked",
@@ -1892,7 +1940,7 @@ async function render(host      , _input             )                       {
   const names = await readNames(host);
   const needs = needsList(waiting, names ?? new Map(), setup.accounts ?? [], expanded);
   const linked = setup.accounts?.some((account) => !account.signed_in) ?? false;
-  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
+  return reply(stack(...needs, ...await proposalsSection(host), ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
 }
 
 async function act(host      , action                         )                {
