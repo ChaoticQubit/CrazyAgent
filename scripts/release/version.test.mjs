@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { applyVersion, channelVersion, workspaceVersion } from "./version.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const FILES = ["Cargo.toml", "Cargo.lock", "apps/desktop/package.json", "apps/desktop/package-lock.json", "apps/desktop/src-tauri/tauri.conf.json"];
+const FILES = ["Cargo.toml", "Cargo.lock", "apps/desktop-shell/package.json", "apps/desktop-shell/package-lock.json", "apps/desktop-shell/tauri.conf.json"];
 
 async function exported() {
   const root = await mkdtemp(join(tmpdir(), "release-version-"));
@@ -45,7 +45,7 @@ test("applying a version rewrites every manifest and lock entry and nothing else
     assert(listed, "the workspace Cargo.toml lists its members one a line");
     const workspace = listed[1].trim().split("\n").length;
     assert(workspace >= 1);
-    const expected = { "Cargo.toml": 1, "Cargo.lock": workspace, "apps/desktop/package.json": 1, "apps/desktop/package-lock.json": 2, "apps/desktop/src-tauri/tauri.conf.json": 1 };
+    const expected = { "Cargo.toml": 1, "Cargo.lock": workspace, "apps/desktop-shell/package.json": 1, "apps/desktop-shell/package-lock.json": 2, "apps/desktop-shell/tauri.conf.json": 1 };
     for (const file of FILES) {
       const was = before[file].split("\n");
       const now = (await readFile(join(root, file), "utf8")).split("\n");
@@ -55,14 +55,14 @@ test("applying a version rewrites every manifest and lock entry and nothing else
       for (const [a, b] of changedLines) assert.equal(b, a.replace(old, version), file);
     }
     const lock = await readFile(join(root, "Cargo.lock"), "utf8");
-    for (const name of ["crazyagent", "crazyagent-desktop", "crazyagent-linux-supervisor", "crazyagent-macos-fs", "crazyagent-win-sandbox"]) {
+    for (const name of ["crazyagent", "crazyagent-desktop", "crazyagent-desktop-shell", "crazyagent-linux-supervisor", "crazyagent-macos-fs", "crazyagent-win-sandbox"]) {
       assert.match(lock, new RegExp(`\\[\\[package\\]\\]\\nname = "${name}"\\nversion = "${version.replaceAll(".", "\\.")}"\\n`));
     }
-    const pkg = JSON.parse(await readFile(join(root, "apps/desktop/package-lock.json"), "utf8"));
+    const pkg = JSON.parse(await readFile(join(root, "apps/desktop-shell/package-lock.json"), "utf8"));
     assert.equal(pkg.version, version);
     assert.equal(pkg.packages[""].version, version);
-    assert.equal(JSON.parse(await readFile(join(root, "apps/desktop/package.json"), "utf8")).version, version);
-    assert.equal(JSON.parse(await readFile(join(root, "apps/desktop/src-tauri/tauri.conf.json"), "utf8")).version, version);
+    assert.equal(JSON.parse(await readFile(join(root, "apps/desktop-shell/package.json"), "utf8")).version, version);
+    assert.equal(JSON.parse(await readFile(join(root, "apps/desktop-shell/tauri.conf.json"), "utf8")).version, version);
     const metadata = JSON.parse(execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", "--offline", "--manifest-path", join(root, "Cargo.toml")], { maxBuffer: 64 * 1024 * 1024 }).toString());
     const members = metadata.packages.filter((item) => metadata.workspace_members.includes(item.id));
     assert.equal(members.length, workspace, "every workspace member Cargo.toml lists, the desktop app included");
@@ -108,10 +108,10 @@ test("a CRLF checkout, as on Windows, gets the same edits as LF and keeps CRLF; 
       assert.equal(await readFile(join(root, file), "utf8"), crlf(await readFile(join(reference, file), "utf8")), file);
     }
     assert.equal(await workspaceVersion(root), version);
-    const mixed = "apps/desktop/package.json";
+    const mixed = "apps/desktop-shell/package.json";
     await writeFile(join(root, mixed), crlf(lf[mixed]).replace("\r\n", "\n"));
     const cargo = await readFile(join(root, "Cargo.toml"), "utf8");
-    await assert.rejects(applyVersion(root, "0.9.5"), /release_line_endings_mixed:apps\/desktop\/package\.json/);
+    await assert.rejects(applyVersion(root, "0.9.5"), /release_line_endings_mixed:apps\/desktop-shell\/package\.json/);
     assert.equal(await readFile(join(root, "Cargo.toml"), "utf8"), cargo);
   } finally {
     await rm(root, { recursive: true, force: true });

@@ -54,6 +54,35 @@ test("the feed pulls what placed plugins watch, one pull at a time, and draws wh
   assert.equal(env.timers.waiting(PULL_MS), 1);
 });
 
+test("a burst of events during one draw causes one more draw, not one each", async () => {
+  const more = { link: { state: "connected" }, kinds: ["wf.Ran"], refused: [] };
+  const env = fed([more, more, more, more]);
+  const { workers } = setup({ places: place({}), hash: "#/home", ...env });
+  const [alpha] = workers;
+  alpha.reply({ ...page("A"), kinds: ["wf.Ran"] });
+  for (let at = 0; at < 4; at += 1) await env.timers.fire(PULL_MS);
+  assert.equal(rendersOf(alpha), 2, "one draw is running");
+  alpha.reply({ ...page("A"), kinds: ["wf.Ran"] });
+  assert.equal(rendersOf(alpha), 3, "one more draws what arrived meanwhile");
+  alpha.reply({ ...page("A"), kinds: ["wf.Ran"] });
+  assert.equal(rendersOf(alpha), 3);
+});
+
+test("after one plugin's write, the feed draws the other plugin on the page again", async () => {
+  const wrote = { link: { state: "connected" }, kinds: ["projects.ProjectsChanged"], refused: [] };
+  const env = fed([wrote]);
+  const places = place({}, { plugin: "beta", page: "two", label: "Two" });
+  const { root, workers } = setup({ places, hash: "#/home", ...env });
+  const [acting, sibling] = workers;
+  acting.reply({ ...page("A", [GO]), kinds: ["projects.ProjectsChanged"] });
+  sibling.reply({ ...page("B"), kinds: ["projects.ProjectsChanged"] });
+  where(root, (node) => node.tag === "button" && node.own === "Go")[0].click();
+  assert.equal(actsOf(acting).length, 1);
+  assert.equal(rendersOf(sibling), 1);
+  await env.timers.fire(PULL_MS);
+  assert.equal(rendersOf(sibling), 2);
+});
+
 test("a plugin the host refuses to feed says so on its page, until a pull no longer names it", async () => {
   const refused = { link: { state: "connected" }, kinds: [], refused: [{ plugin: "alpha" }] };
   const env = fed([refused]);
@@ -82,6 +111,7 @@ test("an act just after the draw that follows the page's own act is dropped, and
   draw();
   go();
   assert.equal(actsOf(alpha).length, 1);
+  draw();
   await env.timers.fire(ACT_DWELL_MS);
   go();
   assert.equal(actsOf(alpha).length, 2);

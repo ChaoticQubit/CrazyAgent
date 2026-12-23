@@ -9,6 +9,7 @@ use crate::switches::HostSwitches;
 use bus_gateway::{AllOn, Confirms, Gateway, Grants};
 use crazyagent_plugin_workflow::{EndReason, Head, Pending, State, encode_head};
 use kernel_plugin_host::generated::permissions::{CONFIRMED, PERMISSIONS};
+use kernel_processes::update::{Channel, read_channel};
 use kernel_security::error::StoreError;
 use kernel_security::secret::SecretString;
 use kernel_security::store::{SecretRef, Store, reference};
@@ -25,7 +26,7 @@ use std::sync::Mutex;
 
 /// A dispatcher over the host store of a state root. Inputs: the root, the grants and the
 /// flag its writes are fenced by. Output: the dispatcher.
-fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
+pub(super) fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
     let writer = store::open(root).unwrap();
     Dispatch::new(
         root.to_path_buf(),
@@ -424,7 +425,7 @@ fn a_saved_home_is_served_from_the_live_watch() {
 const VALUE: &str = "s3cr3t-value";
 
 #[derive(Default)]
-struct MemoryStore(Mutex<BTreeMap<SecretRef, Vec<u8>>>);
+pub(super) struct MemoryStore(pub(super) Mutex<BTreeMap<SecretRef, Vec<u8>>>);
 
 impl Store for MemoryStore {
     fn put(
@@ -471,7 +472,7 @@ fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
         .use_store(Arc::new(MemoryStore::default()));
     dispatch
         .security
-        .secrets()
+        .secrets(None)
         .keep(
             "keys-help",
             "token",
@@ -622,6 +623,13 @@ fn model_check_answers_while_another_write_holds_the_lock() {
         "url": base, "model": "qwen:1b", "with_key": false}})
     .to_string();
     let added = call(&dispatch, "viewer", Phase::Act, "model.add", &draft);
+    let writer = store::open(root.path()).unwrap();
+    let told = "plugin.model-access.ModelChanged";
+    assert_eq!(logged(&writer, told), 1);
+    let unknown = r#"{"account":999,"name":"none"}"#;
+    let refused = call(&dispatch, "viewer", Phase::Act, "model.rename", unknown);
+    assert!(refused["output"].is_null(), "{refused}");
+    assert_eq!(logged(&writer, told), 1);
     let input = json!({"account": added["output"]}).to_string();
     let reply = call_during_a_write(&dispatch, "model.check", &input);
     assert_eq!(reply["output"]["accepted"], true, "{reply}");
@@ -658,6 +666,29 @@ fn a_client_reads_the_installer_queue_and_finds_no_programs_without_a_layout() {
 
 /// Removing a project takes its saved policy and folder lists with it and leaves the folder
 /// on disk.
+/// Stores one project and its host policy over a fresh store. Inputs: the state root and the
+/// project id. Output: a connection to the store.
+fn seeded_project(root: &Path, id: &str) -> rusqlite::Connection {
+    let head = crazyagent_plugin_projects::head_key(id).expect("a project id");
+    let mut record = vec![1, id.len() as u8];
+    record.extend_from_slice(id.as_bytes());
+    record.extend_from_slice(&11u16.to_le_bytes());
+    record.extend_from_slice(b"kept-folder");
+    record.extend_from_slice(&0u16.to_le_bytes());
+    let mut db = store::open(root).unwrap();
+    let tx = db.transaction().unwrap();
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        storage.put("projects", head.clone(), record).unwrap();
+        storage
+            .put("host_policy", id.to_owned(), b"{}".to_vec())
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    db
+}
+
 #[test]
 fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     static GRANTS: OnceLock<Grants> = OnceLock::new();
@@ -676,24 +707,9 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     let folder = root.path().join("kept-folder");
     std::fs::create_dir(&folder).unwrap();
     let id = "kept-folder-1";
-    let head = crazyagent_plugin_projects::head_key(id);
-    let mut record = vec![1, id.len() as u8];
-    record.extend_from_slice(id.as_bytes());
-    record.extend_from_slice(&11u16.to_le_bytes());
-    record.extend_from_slice(b"kept-folder");
-    record.extend_from_slice(&0u16.to_le_bytes());
+    let head = crazyagent_plugin_projects::head_key(id).expect("a project id");
     let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
-    let mut db = store::open(root.path()).unwrap();
-    let tx = db.transaction().unwrap();
-    {
-        let log = serving::writing(&tx, &Arc::new(Serving::new()));
-        let storage = StorageCaps::new(&log, 1);
-        storage.put("projects", head.clone(), record).unwrap();
-        storage
-            .put("host_policy", id.to_owned(), b"{}".to_vec())
-            .unwrap();
-    }
-    tx.commit().unwrap();
+    let mut db = seeded_project(root.path(), id);
     let removed: Value = serde_json::from_slice(&dispatch.call(
         "screen",
         Phase::Act,
@@ -703,10 +719,137 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     ))
     .unwrap();
     assert_eq!(removed["output"], json!(true), "{removed}");
+    assert_eq!(logged(&db, "plugin.projects.ProjectsChanged"), 1);
     let tx = db.transaction().unwrap();
     let log = HostLog::reading(&tx);
     let storage = StorageCaps::new(&log, 1);
     assert_eq!(storage.get("host_policy", id.to_owned()).unwrap(), None);
     assert_eq!(storage.get("projects", head).unwrap(), None);
     assert!(folder.is_dir(), "the folder stays");
+}
+
+/// A test grant table: the app settings plugin serving its namespace and a screen holding
+/// its permission. Output: the table.
+fn settings_grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "app-settings",
+                    Tier::T2,
+                    &["settings.write", "update.write"],
+                ),
+                ("screen", Tier::T3, &["app_settings.write"]),
+            ],
+            &[("app_settings", "app-settings")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+#[test]
+fn a_served_quit_save_reaches_the_kernel_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), settings_grants(), &Arc::new(Serving::new()));
+    let reply = call(
+        &dispatch,
+        "screen",
+        Phase::Act,
+        "app_settings.save_quit",
+        r#"{"settings":{"on_quit":"stop","left_running":"never","hours":8}}"#,
+    );
+    assert!(reply.get("output").is_some(), "{reply}");
+    let mut db = store::open(root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    let saved = crate::sdk_settings::quit_settings(&tx).unwrap();
+    assert_eq!(saved.hours, 8);
+    assert_eq!(saved.on_quit, sdk::settings::OnQuit::Stop);
+}
+
+#[test]
+fn a_channel_change_needs_the_owner_and_then_changes_the_channel() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), settings_grants(), &Arc::new(Serving::new()));
+    let input = r#"{"channel":"dev"}"#;
+    let refused = call(
+        &dispatch,
+        "screen",
+        Phase::Act,
+        "app_settings.set_channel",
+        input,
+    );
+    assert!(
+        refused.to_string().contains("capability_needs_owner"),
+        "{refused}"
+    );
+    assert_eq!(read_channel(root.path()).unwrap(), Channel::Stable);
+    let mut confirms = Confirms::default();
+    confirms
+        .mint(
+            b"token",
+            b"session",
+            "app_settings.set_channel",
+            input.as_bytes(),
+            1,
+        )
+        .unwrap();
+    let confirmed = confirms
+        .spend(
+            b"token",
+            b"session",
+            "app_settings.set_channel",
+            input.as_bytes(),
+            2,
+        )
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&dispatch.call(
+        "screen",
+        Phase::Act,
+        "app_settings.set_channel",
+        input.as_bytes(),
+        Some(confirmed),
+    ))
+    .unwrap();
+    assert!(reply.get("output").is_some(), "{reply}");
+    assert_eq!(read_channel(root.path()).unwrap(), Channel::Dev);
+}
+
+/// A write one bundled screen makes is on the next poll of another screen that shows the data.
+#[test]
+fn a_write_by_one_screen_is_polled_by_the_others_on_the_page() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("kept-folder")).unwrap();
+    let id = "kept-folder-1";
+    let _db = seeded_project(root.path(), id);
+    let dispatch = over(root.path(), bundled_grants(), &Arc::new(Serving::new()));
+    let sessions = SessionStore::new(
+        store::reader(root.path()).unwrap(),
+        bundled_grants(),
+        |plugin| {
+            ["projects-ui", "dashboard-ui"]
+                .into_iter()
+                .find(|known| *known == plugin)
+        },
+        system_fill,
+    );
+    let input = format!(r#"{{"project":"{id}"}}"#);
+    let removed: Value = serde_json::from_slice(&dispatch.call(
+        "project-ui",
+        Phase::Act,
+        "projects.remove",
+        input.as_bytes(),
+        Some(owner_confirmed("projects.remove")),
+    ))
+    .unwrap();
+    assert_eq!(removed["output"], json!(true), "{removed}");
+
+    for sibling in ["projects-ui", "dashboard-ui"] {
+        let token = sessions.mint(sibling, 0, 1).unwrap();
+        let session = sessions.open(&token, 1).unwrap();
+        let page = sessions
+            .after(&session, "projects", &["ProjectsChanged"], 0, 2)
+            .unwrap();
+        assert_eq!(page.events.len(), 1, "{sibling}");
+    }
 }

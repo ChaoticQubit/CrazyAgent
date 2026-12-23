@@ -3,8 +3,9 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use sdk::Refusal;
+use sdk::generated::agents;
 use sdk::generated::harness::{
-    HarnessFound, HarnessPathChosen, HarnessRow, HarnessVersions, Serve,
+    HarnessFound, HarnessPathChosen, HarnessRow, HarnessVersions, Serve, SignIn, SignInState,
 };
 use sdk::generated::programs::{self, Program};
 use sdk::generated::storage;
@@ -230,6 +231,90 @@ impl Serve for Harnesses {
         path: Option<String>,
     ) -> Result<HarnessFound, Refusal> {
         choose(&mut Bus(host), &id, path)
+    }
+
+    /// Starts an account's sign-in with its maker, after the owner confirms. Inputs: the
+    /// bound host, the caller, the harness id, the account and whether to use a device code.
+    /// Output: where the sign-in stands, or the refusal.
+    fn sign_in(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        harness: String,
+        account: u64,
+        device_code: bool,
+    ) -> Result<SignIn, Refusal> {
+        known(&harness)?;
+        agents::sign_in(host, harness, account, device_code).map(shown)
+    }
+
+    /// Reads where an account's sign-in stands. Inputs: the bound host, the caller, the
+    /// harness id and the account. Output: it, or the refusal.
+    fn sign_in_status(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<SignIn, Refusal> {
+        known(&harness)?;
+        agents::sign_in_status(host, harness, account).map(shown)
+    }
+
+    /// Gives a waiting sign-in the code from the owner's browser. Inputs: the bound host,
+    /// the caller, the harness id, the account and the code. Output: none, or the refusal.
+    fn sign_in_code(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        harness: String,
+        account: u64,
+        code: String,
+    ) -> Result<(), Refusal> {
+        known(&harness)?;
+        agents::sign_in_code(host, harness, account, code)
+    }
+
+    /// Ends a sign-in that is waiting. Inputs: the bound host, the caller, the harness id
+    /// and the account. Output: none, or the refusal.
+    fn sign_in_cancel(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        known(&harness)?;
+        agents::sign_in_cancel(host, harness, account)
+    }
+
+    /// Signs an account out, after the owner confirms. Inputs: the bound host, the caller,
+    /// the harness id and the account. Output: none, or the refusal.
+    fn sign_out(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        harness: String,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        known(&harness)?;
+        agents::sign_out(host, harness, account)
+    }
+}
+
+fn shown(from: agents::SignIn) -> SignIn {
+    SignIn {
+        state: match from.state {
+            agents::SignInState::SignedOut => SignInState::SignedOut,
+            agents::SignInState::Starting => SignInState::Starting,
+            agents::SignInState::Waiting => SignInState::Waiting,
+            agents::SignInState::SignedIn => SignInState::SignedIn,
+            agents::SignInState::Failed => SignInState::Failed,
+        },
+        url: from.url,
+        code: from.code,
+        wants_code: from.wants_code,
+        error: from.error,
     }
 }
 

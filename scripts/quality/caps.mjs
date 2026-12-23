@@ -85,6 +85,8 @@ const MARKS = new Set(["linguist-generated", "linguist-generated=true"]);
  * the root `.gitattributes`, and a capgen-tested path also needs a `make capgen-check` line.
  */
 export const GENERATED = new Map([
+  ["plugins/t3/agents-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/changes-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["apps/desktop/src-tauri/e2e_bridge/routes.rs", "apps/desktop/test/native/bridge-routes.test.mjs"],
   ["crates/sdk/rust/src/generated/", "crates/sdk/capgen/src/tests.rs::settings_cap_generates_the_checked_in_files"],
   ["crates/sdk/host/src/generated/", "crates/sdk/capgen/src/binding_tests.rs::host_mod_rs_equals_capgen_output"],
@@ -108,6 +110,8 @@ export const GENERATED = new Map([
   ["crates/sdk/ts/src/fixture_two/", "crates/sdk/capgen/src/ts_tests.rs::ts_fixtures_generate_the_checked_in_goldens"],
   ["crates/sdk/ts/src/fixture_wire/", "crates/sdk/capgen/src/ts_tests.rs::ts_fixtures_generate_the_checked_in_goldens"],
   ["apps/desktop-shell/frontend/sdk/", "apps/desktop-shell/test/sdk-js.test.mjs"],
+  ["plugins/t3/context-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/settings-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/usage-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/project-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/dashboard-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],

@@ -15,19 +15,19 @@ interface sdk-types {
   }
 }
 
-interface agents-types {
+interface agent-desk-types {
   enum cleanup-mode {
     after-days,
     once-landed,
     manual,
   }
 
-  enum sign-in-state {
-    signed-out,
-    starting,
-    waiting,
-    signed-in,
-    failed,
+  enum diff-status {
+    added,
+    deleted,
+    modified,
+    renamed,
+    copied,
   }
 
   record agent {
@@ -43,6 +43,7 @@ interface agents-types {
 
   record agent-list {
     items: list<agent>,
+    more: bool,
   }
 
   record changed-file {
@@ -71,6 +72,7 @@ interface agents-types {
 
   record leftover-list {
     items: list<string>,
+    more: bool,
   }
 
   record agent-output {
@@ -78,6 +80,183 @@ interface agents-types {
     next: u64,
     ended: bool,
     dropped: u64,
+  }
+
+  record diff-file {
+    old-path: option<string>,
+    new-path: option<string>,
+    status: diff-status,
+    old-mode: option<u32>,
+    new-mode: option<u32>,
+    similarity: option<u16>,
+    binary: bool,
+    hunks: u32,
+  }
+
+  record diff {
+    files: list<diff-file>,
+    total: u32,
+    cut: bool,
+    tree: string,
+    pages: u32,
+    continued: bool,
+    lines: list<u8>,
+  }
+}
+
+interface agent-desk {
+  use sdk-types.{refusal};
+  use agent-desk-types.{
+    accepted,
+    agent,
+    agent-list,
+    agent-output,
+    branch-list,
+    change-list,
+    cleanup-settings,
+    diff as agent-desk-diff,
+    leftover-list,
+  };
+
+  start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  %list: func(project: string, after: u32) -> result<agent-list, refusal>;
+
+  output: func(id: string, %from: u64) -> result<agent-output, refusal>;
+
+  send: func(id: string, text: string) -> result<_, refusal>;
+
+  stop: func(id: string) -> result<_, refusal>;
+
+  interrupt: func(id: string) -> result<_, refusal>;
+
+  restart: func(id: string) -> result<_, refusal>;
+
+  changes: func(id: string, after: u32) -> result<change-list, refusal>;
+
+  diff: func(id: string, after: u32) -> result<agent-desk-diff, refusal>;
+
+  accept: func(id: string, tree: string) -> result<accepted, refusal>;
+
+  discard: func(id: string) -> result<_, refusal>;
+
+  restore: func(id: string) -> result<_, refusal>;
+
+  undo: func(id: string) -> result<_, refusal>;
+
+  update: func(id: string) -> result<_, refusal>;
+
+  branches: func(project: string) -> result<branch-list, refusal>;
+
+  commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
+
+  finished: func(project: string, after: u32) -> result<agent-list, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  cleanup: func() -> result<cleanup-settings, refusal>;
+
+  save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
+
+  leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
+
+  remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+}
+
+interface agents-types {
+  enum cleanup-mode {
+    after-days,
+    once-landed,
+    manual,
+  }
+
+  enum diff-status {
+    added,
+    deleted,
+    modified,
+    renamed,
+    copied,
+  }
+
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
+  record agent {
+    id: string,
+    project: string,
+    harness: string,
+    task: string,
+    state: string,
+    branch: string,
+    base: string,
+    target: string,
+  }
+
+  record agent-list {
+    items: list<agent>,
+    more: bool,
+  }
+
+  record changed-file {
+    path: string,
+    status: string,
+  }
+
+  record change-list {
+    files: list<changed-file>,
+    total: u32,
+    cut: bool,
+  }
+
+  record accepted {
+    commit: string,
+  }
+
+  record branch-list {
+    items: list<string>,
+  }
+
+  record cleanup-settings {
+    mode: cleanup-mode,
+    days: u16,
+  }
+
+  record leftover-list {
+    items: list<string>,
+    more: bool,
+  }
+
+  record agent-output {
+    data: list<u8>,
+    next: u64,
+    ended: bool,
+    dropped: u64,
+  }
+
+  record diff-file {
+    old-path: option<string>,
+    new-path: option<string>,
+    status: diff-status,
+    old-mode: option<u32>,
+    new-mode: option<u32>,
+    similarity: option<u16>,
+    binary: bool,
+    hunks: u32,
+  }
+
+  record diff {
+    files: list<diff-file>,
+    total: u32,
+    cut: bool,
+    tree: string,
+    pages: u32,
+    continued: bool,
+    lines: list<u8>,
   }
 
   record sign-in {
@@ -107,6 +286,7 @@ interface agents {
     branch-list,
     change-list,
     cleanup-settings,
+    diff as agents-diff,
     leftover-list,
     repository as agents-repository,
     sign-in as agents-sign-in,
@@ -114,7 +294,7 @@ interface agents {
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
 
-  %list: func(project: string) -> result<agent-list, refusal>;
+  %list: func(project: string, after: u32) -> result<agent-list, refusal>;
 
   output: func(id: string, %from: u64) -> result<agent-output, refusal>;
 
@@ -128,7 +308,9 @@ interface agents {
 
   changes: func(id: string, after: u32) -> result<change-list, refusal>;
 
-  accept: func(id: string) -> result<accepted, refusal>;
+  diff: func(id: string, after: u32) -> result<agents-diff, refusal>;
+
+  accept: func(id: string, tree: string) -> result<accepted, refusal>;
 
   discard: func(id: string) -> result<_, refusal>;
 
@@ -151,7 +333,7 @@ interface agents {
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 
-  finished: func(project: string) -> result<agent-list, refusal>;
+  finished: func(project: string, after: u32) -> result<agent-list, refusal>;
 
   remove: func(id: string) -> result<_, refusal>;
 
@@ -159,7 +341,7 @@ interface agents {
 
   save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
 
-  leftovers: func(project: string) -> result<leftover-list, refusal>;
+  leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
 
@@ -176,6 +358,46 @@ interface agents {
   sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
 
   sign-out: func(harness: string, account: u64) -> result<_, refusal>;
+}
+
+interface app-settings-types {
+  enum on-quit {
+    keep-running,
+    stop,
+  }
+
+  enum left-running {
+    after-hours,
+    never,
+  }
+
+  enum update-channel {
+    stable,
+    dev,
+  }
+
+  record quit-choice {
+    on-quit: on-quit,
+    left-running: left-running,
+    hours: u16,
+  }
+
+  record found-update {
+    version: string,
+    current-version: string,
+    notes: option<string>,
+  }
+}
+
+interface app-settings {
+  use sdk-types.{refusal};
+  use app-settings-types.{found-update, quit-choice, update-channel};
+
+  save-quit: func(settings: quit-choice) -> result<_, refusal>;
+
+  check-update: func() -> result<option<found-update>, refusal>;
+
+  set-channel: func(channel: update-channel) -> result<_, refusal>;
 }
 
 interface context-types {
@@ -442,6 +664,7 @@ interface fs-types {
     folders: list<string>,
     more: bool,
     readable: bool,
+    repositories: list<string>,
   }
 }
 
@@ -457,6 +680,14 @@ interface fs {
 }
 
 interface harness-types {
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
   record harness-row {
     id: string,
     name: string,
@@ -478,6 +709,14 @@ interface harness-types {
     latest: option<string>,
   }
 
+  record sign-in {
+    state: sign-in-state,
+    url: string,
+    code: string,
+    wants-code: bool,
+    error: string,
+  }
+
   record harness-path-chosen {
     id: string,
   }
@@ -485,7 +724,7 @@ interface harness-types {
 
 interface harness {
   use sdk-types.{refusal};
-  use harness-types.{harness-found, harness-row, harness-versions};
+  use harness-types.{harness-found, harness-row, harness-versions, sign-in as harness-sign-in};
 
   %list: func() -> result<list<harness-row>, refusal>;
 
@@ -494,6 +733,20 @@ interface harness {
   find: func(id: string) -> result<harness-found, refusal>;
 
   choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
+
+  sign-in: func(
+    harness: string,
+    account: u64,
+    device-code: bool,
+  ) -> result<harness-sign-in, refusal>;
+
+  sign-in-status: func(harness: string, account: u64) -> result<harness-sign-in, refusal>;
+
+  sign-in-code: func(harness: string, account: u64, code: string) -> result<_, refusal>;
+
+  sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
+
+  sign-out: func(harness: string, account: u64) -> result<_, refusal>;
 }
 
 interface installer-types {
@@ -870,6 +1123,10 @@ interface model-types {
   record usage-table {
     rows: list<model-usage>,
     more: bool,
+  }
+
+  record model-changed {
+    changed: bool,
   }
 }
 
@@ -1313,11 +1570,21 @@ interface project-policy-types {
     levels: list<level-row>,
     toolchains: list<toolchain-row>,
   }
+
+  record instruction-file {
+    found: bool,
+    chunks: list<string>,
+    refused: option<string>,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{policy-choices, stored-policy};
+  use project-policy-types.{
+    instruction-file as project-policy-instruction-file,
+    policy-choices,
+    stored-policy,
+  };
 
   choices: func(project: string) -> result<policy-choices, refusal>;
 
@@ -1330,6 +1597,11 @@ interface project-policy {
     hidden-paths: list<string>,
     version: u64,
   ) -> result<u64, refusal>;
+
+  instruction-file: func(
+    project: string,
+    name: string,
+  ) -> result<project-policy-instruction-file, refusal>;
 }
 
 interface project-rows-types {
@@ -1456,6 +1728,10 @@ interface projects-types {
     edited: bool,
     proposal: option<list<u8>>,
     proposal-version: u64,
+  }
+
+  record projects-changed {
+    changed: bool,
   }
 }
 
@@ -1771,6 +2047,10 @@ interface setup-types {
   record setup-queued {
     id: string,
   }
+
+  record setup-skipped {
+    step: string,
+  }
 }
 
 interface setup {
@@ -1780,6 +2060,10 @@ interface setup {
   status: func() -> result<list<tool>, refusal>;
 
   run: func(id: string) -> result<_, refusal>;
+
+  skipped: func() -> result<list<string>, refusal>;
+
+  skip: func(step: string) -> result<_, refusal>;
 }
 
 interface storage-types {
@@ -1808,9 +2092,26 @@ interface update-types {
     dev,
   }
 
+  enum update-stage {
+    unavailable,
+    idle,
+    downloading,
+    installing,
+    installed,
+    failed,
+  }
+
   record update-settings {
     current-version: string,
     channel: update-channel,
+  }
+
+  record update-progress {
+    stage: update-stage,
+    version: option<string>,
+    downloaded: u64,
+    total: option<u64>,
+    failure: option<string>,
   }
 
   record available-update {
@@ -1822,13 +2123,21 @@ interface update-types {
 
 interface update {
   use sdk-types.{refusal};
-  use update-types.{available-update, update-channel, update-settings};
+  use update-types.{available-update, update-channel, update-progress, update-settings};
 
   settings: func() -> result<update-settings, refusal>;
 
   check: func() -> result<option<available-update>, refusal>;
 
   set-channel: func(channel: update-channel) -> result<_, refusal>;
+
+  progress: func() -> result<update-progress, refusal>;
+
+  install: func(version: string) -> result<_, refusal>;
+
+  restart: func() -> result<_, refusal>;
+
+  link-cli: func() -> result<string, refusal>;
 }
 
 interface workflow-types {
@@ -1959,7 +2268,9 @@ interface workflow-graphs {
 }
 
 world plugin {
+  import agent-desk;
   import agents;
+  import app-settings;
   import context;
   import context-rows;
   import editor;

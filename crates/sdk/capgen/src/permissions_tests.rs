@@ -134,9 +134,14 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         .collect();
     marked.sort_unstable();
     let reviewed = [
+        "agent_desk.commit_owner_files",
+        "agent_desk.discard",
+        "agent_desk.remove",
+        "agent_desk.remove_leftover",
         "agents.create_repository",
-        "agents.sign_in",
-        "agents.sign_out",
+        "app_settings.set_channel",
+        "harness.sign_in",
+        "harness.sign_out",
         "project_policy.save",
         "projects.move_home",
         "projects.move_project",
@@ -149,6 +154,9 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "service.install",
         "service.repair",
         "service.uninstall",
+        "update.install",
+        "update.link_cli",
+        "update.restart",
         "workflow.cancel",
         "workflow.dismiss",
         "workflow.retry",
@@ -174,7 +182,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
                 "t1",
                 "c-plugin",
                 &format!(
-                    "{}capabilities = [\"context\", \"harness\", \"installer\", \"model\", \"projects\", \"setup\", \"workflow\"]\n",
+                    "{}capabilities = [\"agent_desk\", \"app_settings\", \"context\", \"harness\", \"installer\", \"model\", \"projects\", \"setup\", \"workflow\"]\n",
                     manifest("c-plugin", "t1", "[\"secrets.find\"]")
                 ),
             ),
@@ -198,7 +206,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
     assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;3]"));
     assert!(flat.contains("plugin:\"b-plugin\",tier:Tier::T3,permissions:&[],essential:false,"));
     assert!(flat.contains(
-        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"harness\",\"installer\",\"model\",\"projects\",\"setup\",\"workflow\",],"
+        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"agent_desk\",\"app_settings\",\"context\",\"harness\",\"installer\",\"model\",\"projects\",\"setup\",\"workflow\",],"
     ));
     assert_eq!(flat.matches("capabilities:&[\"").count(), 1);
     fs::remove_dir_all(&root).expect("the folder is removed");
@@ -258,8 +266,8 @@ fn a_manifest_refusal_names_its_file_and_line() {
 }
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
-/// generated table carries each file's mark: exactly `agent-quit`, `comms`, `context`,
-/// `harnesses`, `installers`, `model-access`, `projects` and `workflow`.
+/// generated table carries each file's mark: exactly `agent-quit`, `agents`, `comms`,
+/// `context`, `harnesses`, `installers`, `model-access`, `projects` and `workflow`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
@@ -272,6 +280,8 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
         essential,
         [
             "agent-quit",
+            "agents",
+            "app-settings",
             "comms",
             "context",
             "harnesses",

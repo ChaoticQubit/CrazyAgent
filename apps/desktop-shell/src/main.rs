@@ -1,6 +1,5 @@
-mod feed;
 mod link;
-mod session;
+mod updates;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,8 +9,9 @@ use tauri::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use tauri::http::{HeaderValue, Request, Response};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-use feed::Feed;
-use session::{Phase, Session, Timing};
+use host_client::feed::Feed;
+use host_client::session::{Phase, Session, Timing};
+use updates::{Updates, dialog, host_version};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
 /// nothing else, so the worker reaches no network (the IPC endpoint included), starts no
@@ -33,13 +33,39 @@ async fn shell_status(session: tauri::State<'_, Session>) -> Result<Value, Strin
 #[tauri::command]
 async fn host_call(
     session: tauri::State<'_, Session>,
+    updates: tauri::State<'_, Updates>,
     plugin: String,
     phase: String,
     capability: String,
     input: Value,
+    page: u64,
 ) -> Result<Value, String> {
     let phase = Phase::of(&phase).ok_or("phase_unknown")?;
-    Ok(session.call(&plugin, phase, &capability, &input).await)
+    if !session.admit(&plugin, page).await {
+        return Err("page_closed".to_owned());
+    }
+    let answer = session.call(&plugin, phase, &capability, &input).await;
+    Ok(updates.answered(&capability, &input, answer))
+}
+
+/// Answers the owner's sheet for one held call, as [`Session::settle`].
+#[tauri::command]
+async fn owner_answer(
+    session: tauri::State<'_, Session>,
+    updates: tauri::State<'_, Updates>,
+    ticket: u64,
+    approve: bool,
+    key: Option<String>,
+) -> Result<Value, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    let answer = session.settle(ticket, approve, key).await;
+    Ok(updates.settled(ticket, approve, answer))
+}
+
+/// Shows the folder dialog for one held call, as [`Session::choose`].
+#[tauri::command]
+async fn owner_choose(session: tauri::State<'_, Session>, ticket: u64) -> Result<Value, String> {
+    Ok(session.choose(ticket).await)
 }
 
 /// Ends a plugin's waiting calls and, with `release`, its session.
@@ -48,8 +74,12 @@ async fn session_close(
     session: tauri::State<'_, Session>,
     plugin: String,
     release: bool,
+    page: u64,
 ) -> Result<(), String> {
-    session.close(&plugin, release).await;
+    match release {
+        true => session.release(&plugin, page).await,
+        false => session.cancel(&plugin),
+    }
     Ok(())
 }
 
@@ -58,9 +88,13 @@ async fn session_close(
 async fn session_feed(
     session: tauri::State<'_, Session>,
     feed: tauri::State<'_, Feed>,
+    updates: tauri::State<'_, Updates>,
     watches: Value,
 ) -> Result<Value, String> {
-    Ok(feed.pull(&session, &watches).await?)
+    let (watches, asked) = Updates::watched(watches);
+    let mut found = feed.pull(&session, &watches).await?;
+    updates.redraw(&mut found, asked);
+    Ok(found)
 }
 
 /// The session store over a started link and the host process it watches.
@@ -111,15 +145,23 @@ fn secure(_request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u8]>
 /// Output: the process exit code.
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             shell_status,
             host_call,
             session_close,
-            session_feed
+            session_feed,
+            owner_answer,
+            owner_choose
         ])
         .setup(|app| {
-            let (sidecar, link) = link::open(std::env::current_exe());
+            let start = || link::open(std::env::current_exe());
+            let (sidecar, link) = host_version::settle(start(), dialog::stop_agents, start);
             let host = Arc::new(Mutex::new(sidecar));
+            app.manage(Updates::over(app.handle().clone()));
+            if matches!(link, link::Link::Failed(_)) {
+                updates::offer_without_host(app.handle().clone());
+            }
             app.manage(session_over(link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());
@@ -174,6 +216,38 @@ mod tests {
             "application/octet-stream",
         ] {
             assert_eq!(policies(&served(kind)), [PLUGIN_WORKER_CSP], "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_page_may_call_no_updater_command() {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        for command in ["check", "download", "install", "download_and_install"] {
+            let request = tauri::webview::InvokeRequest {
+                cmd: format!("plugin:updater|{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            };
+            let refused = tauri::test::get_ipc_response(&window, request)
+                .expect_err("the command is refused")
+                .to_string();
+            assert!(refused.contains("not allowed"), "{command}: {refused}");
         }
     }
 

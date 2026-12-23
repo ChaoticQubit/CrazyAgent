@@ -23,7 +23,7 @@ test("on macOS the release job checks in its first minute that the runner's asse
   const next = RELEASE.indexOf("\n      - ", probe);
   const step = RELEASE.slice(probe, next);
   assert.match(step, /^ {8}if: matrix\.os == 'macos'$/m);
-  assert.match(step, /^ {10}car=apps\/desktop\/src-tauri\/icons\/Assets\.car$/m);
+  assert.match(step, /^ {10}car=apps\/desktop-shell\/icons\/Assets\.car$/m);
   assert.match(step, /info="\$\(assetutil --info "\$car"\)" \|\| \{ echo "::error::[^"]*"; exit 1; \}/);
   for (const check of ['"AssetType"\\[\\[:space:\\]\\]\\*:\\[\\[:space:\\]\\]\\*"Icon Image"', '"Name"\\[\\[:space:\\]\\]\\*:\\[\\[:space:\\]\\]\\*"Icon"', '"NSAppearanceNameDarkAqua"']) {
     assert.match(step, new RegExp(`grep -E?q '${check}' <<< "\\$info" \\|\\| \\{ echo "::error::[^"]*DEC-181\\)"; exit 1; \\}`), check);

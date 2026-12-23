@@ -13,6 +13,7 @@ const reads = (extra = {}) => ({
   "projects.found": ok({ folders: [], more: false, readable: true }),
   "harness.list": ok([{ id: "codex", name: "Codex", path: null, version: null, chosen: false }]),
   "setup.status": ok([{ id: "uv", path: "/bin/uv", version: null, installable: true }]),
+  "setup.skipped": ok(["tools", "harnesses", "accounts"]),
   ...extra,
 });
 const drawn = async (plugin) => (await plugin.render(HOME)).page;
@@ -90,7 +91,7 @@ test("a long folder list pages from the last name read", async () => {
 
 test("no saved folder, refused reads and a refused adopt each say so or hide", async () => {
   const unset = await loadPlugin("dashboard-ui", reads({ "projects.home": ok({ set: false, readable: false }) }));
-  assert.ok(texts(await drawn(unset)).includes("Choose your projects folder"));
+  assert.ok(!texts(await drawn(unset)).includes("In your projects folder"), "first-run asks for the folder");
   const down = await loadPlugin("dashboard-ui", reads({
     "model.accounts": refused(), "model.pools": refused(), "questions.counts": refused(), "projects.home": refused(),
   }));
@@ -104,4 +105,30 @@ test("no saved folder, refused reads and a refused adopt each say so or hide", a
   await drawn(gone);
   await gone.act("adopt:0");
   assert.ok(texts(await drawn(gone)).includes("That folder is no longer in your projects folder."));
+});
+
+test("while the first-run steps show, Get set up does not", async () => {
+  const fresh = { "model.accounts": ok({ items: [], more: false }), "model.pools": ok({ pools: [] }), "setup.skipped": ok([]) };
+  const plugin = await loadPlugin("dashboard-ui", reads(fresh));
+  assert.ok(!texts(await drawn(plugin)).includes("Get set up"));
+  const skipped = await loadPlugin("dashboard-ui", reads({ ...fresh, "setup.skipped": ok(["harnesses", "accounts"]) }));
+  assert.ok(texts(await drawn(skipped)).includes("Get set up"));
+});
+
+test("setup counts 40 accounts by paging within the host's page limit", async () => {
+  const all = Array.from({ length: 40 }, (_, at) => account(at + 1, `A${at + 1}`, true));
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "model.accounts": ({ after, limit }) => {
+      const from = after === null ? 0 : all.findIndex((item) => item.id === String(after)) + 1;
+      return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
+    },
+    "model.pools": ok({ pools: [] }),
+  }));
+  assert.ok(texts(await drawn(plugin)).includes("40 accounts are ready for agents."));
+});
+
+test("Get set up waits while the first-run folder step shows", async () => {
+  const fresh = { "model.pools": ok({ pools: [] }), "setup.skipped": ok(["harnesses", "accounts"]) };
+  const unset = await loadPlugin("dashboard-ui", reads({ ...fresh, "projects.home": ok({ set: false, readable: true }) }));
+  assert.ok(!texts(await drawn(unset)).includes("Get set up"));
 });

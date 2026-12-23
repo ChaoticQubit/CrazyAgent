@@ -72,7 +72,8 @@ function syncMap(old, next, set, unset) {
 
 /** Makes the tree under one container follow each view tree, keeping the element of an
  * unchanged subtree and of keyed children. Text goes by textContent and style by setProperty.
- * Input values live here and outlast a redraw while the plugin's first value is unchanged.
+ * Input values live here and outlast a redraw while the plugin's first value is unchanged, and
+ * a field the owner is typing in outlasts any redraw, as does the focus.
  * Only a trusted event runs a handler the view names. Inputs: the document, container, host. */
 export function createMount(document, container, host) {
   let root = null;
@@ -214,7 +215,47 @@ export function createMount(document, container, host) {
     return kids;
   }
 
+  /** What names a control across redraws: its DOM id, else its handler and action id, else
+   * null. Input: the element's record. */
+  function identity(rec) {
+    const { attrs, on, arg } = rec.node;
+    return attrs.id ?? (on !== null && typeof arg?.id === "string" ? `${on}:${arg.id}` : null);
+  }
+
+  /** The focused control of this page, or null. Output: its record and its identity. */
+  function focused() {
+    const element = document.activeElement;
+    for (let at = element; at !== null && at !== undefined; at = at.parentNode) {
+      if (at !== container) continue;
+      const rec = recs.get(element);
+      return rec === undefined ? null : { rec, name: identity(rec) };
+    }
+    return null;
+  }
+
+  function find(rec, name) {
+    if (identity(rec) === name) return rec.element;
+    for (const kid of rec.kids) {
+      const found = find(kid, name);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+
+  /** Gives the focus and the caret back to the control a redraw moved or built again. */
+  function refocus(was) {
+    if (was === null || was.name === null) return;
+    const next = find(root, was.name);
+    if (next === null) return;
+    const { selectionStart, selectionEnd } = was.rec.element;
+    if (document.activeElement !== next) next.focus();
+    if (next !== was.rec.element && typeof selectionStart === "number") {
+      next.setSelectionRange(selectionStart, selectionEnd);
+    }
+  }
+
   function draw() {
+    const was = focused();
     const node = resolve(tree, held);
     if (root === null) {
       root = build(node);
@@ -225,12 +266,14 @@ export function createMount(document, container, host) {
     if (patched !== root) container.replaceChild(patched.element, root.element);
     root = patched;
     invariant(container.childNodes.length === 1, "the container holds the page");
+    refocus(was);
   }
 
   return {
     update(next) {
       tree = next;
-      settle(tree, held);
+      const typed = focused()?.rec.node;
+      settle(tree, held, typed?.on === "type" ? typed.arg.id : undefined);
       draw();
     },
   };

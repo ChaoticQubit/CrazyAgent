@@ -48,7 +48,7 @@ fn a_run_gets_a_copy_that_cannot_refresh_and_it_goes_when_the_run_ends() {
     let gone = crate::poll_support::poll_until(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         || {
-            case.caps.list(PLUGIN, "p1".into()).expect("list");
+            case.caps.list(PLUGIN, "p1".into(), 0).expect("list");
             !copy.exists()
         },
     );

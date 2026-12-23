@@ -51,6 +51,16 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "home", slot: "main", plugin: "first-run-ui", page: "setup", label: "Set up", target: null }),
   Object.freeze({ route: "home", slot: "main", plugin: "dashboard-ui", page: "home", label: "Needs you", target: null }),
   Object.freeze({ route: "home", slot: "main", plugin: "projects-ui", page: "projects", label: "Projects", target: null }),
+  Object.freeze({ route: "project/context", slot: "tabs", plugin: "context-ui", page: "context", label: "Context", target: null }),
+  Object.freeze({ route: "project/context", slot: "main", plugin: "context-ui", page: "context", label: "Context", target: "id" }),
+  Object.freeze({ route: "project/process", slot: "tabs", plugin: "context-ui", page: "process", label: "Process", target: null }),
+  Object.freeze({ route: "project/process", slot: "main", plugin: "context-ui", page: "process", label: "Process", target: "id" }),
+  Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
+  Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
+  Object.freeze({ route: "settings/quit", slot: "main", plugin: "settings-ui", page: "quit", label: "Quitting", target: null }),
+  Object.freeze({ route: "settings/sandbox", slot: "main", plugin: "settings-ui", page: "sandbox", label: "Sandbox", target: null }),
+  Object.freeze({ route: "settings/service", slot: "main", plugin: "settings-ui", page: "service", label: "Service", target: null }),
+  Object.freeze({ route: "settings/updates", slot: "main", plugin: "settings-ui", page: "updates", label: "Updates", target: null }),
   Object.freeze({ route: "project/questions", slot: "tabs", plugin: "questions-ui", page: "tab", label: "Questions", target: "id" }),
   Object.freeze({ route: "project/questions", slot: "main", plugin: "questions-ui", page: "questions", label: "Questions", target: "id" }),
   Object.freeze({ route: "settings/harnesses", slot: "main", plugin: "installers-ui", page: "harnesses", label: "Harnesses", target: null }),
@@ -60,6 +70,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({
     route: "project/overview", slot: "main", plugin: "project-ui", page: "overview", label: "Overview", target: "id",
   }),
+  Object.freeze({ route: "project/overview", slot: "main", plugin: "projects-ui", page: "runs", label: "Research and planning", target: "id" }),
   Object.freeze({
     route: "project/settings", slot: "tabs", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
   }),
@@ -76,4 +87,9 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({
     route: "settings/pools", slot: "main", plugin: "usage-ui", page: "spend", label: "Free resets", target: null,
   }),
+  Object.freeze({ route: "project/agents", slot: "tabs", plugin: "agents-ui", page: "agents", label: "Agents", target: null }),
+  Object.freeze({ route: "project/agents", slot: "main", plugin: "agents-ui", page: "agents", label: "Agents", target: "id" }),
+  Object.freeze({ route: "project/changes", slot: "tabs", plugin: "changes-ui", page: "changes", label: "Changes", target: null }),
+  Object.freeze({ route: "project/changes", slot: "main", plugin: "changes-ui", page: "changes", label: "Changes", target: "id" }),
+  Object.freeze({ route: "settings/finished", slot: "main", plugin: "agents-ui", page: "cleanup", label: "Finished agents", target: null }),
 ]));

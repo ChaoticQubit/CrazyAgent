@@ -1,0 +1,7 @@
+plugin = "agents"
+tier = "t2"
+kind = "agents"
+version = 1
+permissions = ["agents.manage", "agents.read"]
+essential = true
+capabilities = ["agent_desk"]

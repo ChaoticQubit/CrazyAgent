@@ -20,6 +20,7 @@ members = [
     "crates/kernel/cwd_hold",
     "crates/installers",
     "crates/landing",
+    "crates/host_client",
     "crates/sdk/plugin_check",
     "plugins/t1/comms",
     "plugins/t1/context",
@@ -27,6 +28,8 @@ members = [
     "plugins/t1/projects",
     "plugins/t1/workflow",
     "plugins/t2/agent-quit",
+    "plugins/t2/agents",
+    "plugins/t2/app-settings",
     "plugins/t2/harnesses",
     "plugins/t2/installers",
     "apps/host",
@@ -39,7 +42,7 @@ exclude = ["crates/sdk/plugin_check/tests/fixtures"]
 resolver = "3"
 
 [workspace.package]
-version = "2.4.4"
+version = "2.5.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false

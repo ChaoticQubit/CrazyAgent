@@ -1,0 +1,193 @@
+use super::Picking;
+use crate::daemon::dispatch::tests::over;
+use crate::daemon::dispatch::{Dispatch, Phase};
+use crate::serving::Serving;
+use bus_gateway::Confirms;
+use bus_gateway::Grants;
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_storage::fs_home::home;
+use sdk::Tier;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+fn read(reply: Vec<u8>) -> Value {
+    serde_json::from_slice(&reply).unwrap()
+}
+
+fn grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                ("projects", Tier::T1, &["fs.move"]),
+                ("viewer", Tier::T3, &["projects.move"]),
+            ],
+            &[("projects", "projects")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+struct Rig {
+    _base: tempfile::TempDir,
+    base: PathBuf,
+    state: PathBuf,
+    dispatch: Dispatch,
+}
+
+fn rig() -> Rig {
+    let base = tempfile::tempdir().unwrap();
+    let real = base.path().canonicalize().unwrap();
+    let state = real.join("state");
+    for folder in ["state", "home", "next"] {
+        std::fs::create_dir(real.join(folder)).unwrap();
+    }
+    let dispatch = over(&state, grants(), &Arc::new(Serving::new()));
+    Rig {
+        _base: base,
+        base: real,
+        state,
+        dispatch,
+    }
+}
+
+impl Rig {
+    fn pick(&self, picking: Picking, value: &str) -> Value {
+        read(self.dispatch.pick(picking, value))
+    }
+
+    fn folder(&self, name: &str) -> String {
+        self.base.join(name).to_str().unwrap().to_owned()
+    }
+
+    fn saved(&self) -> Option<PathBuf> {
+        let db = crate::store::reader(&self.state).unwrap();
+        home::home(&db).unwrap()
+    }
+}
+
+#[test]
+fn the_projects_folder_is_set_once_and_never_to_the_hosts_data_or_a_root() {
+    let rig = rig();
+    for path in [rig.folder("state"), "/".to_owned(), "relative".to_owned()] {
+        assert!(
+            rig.pick(Picking::SetHome, &path)["refused"].is_string(),
+            "{path}"
+        );
+    }
+    assert_eq!(rig.saved(), None);
+    assert_eq!(
+        rig.pick(Picking::SetHome, &rig.folder("home")),
+        json!({"done": true})
+    );
+    assert_eq!(
+        rig.pick(Picking::SetHome, &rig.folder("next")),
+        json!({"refused": "projects_home_set"})
+    );
+    assert_eq!(rig.saved(), Some(rig.base.join("home")));
+}
+
+#[test]
+fn a_new_folder_is_one_name_inside_the_projects_folder() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    for name in ["", "..", ".hidden", "a/b", "a\\b", "c:"] {
+        assert_eq!(
+            rig.pick(Picking::NewFolder, name),
+            json!({"refused": "home_folder_name"}),
+            "{name}"
+        );
+    }
+    assert_eq!(rig.pick(Picking::NewFolder, "app"), json!({"done": true}));
+    assert!(rig.base.join("home/app").is_dir());
+    assert_eq!(
+        rig.pick(Picking::NewFolder, "app"),
+        json!({"refused": "home_folder_exists"})
+    );
+}
+
+#[test]
+fn a_planned_move_runs_only_confirmed_and_only_to_its_pick() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    rig.pick(Picking::NewFolder, "app");
+    let planned = rig.pick(Picking::MoveHome, &rig.folder("next"));
+    let id = planned["pick"]
+        .as_str()
+        .expect("a move is planned")
+        .to_owned();
+    let input = json!({"target": id}).to_string();
+    let bare = rig.dispatch.call(
+        "viewer",
+        Phase::Act,
+        "projects.move_home",
+        input.as_bytes(),
+        None,
+    );
+    assert_eq!(read(bare)["refusal"]["code"], "capability_needs_owner");
+    assert!(rig.base.join("home/app").is_dir());
+    let mut confirms = Confirms::new();
+    confirms
+        .mint(
+            b"token",
+            b"session",
+            "projects.move_home",
+            input.as_bytes(),
+            0,
+        )
+        .unwrap();
+    let confirmed = confirms
+        .spend(
+            b"token",
+            b"session",
+            "projects.move_home",
+            input.as_bytes(),
+            1,
+        )
+        .unwrap();
+    let moved = rig.dispatch.call(
+        "viewer",
+        Phase::Act,
+        "projects.move_home",
+        input.as_bytes(),
+        Some(confirmed),
+    );
+    assert_eq!(read(moved)["output"]["folders"], 1);
+    assert!(rig.base.join("next/app").is_dir());
+    assert_eq!(rig.saved(), Some(rig.base.join("next")));
+}
+
+#[test]
+fn a_dropped_move_leaves_nothing_pending() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    assert!(rig.pick(Picking::MoveHome, &rig.folder("next"))["pick"].is_string());
+    assert_eq!(rig.pick(Picking::DropMove, ""), json!({"done": true}));
+    let db = crate::store::reader(&rig.state).unwrap();
+    assert!(home::pending(&db).unwrap().is_none());
+    assert_eq!(
+        rig.pick(Picking::MoveHome, &rig.folder("home")),
+        json!({"refused": "home_move_same"})
+    );
+}
+
+#[test]
+fn a_move_stopped_part_way_is_undone_before_the_next_one_is_planned() {
+    let rig = rig();
+    let home = PathBuf::from(rig.folder("home"));
+    for project in ["alpha", "beta"] {
+        std::fs::create_dir(home.join(project)).unwrap();
+        std::fs::write(home.join(project).join("file"), project).unwrap();
+    }
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    assert!(rig.pick(Picking::MoveHome, &rig.folder("next"))["pick"].is_string());
+    let next = PathBuf::from(rig.folder("next"));
+    std::fs::rename(home.join("alpha"), next.join("alpha")).unwrap();
+    assert!(rig.pick(Picking::MoveHome, &rig.folder("next"))["pick"].is_string());
+    assert_eq!(
+        std::fs::read_to_string(home.join("alpha").join("file")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(rig.saved().as_ref(), Some(&home));
+}

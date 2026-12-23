@@ -487,7 +487,7 @@ impl SessionStore {
         now_ms: u64,
     ) -> Result<Page, &'static str> {
         let plugin = self.table().touch(id, now_ms).ok_or(SESSION_UNKNOWN)?;
-        let provider = self.grants.provider_of(stem).ok_or(KINDS_REFUSED)?;
+        let provider = self.grants.event_source(stem).ok_or(KINDS_REFUSED)?;
         if !self.grants.reads_events(plugin, stem)
             || kinds.is_empty()
             || kinds.len() > PAGE_KINDS_MAX

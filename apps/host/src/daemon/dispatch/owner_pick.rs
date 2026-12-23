@@ -1,0 +1,236 @@
+use super::{Dispatch, Phase};
+use crate::daemon::requests::refused;
+use crate::sdk_fs::FsCaps;
+use bus_gateway::{Confirmed, Gateway};
+use kernel_storage::fs_home::home::{self, PendingHome};
+use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
+use kernel_storage::fs_home::{move_home, watch};
+use rusqlite::{Connection, TransactionBehavior};
+use sdk::Refusal;
+use sdk::generated::envelope::call_wire;
+use sdk_host::{Bound, Providers};
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
+
+/// The most bytes of a new folder's name.
+const NAME_BYTES_MAX: usize = 255;
+
+/// The capability that moves the projects folder to a picked place.
+const MOVE_HOME: &str = "projects.move_home";
+
+/// What the owner picked, by the request that carries it: the first projects folder, a new
+/// folder in it, a place to move it to, or the end of a move that will not run.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Picking {
+    SetHome,
+    NewFolder,
+    MoveHome,
+    DropMove,
+}
+
+impl Picking {
+    /// The permission the session's plugin must hold for this pick.
+    pub fn needs(self) -> &'static str {
+        match self {
+            Self::SetHome | Self::NewFolder => "projects.write",
+            Self::MoveHome | Self::DropMove => "projects.move",
+        }
+    }
+}
+
+/// The pick of the planned home move, held until the move runs or is dropped.
+pub(super) type Moving = PickHeld<'static>;
+
+/// A picked folder by its real path, refused when it is no folder, a file system root, the
+/// owner's home folder or above it, or holds or lies in the host's own data.
+fn safe_folder(path: &str, state_root: &Path) -> Result<PathBuf, &'static str> {
+    let given = Path::new(path);
+    if !given.is_absolute() {
+        return Err("projects_home_not_folder");
+    }
+    let real = given.canonicalize().map_err(|_| "projects_home_missing")?;
+    if !real.is_dir() {
+        return Err("projects_home_not_folder");
+    }
+    let owner = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .and_then(|owner| owner.canonicalize().ok());
+    let data = state_root
+        .canonicalize()
+        .map_err(|_| "projects_home_unsafe")?;
+    let holds_owner = owner.is_some_and(|owner| owner.starts_with(&real));
+    if real.parent().is_none() || holds_owner || real.starts_with(&data) || data.starts_with(&real)
+    {
+        return Err("projects_home_unsafe");
+    }
+    Ok(real)
+}
+
+/// Whether a text names one new folder and nothing else.
+fn folder_name(name: &str) -> bool {
+    (1..=NAME_BYTES_MAX).contains(&name.len())
+        && !name.starts_with('.')
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|mark| mark.is_control() || matches!(mark, '/' | '\\' | ':'))
+}
+
+fn set_home(db: &mut Connection, state_root: &Path, path: &str) -> Result<(), &'static str> {
+    let folder = safe_folder(path, state_root)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| crate::session::STORE_FAILED)?;
+    if home::home(&tx)
+        .map_err(|_| crate::session::STORE_FAILED)?
+        .is_some()
+    {
+        return Err("projects_home_set");
+    }
+    home::set_home(&tx, &folder).map_err(|_| "projects_home_not_folder")?;
+    tx.commit().map_err(|_| crate::session::STORE_FAILED)
+}
+
+fn new_folder(db: &Connection, name: &str) -> Result<(), &'static str> {
+    if !folder_name(name) {
+        return Err("home_folder_name");
+    }
+    let saved = home::home(db)
+        .map_err(|_| crate::session::STORE_FAILED)?
+        .ok_or("projects_home_unset")?;
+    std::fs::create_dir(saved.join(name)).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => "home_folder_exists",
+        _ => "home_folder_failed",
+    })
+}
+
+/// Ends a home move still on record, as a host start does, so a new one can be planned.
+fn end_move(db: &Connection, state_root: &Path) -> Result<(), &'static str> {
+    move_home::recover(db, state_root).map_err(|refusal| {
+        eprintln!("home_move_recover_failed code={}", refusal.0);
+        "home_move_in_progress"
+    })
+}
+
+/// Checks a home move and records it as pending. Output: the new home.
+fn plan_move(
+    db: &mut Connection,
+    state_root: &Path,
+    path: &str,
+    exchange: u64,
+) -> Result<PathBuf, &'static str> {
+    let failed = |_| crate::session::STORE_FAILED;
+    let target = safe_folder(path, state_root)?;
+    let origin = home::home(db)
+        .map_err(failed)?
+        .ok_or("projects_home_unset")?;
+    if target == origin {
+        return Err("home_move_same");
+    }
+    if target.starts_with(&origin) || origin.starts_with(&target) {
+        return Err("home_move_nested");
+    }
+    if home::project_pending(db).map_err(failed)?.is_some() {
+        return Err("move_project_in_progress");
+    }
+    let folders = watch::scan_all(&origin)
+        .map_err(|_| "home_move_unreadable")?
+        .ok_or("home_move_too_many")?;
+    if folders
+        .iter()
+        .any(|name| target.join(name).symlink_metadata().is_ok())
+    {
+        return Err("home_destination_exists");
+    }
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| crate::session::STORE_FAILED)?;
+    let pending = PendingHome {
+        request: format!("pick-{exchange}"),
+        exchange,
+        origin,
+        target: target.clone(),
+        folders,
+    };
+    home::record_pending(&tx, &pending).map_err(failed)?;
+    tx.commit().map_err(|_| crate::session::STORE_FAILED)?;
+    Ok(target)
+}
+
+impl Dispatch {
+    /// Serves one owner pick. Inputs: what was picked and its path or name, empty for a drop.
+    /// Output: `{"done":true}`, `{"pick":"<id>"}` for a planned move, or `{"refused":".."}`.
+    pub fn pick(&self, picking: Picking, value: &str) -> Vec<u8> {
+        let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = match picking {
+            Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),
+            Picking::NewFolder => new_folder(&db, value).map(|()| None),
+            Picking::DropMove => {
+                *moving = None;
+                end_move(&db, &self.state_root).map(|()| None)
+            }
+            Picking::MoveHome => {
+                *moving = None;
+                let exchange = super::now_ms();
+                end_move(&db, &self.state_root)
+                    .and_then(|()| plan_move(&mut db, &self.state_root, value, exchange))
+                    .and_then(|target| {
+                        PICKS
+                            .mint("projects", PickKind::HomeTarget, exchange, target)
+                            .map_err(|refusal| refusal.code())
+                    })
+                    .map(|pick| {
+                        let id = pick.id();
+                        *moving = Some(pick);
+                        Some(id)
+                    })
+            }
+        };
+        match done {
+            Ok(None) => br#"{"done":true}"#.to_vec(),
+            Ok(Some(id)) => format!(r#"{{"pick":"{id}"}}"#).into_bytes(),
+            Err(code) => refused(code),
+        }
+    }
+
+    /// Runs the confirmed home move on the store's connection with no transaction open, since
+    /// the move settles in transactions of its own around the disk work. Inputs: as
+    /// [`Dispatch::call`]. Output: the reply.
+    pub(super) fn move_home(
+        &self,
+        plugin: &'static str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+    ) -> Vec<u8> {
+        let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let fs = FsCaps::new(&db, None, &super::TICKETS).with_home_move(&PICKS, &self.state_root);
+        let providers = Providers {
+            fs: &fs,
+            ..Providers::NONE
+        };
+        let served = super::served();
+        let mut gateway = Gateway::new(self.grants, super::host_refusals(), &self.switches);
+        if let Some(confirmed) = confirmed {
+            gateway = gateway.confirming(confirmed);
+        }
+        let host = Bound::serving(gateway.bind(plugin), &providers, &served);
+        let result: Result<Vec<u8>, Refusal> = call_wire(&host, MOVE_HOME, input);
+        let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
+        if result.is_ok() {
+            *moving = None;
+        }
+        super::reply(result, true)
+    }
+
+    /// Whether a call is the home move, which [`Dispatch::move_home`] runs.
+    pub(super) fn moves_home(phase: Phase, capability: &str) -> bool {
+        phase == Phase::Act && capability == MOVE_HOME
+    }
+}
+
+#[cfg(all(test, unix))]
+#[path = "owner_pick_tests.rs"]
+mod tests;

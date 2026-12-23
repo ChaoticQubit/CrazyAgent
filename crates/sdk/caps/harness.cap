@@ -2,6 +2,8 @@ events "Follow the agent harness you chose"
 type HarnessRow { id: text, name: text, path: option<text>, version: option<text>, chosen: bool }
 type HarnessFound { id: text, candidates: list<text>, path: option<text>, chosen: bool }
 type HarnessVersions { id: text, installed: option<text>, latest: option<text> }
+enum SignInState { signed_out, starting, waiting, signed_in, failed }
+type SignIn { state: SignInState, url: text, code: text, wants_code: bool, error: text }
 capability harness.list() -> list<HarnessRow>
   tier: t2
   needs: harness.read
@@ -23,3 +25,30 @@ capability harness.choose_path(id: text, path: option<text>) -> HarnessFound
   access: write
   words: "Choose which file runs an agent harness"
   emits: HarnessPathChosen { id: text }
+capability harness.sign_in(harness: text, account: u64, device_code: bool) -> SignIn
+  tier: t2
+  needs: harness.write
+  access: write
+  confirm: owner
+  words: "Sign one of your accounts in with its maker"
+capability harness.sign_in_status(harness: text, account: u64) -> SignIn
+  tier: t2
+  needs: harness.read
+  access: read
+  words: "Watch a sign-in of one of your accounts"
+capability harness.sign_in_code(harness: text, account: u64, code: text) -> unit
+  tier: t2
+  needs: harness.write
+  access: write
+  words: "Give a sign-in the code from your browser"
+capability harness.sign_in_cancel(harness: text, account: u64) -> unit
+  tier: t2
+  needs: harness.write
+  access: write
+  words: "Stop a sign-in that is waiting"
+capability harness.sign_out(harness: text, account: u64) -> unit
+  tier: t2
+  needs: harness.write
+  access: write
+  confirm: owner
+  words: "Sign one of your accounts out"

@@ -5,12 +5,15 @@ use kernel_common::names::ENGINE_DATABASE;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
+use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::toolchains::ToolHomes;
+use kernel_storage::fs_home::home;
 use kernel_storage::namespace;
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::project_policy::Provide;
+use sdk::generated::storage::Provide as _;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,8 +81,19 @@ fn text(path: &Path) -> String {
     path.to_str().unwrap().to_owned()
 }
 
+/// A project's head record as the projects plugin lays it out: version 1, the id, the folder
+/// name and no repositories.
+fn head(id: &str, name: &str) -> Vec<u8> {
+    let mut bytes = vec![1, u8::try_from(id.len()).unwrap()];
+    bytes.extend_from_slice(id.as_bytes());
+    bytes.extend_from_slice(&u16::try_from(name.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
+}
+
 fn with_policies<T>(
-    state_root: &Path,
+    folders: &Folders,
     run: impl FnOnce(&PolicyCaps<'_>, &StorageCaps<'_, '_, '_>) -> T,
 ) -> T {
     let temp = tempfile::tempdir().unwrap();
@@ -91,18 +105,23 @@ fn with_policies<T>(
     )
     .unwrap();
     namespace::initialize(&db).unwrap();
+    home::initialize(&db).unwrap();
     let tx = db.transaction().unwrap();
+    home::set_home(&tx, folders.project.parent().unwrap()).unwrap();
     let log = HostLog::writing(&tx, Box::new(|_| Ok(())), |revision| {
         Ok(format!(
             r#"{{"cursor":{revision},"request_id":"r{revision}","client_id":"row"}}"#
         ))
     });
     let storage = StorageCaps::new(&log, 7);
+    storage
+        .put("projects", format!("p/{PROJECT}"), head(PROJECT, "project"))
+        .unwrap();
     run(
         &PolicyCaps {
             storage: &storage,
-            state_root,
-            home: None,
+            state: &tx,
+            state_root: folders.layout.state_root(),
         },
         &storage,
     )
@@ -136,7 +155,7 @@ fn invalid_code(result: Result<InstalledSandbox, SandboxError>) -> String {
 fn a_save_is_checked_versioned_and_read_back() {
     let folders = folders();
     let secret = text(&folders.project.join("secret"));
-    with_policies(folders.layout.state_root(), |policies, storage| {
+    with_policies(&folders, |policies, storage| {
         let save = |policy: Option<&str>, reads: &[&str], hidden: &[&str], version| {
             policies.save(
                 "project-ui",
@@ -156,26 +175,25 @@ fn a_save_is_checked_versioned_and_read_back() {
             code(save(None, &["relative"], &[], 0)),
             "read_path_not_absolute"
         );
-        assert_eq!(
-            code(save(None, &[], &["secret"], 0)),
-            "hidden_path_not_absolute"
-        );
+        let relative = match HIDDEN_UNHELD {
+            true => "hidden_paths_need_macos",
+            false => "hidden_path_not_absolute",
+        };
+        assert_eq!(code(save(None, &[], &["secret"], 0)), relative);
+        let (hidden, kept): (&[&str], _) = match HIDDEN_UNHELD {
+            true => (&[], Vec::new()),
+            false => (&[&secret, &secret], vec![secret.clone()]),
+        };
         let state = text(folders.layout.state_root());
         assert!(
             save(None, &[&state], &[], 0).is_err(),
             "the state root stays closed"
         );
-        assert_eq!(save(None, &[], &[&secret, &secret], 0), Ok(1));
+        assert_eq!(save(None, &[], hidden, 0), Ok(1));
         assert_eq!(code(save(None, &[], &[], 0)), "stale_revision");
         let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
-        assert_eq!(
-            (stored.hidden_paths, stored.version),
-            (vec![secret.clone()], 1)
-        );
-        assert_eq!(
-            launch_paths(storage, PROJECT).unwrap().hidden,
-            std::slice::from_ref(&secret)
-        );
+        assert_eq!((stored.hidden_paths, stored.version), (kept.clone(), 1));
+        assert_eq!(launch_paths(storage, PROJECT).unwrap().hidden, kept);
         assert!(!kernel_plugin_host::manifest::is_plugin_id(super::OWNER));
     });
 }
@@ -271,7 +289,7 @@ fn a_hidden_folder_with_tracked_files_refuses_the_launch() {
 #[test]
 fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
     let folders = folders();
-    with_policies(folders.layout.state_root(), |policies, storage| {
+    with_policies(&folders, |policies, storage| {
         let save = |policy: Option<&str>, version| {
             let policy = policy.map(str::to_owned);
             policies
@@ -335,4 +353,101 @@ fn the_choices_of_a_project_never_saved_are_a_new_projects_and_full_is_not_offer
         ("sandboxed", "none")
     );
     assert!(seen.toolchains.iter().all(|row| !row.allowed));
+}
+
+#[test]
+fn a_project_that_does_not_exist_is_refused_not_answered_with_defaults() {
+    let folders = folders();
+    with_policies(&folders, |policies, _| {
+        let unknown = Refusal::Rejected {
+            code: super::PROJECT_UNKNOWN.to_owned(),
+        };
+        for id in ["gone-1", "Not An Id"] {
+            assert!(policies.get("project-ui", id.to_owned()).is_err());
+        }
+        assert_eq!(
+            policies.get("project-ui", "gone-1".to_owned()).err(),
+            Some(unknown.clone())
+        );
+        let saved = policies.save("project-ui", "gone-1".to_owned(), None, vec![], vec![], 0);
+        assert_eq!(saved, Err(unknown));
+        let kept = policies.get("project-ui", PROJECT.to_owned()).unwrap();
+        assert_eq!((kept.version, kept.hidden_paths.len()), (0, 0));
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_save_refuses_a_hidden_folder_the_launch_would_refuse() {
+    let folders = folders();
+    let outside = folders.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    let link = folders.project.join("link");
+    std::os::unix::fs::symlink(&outside, &link).unwrap();
+    let tracked = folders.project.join("tracked");
+    fs::create_dir(&tracked).unwrap();
+    fs::write(tracked.join("file"), "held").unwrap();
+    git(&folders.project, &["add", "tracked/file"]);
+    with_policies(&folders, |policies, _| {
+        let code = |hidden: &Path| match policies.save(
+            "project-ui",
+            PROJECT.to_owned(),
+            None,
+            vec![],
+            vec![text(hidden)],
+            0,
+        ) {
+            Err(Refusal::Rejected { code }) => code,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(code(&outside), "hidden_path_outside_project");
+        assert_eq!(code(&link), "hidden_path_outside_project");
+        assert_eq!(code(&folders.project), "hidden_path_outside_project");
+        assert_eq!(code(&folders.project.join("gone")), "hidden_path_missing");
+        assert_eq!(code(&tracked), "hidden_path_tracked");
+        assert_eq!(
+            policies
+                .get("project-ui", PROJECT.to_owned())
+                .unwrap()
+                .version,
+            0
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn an_instruction_file_is_read_only_from_inside_the_project() {
+    let folders = folders();
+    let project = &folders.project;
+    let outside = folders.root.join("outside.md");
+    fs::write(&outside, "not yours").unwrap();
+    fs::write(project.join("CLAUDE.md"), "rules\n").unwrap();
+    std::os::unix::fs::symlink(&outside, project.join("AGENTS.md")).unwrap();
+    fs::create_dir_all(project.join(".claude")).unwrap();
+    fs::write(project.join(".claude/CLAUDE.md"), [0xff, 0xfe]).unwrap();
+    with_policies(&folders, |policies, _| {
+        let read = |name: &str| {
+            policies.instruction_file("context-ui", PROJECT.to_owned(), name.to_owned())
+        };
+        let own = read("CLAUDE.md").unwrap();
+        assert_eq!((own.found, own.chunks.concat().as_str()), (true, "rules\n"));
+        let linked = read("AGENTS.md").unwrap();
+        assert_eq!(linked.refused.as_deref(), Some("process_import_outside"));
+        assert!(linked.chunks.is_empty());
+        let binary = read(".claude/CLAUDE.md").unwrap();
+        assert_eq!(binary.refused.as_deref(), Some("process_text_invalid"));
+        assert!(!read("CLAUDE.local.md").unwrap().found);
+        fs::write(project.join("CLAUDE.local.md"), "a".repeat(65_537)).unwrap();
+        let large = read("CLAUDE.local.md").unwrap();
+        assert_eq!(large.refused.as_deref(), Some("process_text_too_large"));
+        for name in ["../outside.md", "secret", "/etc/hosts"] {
+            assert_eq!(
+                read(name).err(),
+                Some(Refusal::Rejected {
+                    code: super::NAME_REFUSED.to_owned()
+                })
+            );
+        }
+    });
 }

@@ -7,15 +7,21 @@ use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
-use kernel_sandbox::{extra_paths, hidden_paths};
+use kernel_sandbox::{extra_paths, hidden_paths, paths};
+use kernel_storage::fs_home::{home, watch};
+use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
 use serde::{Deserialize, Serialize};
 
 mod choices;
+mod files;
 #[cfg(test)]
 mod tests;
+
+pub use self::files::{NAME_REFUSED, PROJECT_FILES};
 
 /// The namespace of the saved policies. A plugin id cannot hold `_`, so no plugin's
 /// `storage.*` calls reach it.
@@ -33,6 +39,15 @@ pub const FULL_UNSERVED: &str = "agents_full_access_unserved";
 
 /// The refusal for a save that names another version than the saved one.
 pub const STALE: &str = "stale_revision";
+
+/// The refusal for a project id the projects plugin keeps no project under.
+pub const PROJECT_UNKNOWN: &str = "project_unknown";
+
+/// The refusal for a project whose folder is gone, is a link or is no folder.
+pub const FOLDER_MISSING: &str = "project_folder_missing";
+
+/// The namespace the projects plugin keeps its records in.
+const PROJECTS: &str = "projects";
 
 /// One project's saved policy.
 #[derive(Default, Serialize, Deserialize)]
@@ -266,35 +281,66 @@ fn checked_policy(text: &str) -> Result<String, Refusal> {
     }
 }
 
-/// Checks the folders to keep agents out of as far as a save can: absolute, plain, existing
-/// folders. Whether each sits inside the project is checked against the launch's project.
-/// Input: the typed paths. Output: the canonical paths, or the refusal.
-fn checked_hidden(texts: &[String]) -> Result<Vec<String>, Refusal> {
-    if texts.len() > hidden_paths::HIDDEN_PATHS_MAX {
-        return Err(rejected("hidden_paths_too_many"));
+/// The name of a project's folder in the projects home, from the record the projects plugin
+/// keeps. Inputs: the storage and the project. Output: the name, `PROJECT_UNKNOWN` for an id
+/// with no record, or the refusal.
+fn project_name(storage: &dyn storage::Provide, project: &str) -> Result<String, Refusal> {
+    let key =
+        crazyagent_plugin_projects::head_key(project).ok_or_else(|| rejected(PROJECT_UNKNOWN))?;
+    let bytes = storage
+        .get(PROJECTS, key)?
+        .ok_or_else(|| rejected(PROJECT_UNKNOWN))?;
+    crazyagent_plugin_projects::folder_name(project, &bytes)
+}
+
+/// A project's folder, found by the host from its own records so no client names it. Inputs:
+/// the storage, the host's state and the project. Output: the canonical folder directly in
+/// the saved projects home, `PROJECT_UNKNOWN`, `fs_home_unset`, `FOLDER_MISSING` for a
+/// folder that is gone, a link or a file, or the refusal.
+pub(crate) fn project_folder(
+    storage: &dyn storage::Provide,
+    state: &Connection,
+    project: &str,
+) -> Result<PathBuf, Refusal> {
+    let name = project_name(storage, project)?;
+    if !watch::plain_name(&name) {
+        return Err(failed(RECORD_INVALID));
     }
-    let mut kept: Vec<String> = Vec::with_capacity(texts.len());
-    for text in texts {
-        let top = Path::new(text).ancestors().last().unwrap_or(Path::new(""));
-        let real = hidden_paths::checked(text, top).map_err(rejected)?;
-        let real = real
-            .into_os_string()
-            .into_string()
-            .map_err(|_| rejected("hidden_path_not_plain"))?;
-        if !kept.contains(&real) {
-            kept.push(real);
+    let folder = home::home(state)
+        .map_err(|_| failed("fs_home_unreadable"))?
+        .ok_or_else(|| rejected("fs_home_unset"))?
+        .join(name);
+    match fs::symlink_metadata(&folder) {
+        Ok(found) if found.is_dir() => {
+            paths::canonical(&folder).map_err(|_| rejected(FOLDER_MISSING))
         }
+        _ => Err(rejected(FOLDER_MISSING)),
     }
-    Ok(kept)
+}
+
+/// Checks the folders to keep a project's agents out of: each an existing folder inside the
+/// project once every link is followed, holding no tracked file. Inputs: the typed paths and
+/// the project folder. Output: the canonical paths, or the refusal.
+fn checked_hidden(texts: &[String], project: &Path) -> Result<Vec<String>, Refusal> {
+    if HIDDEN_UNHELD && !texts.is_empty() {
+        return Err(rejected("hidden_paths_need_macos"));
+    }
+    let checked = hidden_paths::checked_all(texts, project).map_err(rejected)?;
+    hidden_paths::none_tracked(&crate::layout::HOST_ACCESS, project, &checked).map_err(rejected)?;
+    checked
+        .into_iter()
+        .map(|path| path.into_os_string().into_string())
+        .collect::<Result<_, _>>()
+        .map_err(|_| rejected("hidden_path_not_plain"))
 }
 
 /// The `project_policy.*` provider of one request.
 pub struct PolicyCaps<'r> {
     pub storage: &'r dyn storage::Provide,
+    /// The host's state, which holds the projects home.
+    pub state: &'r Connection,
     /// The host's state root, which no read folder may hold or sit in.
     pub state_root: &'r Path,
-    /// The folder the owner's projects sit in, when one is chosen.
-    pub home: Option<PathBuf>,
 }
 
 impl project_policy::Provide for PolicyCaps<'_> {
@@ -304,18 +350,18 @@ impl project_policy::Provide for PolicyCaps<'_> {
         project: String,
     ) -> Result<project_policy::PolicyChoices, Refusal> {
         let saved = record(self.storage, &project)?.policy;
-        let name = self
-            .storage
-            .get("projects", crazyagent_plugin_projects::head_key(&project))?
-            .and_then(|bytes| crazyagent_plugin_projects::head_name(&project, &bytes).ok())
-            .ok_or_else(|| rejected("project_unknown"))?;
-        let root = self
-            .home
-            .as_ref()
-            .ok_or_else(|| rejected("project_unknown"))?
-            .join(name);
+        let root = project_folder(self.storage, self.state, &project)?;
         let homes = ToolHomes::owner().map_err(|_| failed("tool_homes_unknown"))?;
         choices::choices(saved.as_deref(), &root, &homes)
+    }
+
+    fn instruction_file(
+        &self,
+        _: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<project_policy::InstructionFile, Refusal> {
+        files::read(&project_folder(self.storage, self.state, &project)?, &name)
     }
 
     fn get(
@@ -323,6 +369,7 @@ impl project_policy::Provide for PolicyCaps<'_> {
         _: &'static str,
         project: String,
     ) -> Result<project_policy::StoredPolicy, Refusal> {
+        project_name(self.storage, &project)?;
         let held = record(self.storage, &project)?;
         Ok(project_policy::StoredPolicy {
             policy: held.policy,
@@ -341,6 +388,7 @@ impl project_policy::Provide for PolicyCaps<'_> {
         hidden_paths: Vec<String>,
         version: u64,
     ) -> Result<u64, Refusal> {
+        project_name(self.storage, &project)?;
         if record(self.storage, &project)?.version != version {
             return Err(rejected(STALE));
         }
@@ -355,10 +403,17 @@ impl project_policy::Provide for PolicyCaps<'_> {
         let next = version
             .checked_add(1)
             .ok_or_else(|| failed(RECORD_INVALID))?;
+        let hidden_paths = match hidden_paths.is_empty() {
+            true => Vec::new(),
+            false => {
+                let folder = project_folder(self.storage, self.state, &project)?;
+                checked_hidden(&hidden_paths, &folder)?
+            }
+        };
         let held = Record {
             policy,
             read_paths,
-            hidden_paths: checked_hidden(&hidden_paths)?,
+            hidden_paths,
             version: next,
         };
         let bytes = serde_json::to_vec(&held).map_err(|_| failed(RECORD_INVALID))?;

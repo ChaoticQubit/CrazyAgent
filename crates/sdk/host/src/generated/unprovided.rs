@@ -34,6 +34,7 @@ impl agents::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agents::AgentList, Refusal> {
         Err(unprovided())
     }
@@ -77,10 +78,20 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn diff(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agents::Diff, Refusal> {
+        Err(unprovided())
+    }
+
     fn accept(
         &self,
         _caller: &'static str,
         _id: alloc::string::String,
+        _tree: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         Err(unprovided())
     }
@@ -141,6 +152,7 @@ impl agents::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agents::AgentList, Refusal> {
         Err(unprovided())
     }
@@ -168,6 +180,7 @@ impl agents::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agents::LeftoverList, Refusal> {
         Err(unprovided())
     }
@@ -673,6 +686,15 @@ impl project_policy::Provide for Unprovided {
     ) -> Result<u64, Refusal> {
         Err(unprovided())
     }
+
+    fn instruction_file(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {
@@ -883,6 +905,29 @@ impl update::Provide for Unprovided {
         _caller: &'static str,
         _channel: sdk::generated::update::UpdateChannel,
     ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn progress(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::update::UpdateProgress, Refusal> {
+        Err(unprovided())
+    }
+
+    fn install(
+        &self,
+        _caller: &'static str,
+        _version: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn restart(&self, _caller: &'static str) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn link_cli(&self, _caller: &'static str) -> Result<alloc::string::String, Refusal> {
         Err(unprovided())
     }
 }

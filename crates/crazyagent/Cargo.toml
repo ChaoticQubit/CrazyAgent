@@ -24,6 +24,7 @@ crazyagent-kernel-common = { path = "../kernel/common" }
 crazyagent-kernel-plugin-host = { path = "../kernel/plugin_host" }
 crazyagent-kernel-sandbox = { path = "../kernel/sandbox" }
 crazyagent-plugin-agent-quit = { path = "../../plugins/t2/agent-quit" }
+crazyagent-plugin-agents = { path = "../../plugins/t2/agents" }
 crazyagent-plugin-comms = { path = "../../plugins/t1/comms" }
 crazyagent-plugin-context = { path = "../../plugins/t1/context" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
@@ -84,6 +85,7 @@ crazyagent-kernel-processes = { path = "../kernel/processes", features = ["test-
 crazyagent-kernel-sandbox = { path = "../kernel/sandbox", features = ["test-support"] }
 crazyagent-cap = { path = "../sdk/cap" }
 crazyagent-plugin-check = { path = "../sdk/plugin_check" }
+crazyagent-plugin-app-settings = { path = "../../plugins/t2/app-settings" }
 crazyagent-plugin-harnesses = { path = "../../plugins/t2/harnesses" }
 crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["trace"] }

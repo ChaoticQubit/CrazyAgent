@@ -1,7 +1,9 @@
 import { checkInput, checkReply, ITEMS_MAX, PAGE_MAIN } from "./sdk/ui.js";
 
 export const PLUGIN_WALL_MS_MAX = 2000;
+export const HOST_WAIT_MS_MAX = 300_000;
 export const HOST_CALLS_PER_CALL_MAX = 256;
+export const OWNER_ASKS_PER_CALL_MAX = 4;
 export const ACTION_ID_BYTES_MAX = 192;
 export const ACTION_INPUTS_MAX = ITEMS_MAX;
 export const CAPABILITY_BYTES_MAX = 128;
@@ -114,7 +116,7 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers, show, and optionally page, target, settled, run when an act ends, an
+ * name, start, timers with set, clear and optionally now, show, and optionally page, target, settled, run when an act ends, an
  * answer to host calls giving a promise of the reply and whether an act is uncertain, and
  * uncertain, run for such an act) and the keys. Output: the
  * handle with render, act and close, each false once the plugin is stopped or busy. */
@@ -195,15 +197,47 @@ class Running {
     return this.start({ type: "act", call: this.next, id, inputs: plain });
   }
 
-  /** Sends one call and arms its wall-clock cap. Input: the message. Output: true. */
+  /** Sends one call and arms its clock. Input: the message. Output: true. */
   start(message) {
     invariant(this.idle(), "one call at a time");
     invariant(message.call === this.next, "calls are numbered in order");
     this.next += 1;
-    const timer = this.opening.timers.set(() => this.stop({ kind: "time" }), PLUGIN_WALL_MS_MAX);
-    this.call = { call: message.call, render: message.type === "render", timer, hostCalls: 0 };
+    this.call = {
+      call: message.call, render: message.type === "render", timer: null, since: 0, ran: 0, waited: 0,
+      hostCalls: 0, waiting: 0, asks: 0, asking: 0,
+    };
+    this.arm(this.call);
     this.worker.postMessage(message);
     return true;
+  }
+
+  now() {
+    return this.opening.timers.now?.() ?? performance.now();
+  }
+
+  /** Arms the one timer of a call for what it is doing: the plugin's own running time while no
+   * host call is out, the wait for the host while one is, and nothing while an owner prompt is
+   * open. Both budgets are totals over the whole call. Input: the call. */
+  arm(call) {
+    call.since = this.now();
+    call.timer = null;
+    if (call.asking > 0) return;
+    const left = call.waiting > 0 ? HOST_WAIT_MS_MAX - call.waited : PLUGIN_WALL_MS_MAX - call.ran;
+    call.timer = this.opening.timers.set(() => this.stop({ kind: "time" }), Math.max(0, left));
+  }
+
+  /** Charges the time since the last arm to the budget it ran against, applies one change of
+   * what the call is doing and arms again. Inputs: the running call and the change. */
+  turn(call, change) {
+    const spent = Math.max(0, this.now() - call.since);
+    if (call.timer !== null) {
+      this.opening.timers.clear(call.timer);
+      if (call.waiting > 0) call.waited += spent;
+      else call.ran += spent;
+    }
+    change();
+    invariant(call.waiting >= 0 && call.asking >= 0, "a wait and a prompt close once");
+    this.arm(call);
   }
 
   /** Takes one worker message: an unknown message, one for a call not running, or a reply
@@ -244,10 +278,29 @@ class Running {
     call.hostCalls += 1;
     invariant(call.hostCalls <= HOST_CALLS_PER_CALL_MAX, "host calls stay within budget");
     if (!this.opening.answer) return this.reply(message.id, OFFLINE);
-    this.opening.answer(call.render ? "render" : "act", message).then((answer) => {
+    this.turn(call, () => { call.waiting += 1; });
+    this.opening.answer(call.render ? "render" : "act", message, () => this.hold(call)).then((answer) => {
       if (answer.uncertain) this.opening.uncertain?.();
-      if (!this.done && this.call === call) this.reply(message.id, answer.reply);
+      if (this.done || this.call !== call) return;
+      this.turn(call, () => { call.waiting -= 1; });
+      this.reply(message.id, answer.reply);
     });
+  }
+
+  /** Stops the clock of the running call while one owner prompt is open for it. Only the
+   * frame calls this, for an ask the shell raised. A call has a fixed number of prompts, so a
+   * plugin cannot put its cap off without end. Input: the call. Output: the function that
+   * closes the prompt and, after the last one, arms the clock again with what is left; null
+   * when the call ended or has no prompt left. */
+  hold(call) {
+    if (this.done || this.call !== call || call.asks >= OWNER_ASKS_PER_CALL_MAX) return null;
+    call.asks += 1;
+    this.turn(call, () => { call.asking += 1; });
+    return () => {
+      invariant(call.asking > 0, "a prompt closes once");
+      if (this.done || this.call !== call) return;
+      this.turn(call, () => { call.asking -= 1; });
+    };
   }
 
   reply(id, reply) {

@@ -612,6 +612,9 @@ jobs:
       - name: Install desktop dependencies
         working-directory: apps/desktop
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install desktop shell dependencies
+        working-directory: apps/desktop-shell
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install IDE extension dependencies
         working-directory: apps/ide-extension
         run: npm ci --ignore-scripts --no-audit --no-fund

@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 
 use sdk::Refusal;
 use sdk::generated::installer::QueueVerb;
-use sdk::generated::setup::{Serve, Tool};
+use sdk::generated::setup::{self, Serve, SetupSkipped, Tool};
 
 use crate::Bus;
 use crate::install::{self, Kind, MANUAL_TOOL, Runs, TOOLS};
@@ -46,8 +46,47 @@ pub(crate) fn start(keep: &mut dyn Runs, id: &str) -> Result<(), Refusal> {
     install::enqueue(keep, &[String::from(id)], QueueVerb::Install, Kind::Tool)
 }
 
-/// The installer plugin's server for the `setup` stem. It holds no state and shares the
-/// installer queue, so one install runs at a time.
+/// The stored skipped steps, one id a line.
+pub const SKIPPED_KEY: &str = "skipped_steps";
+
+/// A first-run step id the app does not have.
+pub const STEP_UNKNOWN: &str = "setup_step_unknown";
+
+/// The first-run steps the owner may skip.
+const STEPS: [&str; 3] = ["tools", "harnesses", "accounts"];
+
+/// The steps the owner skipped, in the app's order. Input: the store. Output: the ids.
+pub(crate) fn skipped(keep: &mut dyn Runs) -> Result<Vec<String>, Refusal> {
+    let stored = keep.get(SKIPPED_KEY)?.unwrap_or_default();
+    Ok(STEPS
+        .iter()
+        .filter(|step| {
+            stored
+                .split(|byte| *byte == b'\n')
+                .any(|one| one == step.as_bytes())
+        })
+        .map(|step| step.to_string())
+        .collect())
+}
+
+/// Records a skipped step; skipping it again changes nothing. Inputs: the store and the step
+/// id. Output: nothing, or `setup_step_unknown`.
+pub(crate) fn skip(keep: &mut dyn Runs, step: &str) -> Result<(), Refusal> {
+    if !STEPS.contains(&step) {
+        return Err(Refusal::Failed {
+            code: String::from(STEP_UNKNOWN),
+        });
+    }
+    let mut steps = skipped(keep)?;
+    if !steps.iter().any(|one| one == step) {
+        steps.push(step.to_string());
+        keep.put(SKIPPED_KEY, steps.join("\n").into_bytes())?;
+    }
+    Ok(())
+}
+
+/// The installer plugin's server for the `setup` stem. It keeps the skipped first-run steps
+/// and shares the installer queue, so one install runs at a time.
 pub struct Setup;
 
 /// The served provider the host's generated `served()` names for the `setup` stem.
@@ -64,6 +103,26 @@ impl Serve for Setup {
     /// nothing, or the refusal.
     fn run(&self, host: &dyn sdk::Host, _caller: &'static str, id: String) -> Result<(), Refusal> {
         start(&mut Bus(host), &id)
+    }
+
+    /// Reads the skipped first-run steps. Inputs: the bound host and the caller. Output: the
+    /// ids, or the refusal.
+    fn skipped(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Vec<String>, Refusal> {
+        skipped(&mut Bus(host))
+    }
+
+    /// Records a skipped first-run step and tells watchers. Inputs: the bound host, the
+    /// caller and the step id. Output: nothing, or the refusal. A refused event costs only a
+    /// redraw.
+    fn skip(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        step: String,
+    ) -> Result<(), Refusal> {
+        skip(&mut Bus(host), &step)?;
+        let _ = setup::emit_setup_skipped(host, &SetupSkipped { step });
+        Ok(())
     }
 }
 

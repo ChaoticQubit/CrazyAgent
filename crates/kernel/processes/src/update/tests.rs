@@ -335,7 +335,7 @@ fn the_compiled_in_key_comes_from_the_desktop_updater_config() {
     );
     let shipped = public_key();
     let config: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../apps/desktop/src-tauri/tauri.conf.json"
+        "../../../../../apps/desktop-shell/tauri.conf.json"
     ))
     .unwrap();
     let configured = config["plugins"]["updater"]["pubkey"].as_str().unwrap();
@@ -756,8 +756,8 @@ fn cli_update_refuses_an_unsigned_archive() -> TestResult {
 
 #[test]
 fn the_desktop_config_public_key_is_the_one_read() -> TestResult {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../apps/desktop/src-tauri/tauri.conf.json");
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../apps/desktop-shell/tauri.conf.json");
     let text = at(&path, std::fs::read_to_string(&path))?;
     let config: serde_json::Value = serde_json::from_str(&text)?;
     let configured = config["plugins"]["updater"]["pubkey"]
@@ -874,4 +874,39 @@ fn a_channel_file_another_program_holds_is_busy_and_saves_once_let_go() -> TestR
         .collect::<TestResult<_>>()?;
     assert_eq!(left, vec!["update.toml".to_owned()]);
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mounted_host_is_kept_as_a_private_copy_with_the_terminal_app() {
+    use crate::service::{Hooks, ServiceError, persistable};
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    fn private(path: &Path) -> Result<(), ServiceError> {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+            .map_err(|error| ServiceError(error.to_string()))
+    }
+    let hooks = Hooks {
+        reported_version: |_| None,
+        prepare_root: private,
+        private_folder: private,
+        is_private_folder: Path::is_dir,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(home.path()).unwrap();
+    let mount = home.join(".mount_app");
+    std::fs::create_dir_all(&mount).unwrap();
+    for name in ["crazyagent-host", "crazyagent-tui"] {
+        std::fs::write(mount.join(name), name).unwrap();
+        std::fs::set_permissions(mount.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let root = home.join("root");
+    let kept = persistable(&mount.join("crazyagent-host"), &root, Some(&mount), &hooks).unwrap();
+    assert_eq!(kept, root.join("setup").join("bin").join("crazyagent-host"));
+    assert_eq!(
+        std::fs::read(kept.with_file_name("crazyagent-tui")).unwrap(),
+        b"crazyagent-tui"
+    );
 }

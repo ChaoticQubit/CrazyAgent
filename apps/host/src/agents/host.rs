@@ -1,23 +1,18 @@
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_model_access::order;
 use crazyagent_plugin_model_access::serve::{first, strategy};
-use kernel_storage::fs_home::home;
 use rusqlite::{Connection, Transaction};
 use sdk::Refusal;
 use sdk::generated::model_rows::Provide as _;
 use sdk::generated::model_store::Provide as _;
-use sdk::generated::storage::Provide as _;
 
 use super::{Accounts, Picked, Projects};
 use crate::model_rows::ModelRows;
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
-
-/// The plugin whose records name the owner's projects.
-const PROJECTS: &str = "projects";
 
 /// The plugin whose records hold the model accounts.
 const MODELS: &str = "model-access";
@@ -39,15 +34,7 @@ impl Projects for HostProjects {
         crazyagent_plugin_context::project_id(project).ok()?;
         reading(&self.0, |tx| {
             let log = HostLog::reading(tx);
-            let bytes = StorageCaps::new(&log, 0)
-                .get(PROJECTS, crazyagent_plugin_projects::head_key(project))
-                .ok()??;
-            let name = crazyagent_plugin_projects::head_name(project, &bytes).ok()?;
-            let mut parts = Path::new(&name).components();
-            let plain =
-                matches!(parts.next(), Some(Component::Normal(_))) && parts.next().is_none();
-            let home = home::home(tx).ok()??;
-            plain.then(|| home.join(name))
+            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), tx, project).ok()
         })?
     }
 
@@ -98,4 +85,32 @@ impl Accounts for HostAccounts {
     }
 
     fn release(&self, _: u64) {}
+
+    fn subscription(&self, harness: &str, account: u64) -> Result<(), &'static str> {
+        let provider = match harness {
+            "claude-code" => "claude",
+            "codex" => "chatgpt",
+            _ => return Err("agents_account_harness"),
+        };
+        reading(&self.0, |tx| {
+            let stored = ModelRows::new(tx, 0)
+                .account(MODELS, account)
+                .map_err(|_| "agents_account_choice_refused")?
+                .ok_or("agents_no_account")?;
+            if stored.method != "subscription" || stored.keyed || stored.provider != provider {
+                return Err("agents_account_harness");
+            }
+            Ok(())
+        })
+        .ok_or("agents_store_unreadable")?
+    }
+
+    fn record_sign_in(&self, account: u64, signed_in: bool) {
+        let written = store::open(&self.0)
+            .ok()
+            .and_then(|db| crate::model_rows::record_sign_in(&db, account, signed_in).ok());
+        if written.is_none() {
+            eprintln!("agents_sign_in_unrecorded");
+        }
+    }
 }

@@ -4,7 +4,7 @@ use kernel_common::names::{is_dotted, is_snake, is_store_account, single_compone
 use toml::{Table, Value};
 
 use crate::Refused;
-use crate::generated::permissions::PERMISSIONS;
+use crate::generated::permissions::{EVENT_PERMISSIONS, PERMISSIONS};
 use crate::permission::{Permission, Tier};
 
 /// The most bytes a plugin's `plugin.toml` may hold, and the bound plugin_check keeps for
@@ -66,7 +66,11 @@ const UI_TIERS: [&str; 1] = ["t3"];
 /// confirmation. A kernel write that needs no confirmation is never listed, and neither is any
 /// `exec`, `fs`, `net`, `secrets` or `storage` permission, `workflow.start` or
 /// `workflow.cancel`; a permission not listed is refused.
-pub const UI_PERMISSIONS: [&str; 28] = [
+pub const UI_PERMISSIONS: [&str; 32] = [
+    "agent_desk.confirm",
+    "agent_desk.read",
+    "agent_desk.write",
+    "app_settings.write",
     "context.edit",
     "context.read",
     "context.settings_write",
@@ -145,6 +149,7 @@ struct ModuleRule {
     tiers: &'static [&'static str],
     ceiling: &'static [&'static str],
     extension: &'static str,
+    watches: bool,
 }
 
 /// The rule of a WASM code plugin.
@@ -152,6 +157,7 @@ const CODE_RULE: ModuleRule = ModuleRule {
     tiers: &CODE_TIERS,
     ceiling: &CODE_PERMISSIONS,
     extension: ".wasm",
+    watches: false,
 };
 
 /// The rule of a UI plugin.
@@ -159,6 +165,7 @@ const UI_RULE: ModuleRule = ModuleRule {
     tiers: &UI_TIERS,
     ceiling: &UI_PERMISSIONS,
     extension: ".js",
+    watches: true,
 };
 
 /// A code plugin's files: the WASM component it runs and every file it ships, in the order
@@ -532,7 +539,14 @@ fn module_files(
         .then(|| Tier::from_word(tier))
         .flatten()
         .ok_or_else(|| refused("plugin_manifest_not_allowed", "tier"))?;
-    code_permissions(permissions, tier, &PERMISSIONS, rule.ceiling)
+    let (watched, held): (Vec<String>, Vec<String>) = permissions
+        .iter()
+        .cloned()
+        .partition(|word| rule.watches && word.ends_with(EVENTS_SUFFIX));
+    if !watched.iter().all(|word| may_watch(word, tier, &held)) {
+        return Err(refused("plugin_manifest_not_allowed", "permissions"));
+    }
+    code_permissions(&held, tier, &PERMISSIONS, rule.ceiling)
         .map_err(|code| refused(code, "permissions"))?;
     let files = table
         .get("files")
@@ -563,6 +577,20 @@ fn module_files(
     assert!(!files.is_empty() && files.len() <= FILES_MAX);
     assert!(files.contains(&module));
     Ok((module, files))
+}
+
+const EVENTS_SUFFIX: &str = ".events";
+
+/// Whether a manifest may hold `<stem>.events`: it also holds `<stem>.read`, and the stem has
+/// an event permission within the tier. Inputs: the word, the tier and the other permissions.
+fn may_watch(word: &str, tier: Tier, held: &[String]) -> bool {
+    EVENT_PERMISSIONS.iter().any(|row| {
+        row.name == word
+            && row.tier <= tier
+            && held
+                .iter()
+                .any(|one| one.strip_suffix(".read") == Some(row.stem))
+    })
 }
 
 /// Checks a code plugin's permissions: each one some capability in the table needs, none

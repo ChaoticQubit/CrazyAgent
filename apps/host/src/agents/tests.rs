@@ -86,6 +86,17 @@ impl Accounts for Counted {
             .expect("log")
             .push(format!("release {account}"));
     }
+
+    fn subscription(&self, _: &str, account: u64) -> Result<(), &'static str> {
+        (account != 99).then_some(()).ok_or("agents_no_account")
+    }
+
+    fn record_sign_in(&self, account: u64, signed_in: bool) {
+        self.0
+            .lock()
+            .expect("log")
+            .push(format!("sign-in {account} {signed_in}"));
+    }
 }
 
 pub(super) fn git(folder: &Path, args: &[&str]) -> String {
@@ -224,7 +235,12 @@ pub(super) fn signed_in(state_root: &Path, harness: &str, expires: u64) -> PathB
 }
 
 /// Signs an account in as [`signed_in`] does account 7.
-fn signed_in_as(state_root: &Path, harness: &str, account: u64, expires: u64) -> PathBuf {
+pub(crate) fn signed_in_as(
+    state_root: &Path,
+    harness: &str,
+    account: u64,
+    expires: u64,
+) -> PathBuf {
     let home = super::account_home::sign_in_home(state_root, harness, account);
     fs::create_dir_all(&home).expect("a sign-in home");
     let (name, record) = if harness == "codex" {
@@ -339,7 +355,7 @@ fn start_runs_the_harness_in_its_own_worktree_and_sandbox() {
         .send(PLUGIN, agent.id.clone(), "more".into())
         .expect("sent");
     case.printed(&agent, "got {");
-    let listed = case.caps.list(PLUGIN, "p1".into()).expect("list");
+    let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("list");
     assert_eq!(listed.items.len(), 1);
 }
 
@@ -391,6 +407,31 @@ fn start_refuses_a_repository_that_runs_programs_over_files() {
 }
 
 #[test]
+fn closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    assert_eq!(
+        case.caps.close(false),
+        Err(Refusal::Failed {
+            code: "agents_running".into()
+        })
+    );
+    assert_eq!(case.caps.running().expect("still running"), 1);
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    assert_eq!(
+        case.caps
+            .restart(PLUGIN, agent.id.clone())
+            .expect_err("closed"),
+        Refusal::Failed {
+            code: "agents_host_stopping".into()
+        }
+    );
+}
+
+#[test]
 fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     let case = Case::new();
     let agent = case.start().expect("started");
@@ -404,7 +445,7 @@ fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
         .stop(PLUGIN, agent.id.clone())
         .expect("stopped again");
     let state = || {
-        case.caps.list(PLUGIN, "p1".into()).expect("list").items[0]
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("list").items[0]
             .state
             .clone()
     };
@@ -419,7 +460,7 @@ fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     case.printed(&agent, "ready");
     assert_eq!(state(), "running");
     let later = case.restarted();
-    let listed = later.list(PLUGIN, "p1".into()).expect("list");
+    let listed = later.list(PLUGIN, "p1".into(), 0).expect("list");
     assert_eq!(listed.items[0].state, "stopped");
     assert_eq!(
         case.caps.stop(PLUGIN, "../x".into()).expect_err("unknown"),
@@ -487,6 +528,14 @@ fn finished(case: &Case) -> Agent {
     agent
 }
 
+/// The tree the agent's diff reads at now, as the owner's screen holds it.
+fn shown(case: &Case, agent: &Agent) -> String {
+    case.caps
+        .diff(PLUGIN, agent.id.clone(), 0)
+        .expect("a diff")
+        .tree
+}
+
 fn read(path: PathBuf) -> String {
     fs::read_to_string(path).expect("a file")
 }
@@ -513,7 +562,7 @@ fn accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off() {
     let before = head(&case);
     let accepted = case
         .caps
-        .accept(PLUGIN, agent.id.clone())
+        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
         .expect("accepted");
     assert_eq!(head(&case), accepted.commit);
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
@@ -537,7 +586,7 @@ fn accept_refuses_to_overwrite_an_owner_file() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone())
+            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_your_files_in_the_way".into()
@@ -570,7 +619,7 @@ fn owner_commit_update_and_accept_merge_both_sides() {
     case.caps.update(PLUGIN, agent.id.clone()).expect("updated");
     assert_eq!(read(case.worktree(&agent).join("mine.txt")), "mine\n");
     case.caps
-        .accept(PLUGIN, agent.id.clone())
+        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
         .expect("accepted");
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
     assert_eq!(read(case.project.join("mine.txt")), "mine\n");
@@ -606,7 +655,7 @@ fn accept_waits_for_the_owners_own_git() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone())
+            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_index_locked".into()
@@ -624,7 +673,7 @@ fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
     assert_eq!((defaults.mode, defaults.days), (CleanupMode::AfterDays, 1));
     assert!(
         case.caps
-            .finished(PLUGIN, "p1".into())
+            .finished(PLUGIN, "p1".into(), 0)
             .expect("list")
             .items
             .is_empty()
@@ -644,9 +693,15 @@ fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
             },
         )
         .expect("saved");
-    case.caps.accept(PLUGIN, kept.id.clone()).expect("accepted");
+    case.caps
+        .accept(PLUGIN, kept.id.clone(), shown(&case, &kept))
+        .expect("accepted");
     assert!(!case.worktree(&kept).exists());
-    let done = case.caps.finished(PLUGIN, "p1".into()).expect("list").items;
+    let done = case
+        .caps
+        .finished(PLUGIN, "p1".into(), 0)
+        .expect("list")
+        .items;
     assert_eq!(done[0].state, "accepted");
     case.caps.undo(PLUGIN, kept.id.clone()).expect("undone");
     case.caps
@@ -662,7 +717,10 @@ fn only_an_agent_folder_without_a_record_is_a_leftover() {
     let folder = case.project.join(".crazyagent/worktrees");
     fs::create_dir(folder.join("ag-lost")).expect("a leftover");
     fs::create_dir(folder.join("other")).expect("another tool's folder");
-    let found = case.caps.leftovers(PLUGIN, "p1".into()).expect("leftovers");
+    let found = case
+        .caps
+        .leftovers(PLUGIN, "p1".into(), 0)
+        .expect("leftovers");
     assert_eq!(found.items, ["ag-lost"]);
     for name in [agent.id.clone(), "other".into(), "../..".into()] {
         assert!(
@@ -794,7 +852,7 @@ fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) -> u64 {
         head.extend_from_slice(&4u16.to_le_bytes());
         head.extend_from_slice(b"demo");
         head.extend_from_slice(&0u16.to_le_bytes());
-        let key = crazyagent_plugin_projects::head_key("demo-1");
+        let key = crazyagent_plugin_projects::head_key("demo-1").expect("a project id");
         storage.put("projects", key, head).expect("the project");
         let policy = serde_json::json!({
             "policy": null,

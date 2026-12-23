@@ -95,11 +95,46 @@ fn a_plugin_cannot_import_any_module() {
 }
 
 #[test]
-fn the_host_call_with_no_engine_session_is_a_transport_failure() {
-    let text = "JSON.stringify(await host.call(\"projects.cards\", {}))";
+fn a_host_call_waits_for_the_answer_the_frame_hands_back() {
+    let text = "JSON.stringify(await host.call(\"projects.cards\", { limit: 2 }))";
+    let (mut plugin, pump) = rendered(&heading_plugin(text), Limits::standard());
+    let Pump::Calls(calls) = pump else {
+        panic!("expected a call, got {pump:?}");
+    };
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].capability, "projects.cards");
+    assert_eq!(calls[0].input, serde_json::json!({ "limit": 2 }));
+    plugin.answer(calls[0].id, &serde_json::json!({ "ok": 7 }));
+    assert_eq!(heading(settle(&mut plugin)), r#"{"ok":7}"#);
+}
+
+#[test]
+fn a_host_kept_from_an_earlier_entry_makes_no_call() {
+    let source = "let kept;\n\
+        export async function render(host) {\n\
+        const said = kept ? JSON.stringify(await kept.call(\"projects.create\", {})) : \"first\";\n\
+        kept = host;\n\
+        return { page: { root: 0, nodes: [{ component: { kind: \"dialog\", title: \"Probe\" }, \
+        children: [1] }, { component: { kind: \"heading\", text: said } }] }, kinds: [] };\n\
+        }\n";
+    let (mut plugin, pump) = rendered(source, Limits::standard());
+    assert_eq!(heading(pump), "first");
+    plugin
+        .start_render(Vec::new(), arrows(), Instant::now())
+        .expect("the render starts again");
+    let want = r#"{"refused":{"kind":"failed","code":"sdk_call_ended"}}"#;
+    assert_eq!(heading(settle(&mut plugin)), want);
+}
+
+#[test]
+fn a_plugin_past_its_call_budget_is_stopped() {
+    let text =
+        "(await Promise.all(Array.from({ length: 257 }, () => host.call(\"a.b\", {})))).join()";
     let (_, pump) = rendered(&heading_plugin(text), Limits::standard());
-    let want = r#"{"refused":{"kind":"failed","code":"sdk_transport_failed"}}"#;
-    assert_eq!(heading(pump), want);
+    assert!(
+        matches!(pump, Pump::Stopped(Stop::Refused("ui_plugin_host_calls"))),
+        "{pump:?}"
+    );
 }
 
 #[test]

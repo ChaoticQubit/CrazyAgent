@@ -103,11 +103,11 @@ test("check runs only on a press and says what the server answered", async () =>
   assert.ok((await shown(plugin)).includes("Connected. 2 models found."));
 });
 
-test("adding offers no sign-in and no key field, and asks the kernel for the key", async () => {
+test("adding a key account shows no key field and asks the kernel for the key", async () => {
   const plugin = await open({ "model.add": ok("3") });
   await plugin.act("add-open");
   assert.deepEqual((await ids(plugin)).filter((id) => id.startsWith("add-pick:")),
-    ["add-pick:openai_api", "add-pick:openai_compatible", "add-pick:local"]);
+    ["add-pick:chatgpt", "add-pick:openai_api", "add-pick:openai_compatible", "add-pick:local"]);
   await plugin.act("add-pick:openai_api");
   const form = (await plugin.render({ page: "accounts" })).page.nodes.map((node) => node.component);
   assert.deepEqual(form.filter((each) => each.kind === "field").map((each) => each.id), ["account-name", "account-model"]);

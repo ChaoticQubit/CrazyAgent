@@ -62,3 +62,5 @@ mod tests;
 mod usage_tests;
 #[cfg(all(test, feature = "store"))]
 mod views_tests;
+#[cfg(test)]
+mod watch_tests;

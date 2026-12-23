@@ -4,8 +4,7 @@ import test from "node:test";
 
 import {
   FRONTEND, T3, trusted, where, withClass, texts, keyPress, page, field, setup, row, place, GO,
-  rendersOf, actsOf, PLACES, SLOTS, checkPlaces, keyHints, keyTable,
-} from "./frame-support.mjs";
+  rendersOf, actsOf, PLACES, SLOTS, checkPlaces, keyHints, keyTable, ACT_DWELL_MS } from "./frame-support.mjs";
 
 test("every table row names a bundled t3 plugin and passes the table check", () => {
   const bundled = readdirSync(T3, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
@@ -274,18 +273,23 @@ test("a feed that arrives during an act redraws once when the act settles, and a
   assert.equal(actsOf(alpha).length, 1);
 });
 
-test("an act that settles with nothing fed starts no render, and a failed act stops the plugin without one", () => {
-  const { root, workers, frame } = setup({ places: place({}), hash: "#/home" });
+test("an act that settles with nothing fed draws the page again once, and a failed act stops the plugin without one", () => {
+  const armed = [];
+  const timers = { set: (run, ms) => armed.push({ run, ms }), clear() {} };
+  const { root, workers, frame } = setup({ places: place({}), hash: "#/home", timers });
   const [alpha] = workers;
   alpha.reply({ ...page("A", [GO]), kinds: ["runs"] });
   const go = () => where(root, (node) => node.tag === "button" && node.own === "Go")[0];
   go().click();
   alpha.onmessage({ data: { type: "acted", call: actsOf(alpha)[0].call } });
-  assert.equal(rendersOf(alpha), 1);
+  assert.equal(rendersOf(alpha), 2);
+  alpha.reply({ ...page("A2", [GO]), kinds: ["runs"] });
+  assert.equal(rendersOf(alpha), 2);
+  for (const timer of armed.filter((each) => each.ms === ACT_DWELL_MS)) timer.run();
   go().click();
   assert.equal(frame.feed(["runs"]), 0);
   alpha.onmessage({ data: { type: "failed", call: actsOf(alpha)[1].call } });
-  assert.equal(rendersOf(alpha), 1);
+  assert.equal(rendersOf(alpha), 2);
   assert.equal(alpha.ended, 1);
   assert.ok(texts(root).some((text) => text.includes("stopped")));
 });
@@ -357,7 +361,7 @@ test("Settings draws its sections as links and the later list when nothing is pl
   const { root, location, target } = setup({ places: place({}), hash: "#/settings/accounts" });
   const [sections] = withClass(root, "settings-nav");
   assert.equal(sections.attrs.get("aria-label"), "Settings sections");
-  assert.deepEqual(texts(sections), ["Coming in later builds"]);
+  assert.deepEqual(texts(sections), ["You", "Theme", "Coming in later builds"]);
   assert.ok(texts(root).includes("Master"));
   location.hash = "#/home";
   target.emit("hashchange", {});
@@ -422,4 +426,14 @@ test("closing or stopping one of a plugin's two pages keeps the session the othe
   assert.ok(workers[1].ended > 0);
   assert.equal(workers[0].ended, 0);
   assert.deepEqual(closed, [["alpha", false]]);
+});
+
+test("the Theme area is built by the frame and leaves the page on another area", () => {
+  const places = place({ route: "settings/quit", plugin: "beta", page: "quit" });
+  const { root, location, target, workers } = setup({ places, hash: "#/settings/theme" });
+  assert.equal(withClass(root, "settings-theme").length, 1);
+  assert.equal(workers.length, 0);
+  location.hash = "#/settings/quit";
+  target.emit("hashchange", {});
+  assert.equal(withClass(root, "settings-theme").length, 0);
 });

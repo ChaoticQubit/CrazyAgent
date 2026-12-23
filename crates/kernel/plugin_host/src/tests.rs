@@ -865,7 +865,7 @@ fn the_capabilities_key_refuses_anything_but_distinct_snake_stems() {
 
 /// A `kind = "ui"` manifest text with the given tier, permissions, module and files.
 /// Inputs: the four values as TOML. Output: the text.
-fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
+pub(crate) fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
     format!(
         "plugin = \"keys-help\"\ntier = {tier}\nkind = \"ui\"\nversion = 1\n\
          permissions = {permissions}\nmodule = {module}\nfiles = {files}\n"
@@ -920,7 +920,11 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 28] = [
+const UI_SET: [&str; 32] = [
+    "agent_desk.confirm",
+    "agent_desk.read",
+    "agent_desk.write",
+    "app_settings.write",
     "context.edit",
     "context.read",
     "context.settings_write",

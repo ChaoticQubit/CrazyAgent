@@ -23,3 +23,7 @@ test("an area with no page opens the first placed one, else the later list", () 
   assert.equal(openArea(places, "later"), "later");
   assert.equal(openArea(PLACES.filter((row) => !row.route.startsWith("settings/")), "accounts"), "later");
 });
+
+test("the Projects folder area opens itself, not the first area", () => {
+  assert.equal(openArea(PLACES, "home"), "home");
+});
