@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { close, dispose, home, start, until } from "./harness.mjs";
+import { waitUntil } from "./wait.mjs";
 
 /** Walks every screen of the real app on a throwaway home and keeps a picture of each, dark and
  * light, plus a narrow and a wide window, prints the frame's measured boxes and fails when the
@@ -15,18 +16,34 @@ const NAMES = ["demo", "second", LONG, ...Array.from({ length: 9 }, (_, at) => `
 mkdirSync(shots, { recursive: true });
 for (const name of NAMES) mkdirSync(join(home, "CrazyAgent", name), { recursive: true });
 
-const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 let app = null;
+
+const QUIET_READS = 7;
+const SETTLE_MAX_MS = 30000;
+
+/** Waits until the window's size, theme and content read the same several times in a row. No
+ * input. Output: nothing, or a failure when the page never stops changing. */
+const settled = async () => {
+  let last = null;
+  let same = 0;
+  await waitUntil("the page to settle", () => app.page(`
+    return JSON.stringify([innerWidth, innerHeight, document.documentElement.dataset.theme, document.body.innerHTML])`),
+  (now) => {
+    same = now === last ? same + 1 : 0;
+    last = now;
+    return same >= QUIET_READS;
+  }, SETTLE_MAX_MS);
+};
 
 const go = async (hash) => {
   await app.page(`location.hash = ${JSON.stringify(hash)}; return null`);
-  await pause(1200);
+  await settled();
 };
 const theme = (name) => app.page(`document.documentElement.setAttribute("data-theme", "${name}"); return null`);
 const shot = async (name, themes = ["dark", "light"]) => {
   for (const each of themes) {
     await theme(each);
-    await pause(250);
+    await settled();
     await app.snapshot(`${name}-${each}`);
   }
   await theme("dark");
@@ -51,7 +68,7 @@ const step = async (what, run) => {
 };
 const press = async (label, within) => {
   await app.tap(label, within);
-  await pause(900);
+  await settled();
 };
 
 const sidebarRows = () => app.page(`return document.querySelectorAll(".frame-nav-pages button").length`);
@@ -91,14 +108,14 @@ try {
   await shot("home");
   await measure("home");
   await app.size(640, 480);
-  await pause(800);
+  await settled();
   await shot("home-narrow", ["dark"]);
   await measure("home-narrow");
   await app.size(1600, 900);
-  await pause(800);
+  await settled();
   await shot("home-wide", ["dark"]);
   await app.size(900, 640);
-  await pause(800);
+  await settled();
   await press("demo", ".frame-nav");
   await shot("project-first");
   const id = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
@@ -110,7 +127,7 @@ try {
     }
     await measure("project-settings");
     await app.page(`const main = document.querySelector(".frame-main"); main.scrollTop = main.scrollHeight; return null`);
-    await pause(300);
+    await settled();
     const cut = await app.page(`
       const main = document.querySelector(".frame-main");
       const controls = main.querySelectorAll("button, input, textarea, select");
@@ -118,13 +135,13 @@ try {
     assert.ok(cut <= 0, `the last control of a long page is ${cut} px under it`);
     await shot("project-settings-end", ["dark"]);
     await app.size(640, 480);
-    await pause(800);
+    await settled();
     await shot("project-settings-narrow", ["dark"]);
     await app.size(1600, 900);
-    await pause(800);
+    await settled();
     await shot("project-settings-wide", ["dark"]);
     await app.size(900, 640);
-    await pause(800);
+    await settled();
   }
   await go("#/metrics");
   await shot("metrics");
@@ -133,12 +150,12 @@ try {
     await shot(`settings-${area}`);
   }
   await app.size(640, 480);
-  await pause(800);
+  await settled();
   await go("#/settings/pools");
   await shot("settings-pools-narrow", ["dark"]);
   await measure("settings-narrow");
   await app.size(900, 640);
-  await pause(800);
+  await settled();
   await go("#/settings/accounts");
   await step("add account", async () => {
     await press("Add account", ".frame-main");
@@ -151,7 +168,7 @@ try {
   });
   await go("#/home");
   await app.page(`document.querySelector(".frame-nav-pages button")?.focus({ focusVisible: true }); return null`);
-  await pause(300);
+  await settled();
   await shot("focus-sidebar", ["dark", "light"]);
   await step("closing", () => close(app));
   app = null;
