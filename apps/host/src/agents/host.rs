@@ -85,4 +85,32 @@ impl Accounts for HostAccounts {
     }
 
     fn release(&self, _: u64) {}
+
+    fn subscription(&self, harness: &str, account: u64) -> Result<(), &'static str> {
+        let provider = match harness {
+            "claude-code" => "claude",
+            "codex" => "chatgpt",
+            _ => return Err("agents_account_harness"),
+        };
+        reading(&self.0, |tx| {
+            let stored = ModelRows::new(tx, 0)
+                .account(MODELS, account)
+                .map_err(|_| "agents_account_choice_refused")?
+                .ok_or("agents_no_account")?;
+            if stored.method != "subscription" || stored.keyed || stored.provider != provider {
+                return Err("agents_account_harness");
+            }
+            Ok(())
+        })
+        .ok_or("agents_store_unreadable")?
+    }
+
+    fn record_sign_in(&self, account: u64, signed_in: bool) {
+        let written = store::open(&self.0)
+            .ok()
+            .and_then(|db| crate::model_rows::record_sign_in(&db, account, signed_in).ok());
+        if written.is_none() {
+            eprintln!("agents_sign_in_unrecorded");
+        }
+    }
 }

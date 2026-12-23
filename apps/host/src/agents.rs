@@ -107,6 +107,14 @@ pub trait Accounts: Send + Sync {
 
     /// Gives an account back when its agent stops. Input: the account's number.
     fn release(&self, account: u64);
+
+    /// Refuses any account but one that signs in with the harness's maker. Inputs: the
+    /// harness id and the account. Output: nothing, or a refusal code.
+    fn subscription(&self, harness: &str, account: u64) -> Result<(), &'static str>;
+
+    /// Records whether an account's sign-in with its maker holds. Inputs: the account and
+    /// whether it does.
+    fn record_sign_in(&self, account: u64, signed_in: bool);
 }
 
 /// One started harness: its run, its files, the sandbox it runs in and the account it
@@ -140,7 +148,7 @@ pub struct AgentCaps {
     exec: ExecCaps,
     runs: Arc<Runs>,
     projects: Box<dyn Projects>,
-    accounts: Box<dyn Accounts>,
+    accounts: Arc<dyn Accounts>,
     held: Mutex<Held>,
 }
 
@@ -159,7 +167,7 @@ impl AgentCaps {
             layout,
             runs: Arc::default(),
             projects,
-            accounts,
+            accounts: accounts.into(),
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -429,16 +437,23 @@ impl AgentCaps {
             agents: self.layout.agents(),
             codex,
         };
-        match Credential::hand(&handoff) {
+        let handed = match Credential::hand(&handoff) {
             Err(account_home::EXPIRED) => {
                 let (_, cli) = self.cli(&record.harness, picked.id)?;
-                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
-                Credential::hand(&handoff)
+                sign_in::renew(&self.runs, owner, &cli).and_then(|()| Credential::hand(&handoff))
             }
             handed => handed,
+        };
+        self.noted(picked.id, handed).map(Some)
+    }
+
+    /// Records the account as signed out when its sign-in is gone. Inputs: the account and
+    /// what reading its sign-in answered. Output: the answer as a call's.
+    fn noted<T>(&self, account: u64, answer: Result<T, &'static str>) -> Result<T, Refusal> {
+        if let Err(account_home::MISSING) = answer {
+            self.accounts.record_sign_in(account, false);
         }
-        .map(Some)
-        .map_err(failed)
+        answer.map_err(failed)
     }
 
     /// Replaces a lapsing sign-in copy of a live agent with the account's as it stands.
@@ -456,15 +471,15 @@ impl AgentCaps {
         };
         let source = sign_in_home(self.layout.state_root(), &record.harness, record.account);
         let codex = record.harness == "codex";
-        match credential.replace(&source, codex) {
+        let replaced = match credential.replace(&source, codex) {
             Err(account_home::EXPIRED) => {
                 let (_, cli) = self.cli(&record.harness, record.account)?;
-                sign_in::renew(&self.runs, owner, &cli).map_err(failed)?;
-                credential.replace(&source, codex)
+                sign_in::renew(&self.runs, owner, &cli)
+                    .and_then(|()| credential.replace(&source, codex))
             }
             replaced => replaced,
-        }
-        .map_err(failed)
+        };
+        self.noted(record.account, replaced)
     }
 
     /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,

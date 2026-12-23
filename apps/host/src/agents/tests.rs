@@ -84,6 +84,17 @@ impl Accounts for Counted {
             .expect("log")
             .push(format!("release {account}"));
     }
+
+    fn subscription(&self, _: &str, account: u64) -> Result<(), &'static str> {
+        (account != 99).then_some(()).ok_or("agents_no_account")
+    }
+
+    fn record_sign_in(&self, account: u64, signed_in: bool) {
+        self.0
+            .lock()
+            .expect("log")
+            .push(format!("sign-in {account} {signed_in}"));
+    }
 }
 
 pub(super) fn git(folder: &Path, args: &[&str]) -> String {

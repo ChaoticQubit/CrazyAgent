@@ -170,6 +170,18 @@ const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
     a.five_used, a.five_resets, a.week_used, a.week_resets,
     a.five_reset_override, a.week_reset_override, a.name, a.signed_in, a.keyed, a.model, a.rank";
 
+/// Records whether a subscription account's sign-in holds; any other account is left as it
+/// is. Inputs: a writing connection, the account and whether it does.
+///
+/// # Errors
+///
+/// The store's own error.
+pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> rusqlite::Result<usize> {
+    db.execute(
+        "UPDATE model_accounts SET signed_in=?2 WHERE seq=?1 AND method='subscription'",
+        params![i64::try_from(account).unwrap_or(i64::MAX), signed_in],
+    )
+}
 /// The model access rows of one host call over its transaction and the wall clock.
 pub struct ModelRows<'t> {
     db: &'t Connection,
