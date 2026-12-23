@@ -1,0 +1,7 @@
+plugin = "projects-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = ["projects.read"]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]

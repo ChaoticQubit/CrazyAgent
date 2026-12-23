@@ -390,9 +390,13 @@ fn a_hello_of_another_wire_version_is_refused_before_its_packet_is_checked() {
 fn only_a_tier_three_bundled_plugin_opens_a_client_session() {
     assert_eq!(bundled("keys-help"), Some("keys-help"));
     for grant in &BUNDLED_GRANTS {
-        if grant.plugin != "keys-help" {
-            assert_eq!(bundled(grant.plugin), None, "{}", grant.plugin);
-        }
+        let ui = grant.tier == kernel_plugin_host::permission::Tier::T3;
+        assert_eq!(
+            bundled(grant.plugin),
+            ui.then_some(grant.plugin),
+            "{}",
+            grant.plugin
+        );
     }
 }
 

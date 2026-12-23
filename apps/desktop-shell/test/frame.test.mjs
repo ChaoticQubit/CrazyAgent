@@ -124,7 +124,9 @@ const page = (title, extra = []) => ({
 
 const field = { kind: "field", id: "name", label: "Name", value: "", multiline: false };
 
-function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) {
+const KEYS_ONLY = Object.freeze(PLACES.filter((entry) => entry.plugin === "keys-help"));
+
+function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = null } = {}) {
   const doc = recording();
   const root = doc.createElement("div");
   doc.body.append(root);
