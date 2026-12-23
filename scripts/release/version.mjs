@@ -82,7 +82,7 @@ function replaceOnce(text, pattern, version, label) {
 
 /**
  * Writes `version` into the workspace Cargo.toml, the workspace members' Cargo.lock entries,
- * apps/desktop/package.json, its package-lock.json and tauri.conf.json under `root`.
+ * apps/desktop-shell/package.json, its package-lock.json and tauri.conf.json under `root`.
  * Every file is rewritten only after every edit was located once, keeping its LF or CRLF line
  * endings; a file that mixes both is refused. Output: changed paths.
  */
@@ -92,12 +92,12 @@ export async function applyVersion(root, version) {
   const edits = {
     "Cargo.toml": [[workspacePattern(), "workspace.package"]],
     "Cargo.lock": names.map((name) => [new RegExp(`^(\\[\\[package\\]\\]\\nname = "${escape(name)}"\\nversion = ")([^"\\n]*)("\\n(?!source = ))`, "gm"), name]),
-    "apps/desktop/package.json": [[/^( {2}"version": ")([^"\n]*)(",?)$/gm, "version"]],
-    "apps/desktop/package-lock.json": [
+    "apps/desktop-shell/package.json": [[/^( {2}"version": ")([^"\n]*)(",?)$/gm, "version"]],
+    "apps/desktop-shell/package-lock.json": [
       [/^( {2}"version": ")([^"\n]*)(",?)$/gm, "version"],
       [/^( {4}"": \{\n(?: {6}[^\n]*\n)*? {6}"version": ")([^"\n]*)(")/gm, "packages.root.version"],
     ],
-    "apps/desktop/src-tauri/tauri.conf.json": [[/^( {2}"version": ")([^"\n]*)(",?)$/gm, "version"]],
+    "apps/desktop-shell/tauri.conf.json": [[/^( {2}"version": ")([^"\n]*)(",?)$/gm, "version"]],
   };
   const written = [];
   for (const [file, patterns] of Object.entries(edits)) {

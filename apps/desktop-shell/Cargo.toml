@@ -19,7 +19,7 @@ crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
 serde_json = "=1.0.154"
 tauri = { version = "=2.12.4", features = ["custom-protocol"] }
 tauri-plugin-updater = "=2.14.0"
-tokio = { version = "=1.53.2", features = ["rt", "net", "time", "io-util"] }
+tokio = { version = "=1.53.2", features = ["rt", "macros", "net", "time", "io-util"] }
 zeroize = "=1.9.1"
 
 [dev-dependencies]

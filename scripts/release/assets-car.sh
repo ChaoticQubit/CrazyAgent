@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-icons="$(cd "$(dirname "$0")/../../apps/desktop/src-tauri/icons" && pwd -P)"
+icons="$(cd "$(dirname "$0")/../../apps/desktop-shell/icons" && pwd -P)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 version="$(xcrun actool --version --output-format=human-readable-text | sed -n 's/^short-bundle-version: *//p')"

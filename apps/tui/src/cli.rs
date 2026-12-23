@@ -81,13 +81,15 @@ pub fn link_of(answer: std::io::Result<Vec<u8>>) -> Link {
 
 /// Runs the client: the help form, or one connect to this user's host.
 ///
-/// Input: the arguments after the program name. Output: success with the status line on
+/// Input: the arguments after the program name, where `tui`, the 2.4.4 word, names no socket.
+/// Output: success with the status line on
 /// stdout when the host answered; 1 with the failure on stderr when it did not; 2 with the
 /// usage on stderr for any other argument; success with the usage on stdout for `--help`.
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
     let named = match args.as_slice() {
         [] => None,
+        [one] if one == "tui" => None,
         [one] if one == "--help" || one == "-h" => {
             print!("{HELP}");
             return ExitCode::SUCCESS;

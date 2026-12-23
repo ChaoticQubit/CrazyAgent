@@ -10,16 +10,16 @@ import { sidecars, TARGETS } from "../release/assets.mjs";
 export const ALLOWLIST = "scripts/quality/no-engine-allow.json";
 
 /** The most entries the allowlist may hold; it only shrinks, so this only comes down. */
-export const ALLOW_MAX = 2;
+export const ALLOW_MAX = 1;
 
 /** The only package names the allowlist may hold, so a same-size swap for another package fails. */
-export const ALLOW_NAMES = Object.freeze(["crazyagent", "crazyagent-desktop"]);
+export const ALLOW_NAMES = Object.freeze(["crazyagent-desktop"]);
 
 /** The 2.4.4 engine package no shipped package may depend on. */
 export const ENGINE = "crazyagent";
 
 /** The desktop app's manifest, relative to the workspace root: its package ships too. */
-export const DESKTOP_MANIFEST = "apps/desktop/src-tauri/Cargo.toml";
+export const DESKTOP_MANIFEST = "apps/desktop-shell/Cargo.toml";
 
 /** Shipped executables no cargo package builds: the bun-built rcli host and the bundled tmux. */
 export const NOT_CARGO = Object.freeze(["crazyagent-rcli", "crazyagent-tmux"]);
@@ -46,7 +46,8 @@ export function shippedNames() {
 /**
  * Maps the shipped executables to the workspace packages that build them, plus the desktop
  * package. Inputs: `cargo metadata --no-deps` output and the executable names. Output: the
- * package names, sorted, and one problem per name that maps to no package, or to several, or
+ * package names, sorted, the engine dropped from a name another package also builds since no
+ * release builds the engine, and one problem per name that maps to no package, or to several, or
  * that NOT_CARGO says no cargo package builds yet one does, and per missing desktop package.
  */
 export function shippedPackages(metadata, names) {
@@ -55,10 +56,11 @@ export function shippedPackages(metadata, names) {
   const problems = [];
   const packages = new Set();
   for (const name of names) {
-    const builders = workspace
+    const all = workspace
       .filter((item) => item.targets.some((target) => target.name === name && target.kind.includes("bin")))
       .map((item) => item.name)
       .sort();
+    const builders = all.length > 1 ? all.filter((builder) => builder !== ENGINE) : all;
     if (NOT_CARGO.includes(name)) {
       if (builders.length > 0) {
         problems.push(`${name}: in NOT_CARGO as not built by cargo, yet ${builders.join(", ")} builds it`);
