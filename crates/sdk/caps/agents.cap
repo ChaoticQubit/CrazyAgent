@@ -1,13 +1,16 @@
 type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
-type AgentList { items: list<Agent> }
+type AgentList { items: list<Agent>, more: bool }
 type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }
 enum CleanupMode { after_days, once_landed, manual }
 type CleanupSettings { mode: CleanupMode, days: u16 }
-type LeftoverList { items: list<text> }
+type LeftoverList { items: list<text>, more: bool }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
+enum DiffStatus { added, deleted, modified, renamed, copied }
+type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32 }
+type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes }
 enum SignInState { signed_out, starting, waiting, signed_in, failed }
 type SignIn { state: SignInState, url: text, code: text, wants_code: bool, error: text }
 capability agents.start(project: text, harness: text, task: text) -> Agent
@@ -15,7 +18,7 @@ capability agents.start(project: text, harness: text, task: text) -> Agent
   needs: agents.manage
   access: write
   words: "Start an agent in its own copy of your project, inside the agent sandbox"
-capability agents.list(project: text) -> AgentList
+capability agents.list(project: text, after: u32) -> AgentList
   tier: kernel
   needs: agents.read
   access: read
@@ -50,7 +53,12 @@ capability agents.changes(id: text, after: u32) -> ChangeList
   needs: agents.read
   access: read
   words: "Read which files your agents changed"
-capability agents.accept(id: text) -> Accepted
+capability agents.diff(id: text, after: u32) -> Diff
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read which files your agents changed"
+capability agents.accept(id: text, tree: text) -> Accepted
   tier: kernel
   needs: agents.manage
   access: write
@@ -85,7 +93,7 @@ capability agents.commit_owner_files(project: text, message: text) -> Accepted
   needs: agents.manage
   access: write
   words: "Commit your own uncommitted files"
-capability agents.finished(project: text) -> AgentList
+capability agents.finished(project: text, after: u32) -> AgentList
   tier: kernel
   needs: agents.read
   access: read
@@ -105,7 +113,7 @@ capability agents.save_cleanup(settings: CleanupSettings) -> unit
   needs: agents.manage
   access: write
   words: "Choose when finished agents' copies are removed"
-capability agents.leftovers(project: text) -> LeftoverList
+capability agents.leftovers(project: text, after: u32) -> LeftoverList
   tier: kernel
   needs: agents.read
   access: read

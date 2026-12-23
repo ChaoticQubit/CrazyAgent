@@ -34,6 +34,7 @@ impl agents::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agents::AgentList, Refusal> {
         Err(unprovided())
     }
@@ -77,10 +78,20 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn diff(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agents::Diff, Refusal> {
+        Err(unprovided())
+    }
+
     fn accept(
         &self,
         _caller: &'static str,
         _id: alloc::string::String,
+        _tree: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         Err(unprovided())
     }
@@ -122,6 +133,7 @@ impl agents::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agents::AgentList, Refusal> {
         Err(unprovided())
     }
@@ -149,6 +161,7 @@ impl agents::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agents::LeftoverList, Refusal> {
         Err(unprovided())
     }

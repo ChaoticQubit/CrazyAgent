@@ -1,0 +1,345 @@
+use std::sync::Mutex;
+
+use bus_gateway::{AllOn, Confirms, Gateway, Grants};
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use sdk::generated::agent_desk;
+use sdk::generated::agents::{
+    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupMode,
+    CleanupSettings, Diff, DiffFile, DiffStatus, LeftoverList,
+};
+use sdk::{Refusal, Tier};
+use sdk_host::Bound;
+use sdk_host::generated::Providers;
+
+use crate::gateway::HostRefusals;
+use crate::generated_served::served::served;
+
+const SCREEN: &str = "agents-ui";
+const DESK: &str = "agents";
+
+#[derive(Default)]
+struct Seen(Mutex<Vec<String>>);
+
+impl Seen {
+    fn note(&self, call: String) {
+        self.0.lock().expect("the list locks").push(call);
+    }
+
+    fn taken(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().expect("the list locks"))
+    }
+
+    fn agent(&self, call: String) -> Result<Agent, Refusal> {
+        self.note(call);
+        Err(absent())
+    }
+
+    fn unit(&self, call: String) -> Result<(), Refusal> {
+        self.note(call);
+        Ok(())
+    }
+
+    fn list_of(&self, call: String) -> Result<AgentList, Refusal> {
+        self.note(call);
+        Ok(AgentList {
+            items: Vec::new(),
+            more: false,
+        })
+    }
+
+    fn commit(&self, call: String) -> Result<Accepted, Refusal> {
+        self.note(call);
+        Ok(Accepted {
+            commit: "c1".to_owned(),
+        })
+    }
+}
+
+fn absent() -> Refusal {
+    Refusal::Failed {
+        code: "seen".to_owned(),
+    }
+}
+
+impl agents::Provide for Seen {
+    fn start(&self, _: &'static str, p: String, h: String, t: String) -> Result<Agent, Refusal> {
+        self.agent(format!("start {p} {h} {t}"))
+    }
+    fn list(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
+        self.list_of(format!("list {p} {after}"))
+    }
+    fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
+        self.note(format!("output {id} {from}"));
+        Err(absent())
+    }
+    fn send(&self, _: &'static str, id: String, text: String) -> Result<(), Refusal> {
+        self.unit(format!("send {id} {text}"))
+    }
+    fn stop(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("stop {id}"))
+    }
+    fn interrupt(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("interrupt {id}"))
+    }
+    fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("restart {id}"))
+    }
+    fn changes(&self, _: &'static str, id: String, after: u32) -> Result<ChangeList, Refusal> {
+        self.note(format!("changes {id} {after}"));
+        Err(absent())
+    }
+    fn diff(&self, _: &'static str, id: String, after: u32) -> Result<Diff, Refusal> {
+        self.note(format!("diff {id} {after}"));
+        Ok(Diff {
+            files: vec![DiffFile {
+                old_path: Some("p".repeat(4096)),
+                new_path: Some("p".repeat(4096)),
+                status: DiffStatus::Modified,
+                old_mode: Some(0o100644),
+                new_mode: Some(0o100755),
+                similarity: Some(100),
+                binary: false,
+                hunks: u32::MAX,
+            }],
+            total: u32::MAX,
+            cut: false,
+            tree: "a".repeat(64),
+            pages: u32::MAX,
+            continued: true,
+            lines: vec![b'x'; landing::diff::PAGE_BUDGET + 4 * landing::diff::PAGE_LINES_MAX * 2],
+        })
+    }
+    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
+        self.commit(format!("accept {id} {}", tree.len()))
+    }
+    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("discard {id}"))
+    }
+    fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("restore {id}"))
+    }
+    fn undo(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("undo {id}"))
+    }
+    fn update(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("update {id}"))
+    }
+    fn branches(&self, _: &'static str, p: String) -> Result<BranchList, Refusal> {
+        self.note(format!("branches {p}"));
+        Ok(BranchList { items: Vec::new() })
+    }
+    fn commit_owner_files(
+        &self,
+        _: &'static str,
+        p: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        self.commit(format!("commit_owner_files {p} {message}"))
+    }
+    fn finished(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
+        self.list_of(format!("finished {p} {after}"))
+    }
+    fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
+        self.unit(format!("remove {id}"))
+    }
+    fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
+        self.note("cleanup".to_owned());
+        Ok(CleanupSettings {
+            mode: CleanupMode::Manual,
+            days: 3,
+        })
+    }
+    fn save_cleanup(&self, _: &'static str, s: CleanupSettings) -> Result<(), Refusal> {
+        self.unit(format!("save_cleanup {:?} {}", s.mode, s.days))
+    }
+    fn leftovers(&self, _: &'static str, p: String, after: u32) -> Result<LeftoverList, Refusal> {
+        self.note(format!("leftovers {p} {after}"));
+        Ok(LeftoverList {
+            items: Vec::new(),
+            more: false,
+        })
+    }
+    fn remove_leftover(&self, _: &'static str, p: String, name: String) -> Result<(), Refusal> {
+        self.unit(format!("remove_leftover {p} {name}"))
+    }
+    fn sign_in(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u64,
+        _: bool,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(absent())
+    }
+    fn sign_in_status(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u64,
+    ) -> Result<sdk::generated::agents::SignIn, Refusal> {
+        Err(absent())
+    }
+    fn sign_in_code(&self, _: &'static str, _: String, _: u64, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+    fn sign_in_cancel(&self, _: &'static str, _: String, _: u64) -> Result<(), Refusal> {
+        Err(absent())
+    }
+    fn sign_out(&self, _: &'static str, _: String, _: u64) -> Result<(), Refusal> {
+        Err(absent())
+    }
+}
+
+fn grants() -> Grants {
+    Grants::new_serving(
+        &[
+            (
+                SCREEN,
+                Tier::T3,
+                &["agent_desk.confirm", "agent_desk.read", "agent_desk.write"],
+            ),
+            (DESK, Tier::T2, &["agents.manage", "agents.read"]),
+        ],
+        &[("agent_desk", DESK)],
+        &PERMISSIONS,
+    )
+    .expect("the desk grants build")
+}
+
+/// Runs one screen call through the served desk, confirming `confirmed` first when given.
+fn call(seen: &Seen, confirmed: Option<&str>, run: impl FnOnce(&dyn sdk::Host)) {
+    let grants = grants();
+    let refusals = HostRefusals::new();
+    let mut gateway = Gateway::new(&grants, &refusals, &AllOn);
+    if let Some(capability) = confirmed {
+        let mut confirms = Confirms::new();
+        confirms
+            .mint(b"t", b"s", capability, b"i", 0)
+            .expect("the owner confirms it");
+        gateway = gateway.confirming(
+            confirms
+                .spend(b"t", b"s", capability, b"i", 1)
+                .expect("the token is spent"),
+        );
+    }
+    let providers = Providers {
+        agents: seen,
+        ..Providers::NONE
+    };
+    let served = served();
+    run(&Bound::serving(gateway.bind(SCREEN), &providers, &served));
+}
+
+fn text(value: &str) -> String {
+    value.to_owned()
+}
+
+#[test]
+fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
+    let seen = Seen::default();
+    call(&seen, None, |h| {
+        let id = || text("ag-1");
+        let p = || text("p1");
+        let _ = agent_desk::start(h, p(), text("claude-code"), text("do"));
+        let _ = agent_desk::list(h, p(), 1);
+        let _ = agent_desk::output(h, id(), 4);
+        let _ = agent_desk::send(h, id(), text("go"));
+        let _ = agent_desk::stop(h, id());
+        let _ = agent_desk::interrupt(h, id());
+        let _ = agent_desk::restart(h, id());
+        let _ = agent_desk::changes(h, id(), 2);
+        assert!(
+            agent_desk::diff(h, id(), 3).is_ok(),
+            "a full page passes the bus"
+        );
+        let _ = agent_desk::accept(h, id(), "a".repeat(40));
+        let _ = agent_desk::restore(h, id());
+        let _ = agent_desk::undo(h, id());
+        let _ = agent_desk::update(h, id());
+        let _ = agent_desk::branches(h, p());
+        let _ = agent_desk::finished(h, p(), 2);
+        let saved = agent_desk::cleanup(h).expect("reads");
+        assert_eq!(saved.days, 3);
+        let _ = agent_desk::save_cleanup(h, saved);
+        let _ = agent_desk::leftovers(h, p(), 5);
+    });
+    assert_eq!(
+        seen.taken(),
+        [
+            "start p1 claude-code do",
+            "list p1 1",
+            "output ag-1 4",
+            "send ag-1 go",
+            "stop ag-1",
+            "interrupt ag-1",
+            "restart ag-1",
+            "changes ag-1 2",
+            "diff ag-1 3",
+            "accept ag-1 40",
+            "restore ag-1",
+            "undo ag-1",
+            "update ag-1",
+            "branches p1",
+            "finished p1 2",
+            "cleanup",
+            "save_cleanup Manual 3",
+            "leftovers p1 5",
+        ]
+    );
+}
+
+fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
+    match name {
+        "agent_desk.discard" => agent_desk::discard(h, text("ag-1")),
+        "agent_desk.remove" => agent_desk::remove(h, text("ag-1")),
+        "agent_desk.remove_leftover" => agent_desk::remove_leftover(h, text("p1"), text("ag-2")),
+        "agent_desk.commit_owner_files" => {
+            agent_desk::commit_owner_files(h, text("p1"), text("wip")).map(drop)
+        }
+        other => panic!("not a destroying verb: {other}"),
+    }
+}
+
+#[test]
+fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
+    let seen = Seen::default();
+    let rows = [
+        ("agent_desk.discard", "discard ag-1"),
+        ("agent_desk.remove", "remove ag-1"),
+        ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
+        ("agent_desk.commit_owner_files", "commit_owner_files p1 wip"),
+    ];
+    for (name, reached) in rows {
+        call(&seen, None, |h| {
+            let refused = destroying(name, h).expect_err("the owner did not confirm");
+            assert_eq!(
+                refused,
+                Refusal::Failed {
+                    code: text("capability_needs_owner")
+                },
+                "{name}"
+            );
+        });
+        assert!(seen.taken().is_empty(), "{name}");
+        call(&seen, Some(name), |h| {
+            destroying(name, h).expect("the confirmed call passes")
+        });
+        assert_eq!(seen.taken(), [reached]);
+    }
+}
+
+#[test]
+fn a_bad_input_never_reaches_the_kernel() {
+    let seen = Seen::default();
+    call(&seen, None, |h| {
+        assert!(agent_desk::stop(h, text("../x")).is_err());
+        assert!(agent_desk::start(h, text("p1"), text("claude-code"), text(" ")).is_err());
+        assert!(agent_desk::send(h, text("ag-1"), text("")).is_err());
+        let none = agent_desk::CleanupSettings {
+            mode: agent_desk::CleanupMode::AfterDays,
+            days: 0,
+        };
+        assert!(agent_desk::save_cleanup(h, none).is_err());
+    });
+    assert!(seen.taken().is_empty());
+}

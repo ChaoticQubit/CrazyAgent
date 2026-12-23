@@ -15,19 +15,19 @@ interface sdk-types {
   }
 }
 
-interface agents-types {
+interface agent-desk-types {
   enum cleanup-mode {
     after-days,
     once-landed,
     manual,
   }
 
-  enum sign-in-state {
-    signed-out,
-    starting,
-    waiting,
-    signed-in,
-    failed,
+  enum diff-status {
+    added,
+    deleted,
+    modified,
+    renamed,
+    copied,
   }
 
   record agent {
@@ -43,6 +43,7 @@ interface agents-types {
 
   record agent-list {
     items: list<agent>,
+    more: bool,
   }
 
   record changed-file {
@@ -71,6 +72,7 @@ interface agents-types {
 
   record leftover-list {
     items: list<string>,
+    more: bool,
   }
 
   record agent-output {
@@ -78,6 +80,183 @@ interface agents-types {
     next: u64,
     ended: bool,
     dropped: u64,
+  }
+
+  record diff-file {
+    old-path: option<string>,
+    new-path: option<string>,
+    status: diff-status,
+    old-mode: option<u32>,
+    new-mode: option<u32>,
+    similarity: option<u16>,
+    binary: bool,
+    hunks: u32,
+  }
+
+  record diff {
+    files: list<diff-file>,
+    total: u32,
+    cut: bool,
+    tree: string,
+    pages: u32,
+    continued: bool,
+    lines: list<u8>,
+  }
+}
+
+interface agent-desk {
+  use sdk-types.{refusal};
+  use agent-desk-types.{
+    accepted,
+    agent,
+    agent-list,
+    agent-output,
+    branch-list,
+    change-list,
+    cleanup-settings,
+    diff as agent-desk-diff,
+    leftover-list,
+  };
+
+  start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  %list: func(project: string, after: u32) -> result<agent-list, refusal>;
+
+  output: func(id: string, %from: u64) -> result<agent-output, refusal>;
+
+  send: func(id: string, text: string) -> result<_, refusal>;
+
+  stop: func(id: string) -> result<_, refusal>;
+
+  interrupt: func(id: string) -> result<_, refusal>;
+
+  restart: func(id: string) -> result<_, refusal>;
+
+  changes: func(id: string, after: u32) -> result<change-list, refusal>;
+
+  diff: func(id: string, after: u32) -> result<agent-desk-diff, refusal>;
+
+  accept: func(id: string, tree: string) -> result<accepted, refusal>;
+
+  discard: func(id: string) -> result<_, refusal>;
+
+  restore: func(id: string) -> result<_, refusal>;
+
+  undo: func(id: string) -> result<_, refusal>;
+
+  update: func(id: string) -> result<_, refusal>;
+
+  branches: func(project: string) -> result<branch-list, refusal>;
+
+  commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
+
+  finished: func(project: string, after: u32) -> result<agent-list, refusal>;
+
+  remove: func(id: string) -> result<_, refusal>;
+
+  cleanup: func() -> result<cleanup-settings, refusal>;
+
+  save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
+
+  leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
+
+  remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+}
+
+interface agents-types {
+  enum cleanup-mode {
+    after-days,
+    once-landed,
+    manual,
+  }
+
+  enum diff-status {
+    added,
+    deleted,
+    modified,
+    renamed,
+    copied,
+  }
+
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    signed-in,
+    failed,
+  }
+
+  record agent {
+    id: string,
+    project: string,
+    harness: string,
+    task: string,
+    state: string,
+    branch: string,
+    base: string,
+    target: string,
+  }
+
+  record agent-list {
+    items: list<agent>,
+    more: bool,
+  }
+
+  record changed-file {
+    path: string,
+    status: string,
+  }
+
+  record change-list {
+    files: list<changed-file>,
+    total: u32,
+    cut: bool,
+  }
+
+  record accepted {
+    commit: string,
+  }
+
+  record branch-list {
+    items: list<string>,
+  }
+
+  record cleanup-settings {
+    mode: cleanup-mode,
+    days: u16,
+  }
+
+  record leftover-list {
+    items: list<string>,
+    more: bool,
+  }
+
+  record agent-output {
+    data: list<u8>,
+    next: u64,
+    ended: bool,
+    dropped: u64,
+  }
+
+  record diff-file {
+    old-path: option<string>,
+    new-path: option<string>,
+    status: diff-status,
+    old-mode: option<u32>,
+    new-mode: option<u32>,
+    similarity: option<u16>,
+    binary: bool,
+    hunks: u32,
+  }
+
+  record diff {
+    files: list<diff-file>,
+    total: u32,
+    cut: bool,
+    tree: string,
+    pages: u32,
+    continued: bool,
+    lines: list<u8>,
   }
 
   record sign-in {
@@ -99,13 +278,14 @@ interface agents {
     branch-list,
     change-list,
     cleanup-settings,
+    diff as agents-diff,
     leftover-list,
     sign-in as agents-sign-in,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
 
-  %list: func(project: string) -> result<agent-list, refusal>;
+  %list: func(project: string, after: u32) -> result<agent-list, refusal>;
 
   output: func(id: string, %from: u64) -> result<agent-output, refusal>;
 
@@ -119,7 +299,9 @@ interface agents {
 
   changes: func(id: string, after: u32) -> result<change-list, refusal>;
 
-  accept: func(id: string) -> result<accepted, refusal>;
+  diff: func(id: string, after: u32) -> result<agents-diff, refusal>;
+
+  accept: func(id: string, tree: string) -> result<accepted, refusal>;
 
   discard: func(id: string) -> result<_, refusal>;
 
@@ -133,7 +315,7 @@ interface agents {
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 
-  finished: func(project: string) -> result<agent-list, refusal>;
+  finished: func(project: string, after: u32) -> result<agent-list, refusal>;
 
   remove: func(id: string) -> result<_, refusal>;
 
@@ -141,7 +323,7 @@ interface agents {
 
   save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
 
-  leftovers: func(project: string) -> result<leftover-list, refusal>;
+  leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
 
@@ -2012,6 +2194,7 @@ interface workflow-graphs {
 }
 
 world plugin {
+  import agent-desk;
   import agents;
   import app-settings;
   import context;

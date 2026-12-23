@@ -342,7 +342,7 @@ fn start_runs_the_harness_in_its_own_worktree_and_sandbox() {
         .send(PLUGIN, agent.id.clone(), "more".into())
         .expect("sent");
     case.printed(&agent, "got {");
-    let listed = case.caps.list(PLUGIN, "p1".into()).expect("list");
+    let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("list");
     assert_eq!(listed.items.len(), 1);
 }
 
@@ -432,7 +432,7 @@ fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
         .stop(PLUGIN, agent.id.clone())
         .expect("stopped again");
     let state = || {
-        case.caps.list(PLUGIN, "p1".into()).expect("list").items[0]
+        case.caps.list(PLUGIN, "p1".into(), 0).expect("list").items[0]
             .state
             .clone()
     };
@@ -447,7 +447,7 @@ fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     case.printed(&agent, "ready");
     assert_eq!(state(), "running");
     let later = case.restarted();
-    let listed = later.list(PLUGIN, "p1".into()).expect("list");
+    let listed = later.list(PLUGIN, "p1".into(), 0).expect("list");
     assert_eq!(listed.items[0].state, "stopped");
     assert_eq!(
         case.caps.stop(PLUGIN, "../x".into()).expect_err("unknown"),
@@ -515,6 +515,14 @@ fn finished(case: &Case) -> Agent {
     agent
 }
 
+/// The tree the agent's diff reads at now, as the owner's screen holds it.
+fn shown(case: &Case, agent: &Agent) -> String {
+    case.caps
+        .diff(PLUGIN, agent.id.clone(), 0)
+        .expect("a diff")
+        .tree
+}
+
 fn read(path: PathBuf) -> String {
     fs::read_to_string(path).expect("a file")
 }
@@ -541,7 +549,7 @@ fn accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off() {
     let before = head(&case);
     let accepted = case
         .caps
-        .accept(PLUGIN, agent.id.clone())
+        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
         .expect("accepted");
     assert_eq!(head(&case), accepted.commit);
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
@@ -565,7 +573,7 @@ fn accept_refuses_to_overwrite_an_owner_file() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone())
+            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_your_files_in_the_way".into()
@@ -598,7 +606,7 @@ fn owner_commit_update_and_accept_merge_both_sides() {
     case.caps.update(PLUGIN, agent.id.clone()).expect("updated");
     assert_eq!(read(case.worktree(&agent).join("mine.txt")), "mine\n");
     case.caps
-        .accept(PLUGIN, agent.id.clone())
+        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
         .expect("accepted");
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
     assert_eq!(read(case.project.join("mine.txt")), "mine\n");
@@ -634,7 +642,7 @@ fn accept_waits_for_the_owners_own_git() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone())
+            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_index_locked".into()
@@ -652,7 +660,7 @@ fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
     assert_eq!((defaults.mode, defaults.days), (CleanupMode::AfterDays, 1));
     assert!(
         case.caps
-            .finished(PLUGIN, "p1".into())
+            .finished(PLUGIN, "p1".into(), 0)
             .expect("list")
             .items
             .is_empty()
@@ -672,9 +680,15 @@ fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
             },
         )
         .expect("saved");
-    case.caps.accept(PLUGIN, kept.id.clone()).expect("accepted");
+    case.caps
+        .accept(PLUGIN, kept.id.clone(), shown(&case, &kept))
+        .expect("accepted");
     assert!(!case.worktree(&kept).exists());
-    let done = case.caps.finished(PLUGIN, "p1".into()).expect("list").items;
+    let done = case
+        .caps
+        .finished(PLUGIN, "p1".into(), 0)
+        .expect("list")
+        .items;
     assert_eq!(done[0].state, "accepted");
     case.caps.undo(PLUGIN, kept.id.clone()).expect("undone");
     case.caps
@@ -690,7 +704,10 @@ fn only_an_agent_folder_without_a_record_is_a_leftover() {
     let folder = case.project.join(".crazyagent/worktrees");
     fs::create_dir(folder.join("ag-lost")).expect("a leftover");
     fs::create_dir(folder.join("other")).expect("another tool's folder");
-    let found = case.caps.leftovers(PLUGIN, "p1".into()).expect("leftovers");
+    let found = case
+        .caps
+        .leftovers(PLUGIN, "p1".into(), 0)
+        .expect("leftovers");
     assert_eq!(found.items, ["ag-lost"]);
     for name in [agent.id.clone(), "other".into(), "../..".into()] {
         assert!(

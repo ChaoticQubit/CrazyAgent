@@ -562,7 +562,7 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
-    fn list(&self, _: &'static str, _: String) -> Result<agents::AgentList, Refusal> {
+    fn list(&self, _: &'static str, _: String, _: u32) -> Result<agents::AgentList, Refusal> {
         Err(absent())
     }
 
@@ -590,7 +590,11 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
-    fn accept(&self, _: &'static str, _: String) -> Result<agents::Accepted, Refusal> {
+    fn diff(&self, _: &'static str, _: String, _: u32) -> Result<agents::Diff, Refusal> {
+        Err(absent())
+    }
+
+    fn accept(&self, _: &'static str, _: String, _: String) -> Result<agents::Accepted, Refusal> {
         Err(absent())
     }
 
@@ -623,7 +627,7 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
-    fn finished(&self, _: &'static str, _: String) -> Result<agents::AgentList, Refusal> {
+    fn finished(&self, _: &'static str, _: String, _: u32) -> Result<agents::AgentList, Refusal> {
         Err(absent())
     }
 
@@ -639,7 +643,12 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
-    fn leftovers(&self, _: &'static str, _: String) -> Result<agents::LeftoverList, Refusal> {
+    fn leftovers(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u32,
+    ) -> Result<agents::LeftoverList, Refusal> {
         Err(absent())
     }
 
