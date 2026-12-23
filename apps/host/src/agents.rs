@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues};
-use kernel_processes::exec::{Owner, RunId, Runs, WRITE_BYTES_MAX};
+use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -32,6 +32,7 @@ pub(crate) mod host;
 mod land;
 mod records;
 mod sign_in;
+pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
 mod usage;
@@ -70,6 +71,9 @@ const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.c
 enum Driver {
     Claude,
     Codex(codex::Session),
+    /// The harness's own screen on a pseudo-terminal, which only the owner reads and
+    /// types into.
+    Terminal,
 }
 
 /// The number of the next run this process makes, for its folder and profile names.
@@ -112,7 +116,7 @@ struct Live {
     run: RunId,
     driver: Driver,
     /// Records the run's usage until it ends.
-    usage: usage::Follower,
+    usage: Option<usage::Follower>,
     /// The copy of the account's sign-in in the agent's home, removed when the run ends.
     credential: Option<Credential>,
     leaves: Leaves,
@@ -125,6 +129,7 @@ struct Held {
     live: HashMap<String, Live>,
     owners: u64,
     sign_ins: sign_in::SignIns,
+    shells: terminal::Shells,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -160,6 +165,7 @@ impl AgentCaps {
                 live: HashMap::new(),
                 owners: 0,
                 sign_ins: sign_in::SignIns::default(),
+                shells: terminal::Shells::new(),
             }),
         })
     }
@@ -225,7 +231,13 @@ impl AgentCaps {
     }
 
     /// Starts the harness of an agent in its sandbox and sends it its task.
-    fn launch(&self, held: &mut Held, record: &Record, picked: &Picked) -> Result<(), Refusal> {
+    fn launch(
+        &self,
+        held: &mut Held,
+        record: &Record,
+        picked: &Picked,
+        screen: Option<Size>,
+    ) -> Result<(), Refusal> {
         let spec = known_harness(&record.harness).map_err(rejected)?;
         if held
             .live
@@ -250,20 +262,23 @@ impl AgentCaps {
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
-        match self.spawn(record, picked, start, &leaves) {
+        match self.spawn(record, picked, start, &leaves, screen) {
             Ok((run, driver, credential, installed)) => {
-                let followed = usage::Follower::start(usage::Source {
-                    state_root: self.layout.state_root().to_path_buf(),
-                    runs: Arc::clone(&self.runs),
-                    owner,
-                    run,
-                    account: picked.id,
-                    project: record.project.clone(),
-                    agent: record.id.clone(),
-                    model: picked.model.clone(),
-                    rollouts: (record.harness == "codex").then(|| leaves.home.clone()),
+                let codex = record.harness == "codex";
+                let followed = (codex || screen.is_none()).then(|| {
+                    usage::Follower::start(usage::Source {
+                        state_root: self.layout.state_root().to_path_buf(),
+                        runs: Arc::clone(&self.runs),
+                        owner,
+                        run,
+                        account: picked.id,
+                        project: record.project.clone(),
+                        agent: record.id.clone(),
+                        model: picked.model.clone(),
+                        rollouts: codex.then(|| leaves.home.clone()),
+                    })
                 });
-                let usage = match followed {
+                let usage = match followed.transpose() {
                     Ok(usage) => usage,
                     Err(code) => {
                         let _ = self.runs.stop(owner, run);
@@ -299,6 +314,7 @@ impl AgentCaps {
         picked: &Picked,
         start: Vec<String>,
         leaves: &Leaves,
+        screen: Option<Size>,
     ) -> Result<(RunId, Driver, Option<Credential>, InstalledSandbox), Refusal> {
         let text = |path: &Path| {
             path.to_str()
@@ -351,8 +367,24 @@ impl AgentCaps {
             failed("agents_sandbox_refused")
         })?;
         let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
-        let mut command = Command::new(program);
-        command.args(words).current_dir(&worktree);
+        let mut command = match screen {
+            Some(_) => {
+                let mut command = terminal::shimmed(program);
+                command.args(terminal::interactive(codex, words));
+                command
+            }
+            None => {
+                let mut command = Command::new(program);
+                command.args(words);
+                command
+            }
+        };
+        command.current_dir(&worktree);
+        if screen.is_some() && !codex {
+            let first_run = terminal::claude_first_run(&text(&worktree)?);
+            std::fs::write(leaves.home.join(".claude.json"), first_run)
+                .map_err(|_| failed("agents_home_unwritten"))?;
+        }
         let values = HarnessValues {
             harness,
             tools: true,
@@ -361,6 +393,11 @@ impl AgentCaps {
         };
         let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
             .map_err(failed)?;
+        if let Some(size) = screen {
+            let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
+                .map_err(failed)?;
+            return Ok((run, Driver::Terminal, credential, installed));
+        }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok((run, driver, credential, installed)),
@@ -516,9 +553,13 @@ impl AgentCaps {
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.reap(held)?;
         if let Some(live) = held.live.remove(id) {
-            live.usage.collect();
+            if let Some(usage) = &live.usage {
+                usage.collect();
+            }
             let _ = self.runs.stop(live.leaves.owner, live.run);
-            live.usage.collect();
+            if let Some(usage) = &live.usage {
+                usage.collect();
+            }
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
             if let Some(account) = live.account {
@@ -559,7 +600,7 @@ impl agents::Provide for AgentCaps {
             .accounts
             .pick(spec.id, &project, &task)
             .map_err(failed)?;
-        let started = self.started(&mut held, project, root, harness, task, &picked);
+        let started = self.started(&mut held, project, root, harness, task, &picked, None);
         if started.is_err() {
             self.accounts.release(picked.id);
         }
@@ -586,6 +627,9 @@ impl agents::Provide for AgentCaps {
             .live
             .get(&id)
             .ok_or_else(|| rejected("agents_not_running"))?;
+        if matches!(live.driver, Driver::Terminal) {
+            return Err(rejected("agents_terminal_only"));
+        }
         let read = self
             .runs
             .read(live.leaves.owner, live.run, from)
@@ -614,6 +658,7 @@ impl agents::Provide for AgentCaps {
         match &live.driver {
             Driver::Claude => self.say(live.leaves.owner, live.run, &text),
             Driver::Codex(session) => session.say(&text),
+            Driver::Terminal => return Err(rejected("agents_terminal_only")),
         }
         .map_err(failed)
     }
@@ -643,6 +688,7 @@ impl agents::Provide for AgentCaps {
                 )
             }
             Driver::Codex(session) => session.interrupt(),
+            Driver::Terminal => return Err(rejected("agents_terminal_only")),
         }
         .map_err(failed)
     }
@@ -660,7 +706,7 @@ impl agents::Provide for AgentCaps {
             .map_err(failed)?;
         let mut record = Self::record(&held, &id)?;
         record.account = picked.id;
-        if let Err(refusal) = self.launch(&mut held, &record, &picked) {
+        if let Err(refusal) = self.launch(&mut held, &record, &picked, None) {
             self.accounts.release(picked.id);
             return Err(refusal);
         }
@@ -818,6 +864,7 @@ impl AgentCaps {
         harness: String,
         task: String,
         picked: &Picked,
+        screen: Option<Size>,
     ) -> Result<Agent, Refusal> {
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
@@ -843,7 +890,7 @@ impl AgentCaps {
         Self::put(held, record.clone())?;
         self.checkout(&record, &Self::worktree(&record))
             .map_err(failed)?;
-        self.launch(held, &record, picked)?;
+        self.launch(held, &record, picked, screen)?;
         record.state = State::Running;
         Self::put(held, record.clone())?;
         Ok(Self::view(&record))
@@ -854,11 +901,18 @@ impl Drop for AgentCaps {
     fn drop(&mut self) {
         let mut held = self.held();
         held.sign_ins = sign_in::SignIns::default();
+        for (owner, run) in std::mem::take(&mut held.shells).into_values() {
+            let _ = self.runs.stop(owner, run);
+        }
         for (_, live) in held.live.drain() {
-            live.usage.collect();
+            if let Some(usage) = &live.usage {
+                usage.collect();
+            }
             let _ = self.runs.stop(live.leaves.owner, live.run);
-            live.usage.collect();
-            live.usage.finish();
+            if let Some(usage) = live.usage {
+                usage.collect();
+                usage.finish();
+            }
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }

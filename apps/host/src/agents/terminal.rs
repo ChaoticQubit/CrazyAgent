@@ -1,0 +1,382 @@
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use kernel_processes::exec::{Owner, RunId, Size, TERMINAL_SHIM};
+use sdk::Refusal;
+use serde::Deserialize;
+
+use super::{AgentCaps, Driver, Held, SEQ, State, failed, known_harness, rejected};
+use crate::layout::project_shell;
+
+/// The most project shells open at one time.
+const SHELLS_MAX: usize = 4;
+
+/// The task recorded for an agent that was started as an interactive session.
+const SESSION_TASK: &str = "Interactive session";
+
+/// The shell used when the owner's `SHELL` names none.
+const DEFAULT_SHELL: &str = "/bin/sh";
+
+/// The words of a headless Claude Code launch that an interactive one leaves out, and
+/// whether each takes a value.
+const HEADLESS_CLAUDE: [(&str, bool); 5] = [
+    ("--print", false),
+    ("--verbose", false),
+    ("--input-format", true),
+    ("--output-format", true),
+    ("--no-session-persistence", false),
+];
+
+/// The words that end a headless Codex launch.
+const HEADLESS_CODEX: [&str; 3] = ["app-server", "--listen", "stdio://"];
+
+/// One thing the owner does with a terminal. A terminal is named by the id its opening
+/// answered: an agent's id for its harness session, or a shell's own.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Action {
+    /// Opens a harness session in the worktree of an agent that is not running.
+    Agent { id: String, rows: u16, cols: u16 },
+    /// Starts a new agent of a harness in a project as an interactive session.
+    Session {
+        project: String,
+        harness: String,
+        rows: u16,
+        cols: u16,
+    },
+    /// Opens a login shell confined to a project.
+    Shell {
+        project: String,
+        rows: u16,
+        cols: u16,
+    },
+    /// Reads the output from a position.
+    Read { id: String, from: u64 },
+    /// Types bytes, given in hex.
+    Input { id: String, data_hex: String },
+    /// Sets the size.
+    Resize { id: String, rows: u16, cols: u16 },
+    /// Ends what runs in the terminal.
+    Close { id: String },
+}
+
+/// What an action answers.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Opened(String),
+    Output {
+        data: Vec<u8>,
+        next: u64,
+        ended: bool,
+        dropped: u64,
+        exit_code: Option<i32>,
+    },
+    Done,
+}
+
+/// The open project shells by terminal id.
+pub(super) type Shells = std::collections::BTreeMap<String, (Owner, RunId)>;
+
+/// The argument words of an interactive launch, from those of the headless one, so both
+/// carry the same settings and limits. Inputs: whether the harness is Codex and the words.
+pub(super) fn interactive(codex: bool, words: &[String]) -> Vec<String> {
+    if codex {
+        let kept = words
+            .strip_suffix(&HEADLESS_CODEX.map(str::to_owned))
+            .expect("a headless Codex launch ends with its app server words");
+        return kept.to_vec();
+    }
+    let mut kept = Vec::with_capacity(words.len());
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match HEADLESS_CLAUDE.iter().find(|(name, _)| word == name) {
+            Some((_, takes_value)) => {
+                if *takes_value {
+                    words.next();
+                }
+            }
+            None => kept.push(word.clone()),
+        }
+    }
+    kept
+}
+
+/// A command that starts a program through the terminal shim. Input: the program.
+pub(super) fn shimmed(program: impl AsRef<OsStr>) -> Command {
+    let [shim, words @ ..] = TERMINAL_SHIM;
+    let mut command = Command::new(shim);
+    command.args(words).arg(program);
+    command
+}
+
+/// The same launch started through the terminal shim. Input: the command.
+fn on_terminal(command: &Command) -> Command {
+    let mut wrapped = shimmed(command.get_program());
+    wrapped.args(command.get_args()).env_clear();
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            wrapped.env(name, value);
+        }
+    }
+    if let Some(folder) = command.get_current_dir() {
+        wrapped.current_dir(folder);
+    }
+    wrapped
+}
+
+/// The first-run answers Claude Code would otherwise ask for on screen: onboarding done and
+/// the worktree trusted. Input: the worktree. Output: the file's text.
+pub(super) fn claude_first_run(worktree: &str) -> String {
+    serde_json::json!({
+        "hasCompletedOnboarding": true,
+        "projects": { worktree: { "hasTrustDialogAccepted": true } },
+    })
+    .to_string()
+}
+
+/// The startup files a shell runs on its own from its home.
+const STARTUP: [&str; 15] = [
+    ".zshenv",
+    ".zshenv.zwc",
+    ".zprofile",
+    ".zprofile.zwc",
+    ".zshrc",
+    ".zshrc.zwc",
+    ".zlogin",
+    ".zlogin.zwc",
+    ".zlogout",
+    ".zlogout.zwc",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".bashrc",
+    ".bash_logout",
+];
+
+/// Removes the startup files of a shell home the host made, so nothing an earlier command
+/// left there runs when the next shell starts. Inputs: the home and the host's state root,
+/// both canonical. Output: unit, or a code when one stays; a home that is not strictly
+/// inside the state root is left as it is.
+pub(crate) fn remove_shell_startup(home: &Path, state_root: &Path) -> Result<(), &'static str> {
+    if home == state_root || !home.starts_with(state_root) {
+        return Ok(());
+    }
+    for name in STARTUP {
+        match std::fs::remove_file(home.join(name)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err("terminal_home_unwritable"),
+        }
+    }
+    Ok(())
+}
+
+/// The reply to one terminal request: `{"terminal":..}` for an opening, `{"output":..}` with
+/// the bytes in hex for a read, `{"done":true}`, or `{"refused":..}` with a fixed code.
+/// Inputs: the agents provider, when the host has one, and the request's action.
+pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Vec<u8> {
+    let Some(agents) = agents else {
+        return reply(&serde_json::json!({ "refused": "terminal_unserved" }));
+    };
+    let Ok(action) = serde_json::from_value::<Action>(action) else {
+        return reply(&serde_json::json!({ "refused": "terminal_action_invalid" }));
+    };
+    reply(&match agents.terminal(action) {
+        Ok(Answer::Opened(id)) => serde_json::json!({ "terminal": id }),
+        Ok(Answer::Output {
+            data,
+            next,
+            ended,
+            dropped,
+            exit_code,
+        }) => serde_json::json!({ "output": {
+            "data_hex": data.iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+            "next": next,
+            "ended": ended,
+            "dropped": dropped,
+            "exit_code": exit_code,
+        } }),
+        Ok(Answer::Done) => serde_json::json!({ "done": true }),
+        Err(Refusal::Rejected { code } | Refusal::Failed { code }) => {
+            serde_json::json!({ "refused": code })
+        }
+        Err(_) => serde_json::json!({ "refused": "terminal_refused" }),
+    })
+}
+
+fn reply(value: &serde_json::Value) -> Vec<u8> {
+    value.to_string().into_bytes()
+}
+
+fn size(rows: u16, cols: u16) -> Size {
+    Size { rows, cols }
+}
+
+fn bytes(hex: &str) -> Result<Vec<u8>, Refusal> {
+    let invalid = || rejected("terminal_input_invalid");
+    if !hex.len().is_multiple_of(2) || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).map_err(|_| invalid()))
+        .collect()
+}
+
+impl AgentCaps {
+    /// Serves one terminal action of the owner. No plugin capability reaches it, since a
+    /// terminal's bytes carry what the owner types and sees.
+    ///
+    /// # Errors
+    ///
+    /// A refusal with a fixed code.
+    pub(crate) fn terminal(&self, action: Action) -> Result<Answer, Refusal> {
+        match action {
+            Action::Agent { id, rows, cols } => self.agent_terminal(id, size(rows, cols)),
+            Action::Session {
+                project,
+                harness,
+                rows,
+                cols,
+            } => self.new_terminal(project, harness, size(rows, cols)),
+            Action::Shell {
+                project,
+                rows,
+                cols,
+            } => self.shell(&project, size(rows, cols)),
+            Action::Read { id, from } => {
+                let (owner, run) = self.opened(&self.held(), &id)?;
+                let read = self.runs.read(owner, run, from).map_err(failed)?;
+                Ok(Answer::Output {
+                    data: read.data,
+                    next: read.next,
+                    ended: read.ended,
+                    dropped: read.dropped,
+                    exit_code: read.exit_code,
+                })
+            }
+            Action::Input { id, data_hex } => {
+                let data = bytes(&data_hex)?;
+                if data.is_empty() {
+                    return Err(rejected("terminal_input_invalid"));
+                }
+                let mut held = self.held();
+                if held.live.contains_key(&id) {
+                    self.renewed(&mut held, &id)?;
+                }
+                let (owner, run) = self.opened(&held, &id)?;
+                self.runs.write(owner, run, &data).map_err(failed)?;
+                Ok(Answer::Done)
+            }
+            Action::Resize { id, rows, cols } => {
+                let (owner, run) = self.opened(&self.held(), &id)?;
+                self.runs.resize(owner, run, rows, cols).map_err(rejected)?;
+                Ok(Answer::Done)
+            }
+            Action::Close { id } => {
+                let mut held = self.held();
+                if let Some((owner, run)) = held.shells.remove(&id) {
+                    let _ = self.runs.stop(owner, run);
+                } else {
+                    self.opened(&held, &id)?;
+                    self.halt(&mut held, &id)?;
+                }
+                Ok(Answer::Done)
+            }
+        }
+    }
+
+    /// The run behind a terminal id. A headless agent's run is no terminal: its input is its
+    /// harness's protocol.
+    fn opened(&self, held: &Held, id: &str) -> Result<(Owner, RunId), Refusal> {
+        held.shells
+            .get(id)
+            .copied()
+            .or_else(|| {
+                held.live
+                    .get(id)
+                    .filter(|live| matches!(live.driver, Driver::Terminal))
+                    .map(|live| (live.leaves.owner, live.run))
+            })
+            .ok_or_else(|| rejected("terminal_unknown"))
+    }
+
+    fn agent_terminal(&self, id: String, size: Size) -> Result<Answer, Refusal> {
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        let record = Self::record(&held, &id)?;
+        if matches!(record.state, State::Accepted | State::Discarded) {
+            return Err(rejected("agents_already_closed"));
+        }
+        if record.state == State::Running {
+            return Err(rejected("agents_already_running"));
+        }
+        self.halt(&mut held, &id)?;
+        let picked = self
+            .accounts
+            .pick(&record.harness, &record.project, &record.task)
+            .map_err(failed)?;
+        let mut record = Self::record(&held, &id)?;
+        record.account = picked.id;
+        if let Err(refusal) = self.launch(&mut held, &record, &picked, Some(size)) {
+            self.accounts.release(picked.id);
+            return Err(refusal);
+        }
+        record.state = State::Running;
+        Self::put(&mut held, record)?;
+        Ok(Answer::Opened(id))
+    }
+
+    fn new_terminal(
+        &self,
+        project: String,
+        harness: String,
+        size: Size,
+    ) -> Result<Answer, Refusal> {
+        let spec = known_harness(&harness).map_err(rejected)?;
+        let root = self.project_root(&project)?;
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        let task = SESSION_TASK.to_owned();
+        let picked = self
+            .accounts
+            .pick(spec.id, &project, &task)
+            .map_err(failed)?;
+        let started = self.started(&mut held, project, root, harness, task, &picked, Some(size));
+        match started {
+            Ok(agent) => Ok(Answer::Opened(agent.id)),
+            Err(refusal) => {
+                self.accounts.release(picked.id);
+                Err(refusal)
+            }
+        }
+    }
+
+    fn shell(&self, project: &str, size: Size) -> Result<Answer, Refusal> {
+        let root = self.project_root(project)?;
+        let mut held = self.held();
+        if held.shells.len() >= SHELLS_MAX {
+            return Err(rejected("terminal_shells_full"));
+        }
+        let shell = std::env::var_os("SHELL")
+            .map(PathBuf::from)
+            .filter(|shell| shell.is_absolute())
+            .unwrap_or_else(|| DEFAULT_SHELL.into());
+        let command = project_shell(&self.layout, project, &root, &shell).map_err(|error| {
+            eprintln!("terminal_shell_refused {error}");
+            failed("terminal_shell_refused")
+        })?;
+        held.owners += 1;
+        let owner = Owner(held.owners);
+        let mut command = on_terminal(&command);
+        let launcher = PathBuf::from(command.get_program());
+        let run = self
+            .runs
+            .start_terminal(owner, &mut command, &launcher, true, size)
+            .map_err(failed)?;
+        let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
+        held.shells.insert(id.clone(), (owner, run));
+        Ok(Answer::Opened(id))
+    }
+}

@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(unix)]
+use kernel_processes::exec::Size;
 use kernel_processes::exec::{Owner, RunId, Runs};
 use kernel_sandbox::net::SandboxRemote;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -151,6 +153,9 @@ pub struct ConfinedLaunch {
     command: Command,
     launcher: PathBuf,
 }
+
+/// The terminal type of a launch on a pseudo-terminal.
+const TERMINAL_TYPE: &str = "xterm-256color";
 
 impl ConfinedLaunch {
     /// Test helper: a launch that skips [`confined`], so a row can show that [`start`]
@@ -473,6 +478,24 @@ fn followed(folder: &Path) -> Result<PathBuf, &'static str> {
     let real = std::fs::canonicalize(folder).map_err(|_| OUTSIDE_GRANT)?;
     assert!(real.is_absolute());
     Ok(real)
+}
+
+/// Starts a confined launch on a new pseudo-terminal of a size, telling it the type of
+/// that terminal in place of the headless one. Inputs: the runs, the owner, the launch and
+/// the size. Output: the run's id, or a refusal code.
+#[cfg(unix)]
+pub fn start_terminal(
+    runs: &Runs,
+    owner: Owner,
+    launch: ConfinedLaunch,
+    size: Size,
+) -> Result<RunId, &'static str> {
+    let ConfinedLaunch {
+        mut command,
+        launcher,
+    } = launch;
+    command.env("TERM", TERMINAL_TYPE);
+    runs.start_terminal(owner, &mut command, &launcher, true, size)
 }
 
 /// Starts a confined launch in the run table, which refuses any program other than the

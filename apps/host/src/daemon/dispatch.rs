@@ -185,6 +185,17 @@ impl Dispatch {
         reply
     }
 
+    /// Serves one action of the owner's terminals. Input: the action. Output: the reply.
+    pub(super) fn terminal(&self, action: serde_json::Value) -> Vec<u8> {
+        #[cfg(unix)]
+        return crate::agents::terminal::serve(self.agents.as_ref(), action);
+        #[cfg(not(unix))]
+        {
+            let _ = action;
+            refused("terminal_unserved")
+        }
+    }
+
     /// Runs a call that may not write. Inputs: as [`Self::call`]. Output: the reply.
     fn read(&self, plugin: &'static str, capability: &str, input: &[u8]) -> Vec<u8> {
         let Ok(mut db) = store::reader(&self.state_root) else {

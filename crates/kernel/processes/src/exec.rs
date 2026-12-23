@@ -99,6 +99,33 @@ pub struct Output {
     pub exit_code: Option<i32>,
 }
 
+#[cfg(unix)]
+mod pty;
+#[cfg(unix)]
+pub use pty::TERMINAL_SHIM;
+
+/// The most rows or columns of a terminal.
+pub const SIZE_MAX: u16 = 1000;
+
+/// A terminal size was 0 or over [`SIZE_MAX`].
+pub const SIZE_INVALID: &str = "exec_size_invalid";
+
+/// The size of a terminal in character cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    pub rows: u16,
+    pub cols: u16,
+}
+
+impl Size {
+    fn checked(self) -> Result<Self, &'static str> {
+        let fits = |count: u16| (1..=SIZE_MAX).contains(&count);
+        (fits(self.rows) && fits(self.cols))
+            .then_some(self)
+            .ok_or(SIZE_INVALID)
+    }
+}
+
 /// The bounded table of pipe runs one host process keeps. Every call names the owner, no
 /// call holds the table across a spawn or process I/O, and dropping the table ends every
 /// run's process group, or job on Windows.
@@ -136,6 +163,9 @@ struct Run {
     wake: crate::fd_wait::Wake,
     #[cfg(unix)]
     woken: crate::fd_wait::Wake,
+    /// The master side of a terminal run's pty, none for a pipe run.
+    #[cfg(unix)]
+    terminal: Option<pty::Terminal>,
 }
 
 /// One live run thread in its table's count: added when made, before its thread starts, and
@@ -212,8 +242,37 @@ impl Runs {
         if required && command.get_program() != launcher.as_os_str() {
             return Err(NOT_CONFINED);
         }
+        self.started(owner, |threads| launch(command, None, threads))
+    }
+
+    /// Starts a run as [`Runs::start`] does, with a new pseudo-terminal of the given size as
+    /// the child's input and output. A command that starts through [`TERMINAL_SHIM`] also
+    /// gets it as its controlling terminal. Inputs: as `start` takes, and
+    /// the size. Output: the run's id, or a refusal code.
+    #[cfg(unix)]
+    pub fn start_terminal(
+        &self,
+        owner: Owner,
+        command: &mut Command,
+        launcher: &Path,
+        required: bool,
+        size: Size,
+    ) -> Result<RunId, &'static str> {
+        assert!(launcher.is_absolute());
+        if required && command.get_program() != launcher.as_os_str() {
+            return Err(NOT_CONFINED);
+        }
+        size.checked()?;
+        self.started(owner, |threads| launch(command, Some(size), threads))
+    }
+
+    fn started(
+        &self,
+        owner: Owner,
+        launch: impl FnOnce(&Arc<AtomicUsize>) -> Result<Arc<Run>, &'static str>,
+    ) -> Result<RunId, &'static str> {
         let id = self.reserved(owner)?;
-        let launched = launch(command, &self.threads);
+        let launched = launch(&self.threads);
         let mut table = locked(&self.table);
         let slot = table
             .slots
@@ -343,16 +402,24 @@ impl Runs {
         Ok(())
     }
 
-    /// Resizes a run's terminal; a pipe run has none. Inputs: the owner, the run, and the
-    /// rows and columns asked for. Output: `RUN_UNKNOWN`, or `NOT_TERMINAL` for a pipe run.
+    /// Resizes a run's terminal, which signals its foreground program; a pipe run has
+    /// none. Inputs: the owner, the run, and the rows and columns asked for. Output:
+    /// `RUN_UNKNOWN`, `NOT_TERMINAL` for a pipe run, or `SIZE_INVALID` for a size of 0 or
+    /// over [`SIZE_MAX`].
     pub fn resize(
         &self,
         owner: Owner,
         id: RunId,
-        _rows: u16,
-        _cols: u16,
+        rows: u16,
+        cols: u16,
     ) -> Result<(), &'static str> {
-        self.found(owner, id)?;
+        let run = self.found(owner, id)?;
+        #[cfg(unix)]
+        if let Some(terminal) = &run.terminal {
+            return terminal.resize(Size { rows, cols });
+        }
+        #[cfg(not(unix))]
+        let _ = (run, rows, cols);
         Err(NOT_TERMINAL)
     }
 
@@ -458,21 +525,43 @@ fn end_group(life: &mut Life) {
 /// and waiter threads, each counted in `threads`. Inputs: the command, whose stdio is reset
 /// after the spawn so it holds no pipe end, and the table's thread count. Output: the run,
 /// or `SPAWN_FAILED` with no process left behind.
-fn launch(command: &mut Command, threads: &Arc<AtomicUsize>) -> Result<Arc<Run>, &'static str> {
+fn launch(
+    command: &mut Command,
+    size: Option<Size>,
+    threads: &Arc<AtomicUsize>,
+) -> Result<Arc<Run>, &'static str> {
     #[cfg(unix)]
     let (wake, woken) = crate::fd_wait::wake_pair().map_err(|_| SPAWN_FAILED)?;
-    let (reader, out, err) = spawn_gate::guarded(|| {
-        let (reader, out) = std::io::pipe()?;
-        let err = out.try_clone()?;
-        std::io::Result::Ok((reader, out, err))
-    })
-    .map_err(|_| SPAWN_FAILED)?;
-    command.stdin(Stdio::piped()).stdout(out).stderr(err);
+    #[cfg(unix)]
+    let pty = match size {
+        Some(size) => Some(pty::open(command, size).map_err(|_| SPAWN_FAILED)?),
+        None => None,
+    };
+    #[cfg(not(unix))]
+    let _ = size;
+    #[cfg(unix)]
+    let piped = pty.is_none();
+    #[cfg(not(unix))]
+    let piped = true;
+    let pipe = || {
+        spawn_gate::guarded(|| {
+            let (reader, out) = std::io::pipe()?;
+            let err = out.try_clone()?;
+            std::io::Result::Ok((reader, out, err))
+        })
+    };
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    let reader = if piped {
+        let (reader, out, err) = pipe().map_err(|_| SPAWN_FAILED)?;
+        command.stdin(Stdio::piped()).stdout(out).stderr(err);
+        Some(reader)
+    } else {
+        None
+    };
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -503,7 +592,20 @@ fn launch(command: &mut Command, threads: &Arc<AtomicUsize>) -> Result<Arc<Run>,
             }
         },
     };
-    let stdin = child.stdin.take().expect("stdin was piped");
+    #[cfg(unix)]
+    let (reader, stdin, terminal) = match pty {
+        Some(pty) => (pty.reader, pty.writer, Some(pty.terminal)),
+        None => (
+            reader.expect("a pipe run has its pipe"),
+            child.stdin.take().expect("stdin was piped"),
+            None,
+        ),
+    };
+    #[cfg(not(unix))]
+    let (reader, stdin) = (
+        reader.expect("a pipe run has its pipe"),
+        child.stdin.take().expect("stdin was piped"),
+    );
     let run = Arc::new(Run {
         output: Mutex::new(Kept::default()),
         drained: Condvar::new(),
@@ -515,6 +617,8 @@ fn launch(command: &mut Command, threads: &Arc<AtomicUsize>) -> Result<Arc<Run>,
         wake,
         #[cfg(unix)]
         woken,
+        #[cfg(unix)]
+        terminal,
     });
     #[cfg(unix)]
     if exited_early(&child) {
