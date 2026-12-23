@@ -1,4 +1,5 @@
 use crate::STATE_BYTES_MAX;
+use crate::ask;
 use crate::codec::{decode_graph, decode_within, encode_state};
 use crate::graph::Graph;
 use crate::head::{
@@ -225,6 +226,7 @@ pub fn start(
         .ok_or_else(|| failed("workflow_run_ids"))?;
     write_counter(host, NEXT_KEY, next)?;
     if let Some(head) = &head {
+        ask::question(host, &loaded.graph, run, head)?;
         storage::put(host, run_key(run), encode_head(head).map_err(rejected)?)?;
         write_counter(host, COUNT_KEY, count + 1)?;
     }
@@ -287,11 +289,12 @@ pub fn block_done(
         &output,
         caller,
     );
-    let (next, events) = match finished {
+    let (mut next, mut events) = match finished {
         Ok(stepped) => stepped,
         Err(NOT_LIVE) => return Ok(BlockDone::Stale),
         Err(code) => return Err(rejected(code)),
     };
+    ask::raise(host, graph, run, &mut next, &mut events)?;
     commit(host, run, graph, &head, next, events)?;
     Ok(BlockDone::Accepted)
 }

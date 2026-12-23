@@ -454,6 +454,7 @@ fn a_granted_call_reaches_the_provider_once() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -491,6 +492,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -534,6 +536,7 @@ fn an_unknown_plugin_is_refused() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -580,6 +583,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -616,6 +620,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -652,6 +657,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -693,6 +699,7 @@ fn each_secrets_call_needs_its_own_grant() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -734,6 +741,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -778,6 +786,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -924,6 +933,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -973,6 +983,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         context_rows: &UNUSED_CONTEXT_ROWS,
         editor: &UNUSED_EDITOR,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
         fs: &UNUSED_FS,
@@ -1084,6 +1095,33 @@ fn each_none_provider_answers_provider_absent() {
         assert_eq!(answer, Err(absent.clone()));
         calls.set(calls.get() + 1);
     };
+    let questions = none.questions;
+    let question = sdk::generated::questions::NewQuestion {
+        project: String::new(),
+        key: String::new(),
+        run: 1,
+        workflow: String::new(),
+        question: String::new(),
+        kind: sdk::generated::questions::QuestionKind::Single,
+        options: Vec::new(),
+        recommended: None,
+        context: None,
+    };
+    seen(sdk::generated::questions::Provide::ask(questions, "plugin", question).map(drop));
+    seen(sdk::generated::questions::Provide::withdraw(questions, "plugin", 1, 1).map(drop));
+    seen(
+        sdk::generated::questions::Provide::list(questions, "plugin", String::new(), None)
+            .map(drop),
+    );
+    seen(sdk::generated::questions::Provide::counts(questions, "plugin", None).map(drop));
+    seen(
+        sdk::generated::questions::Provide::answer(questions, "plugin", 1, 1, Vec::new(), None)
+            .map(drop),
+    );
+    seen(sdk::generated::questions::Provide::dismiss(questions, "plugin", 1, 1).map(drop));
+    seen(
+        sdk::generated::questions::Provide::dismiss_many(questions, "plugin", Vec::new()).map(drop),
+    );
     seen(
         sdk::generated::context_rows::Provide::texts(
             none.context_rows,
@@ -1385,5 +1423,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 51);
+    assert_eq!(kernel, 58);
 }

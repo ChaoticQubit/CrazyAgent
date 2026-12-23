@@ -2,8 +2,8 @@ use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
-    context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows, sandbox,
-    service, update, workflow_graphs,
+    context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows, questions,
+    sandbox, service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
@@ -458,6 +458,52 @@ impl landing::Provide for Absent {
         _: String,
         _: u32,
     ) -> Result<landing::Diff, Refusal> {
+        Err(absent())
+    }
+}
+
+impl questions::Provide for Absent {
+    fn ask(&self, _: &'static str, _: questions::NewQuestion) -> Result<u64, Refusal> {
+        Err(absent())
+    }
+
+    fn withdraw(&self, _: &'static str, _: u64, _: u64) -> Result<questions::Settlement, Refusal> {
+        Err(absent())
+    }
+
+    fn list(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<u64>,
+    ) -> Result<questions::QuestionPage, Refusal> {
+        Err(absent())
+    }
+
+    fn counts(&self, _: &'static str, _: Option<String>) -> Result<questions::CountPage, Refusal> {
+        Err(absent())
+    }
+
+    fn answer(
+        &self,
+        _: &'static str,
+        _: u64,
+        _: u64,
+        _: Vec<u16>,
+        _: Option<String>,
+    ) -> Result<questions::Settlement, Refusal> {
+        Err(absent())
+    }
+
+    fn dismiss(&self, _: &'static str, _: u64, _: u64) -> Result<questions::Settlement, Refusal> {
+        Err(absent())
+    }
+
+    fn dismiss_many(
+        &self,
+        _: &'static str,
+        _: Vec<questions::Read>,
+    ) -> Result<questions::Dismissed, Refusal> {
         Err(absent())
     }
 }

@@ -39,6 +39,9 @@ pub const LISTED_BYTES_MAX: usize = 48 * 1024;
 pub const COUNTED_PROJECTS_MAX: i64 = 256;
 /// The most projects one page of pending counts holds.
 pub const COUNT_PAGE_MAX: usize = 64;
+/// The start of the asker name the host stamps on a workflow run's question. Such a single or
+/// multi question may carry no recommended option, since a graph names none.
+pub const WORKFLOW_ASKER_PREFIX: &str = "workflow:";
 
 const STORED_BYTES_MAX: usize = QUESTION_BYTES_MAX
     + OPTIONS_MAX * OPTION_BYTES_MAX
@@ -333,7 +336,10 @@ fn check_ask(asker: &str, new: &NewQuestion) -> Result<Checked, StorageError> {
     };
     let fits = match new.kind {
         Kind::Text => options.is_empty(),
-        Kind::Single | Kind::Multi => options.len() >= OPTIONS_MIN && recommended.is_some(),
+        Kind::Single | Kind::Multi => {
+            options.len() >= OPTIONS_MIN
+                && (recommended.is_some() || asker.starts_with(WORKFLOW_ASKER_PREFIX))
+        }
     };
     if !fits {
         return Err(invalid());
@@ -594,6 +600,39 @@ fn question_from(row: &Row<'_>) -> Result<Question, StorageError> {
     })
 }
 
+/// One read snapshot: a transaction of its own when the connection has none open, else
+/// nothing, since the caller's transaction already is the snapshot. Input: the connection.
+/// Output: the transaction to hold while reading, or the store's refusal.
+fn snapshot(db: &Connection) -> Result<Option<Transaction<'_>>, StorageError> {
+    db.is_autocommit()
+        .then(|| db.unchecked_transaction())
+        .transpose()
+        .map_err(error)
+}
+
+/// The question with an id and the key it was asked under, or none.
+///
+/// # Errors
+///
+/// The store's failure, or `questions_row_invalid`.
+pub fn find(db: &Connection, id: u64) -> Result<Option<(Question, String)>, StorageError> {
+    let Ok(row_id) = i64::try_from(id) else {
+        return Ok(None);
+    };
+    let mut statement = db
+        .prepare_cached(&format!(
+            "SELECT {COLUMNS}, key FROM questions WHERE id = ?1"
+        ))
+        .map_err(error)?;
+    let mut rows = statement.query([row_id]).map_err(error)?;
+    let Some(row) = rows.next().map_err(error)? else {
+        return Ok(None);
+    };
+    let question = question_from(row)?;
+    let key = row.get("key").map_err(error)?;
+    Ok(Some((question, key)))
+}
+
 fn select(
     db: &Connection,
     sql: &str,
@@ -654,11 +693,11 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
         }
     };
     let limit = (LISTED_MAX + 1) as i64;
-    let tx = db.unchecked_transaction().map_err(error)?;
+    let snapshot = snapshot(db)?;
     let mut rows = Vec::new();
     if !settled_part {
         rows = select(
-            &tx,
+            db,
             &format!(
                 "SELECT {COLUMNS} FROM questions WHERE project = ?1 AND status = 'pending' \
                  AND id > ?2 ORDER BY id LIMIT ?3"
@@ -669,7 +708,7 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
     if rows.len() < LISTED_MAX + 1 {
         let below = if settled_part { from } else { i64::MAX };
         rows.extend(select(
-            &tx,
+            db,
             &format!(
                 "SELECT {COLUMNS} FROM questions WHERE project = ?1 AND status != 'pending' \
                  AND id < ?2 ORDER BY id DESC LIMIT ?3"
@@ -677,7 +716,7 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
             &[&project, &below, &limit],
         )?);
     }
-    drop(tx);
+    drop(snapshot);
     let mut items = Vec::new();
     let mut bytes = 0;
     let mut more = false;
@@ -712,8 +751,8 @@ pub fn page(db: &Connection, project: &str, after: Option<u64>) -> Result<Page, 
 /// Returns the store's refusal.
 pub fn counts(db: &Connection, after: Option<&str>) -> Result<CountPage, StorageError> {
     let after = after.unwrap_or("");
-    let tx = db.unchecked_transaction().map_err(error)?;
-    let before: i64 = tx
+    let _snapshot = snapshot(db)?;
+    let before: i64 = db
         .query_row(
             "SELECT COUNT(DISTINCT project) FROM questions WHERE status = 'pending' AND project <= ?1",
             [after],
@@ -728,7 +767,7 @@ pub fn counts(db: &Connection, after: Option<&str>) -> Result<CountPage, Storage
         });
     }
     let limit = remaining.min(COUNT_PAGE_MAX as i64);
-    let mut statement = tx
+    let mut statement = db
         .prepare_cached(
             "SELECT project, COUNT(*) FROM questions WHERE status = 'pending' AND project > ?1 \
              GROUP BY project ORDER BY project LIMIT ?2",
