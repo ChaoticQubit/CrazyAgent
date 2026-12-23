@@ -2,9 +2,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::model::{
-    Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
-    ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings, ScheduleView, Serve, Usage,
-    UsageTable,
+    self, Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
+    ModelChanged, ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings, ScheduleView, Serve,
+    Usage, UsageTable,
 };
 use sdk::generated::model_rows::{self, CandidateRow};
 
@@ -151,6 +151,15 @@ pub struct Model;
 /// The served provider the engine's generated `served()` names for the `model` stem.
 pub static MODEL: Model = Model;
 
+/// Tells watchers of model that something changed once a write lands. Inputs: the host and
+/// the write's outcome. Output: that outcome. A refused event costs only a redraw, so it never
+/// fails a write that landed.
+fn told<T>(host: &dyn sdk::Host, done: Result<T, Refusal>) -> Result<T, Refusal> {
+    let done = done?;
+    let _ = model::emit_model_changed(host, &ModelChanged { changed: true });
+    Ok(done)
+}
+
 impl Serve for Model {
     /// Serves one page of saved accounts in `accounts.seq` order, each with whether its
     /// limits leave it out now and whether it can sign in from stored state. Inputs: the
@@ -261,7 +270,7 @@ impl Serve for Model {
         _caller: &'static str,
         draft: AccountDraft,
     ) -> Result<u64, Refusal> {
-        accounts::add(host, draft)
+        told(host, accounts::add(host, draft))
     }
 
     fn rename(
@@ -271,7 +280,7 @@ impl Serve for Model {
         account: u64,
         name: String,
     ) -> Result<(), Refusal> {
-        accounts::rename(host, account, &name)
+        told(host, accounts::rename(host, account, &name))
     }
 
     fn remove(
@@ -280,7 +289,7 @@ impl Serve for Model {
         _caller: &'static str,
         account: u64,
     ) -> Result<(), Refusal> {
-        accounts::remove(host, account)
+        told(host, accounts::remove(host, account))
     }
 
     fn check(
@@ -289,7 +298,7 @@ impl Serve for Model {
         _caller: &'static str,
         account: u64,
     ) -> Result<CheckResult, Refusal> {
-        accounts::check(host, account)
+        told(host, accounts::check(host, account))
     }
 
     fn local_models(
@@ -313,7 +322,7 @@ impl Serve for Model {
         _caller: &'static str,
         pool: Pool,
     ) -> Result<(), Refusal> {
-        schedule::save_pool(host, pool)
+        told(host, schedule::save_pool(host, pool))
     }
 
     fn remove_pool(
@@ -322,7 +331,7 @@ impl Serve for Model {
         _caller: &'static str,
         id: String,
     ) -> Result<(), Refusal> {
-        schedule::remove_pool(host, id)
+        told(host, schedule::remove_pool(host, id))
     }
 
     fn schedule(
@@ -340,7 +349,7 @@ impl Serve for Model {
         project: Option<String>,
         strategy: Option<String>,
     ) -> Result<(), Refusal> {
-        schedule::set_strategy(host, project, strategy)
+        told(host, schedule::set_strategy(host, project, strategy))
     }
 
     fn set_live_master(
@@ -349,7 +358,7 @@ impl Serve for Model {
         _caller: &'static str,
         choice: String,
     ) -> Result<(), Refusal> {
-        schedule::set_live_master(host, choice)
+        told(host, schedule::set_live_master(host, choice))
     }
 
     fn set_plan(
@@ -358,7 +367,7 @@ impl Serve for Model {
         _caller: &'static str,
         plan: AccountPlan,
     ) -> Result<(), Refusal> {
-        schedule::set_plan(host, plan)
+        told(host, schedule::set_plan(host, plan))
     }
 
     fn ranking(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Rankings, Refusal> {
@@ -379,7 +388,7 @@ impl Serve for Model {
         _caller: &'static str,
         choice: String,
     ) -> Result<(), Refusal> {
-        schedule::set_provider_retry(host, choice)
+        told(host, schedule::set_provider_retry(host, choice))
     }
 
     fn money(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<MoneySettings, Refusal> {
@@ -393,7 +402,7 @@ impl Serve for Model {
         field: String,
         value: String,
     ) -> Result<(), Refusal> {
-        money::set_money(host, field, value)
+        told(host, money::set_money(host, field, value))
     }
 
     fn usage_table(
@@ -413,6 +422,6 @@ impl Serve for Model {
         window: String,
         at_ms: Option<u64>,
     ) -> Result<(), Refusal> {
-        money::set_reset(host, account, window, at_ms)
+        told(host, money::set_reset(host, account, window, at_ms))
     }
 }

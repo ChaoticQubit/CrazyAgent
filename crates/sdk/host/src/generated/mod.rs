@@ -2583,6 +2583,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Emits a batch of model.cap events through the gateway, all or none: each body is
+    /// encoded as closed JSON, then the gateway checks and appends the batch.
+    /// Inputs: the events. Output: nothing, or the refusal.
+    fn model_emit_batch(&self, events: &[sdk::generated::model::Emitted]) -> Result<(), Refusal> {
+        let encoded: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)> = events
+            .iter()
+            .map(|event| match event {
+                sdk::generated::model::Emitted::ModelChanged(body) => {
+                    ("ModelChanged", sdk::event_body(body))
+                }
+            })
+            .collect();
+        let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
+            .iter()
+            .map(|(kind, body)| (*kind, body.as_slice()))
+            .collect();
+        self.caller.emit_batch(&batch)
+    }
+
     /// Calls model.pick (model.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_pick(
@@ -2695,6 +2714,15 @@ impl sdk::Host for Bound<'_, '_> {
             },
             model::check_add_output,
         )
+    }
+
+    /// Emits ModelChanged (model.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn model_emit_model_changed(
+        &self,
+        body: &sdk::generated::model::ModelChanged,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("ModelChanged", &sdk::event_body(body))
     }
 
     /// Calls model.rename (model.cap) through the gateway.
@@ -3543,6 +3571,28 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Emits a batch of projects.cap events through the gateway, all or none: each body is
+    /// encoded as closed JSON, then the gateway checks and appends the batch.
+    /// Inputs: the events. Output: nothing, or the refusal.
+    fn projects_emit_batch(
+        &self,
+        events: &[sdk::generated::projects::Emitted],
+    ) -> Result<(), Refusal> {
+        let encoded: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)> = events
+            .iter()
+            .map(|event| match event {
+                sdk::generated::projects::Emitted::ProjectsChanged(body) => {
+                    ("ProjectsChanged", sdk::event_body(body))
+                }
+            })
+            .collect();
+        let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
+            .iter()
+            .map(|(kind, body)| (*kind, body.as_slice()))
+            .collect();
+        self.caller.emit_batch(&batch)
+    }
+
     /// Calls projects.cards (projects.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_cards(
@@ -3659,6 +3709,15 @@ impl sdk::Host for Bound<'_, '_> {
             },
             projects::check_save_setup_output,
         )
+    }
+
+    /// Emits ProjectsChanged (projects.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn projects_emit_projects_changed(
+        &self,
+        body: &sdk::generated::projects::ProjectsChanged,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("ProjectsChanged", &sdk::event_body(body))
     }
 
     /// Calls projects.adopt (projects.cap) through the gateway.

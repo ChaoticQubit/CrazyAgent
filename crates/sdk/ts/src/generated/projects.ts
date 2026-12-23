@@ -412,3 +412,23 @@ export function saveRefresh(
 ): Promise<Result<null>> {
   return call(host, SAVE_REFRESH, { project, settings }, () => null);
 }
+
+/** The body of a `ProjectsChanged` event. */
+export type ProjectsChanged = { readonly changed: boolean };
+
+/** One event of the `projects` stem, by kind. */
+export type ProjectsEvent = { readonly kind: "ProjectsChanged"; readonly body: ProjectsChanged };
+
+/** The event kinds the `projects` stem emits. */
+export const PROJECTS_EVENT_KINDS = ["ProjectsChanged"] as const;
+
+/** Decodes one event body of the `projects` stem. Inputs: the kind and the body as the
+ * kernel sent it. Output: the typed event, or `null` for a kind this stem does not emit. */
+export function decodeProjectsEvent(kind: string, body: Wire): ProjectsEvent | null {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body as ProjectsChanged };
+    default:
+      return null;
+  }
+}

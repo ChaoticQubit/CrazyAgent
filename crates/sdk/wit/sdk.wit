@@ -862,6 +862,10 @@ interface model-types {
     rows: list<model-usage>,
     more: bool,
   }
+
+  record model-changed {
+    changed: bool,
+  }
 }
 
 interface model {
@@ -1417,6 +1421,10 @@ interface projects-types {
   record overview {
     tabs: list<overview-tab>,
     refresh: refresh-settings,
+  }
+
+  record projects-changed {
+    changed: bool,
   }
 }
 

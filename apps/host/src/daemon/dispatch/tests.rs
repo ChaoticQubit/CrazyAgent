@@ -623,6 +623,13 @@ fn model_check_answers_while_another_write_holds_the_lock() {
         "url": base, "model": "qwen:1b", "with_key": false}})
     .to_string();
     let added = call(&dispatch, "viewer", Phase::Act, "model.add", &draft);
+    let writer = store::open(root.path()).unwrap();
+    let told = "plugin.model-access.ModelChanged";
+    assert_eq!(logged(&writer, told), 1);
+    let unknown = r#"{"account":999,"name":"none"}"#;
+    let refused = call(&dispatch, "viewer", Phase::Act, "model.rename", unknown);
+    assert!(refused["output"].is_null(), "{refused}");
+    assert_eq!(logged(&writer, told), 1);
     let input = json!({"account": added["output"]}).to_string();
     let reply = call_during_a_write(&dispatch, "model.check", &input);
     assert_eq!(reply["output"]["accepted"], true, "{reply}");
@@ -704,6 +711,7 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     ))
     .unwrap();
     assert_eq!(removed["output"], json!(true), "{removed}");
+    assert_eq!(logged(&db, "plugin.projects.ProjectsChanged"), 1);
     let tx = db.transaction().unwrap();
     let log = HostLog::reading(&tx);
     let storage = StorageCaps::new(&log, 1);

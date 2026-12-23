@@ -439,6 +439,10 @@ pub trait Host {
         limit: u16,
     ) -> Result<model::AccountPage, Refusal>;
 
+    /// Emits a batch of model.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn model_emit_batch(&self, events: &[model::Emitted]) -> Result<(), Refusal>;
+
     /// Calls model.pick (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_pick(
         &self,
@@ -459,6 +463,10 @@ pub trait Host {
 
     /// Calls model.add (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_add(&self, draft: model::AccountDraft) -> Result<u64, Refusal>;
+
+    /// Emits ModelChanged (model.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn model_emit_model_changed(&self, body: &model::ModelChanged) -> Result<(), Refusal>;
 
     /// Calls model.rename (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rename(&self, account: u64, name: alloc::string::String) -> Result<(), Refusal>;
@@ -660,6 +668,10 @@ pub trait Host {
         limit: u16,
     ) -> Result<projects::ProjectPage, Refusal>;
 
+    /// Emits a batch of projects.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn projects_emit_batch(&self, events: &[projects::Emitted]) -> Result<(), Refusal>;
+
     /// Calls projects.cards (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_cards(
         &self,
@@ -688,6 +700,13 @@ pub trait Host {
         &self,
         project: alloc::string::String,
         setup: projects::SetupFields,
+    ) -> Result<(), Refusal>;
+
+    /// Emits ProjectsChanged (projects.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn projects_emit_projects_changed(
+        &self,
+        body: &projects::ProjectsChanged,
     ) -> Result<(), Refusal>;
 
     /// Calls projects.adopt (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.

@@ -1,3 +1,5 @@
+events "Follow changes to your projects"
+
 handle HomePick
 type ProjectView { id: text, name: text, repository_count: u16 }
 type ProjectPage { items: list<ProjectView>, more: bool }
@@ -37,17 +39,20 @@ capability projects.save_setup(project: text, setup: SetupFields) -> unit
   needs: projects.write
   access: write
   words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
 capability projects.adopt(folder: text) -> ProjectView
   tier: t1
   needs: projects.write
   access: write
   words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
 capability projects.remove(project: text) -> bool
   tier: t1
   needs: projects.remove
   access: write
   confirm: owner
   words: "Remove a project from CrazyAgent"
+  emits: ProjectsChanged { changed: bool }
 type ProjectMoved { name: text }
 capability projects.move_project(project: text, name: text) -> ProjectMoved
   tier: t1
@@ -55,6 +60,7 @@ capability projects.move_project(project: text, name: text) -> ProjectMoved
   access: write
   confirm: owner
   words: "Move your projects and your projects folder"
+  emits: ProjectsChanged { changed: bool }
 type ProjectsHomeMoved { folders: u32 }
 capability projects.move_home(target: HomePick) -> ProjectsHomeMoved
   tier: t1
@@ -62,6 +68,7 @@ capability projects.move_home(target: HomePick) -> ProjectsHomeMoved
   access: write
   confirm: owner
   words: "Move your projects and your projects folder"
+  emits: ProjectsChanged { changed: bool }
 enum OverviewTabId { quick_info, features, competitors, install_and_use }
 enum RefreshWhen { after_landing, refresh_only, off }
 enum ApplyWhen { always_ask, when_unedited }
@@ -78,18 +85,22 @@ capability projects.overview_save(project: text, tab: OverviewTabId, text: bytes
   needs: projects.write
   access: write
   words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
 capability projects.overview_accept(project: text, tab: OverviewTabId, version: u64, proposal_version: u64) -> u64
   tier: t1
   needs: projects.write
   access: write
   words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
 capability projects.overview_reject(project: text, tab: OverviewTabId) -> unit
   tier: t1
   needs: projects.write
   access: write
   words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
 capability projects.save_refresh(project: text, settings: RefreshSettings) -> unit
   tier: t1
   needs: projects.write
   access: write
   words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
