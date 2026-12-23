@@ -8,8 +8,9 @@ export const REMOVED_GLOBALS = Object.freeze([
 ] as const);
 
 /** The `navigator` members a plugin never gets: `storage`, the way to the origin private file
- * system (`getDirectory`) and to `persist` and `estimate`, which the CSP does not cover. */
-export const REMOVED_NAVIGATOR = Object.freeze(["storage"] as const);
+ * system (`getDirectory`) and to `persist` and `estimate`, which the CSP does not cover, and
+ * `serviceWorker`, the way to register a worker that outlives the plugin. */
+export const REMOVED_NAVIGATOR = Object.freeze(["storage", "serviceWorker"] as const);
 
 /** Removes each name from an object and every object on its prototype chain, then checks none
  * is reachable. Inputs: the object, the names and what the object is called in an error. */

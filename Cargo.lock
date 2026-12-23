@@ -1014,6 +1014,8 @@ version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
  "serde_json",
+ "tauri",
+ "tauri-build",
  "tempfile",
  "tokio",
 ]
