@@ -27,6 +27,9 @@ const PROBE_PLUGIN: &str = "keys-help";
 /// The capability file slot of the desktop app.
 const DESKTOP_SLOT: u8 = 1;
 
+/// The owner client slot of the terminal, whose capability the host writes first.
+const TERMINAL_SLOT: u8 = 0;
+
 /// How long one exchange may take and how long a read waits before its one retry.
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -147,6 +150,7 @@ pub struct Session {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     permits: Semaphore,
     timing: Timing,
+    owner: u8,
 }
 
 /// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
@@ -225,7 +229,14 @@ impl Session {
             slots: Mutex::new(HashMap::new()),
             permits: Semaphore::new(EXCHANGES_MAX),
             timing,
+            owner: DESKTOP_SLOT,
         }
+    }
+
+    /// The same session introducing itself as the terminal client. Output: the session.
+    pub fn for_terminal(mut self) -> Self {
+        self.owner = TERMINAL_SLOT;
+        self
     }
 
     /// What the last exchanges showed.
@@ -320,8 +331,8 @@ impl Session {
         let endpoint = self.host.as_ref().map_err(|_| UNREADABLE)?;
         let folder = endpoint.parent().ok_or(UNREADABLE)?;
         let root = open_root(folder).map_err(|_| UNREADABLE)?;
-        let token = read_capability(&root, usize::from(DESKTOP_SLOT)).map_err(|_| UNREADABLE)?;
-        let packet = owner_packet(b"CAO1", DESKTOP_SLOT, &token);
+        let token = read_capability(&root, usize::from(self.owner)).map_err(|_| UNREADABLE)?;
+        let packet = owner_packet(b"CAO1", self.owner, &token);
         let mut body = Zeroizing::new(String::with_capacity(256));
         body.push_str(r#"{"op":"hello","wire":"#);
         body.push_str(&listener::WIRE_VERSION.to_string());

@@ -1016,12 +1016,12 @@ name = "crazyagent-desktop-shell"
 version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
+ "crazyagent-host-client",
  "serde_json",
  "tauri",
  "tauri-build",
  "tempfile",
  "tokio",
- "zeroize",
 ]
 
 [[package]]
@@ -1058,6 +1058,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "crazyagent-host-client"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
