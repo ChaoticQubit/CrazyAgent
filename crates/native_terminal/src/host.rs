@@ -441,6 +441,13 @@ pub fn window_gone(app: &AppHandle, window: &str) {
     });
 }
 
+/// Leaves every native view as it is for the ending process to reclaim: dropped later, while
+/// the thread's locals are torn down, a view's release aborts the app. Runs on the main thread
+/// as the app exits. Inputs and output: none.
+pub fn leave() {
+    NATIVE.with(|native| std::mem::forget(native.borrow_mut().take()));
+}
+
 /// Sets how every view draws and every view opened later; on the main thread. With no view
 /// open yet the next open brings its own style. Input: the checked style. Output: ok, or a
 /// plain code with the old style kept.

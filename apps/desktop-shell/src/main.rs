@@ -190,7 +190,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the shell builds");
     app.run(|handle, event| {
-        if let (RunEvent::Exit, Some(host)) = (event, handle.try_state::<Host>()) {
+        if !matches!(event, RunEvent::Exit) {
+            return;
+        }
+        native_terminal::host::leave();
+        if let Some(host) = handle.try_state::<Host>() {
             drop(host.0.lock().expect("the host slot is not poisoned").take());
         }
     });

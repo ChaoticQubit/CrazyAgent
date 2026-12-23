@@ -14,6 +14,7 @@ const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = resolve(HERE, "../../../..");
 const OWNER = userInfo().homedir;
 const STEP_MS = 30_000;
+const QUIET_READS = 7;
 export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8" });
 run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell"]);
 export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
@@ -24,6 +25,20 @@ run("clang", ["-dynamiclib", "-fobjc-arc", join(HERE, "drive.m"), "-framework", 
 
 /** Reads until the answer is truthy. Inputs: what is awaited and the read. Output: the answer. */
 export const until = (what, read) => waitUntil(what, read, Boolean, STEP_MS);
+
+/** Waits until the window's size, theme and content read the same several times in a row.
+ * Input: the app. Output: nothing, or a failure when the page never stops changing. */
+export async function settled(app) {
+  let last = null;
+  let same = 0;
+  await until("the page to settle", async () => {
+    const now = await app.page(`
+    return JSON.stringify([innerWidth, innerHeight, document.documentElement.dataset.theme, document.body.innerHTML])`);
+    same = now === last ? same + 1 : 0;
+    last = now;
+    return same >= QUIET_READS;
+  });
+}
 
 /** The one keychain of the throwaway home, so a typed key never reaches the owner's. */
 function keychain() {
@@ -162,7 +177,8 @@ async function ready(shell, drive, shots) {
  * Input: the app. */
 export async function close(app) {
   await app.send("close", "");
-  await until("the app to end", () => app.shell.exitCode !== null);
+  await until("the app to end", () => app.shell.exitCode !== null || app.shell.signalCode !== null);
+  assert.equal(app.shell.exitCode, 0, `the app ended on ${app.shell.signalCode ?? "an error"}`);
   assert.ok(alive(app.host), "the host outlives the window");
 }
 
