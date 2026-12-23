@@ -676,7 +676,7 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
     let folder = root.path().join("kept-folder");
     std::fs::create_dir(&folder).unwrap();
     let id = "kept-folder-1";
-    let head = crazyagent_plugin_projects::head_key(id);
+    let head = crazyagent_plugin_projects::head_key(id).expect("a project id");
     let mut record = vec![1, id.len() as u8];
     record.extend_from_slice(id.as_bytes());
     record.extend_from_slice(&11u16.to_le_bytes());

@@ -184,6 +184,7 @@ export const CAPABILITIES: readonly Capability[] = [
   programs.PIN,
   project_policy.GET,
   project_policy.SAVE,
+  project_policy.INSTRUCTION_FILE,
   project_rows.PAGE,
   projects.LIST,
   projects.CARDS,

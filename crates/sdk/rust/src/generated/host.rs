@@ -634,6 +634,13 @@ pub trait Host {
         version: u64,
     ) -> Result<u64, Refusal>;
 
+    /// Calls project_policy.instruction_file (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_instruction_file(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<project_policy::InstructionFile, Refusal>;
+
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
         &self,

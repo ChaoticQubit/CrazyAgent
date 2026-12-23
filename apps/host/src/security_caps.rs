@@ -382,6 +382,15 @@ impl message_rows::Provide for Absent {
 }
 
 impl project_policy::Provide for Absent {
+    fn instruction_file(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<project_policy::InstructionFile, Refusal> {
+        Err(absent())
+    }
+
     fn get(&self, _: &'static str, _: String) -> Result<project_policy::StoredPolicy, Refusal> {
         Err(absent())
     }
