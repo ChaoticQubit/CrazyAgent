@@ -33,6 +33,9 @@ const PROBE_PLUGIN: &str = "keys-help";
 /// The capability file slot of the desktop app.
 const DESKTOP_SLOT: u8 = 1;
 
+/// The owner client slot of the terminal, whose capability the host writes first.
+const TERMINAL_SLOT: u8 = 0;
+
 /// How long one exchange may take and how long a read waits before its one retry.
 #[derive(Clone, Copy)]
 pub struct Timing {
@@ -156,6 +159,7 @@ pub struct Session {
     asks: Mutex<owner::Asks>,
     picker: Arc<Picker>,
     pages: Mutex<HashMap<String, u64>>,
+    owner: u8,
 }
 
 /// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
@@ -183,6 +187,13 @@ fn code_of(value: &Value) -> Lost {
 }
 
 /// The reply a plugin reads for a call that the bus did not complete.
+/// Whether a call's words may go on the wire.
+fn is_call(plugin: &str, capability: &str, input: &Value) -> bool {
+    is_plugin_name(plugin)
+        && (1..=CAPABILITY_BYTES_MAX).contains(&capability.len())
+        && input.is_object()
+}
+
 fn failed(code: &str) -> Value {
     json!({ "refused": { "kind": "failed", "code": code } })
 }
@@ -267,7 +278,14 @@ impl Session {
             asks: Mutex::default(),
             picker: Arc::new(picker::choose),
             pages: Mutex::default(),
+            owner: DESKTOP_SLOT,
         }
+    }
+
+    /// The same session introducing itself as the terminal client. Output: the session.
+    pub fn for_terminal(mut self) -> Self {
+        self.owner = TERMINAL_SLOT;
+        self
     }
 
     /// The same sessions with another picker in the OS dialog's place.
@@ -368,8 +386,8 @@ impl Session {
         let endpoint = self.host.as_ref().map_err(|_| UNREADABLE)?;
         let folder = endpoint.parent().ok_or(UNREADABLE)?;
         let root = open_root(folder).map_err(|_| UNREADABLE)?;
-        let token = read_capability(&root, usize::from(DESKTOP_SLOT)).map_err(|_| UNREADABLE)?;
-        let packet = owner_packet(b"CAO1", DESKTOP_SLOT, &token);
+        let token = read_capability(&root, usize::from(self.owner)).map_err(|_| UNREADABLE)?;
+        let packet = owner_packet(b"CAO1", self.owner, &token);
         let mut body = Zeroizing::new(String::with_capacity(256));
         body.push_str(r#"{"op":"hello","wire":"#);
         body.push_str(&listener::WIRE_VERSION.to_string());
@@ -497,15 +515,55 @@ impl Session {
     /// Output: `reply`, the value the plugin's host call resolves to, and `uncertain`, true
     /// only for an `act` that was sent and got no reply frame.
     pub async fn call(&self, plugin: &str, phase: Phase, capability: &str, input: &Value) -> Value {
+        self.carry(plugin, phase, capability, input, None).await
+    }
+
+    /// One call the owner confirmed by an input this process took itself: mints the host's
+    /// token for this session, capability and input, then makes the call with it in the act
+    /// phase. Inputs: as [`Self::call`]. Output: as [`Self::call`]; a refused mint is the
+    /// reply and no call is made.
+    pub async fn confirmed_call(&self, plugin: &str, capability: &str, input: &Value) -> Value {
         let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
-        if !is_plugin_name(plugin)
-            || capability.is_empty()
-            || capability.len() > CAPABILITY_BYTES_MAX
-            || !input.is_object()
-        {
+        if !is_call(plugin, capability, input) {
             return refused("sdk_input_invalid");
         }
-        if let (Phase::Act, Some(folder)) = (phase, owner::Folder::of(capability)) {
+        let named = Value::from(capability).to_string();
+        let text = Value::from(input.to_string()).to_string();
+        let minted = self
+            .on_session(plugin, Phase::Render, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"confirm","session":"{id}","capability":{named},"input":{text}}}"#
+                ))
+            })
+            .await;
+        let minted = match minted {
+            Ok(minted) => minted,
+            Err(lost) => return refused(lost.code()),
+        };
+        let token = minted["confirm"]
+            .as_str()
+            .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some(token) = token else {
+            return refused(code_of(&minted["refused"]).code());
+        };
+        let token = Zeroizing::new(token.to_owned());
+        self.carry(plugin, Phase::Act, capability, input, Some(&token))
+            .await
+    }
+
+    async fn carry(
+        &self,
+        plugin: &str,
+        phase: Phase,
+        capability: &str,
+        input: &Value,
+        confirm: Option<&str>,
+    ) -> Value {
+        let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
+        if !is_call(plugin, capability, input) {
+            return refused("sdk_input_invalid");
+        }
+        if let (None, Phase::Act, Some(folder)) = (confirm, phase, owner::Folder::of(capability)) {
             return self.ask_folder(plugin, folder, capability, input);
         }
         let text = input.to_string();
@@ -513,6 +571,8 @@ impl Session {
             Value::from(capability).to_string(),
             Value::from(text.as_str()).to_string(),
         );
+        let token = confirm.map_or(String::new(), |token| format!(r#","confirm":"{token}""#));
+        let token = Zeroizing::new(token);
         let Ok(slot) = self.slot(plugin) else {
             return refused("sdk_input_invalid");
         };
@@ -522,15 +582,16 @@ impl Session {
             .on_session(plugin, phase, |id| {
                 *lock(&used) = Zeroizing::new(id.to_owned());
                 Zeroizing::new(format!(
-                    r#"{{"op":"call","session":"{id}","capability":{},"phase":"{}","input":{}}}"#,
+                    r#"{{"op":"call","session":"{id}","capability":{},"phase":"{}","input":{}{}}}"#,
                     quoted.0,
                     phase.word(),
-                    quoted.1
+                    quoted.1,
+                    token.as_str()
                 ))
             })
             .await;
-        let ask = match (&answered, phase) {
-            (Ok(value), Phase::Act) => {
+        let ask = match (&answered, phase, confirm) {
+            (Ok(value), Phase::Act, None) => {
                 let sent = owner::Sent {
                     plugin: plugin.to_owned(),
                     slot,
@@ -614,7 +675,6 @@ impl Session {
     }
 
     /// Ends a plugin's waiting calls and, with `release`, its session, whatever its page.
-    #[cfg(test)]
     pub async fn close(&self, plugin: &str, release: bool) {
         if !release {
             return self.cancel(plugin);

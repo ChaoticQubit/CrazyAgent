@@ -1,4 +1,4 @@
-use super::{Lost, Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock, secret_of};
+use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
 use crate::picker::Title;
 use kernel_plugin_host::generated::permissions::{CONFIRMED, WORDS};
 use serde_json::{Value, json};
@@ -311,47 +311,41 @@ impl Session {
         if held.slot.generation.load(Ordering::SeqCst) != held.generation {
             return answered(failed("sdk_call_ended"));
         }
-        if let Want::Folder { folder, chosen } = &held.want {
-            let value = match folder {
-                Folder::New => Some(held.input.clone()),
-                Folder::SetHome | Folder::MoveHome => chosen.clone(),
-            };
-            let Some(value) = value else {
-                return answered(failed("owner_declined"));
-            };
-            return self
-                .act_on_folder(&held.plugin, &waiting, *folder, &value)
-                .await;
-        }
-        let capability = Value::from(held.capability.as_str()).to_string();
-        let input = Value::from(held.input.as_str()).to_string();
-        let id = &*held.session;
-        let body = match &held.want {
-            Want::Folder { .. } => unreachable!("a folder call returned above"),
+        match held.want {
             Want::Confirm => {
-                let token = match self.mint(&waiting, id, &capability, &input).await {
-                    Ok(token) => token,
-                    Err(lost) => return answered(failed(lost.code())),
-                };
-                Zeroizing::new(format!(
-                    r#"{{"op":"call","session":"{id}","capability":{capability},"phase":"{}","input":{input},"confirm":"{}"}}"#,
-                    Phase::Act.word(),
-                    *token
-                ))
+                let input: Value = serde_json::from_str(&held.input).unwrap_or_default();
+                self.confirmed_call(&held.plugin, &held.capability, &input)
+                    .await
             }
             Want::Key { asker, hosts } => {
                 let Some(key) = key.filter(|key| (1..=KEY_BYTES_MAX).contains(&key.len())) else {
                     return answered(failed("owner_key_invalid"));
                 };
                 let head = format!(
-                    r#"{{"op":"paste","session":"{id}","capability":{capability},"input":{input},"plugin":{},"hosts":{},"secret":""#,
-                    Value::from(asker.as_str()),
-                    Value::from(hosts.clone())
+                    r#"{{"op":"paste","session":"{}","capability":{},"input":{},"plugin":{},"hosts":{},"secret":""#,
+                    *held.session,
+                    Value::from(held.capability),
+                    Value::from(held.input),
+                    Value::from(asker),
+                    Value::from(hosts)
                 );
-                paste_body(head, &key)
+                let body = paste_body(head, &key);
+                answer_of(self.act_once(&body, &waiting).await)
             }
-        };
-        answer_of(self.act_once(&body, &waiting).await)
+            Want::Folder { folder, chosen } => {
+                let value = match folder {
+                    Folder::New => Some(held.input),
+                    Folder::SetHome | Folder::MoveHome => chosen,
+                };
+                match value {
+                    Some(value) => {
+                        self.act_on_folder(&held.plugin, &waiting, folder, &value)
+                            .await
+                    }
+                    None => answered(failed("owner_declined")),
+                }
+            }
+        }
     }
 
     /// Sends the owner's pick and, for a move, confirms and runs the move to it, dropping the
@@ -390,18 +384,9 @@ impl Session {
             return answered(failed(code_of(&picked["refused"]).code()));
         };
         let id = std::mem::take(&mut *lock(&used));
-        let capability = Value::from(MOVE_HOME).to_string();
-        let input = Value::from(json!({ "target": pick }).to_string()).to_string();
-        let answer = match self.mint(waiting, &id, &capability, &input).await {
-            Ok(token) => {
-                let body = Zeroizing::new(format!(
-                    r#"{{"op":"call","session":"{}","capability":{capability},"phase":"{}","input":{input},"confirm":"{}"}}"#,
-                    *id,
-                    Phase::Act.word(),
-                    *token
-                ));
-                answer_of(self.act_once(&body, waiting).await)
-            }
+        let input = json!({ "target": pick });
+        let answer = match waiting.check(self.state()) {
+            Ok(()) => self.confirmed_call(plugin, MOVE_HOME, &input).await,
             Err(lost) => answered(failed(lost.code())),
         };
         if answer["reply"]["ok"].is_null() && answer["uncertain"] == false {
@@ -412,22 +397,6 @@ impl Session {
             let _ = self.send(body.as_bytes(), None).await;
         }
         answer
-    }
-
-    /// Asks the host for the owner's token. Inputs: the held call's wait, session, and
-    /// capability and input as JSON strings. Output: the token.
-    async fn mint(
-        &self,
-        waiting: &Waiting,
-        id: &str,
-        capability: &str,
-        input: &str,
-    ) -> Result<Zeroizing<String>, Lost> {
-        let body = Zeroizing::new(format!(
-            r#"{{"op":"confirm","session":"{id}","capability":{capability},"input":{input}}}"#
-        ));
-        let reply = self.send(body.as_bytes(), Some(waiting)).await?;
-        secret_of(&reply, "confirm").map(|token| Zeroizing::new(token.to_owned()))
     }
 }
 

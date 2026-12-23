@@ -302,7 +302,7 @@ impl Drop for Sidecar {
 pub(crate) mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::session::{Phase, Session, State, Timing};
+    use host_client::session::{Phase, Session, State, Timing};
     use std::collections::BTreeMap;
     use std::process::Command;
     use std::sync::OnceLock;

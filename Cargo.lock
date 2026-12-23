@@ -1016,7 +1016,7 @@ name = "crazyagent-desktop-shell"
 version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
- "crazyagent-kernel-plugin-host",
+ "crazyagent-host-client",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -1060,6 +1060,18 @@ dependencies = [
  "tokio",
  "toml 1.1.6+spec-1.1.0",
  "url",
+]
+
+[[package]]
+name = "crazyagent-host-client"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "crazyagent-kernel-plugin-host",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1325,6 +1337,8 @@ version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-host",
+ "crazyagent-host-client",
+ "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
  "crazyagent-kernel-security",
  "crazyagent-ui",
@@ -1332,6 +1346,7 @@ dependencies = [
  "libc",
  "ratatui",
  "rquickjs",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

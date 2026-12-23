@@ -1,5 +1,5 @@
 use super::{ASKS_MAX, KEY_BYTES_MAX, Phase, Session};
-use crate::link::tests::block_on;
+use crate::block_on;
 use crate::session::tests::{Reply, Stub};
 use serde_json::{Value, json};
 use std::sync::Arc;
