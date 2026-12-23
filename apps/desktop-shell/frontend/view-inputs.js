@@ -226,12 +226,13 @@ function inputsOf(node, found) {
   return found;
 }
 
-function settled(input, old) {
+function settled(input, old, typing) {
   if (input.kind === "tabs") {
     const at = old === undefined ? Number(input.first) : Number(old.value);
     return at < input.count ? String(at) : input.first;
   }
-  const kept = old !== undefined && old.first === input.first ? old.value : input.first;
+  const drafted = input.kind === "field" && input.id === typing && old?.value !== old?.first;
+  const kept = old !== undefined && (old.first === input.first || drafted) ? old.value : input.first;
   const choice = input.kind === "select" || input.kind === "segmented";
   return choice ? offeredValue(input, kept) : kept;
 }
@@ -239,12 +240,13 @@ function settled(input, old) {
 /** Brings the held values up to date with a new view tree: a new input starts at its first
  * value, a held value stays while its first value is unchanged, a pick the choices no longer
  * offer falls back to the selected choice, and an input the tree no longer holds is dropped.
- * Inputs: the tree and the map of input id to {first, value}. */
-export function settle(tree, held) {
+ * The field being typed in keeps a changed value whatever its first value becomes. Inputs:
+ * the tree, the map of input id to {first, value} and the focused input's id, if any. */
+export function settle(tree, held, typing) {
   const next = new Map();
   for (const input of inputsOf(tree, [])) {
     invariant(!next.has(input.id), "input ids are unique");
-    next.set(input.id, { first: input.first, value: settled(input, held.get(input.id)) });
+    next.set(input.id, { first: input.first, value: settled(input, held.get(input.id), typing) });
   }
   held.clear();
   for (const [id, entry] of next) held.set(id, entry);
