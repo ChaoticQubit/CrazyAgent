@@ -1035,3 +1035,22 @@ fn only_a_workflow_asker_may_ask_a_choice_with_no_recommendation() {
     );
     ask(&tx, "workflow:1.fix", &plain, 1).unwrap();
 }
+
+#[test]
+fn the_pending_questions_of_a_prefix_are_listed_and_no_other() {
+    let mut db = store();
+    let first = ask_one(&mut db, "agent:a", &new("p", "one")).unwrap();
+    let second = ask_one(&mut db, "agent:b", &new("q", "two")).unwrap();
+    ask_one(&mut db, "workflow:a", &new("p", "three")).unwrap();
+    let settled = ask_one(&mut db, "agent:c", &new("p", "four")).unwrap();
+    settle_one(&mut db, settled, 1, How::Dismiss).unwrap();
+
+    let listed = pending_of(&db, "agent:").unwrap();
+    assert_eq!(
+        listed,
+        [
+            (first, "agent:a".to_owned()),
+            (second, "agent:b".to_owned())
+        ]
+    );
+}

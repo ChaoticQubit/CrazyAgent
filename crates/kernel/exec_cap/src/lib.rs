@@ -4,6 +4,7 @@
 use kernel_processes::exec::Size;
 use kernel_processes::exec::{Owner, RunId, Runs};
 use kernel_sandbox::net::SandboxRemote;
+use kernel_sandbox::profile::env::agent_variable_allowed;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -232,9 +233,7 @@ pub fn confined_harness(
     harnessed(installed, granted, harness, values, None)
 }
 
-/// The variable a run's own token is handed to its harness in, for the tool that asks the
-/// owner.
-pub const ASK_TOKEN_ENV: &str = "MCP_ASK_CHANNEL";
+pub use kernel_sandbox::profile::env::ASK_VARIABLE as ASK_TOKEN_ENV;
 
 /// [`confined_harness`] for a run that may ask the owner: its token is also set, in
 /// [`ASK_TOKEN_ENV`].
@@ -273,10 +272,7 @@ fn harnessed(
     }
     let mut pairs = harness_pairs(values, installed.sandbox().agent_home())?;
     if let Some(token) = token {
-        let plain = token
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
-        if !plain || !(32..=128).contains(&token.len()) {
+        if !agent_variable_allowed(OsStr::new(ASK_TOKEN_ENV), OsStr::new(token)) {
             return Err(ENV_REFUSED);
         }
         pairs.push((ASK_TOKEN_ENV, OsString::from(token)));

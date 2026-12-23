@@ -15,6 +15,10 @@ use std::process::Command;
 /// The environment variable that carries a launch's [`LineageToken`] to every process it
 /// starts.
 pub const LINEAGE_VARIABLE: &str = "CRAZYAGENT_LINEAGE";
+
+/// The variable a run's own token is handed to its harness in, for the tool that asks the
+/// owner. Its value must be 64 lowercase hex characters.
+pub const ASK_VARIABLE: &str = "CRAZYAGENT_ASK_KEY";
 const TOKEN_BYTES: usize = 16;
 
 /// A random value every process of one launch inherits in [`LINEAGE_VARIABLE`], so the launch's
@@ -91,6 +95,10 @@ pub fn agent_variable_allowed(name: &OsStr, value: &OsStr) -> bool {
     }
     if name == LINEAGE_VARIABLE {
         return value.to_str().is_some_and(LineageToken::valid);
+    }
+    if name == ASK_VARIABLE {
+        let token = value.as_encoded_bytes();
+        return token.len() == 64 && token.iter().all(|byte| b"0123456789abcdef".contains(byte));
     }
     if AGENT_GIT_ENV
         .iter()

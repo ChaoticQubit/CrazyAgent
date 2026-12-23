@@ -31,7 +31,7 @@ const SOCKET_NAME: &str = "ask";
 /// first line, then its own input, all to the socket named by the first argument. The token
 /// is never an argument.
 const BRIDGE: &str =
-    "{ printf '%s\\n' \"$MCP_ASK_CHANNEL\"; exec /bin/cat; } | exec /usr/bin/nc -U \"$1\"";
+    "{ printf '%s\\n' \"$CRAZYAGENT_ASK_KEY\"; exec /bin/cat; } | exec /usr/bin/nc -U \"$1\"";
 
 /// The harness's own limit on one tool call: far past any wait for a person.
 const CLAUDE_CALL_MS: u64 = 2_147_483_647;

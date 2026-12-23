@@ -860,6 +860,28 @@ fn a_confined_harness_child_sees_each_kind_pair() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn an_asking_launch_takes_only_a_run_token_and_sets_it_once() {
+    let boundary = macos::Boundary::new();
+    let mut harness = Command::new("/usr/bin/env");
+    harness.current_dir(&boundary.project);
+    let asking = |token: &str| {
+        confined_harness_asking(
+            &boundary.installed,
+            &boundary.project,
+            &harness,
+            &claude_full(),
+            token,
+        )
+    };
+    assert_eq!(asking("short").err(), Some(ENV_REFUSED));
+    let token = "0a".repeat(32);
+    let text = macos::child_output(asking(&token).expect("launched"));
+    let set = format!("{ASK_TOKEN_ENV}={token}");
+    assert_eq!(text.lines().filter(|line| *line == set).count(), 1);
+}
+
 /// A harness launch leaves each base-owned name as the boundary set it: every such line a
 /// plain launch's child holds is byte-equal in the harness launch's child.
 #[cfg(target_os = "macos")]

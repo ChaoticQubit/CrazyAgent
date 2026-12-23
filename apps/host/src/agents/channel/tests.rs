@@ -317,6 +317,7 @@ fn asking(codex: bool) -> String {
     };
     format!(
         "#!/bin/sh\n{find}printf 'SOCKET %s\\n' \"$sock\"\n\
+         printf 'KEY:%s:KEY\\n' \"$CRAZYAGENT_ASK_KEY\"\n\
          {{ printf '%s\\n' '{ASK}'; exec /bin/sleep 60; }} | /bin/sh -c \"$bridge\" sh \"$sock\"\n"
     )
 }
@@ -478,4 +479,82 @@ fn a_run_reaches_its_own_socket_and_no_other() {
         seen.contains("BLOCKED") && !seen.contains("REACHED"),
         "{seen}"
     );
+}
+
+/// Every file under a folder whose bytes hold a needle. Output: their paths.
+fn holding(folder: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).expect("a folder") {
+        let entry = entry.expect("an entry");
+        let kind = entry.file_type().expect("a type");
+        if kind.is_dir() {
+            found.extend(holding(&entry.path(), needle));
+        } else if kind.is_file() {
+            let bytes = fs::read(entry.path()).expect("read");
+            if bytes.windows(needle.len()).any(|window| window == needle) {
+                found.push(entry.path());
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_runs_token_is_in_no_file_of_the_state_or_the_project() {
+    let live = Live::new();
+    let agent = live.start("claude-code");
+    live.question(&agent);
+    live.case.printed(&agent, ":KEY");
+    let out = live
+        .case
+        .caps
+        .output(PLUGIN, agent.id.clone(), 0)
+        .expect("output");
+    let out = String::from_utf8_lossy(&out.data).into_owned();
+    let token = out
+        .split("KEY:")
+        .nth(1)
+        .and_then(|rest| rest.split(':').next());
+    let token = token.expect("the key");
+    assert_eq!(token.len(), 64);
+    for folder in [live.case.state_root(), live.case.project.clone()] {
+        assert_eq!(holding(&folder, token.as_bytes()), Vec::<PathBuf>::new());
+    }
+}
+
+#[test]
+fn a_typed_answer_and_a_lone_comment_come_back_as_the_owners_words() {
+    let live = Live::new();
+    let asked = [
+        (store::Kind::Text, Vec::new(), "free-text"),
+        (
+            store::Kind::Single,
+            vec!["a".to_owned(), "b".to_owned()],
+            "single",
+        ),
+    ];
+    for (kind, options, key) in asked {
+        let question = NewQuestion {
+            project: "p1".into(),
+            key: key.into(),
+            question: "Why?".into(),
+            kind,
+            recommended: options.first().cloned(),
+            options,
+            context: None,
+        };
+        let mut db = live.database();
+        let tx = db.transaction().expect("a write");
+        let id = store::ask(&tx, "agent:x", &question, 1).expect("asked");
+        tx.commit().expect("committed");
+        let find = |live: &Live| {
+            live.questions()
+                .into_iter()
+                .find(|q| q.id == id)
+                .expect("kept")
+        };
+        let words = "because\n\"quoted\" $(true)";
+        live.owner(&find(&live), Some((Vec::new(), Some(words.to_owned()))));
+        assert_eq!(find(&live).answer.as_deref(), Some(words));
+    }
 }
