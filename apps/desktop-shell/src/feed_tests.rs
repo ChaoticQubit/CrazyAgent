@@ -71,13 +71,22 @@ fn a_new_watch_over_a_long_history_reports_once_when_it_reaches_the_head() {
         let stub = Stub::start(log(&head)).await;
         let (session, feed) = (stub.session(), Feed::default());
         let watched = watch(&["wf.Ran", "wf.Ended"]);
-        for reported in [json!([]), json!([]), json!(["wf.Ended", "wf.Ran"]), json!([])] {
+        for reported in [
+            json!([]),
+            json!([]),
+            json!(["wf.Ended", "wf.Ran"]),
+            json!([]),
+        ] {
             let pulled = feed.pull(&session, &watched).await.unwrap();
             assert_eq!(kinds(&pulled), &reported);
         }
         head.fetch_add(2 * pages + 2, Ordering::SeqCst);
         let busy = feed.pull(&session, &watched).await.unwrap();
-        assert_eq!(kinds(&busy), &json!(["wf.Ran"]), "a caught-up stem is not starved");
+        assert_eq!(
+            kinds(&busy),
+            &json!(["wf.Ran"]),
+            "a caught-up stem is not starved"
+        );
     });
 }
 
