@@ -119,7 +119,7 @@ test("every syntax colour meets WCAG AA 4.5:1 on the editor background", () => {
 });
 
 test("the themes take their grounds, text and accent from the desktop palette", () => {
-  const css = read("../../desktop/src/ui/tokens.css");
+  const css = read("../../desktop-shell/frontend/page.css");
   const light = palette(css, false);
   const dark = palette(css, true);
   const expected = {
@@ -162,7 +162,7 @@ test("the themes take their grounds, text and accent from the desktop palette", 
 });
 
 test("every workbench colour of each theme is a colour of its desktop palette, but the named few", () => {
-  const css = read("../../desktop/src/ui/tokens.css");
+  const css = read("../../desktop-shell/frontend/page.css");
   const offPalette = { dark: ["editorInfo.foreground", "widget.shadow"], light: ["editorInfo.foreground"] };
   for (const [kind, theme] of Object.entries(themes)) {
     const colours = new Set(Object.values(palette(css, kind === "dark")).filter(Boolean));

@@ -13,7 +13,7 @@
     "noUnusedParameters": true,
     "erasableSyntaxOnly": true,
     "skipLibCheck": true,
-    "typeRoots": ["./node_modules/@types", "../desktop/node_modules/@types"],
+    "typeRoots": ["./node_modules/@types"],
     "types": ["node", "vscode"]
   },
   "include": ["src"]
