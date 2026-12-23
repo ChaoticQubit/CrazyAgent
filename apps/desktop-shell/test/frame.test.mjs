@@ -410,7 +410,7 @@ test("a plugin's host call is answered under its own name", async () => {
   assert.deepEqual(workers[0].posted.at(-1), { type: "host_reply", id: 0, reply: { ok: 1 } });
 });
 
-test("closing or stopping one of a plugin's two pages keeps the session the other one uses", () => {
+test("closing or stopping one of a plugin's two pages keeps the session the other one uses, and a stop drops waiting calls", () => {
   const closed = [];
   const session = { answer: async () => ({ reply: {}, uncertain: false }), close: (...args) => closed.push(args) };
   const two = place({ route: "*", slot: "nav", page: "nav" }, {});
@@ -421,7 +421,7 @@ test("closing or stopping one of a plugin's two pages keeps the session the othe
   frame.go(location.hash);
   assert.ok(workers[1].ended > 0);
   assert.equal(workers[0].ended, 0);
-  assert.deepEqual(closed, []);
+  assert.deepEqual(closed, [["alpha", false]]);
 });
 
 test("the Theme area is built by the frame and leaves the page on another area", () => {

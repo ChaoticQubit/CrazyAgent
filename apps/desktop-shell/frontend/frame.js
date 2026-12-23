@@ -130,7 +130,7 @@ export function createFrame(env) {
 
   function show(plugin, state) {
     plugin.last = state;
-    if (state.kind === "stopped" && !sibling(plugin)) env.session?.close(plugin.name, false);
+    if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
     if (state.kind !== "drawn") return;
