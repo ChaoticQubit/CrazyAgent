@@ -167,7 +167,7 @@ fn a_save_is_checked_versioned_and_read_back() {
         );
         assert_eq!(
             launch_paths(storage, PROJECT).unwrap().hidden,
-            [secret.clone()]
+            std::slice::from_ref(&secret)
         );
         assert!(!kernel_plugin_host::manifest::is_plugin_id(super::OWNER));
     });

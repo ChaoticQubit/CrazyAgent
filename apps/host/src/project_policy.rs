@@ -65,9 +65,8 @@ impl LaunchPaths {
             .filter_map(|text| extra_paths::checked(hooks, text, data_root).ok())
             .collect();
         let (mut sandbox, _) = sandbox.allow_extra_reads(&reads)?;
-        let hidden =
-            hidden_paths::checked_all(&self.hidden, project_root).map_err(|code| invalid(code))?;
-        hidden_paths::none_tracked(hooks, project_root, &hidden).map_err(|code| invalid(code))?;
+        let hidden = hidden_paths::checked_all(&self.hidden, project_root).map_err(invalid)?;
+        hidden_paths::none_tracked(hooks, project_root, &hidden).map_err(invalid)?;
         for folder in &hidden {
             sandbox = sandbox.hide(folder)?;
         }
