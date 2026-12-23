@@ -11,6 +11,7 @@ mod rows {
     use std::io::{Read, Write};
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     const CLAUDE: &str = "@anthropic-ai/claude-code";
     const CODEX: &str = "@openai/codex";
@@ -492,11 +493,7 @@ mod rows {
         let case = Case::new();
         let (ready, go) = (case.scratch().join("ready"), case.scratch().join("go"));
         for fifo in [&ready, &go] {
-            let made = std::process::Command::new("mkfifo")
-                .arg(fifo)
-                .status()
-                .expect("mkfifo runs");
-            assert!(made.success());
+            mkfifo(fifo);
         }
         case.node_stub(&stub(None, 0, Some((&ready, &go))));
         let layout = case.layout.clone();
@@ -504,24 +501,97 @@ mod rows {
             let _scope = LayoutScope::enter(&layout);
             pinned(&cli(CODEX, Verb::Install)).map(|ran| ran.code)
         });
-        let mut said = String::new();
-        fs::File::open(&ready)
-            .expect("the ready fifo")
-            .read_to_string(&mut said)
-            .expect("npm is running");
+        within("npm signals ready", move || {
+            let mut said = String::new();
+            fs::File::open(&ready)
+                .expect("the ready fifo")
+                .read_to_string(&mut said)
+                .expect("npm is running");
+        });
         let lock = case.setup().prefix_lock;
         assert!(
             PrefixLock::try_take(&lock).expect("a probe").is_none(),
             "the prefix lock is free while npm runs"
         );
-        let mut release = fs::OpenOptions::new()
-            .write(true)
-            .open(&go)
-            .expect("the go fifo");
-        release.write_all(b"go\n").expect("release npm");
-        drop(release);
+        within("npm takes the release", move || {
+            let mut release = fs::OpenOptions::new()
+                .write(true)
+                .open(&go)
+                .expect("the go fifo");
+            release.write_all(b"go\n").expect("release npm");
+        });
         assert_eq!(runner.join().expect("the runner"), Ok(0));
         assert!(PrefixLock::try_take(&lock).expect("a probe").is_some());
+    }
+
+    fn within<T: Send + 'static>(what: &str, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || sender.send(work()));
+        receiver
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("{what}: no result before the deadline"))
+    }
+
+    fn mkfifo(path: &Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+    }
+
+    #[test]
+    fn a_held_prefix_lock_is_refused_when_the_wait_ends() {
+        let case = Case::new();
+        case.setup().prepare().expect("the setup folders");
+        let path = case.setup().prefix_lock;
+        let held = PrefixLock::take(&path).expect("the first holder");
+        let waiting = path.clone();
+        let refused = within("the bounded wait", move || {
+            PrefixLock::take_within(&waiting, Duration::from_millis(30)).map(|_| ())
+        });
+        assert_eq!(refused, Err("install_lock_failed"));
+        drop(held);
+        assert!(PrefixLock::take_within(&path, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn a_linked_pinned_node_folder_is_refused_and_runs_nothing() {
+        let case = Case::new();
+        case.node_stub(&stub(None, 0, None));
+        let node = case.setup().node;
+        let elsewhere = case.root().join("setup/other-node");
+        fs::rename(&node, &elsewhere).expect("moved aside");
+        symlink(&elsewhere, &node).expect("a linked node folder");
+        assert_eq!(
+            pinned(&cli(CODEX, Verb::Install)).map(|_| ()),
+            Err("install_node_missing")
+        );
+        assert_eq!(case.runs(), 0);
+    }
+
+    #[test]
+    fn a_hard_linked_npm_config_is_refused_and_keeps_the_other_files_bytes() {
+        let case = Case::new();
+        case.setup().prepare().expect("the setup folders");
+        let victim = case.root().join("victim");
+        fs::write(&victim, b"keep me").expect("the victim");
+        fs::remove_file(case.setup().user_config).expect("the config");
+        fs::hard_link(&victim, case.setup().user_config).expect("a hard link");
+        assert_eq!(case.setup().prepare(), Err("install_setup_unsafe"));
+        assert_eq!(fs::read(&victim).expect("the victim"), b"keep me");
+    }
+
+    #[test]
+    fn a_fifo_in_place_of_an_npm_config_is_refused_without_waiting() {
+        let case = Case::new();
+        case.setup().prepare().expect("the setup folders");
+        let config = case.setup().user_config;
+        fs::remove_file(&config).expect("the config");
+        mkfifo(&config);
+        let setup = case.setup();
+        let refused = within("prepare over a fifo", move || setup.prepare());
+        assert_eq!(refused, Err("install_setup_unsafe"));
     }
 
     struct Prefix {

@@ -94,6 +94,15 @@ const NOFOLLOW: i32 = {
     flag as i32
 };
 
+/// The `O_NONBLOCK` flag in the form `OpenOptionsExt::custom_flags` takes, so an open of a
+/// FIFO returns instead of waiting for a peer.
+#[cfg(unix)]
+const NONBLOCK: i32 = {
+    let flag = rustix::fs::OFlags::NONBLOCK.bits();
+    assert!(flag <= i32::MAX as u32, "the flag fits an i32");
+    flag as i32
+};
+
 /// The Windows error while another handle holds a lock on the file, `ERROR_LOCK_VIOLATION`.
 #[cfg(windows)]
 const LOCK_VIOLATION: i32 = 33;
@@ -346,7 +355,7 @@ impl SetupFolders {
     /// makes the two npm config files empty and private. A name that is a link, not a
     /// folder or file, or shared refuses. Output: done, or `install_setup_unsafe`.
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         const UNSAFE: &str = "install_setup_unsafe";
         let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
@@ -364,15 +373,16 @@ impl SetupFolders {
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(false)
                 .mode(0o600)
-                .custom_flags(NOFOLLOW)
+                .custom_flags(NOFOLLOW | NONBLOCK)
                 .open(config)
                 .map_err(|_| UNSAFE)?;
             let found = file.metadata().map_err(|_| UNSAFE)?;
-            if !found.is_file() {
+            if !found.is_file() || found.nlink() != 1 {
                 return Err(UNSAFE);
             }
+            file.set_len(0).map_err(|_| UNSAFE)?;
         }
         Ok(())
     }
