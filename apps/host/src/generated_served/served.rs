@@ -2,6 +2,7 @@
 /// each plugin-served capability namespace, from the crate of the plugin that serves it.
 pub fn served() -> sdk_host::generated::Served<'static> {
     sdk_host::generated::Served {
+        agent_desk: &crazyagent_plugin_agents::AGENT_DESK,
         context: &crazyagent_plugin_context::CONTEXT,
         installer: &crazyagent_plugin_installers::INSTALLER,
         model: &crazyagent_plugin_model_access::MODEL,

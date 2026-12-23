@@ -1,7 +1,8 @@
 use super::{
-    agents, context, context_rows, editor, events, exec, fs, installer, landing, message_rows,
-    model, model_rows, model_store, net, process, project_policy, project_rows, projects,
-    questions, sandbox, secrets, service, settings, storage, update, workflow, workflow_graphs,
+    agent_desk, agents, context, context_rows, editor, events, exec, fs, installer, landing,
+    message_rows, model, model_rows, model_store, net, process, project_policy, project_rows,
+    projects, questions, sandbox, secrets, service, settings, storage, update, workflow,
+    workflow_graphs,
 };
 use crate::Refusal;
 
@@ -9,6 +10,108 @@ use crate::Refusal;
 /// Only the kernel's bus gateway implements it; each plugin gets a host bound to
 /// its own id, so a plugin never names itself or reaches a provider.
 pub trait Host {
+    /// Calls agent_desk.start (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_start(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<agent_desk::Agent, Refusal>;
+
+    /// Calls agent_desk.list (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_list(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::AgentList, Refusal>;
+
+    /// Calls agent_desk.output (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_output(
+        &self,
+        id: alloc::string::String,
+        from: u64,
+    ) -> Result<agent_desk::AgentOutput, Refusal>;
+
+    /// Calls agent_desk.send (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_send(
+        &self,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.stop (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_stop(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.interrupt (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_interrupt(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.restart (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_restart(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.changes (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_changes(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<agent_desk::ChangeList, Refusal>;
+
+    /// Calls agent_desk.accept (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_accept(&self, id: alloc::string::String)
+    -> Result<agent_desk::Accepted, Refusal>;
+
+    /// Calls agent_desk.discard (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.restore (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.undo (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_undo(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.update (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_update(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.branches (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_branches(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::BranchList, Refusal>;
+
+    /// Calls agent_desk.commit_owner_files (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_commit_owner_files(
+        &self,
+        project: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<agent_desk::Accepted, Refusal>;
+
+    /// Calls agent_desk.finished (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_finished(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::AgentList, Refusal>;
+
+    /// Calls agent_desk.remove (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.cleanup (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_cleanup(&self) -> Result<agent_desk::CleanupSettings, Refusal>;
+
+    /// Calls agent_desk.save_cleanup (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_save_cleanup(&self, settings: agent_desk::CleanupSettings)
+    -> Result<(), Refusal>;
+
+    /// Calls agent_desk.leftovers (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_leftovers(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::LeftoverList, Refusal>;
+
+    /// Calls agent_desk.remove_leftover (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_remove_leftover(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_start(
         &self,

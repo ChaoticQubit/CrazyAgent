@@ -1,0 +1,119 @@
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
+type AgentList { items: list<Agent> }
+type ChangedFile { path: text, status: text }
+type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
+type Accepted { commit: text }
+type BranchList { items: list<text> }
+enum CleanupMode { after_days, once_landed, manual }
+type CleanupSettings { mode: CleanupMode, days: u16 }
+type LeftoverList { items: list<text> }
+type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
+capability agent_desk.start(project: text, harness: text, task: text) -> Agent
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.list(project: text) -> AgentList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.output(id: text, from: u64) -> AgentOutput
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.send(id: text, text: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.stop(id: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.interrupt(id: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.restart(id: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.changes(id: text, after: u32) -> ChangeList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.accept(id: text) -> Accepted
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.discard(id: text) -> unit
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
+capability agent_desk.restore(id: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.undo(id: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.update(id: text) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.branches(project: text) -> BranchList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.commit_owner_files(project: text, message: text) -> Accepted
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
+capability agent_desk.finished(project: text) -> AgentList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.remove(id: text) -> unit
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
+capability agent_desk.cleanup() -> CleanupSettings
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.save_cleanup(settings: CleanupSettings) -> unit
+  tier: t2
+  needs: agent_desk.write
+  access: write
+  words: "Start, steer and land your agents"
+capability agent_desk.leftovers(project: text) -> LeftoverList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.remove_leftover(project: text, name: text) -> unit
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
