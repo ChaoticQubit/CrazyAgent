@@ -27,6 +27,8 @@ pub mod owner_auth;
 mod poll_support;
 #[cfg(test)]
 mod projects_ns_tests;
+#[cfg(test)]
+mod projects_served_tests;
 /// The periodic prune of plugin events, and the floor an emit's prune stops under.
 pub mod prune;
 /// The sink of plugin events over the 2.5 state: each batch counted against its plugin's

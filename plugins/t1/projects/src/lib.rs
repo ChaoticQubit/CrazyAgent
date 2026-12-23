@@ -127,8 +127,8 @@ pub struct Projects;
 pub static PROJECTS: Projects = Projects;
 
 impl Serve for Projects {
-    /// Serves one page of projects to a calling plugin, read through `project_rows.page`
-    /// with the host the gateway bound to the projects plugin. Inputs: that host, the calling plugin's
+    /// Serves one page of projects to a calling plugin, read from the projects plugin's
+    /// namespace with the host the gateway bound to it. Inputs: that host, the calling plugin's
     /// id, the id the page starts after and the page size, 1 to 32. Output: the page, or the refusal.
     fn list(
         &self,
@@ -137,7 +137,7 @@ impl Serve for Projects {
         after: Option<String>,
         limit: u16,
     ) -> Result<ProjectPage, Refusal> {
-        let page = list(host, after, limit)?;
+        let page = page(host, after, limit)?;
         let items: alloc::vec::Vec<ProjectView> = page
             .rows
             .into_iter()

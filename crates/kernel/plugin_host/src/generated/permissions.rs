@@ -667,7 +667,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 9] = [
     BundledGrant {
         plugin: "projects",
         tier: Tier::T1,
-        permissions: &["fs.move", "fs.watch", "project_rows.read"],
+        permissions: &["fs.move", "fs.watch", "storage.read"],
         essential: true,
         capabilities: &["projects"],
         subscribes: &[],

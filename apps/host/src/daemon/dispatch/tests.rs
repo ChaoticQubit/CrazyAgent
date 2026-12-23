@@ -93,7 +93,7 @@ fn a_switched_off_plugin_is_refused_by_the_call() {
         )
     };
     assert_eq!(keys("workflow")["refusal"]["kind"], "plugin_off");
-    assert_eq!(keys("projects")["refusal"]["kind"], "not_granted");
+    assert_eq!(keys("keys-help")["refusal"]["kind"], "not_granted");
 }
 
 /// A refused call counts in the host's refusal sink, which a later leaf drains.

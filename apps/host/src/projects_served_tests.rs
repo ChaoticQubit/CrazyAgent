@@ -1,0 +1,166 @@
+use bus_gateway::{Grants, Refusals, Switches};
+use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
+use kernel_plugin_host::permission::{BundledGrant, Tier};
+use sdk::generated::projects::{self, ProjectPage, ProjectView};
+use sdk::{Capability, Refusal};
+use sdk_host::{Bound, Providers};
+use std::cell::RefCell;
+
+use crate::generated_served::served::served;
+use crate::projects_ns_tests::{TestStorage, record};
+
+/// The plugin under test, the one that serves `projects.*`.
+pub(crate) const PLUGIN: &str = "projects";
+
+/// A plugin holding every `projects.*` permission the caller of these verbs needs.
+pub(crate) const READER: &str = "reader";
+
+/// A plugin holding nothing.
+pub(crate) const BARE: &str = "bare";
+
+/// The permissions the reader holds.
+const READER_HOLDS: &[&str] = &["projects.read"];
+
+/// The refusals a row saw, one capability name each.
+#[derive(Default)]
+pub(crate) struct Recorded(pub(crate) RefCell<Vec<&'static str>>);
+
+impl Refusals for Recorded {
+    fn refused(&self, _: &'static str, capability: &Capability, _: &Refusal) {
+        self.0.borrow_mut().push(capability.name);
+    }
+}
+
+/// Switches with only the projects plugin turned off.
+pub(crate) struct ProjectsOff;
+
+impl Switches for ProjectsOff {
+    fn is_on(&self, plugin: &str) -> bool {
+        plugin != PLUGIN
+    }
+}
+
+/// The grants the rows run under: the bundled projects plugin exactly as it ships, a
+/// reader and a bare plugin. Output: the grant table.
+pub(crate) fn grants() -> Grants {
+    let shipped = *BUNDLED_GRANTS
+        .iter()
+        .find(|grant| grant.plugin == PLUGIN)
+        .expect("the projects plugin is bundled");
+    let plain = |plugin, permissions| BundledGrant {
+        plugin,
+        tier: Tier::T1,
+        permissions,
+        essential: false,
+        capabilities: &[],
+        subscribes: &[],
+    };
+    Grants::from_table(
+        &[shipped, plain(READER, READER_HOLDS), plain(BARE, &[])],
+        &PERMISSIONS,
+    )
+    .expect("the test grants build")
+}
+
+/// Runs one call as a plugin through the real gateway and the generated serving host, with
+/// the row's providers. Inputs: the providers, the switches, the sink, the caller and the
+/// call. Output: the call's answer.
+pub(crate) fn served_call<T>(
+    providers: &Providers<'_>,
+    switches: &dyn Switches,
+    refusals: &dyn Refusals,
+    caller: &'static str,
+    call: impl FnOnce(&dyn sdk::Host) -> T,
+) -> T {
+    let grants = grants();
+    let gateway = bus_gateway::Gateway::new(&grants, refusals, switches);
+    let served = served();
+    let host = Bound::serving(gateway.bind(caller), providers, &served);
+    call(&host)
+}
+
+/// The providers of a row that only reads and writes the namespace. Input: the store.
+/// Output: the providers.
+fn storage_only(test: &TestStorage) -> Providers<'_> {
+    Providers {
+        storage: test,
+        ..Providers::NONE
+    }
+}
+
+/// Calls `projects.list` as one plugin. Inputs: the store, the switches, the sink, the
+/// caller, the id to read past and the page size. Output: the served page or the refusal.
+fn list(
+    test: &TestStorage,
+    switches: &dyn Switches,
+    refusals: &Recorded,
+    caller: &'static str,
+    after: Option<&str>,
+    limit: u16,
+) -> Result<ProjectPage, Refusal> {
+    served_call(&storage_only(test), switches, refusals, caller, |host| {
+        projects::list(host, after.map(str::to_owned), limit)
+    })
+}
+
+#[test]
+fn list_serves_the_namespace_heads_page_by_page() {
+    let test = TestStorage::new();
+    let refusals = Recorded::default();
+    for index in 0..33 {
+        let id = format!("p{index:03}");
+        test.put_record(&format!("p/{id}"), &record(&id, "Name", index));
+    }
+    let first = list(&test, &bus_gateway::AllOn, &refusals, READER, None, 32).unwrap();
+    assert!(first.more);
+    assert_eq!(first.items.len(), 32);
+    assert_eq!(
+        first.items[0],
+        ProjectView {
+            id: "p000".to_owned(),
+            name: "Name".to_owned(),
+            repository_count: 0,
+        }
+    );
+    let second = list(
+        &test,
+        &bus_gateway::AllOn,
+        &refusals,
+        READER,
+        Some("p031"),
+        32,
+    )
+    .unwrap();
+    assert!(!second.more);
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].id, "p032");
+    assert_eq!(test.put_calls.get(), 0);
+}
+
+#[test]
+fn list_refuses_a_caller_without_projects_read() {
+    let test = TestStorage::new();
+    let refusals = Recorded::default();
+    assert_eq!(
+        list(&test, &bus_gateway::AllOn, &refusals, BARE, None, 32),
+        Err(Refusal::NotGranted {
+            capability: "projects.list",
+            needs: "projects.read",
+        })
+    );
+    assert_eq!(test.keys_calls.get(), 0);
+    assert_eq!(*refusals.0.borrow(), ["projects.list"]);
+}
+
+#[test]
+fn list_of_a_switched_off_projects_plugin_reads_no_storage() {
+    let test = TestStorage::new();
+    let refusals = Recorded::default();
+    assert_eq!(
+        list(&test, &ProjectsOff, &refusals, READER, None, 32),
+        Err(Refusal::Failed {
+            code: "capability_provider_off".to_owned(),
+        })
+    );
+    assert_eq!(test.keys_calls.get(), 0);
+}
