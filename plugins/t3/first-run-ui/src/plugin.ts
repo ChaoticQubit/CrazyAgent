@@ -8,6 +8,14 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
 
+const KINDS = [
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "model.ModelChanged",
+];
+
 const ACCOUNTS_PAGE = 64;
 
 type StepId = "tools" | "harnesses" | "accounts";
@@ -37,9 +45,9 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
-  if (!listed.ok) return reply(stack());
+  if (!listed.ok) return reply(stack(), KINDS);
   const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
+  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack(), KINDS);
   const done: Record<StepId, boolean | null> = {
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
     harnesses: listed.value.every((one) => one.path !== null),
@@ -47,7 +55,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   };
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
-  if (current === undefined) return reply(stack());
+  if (current === undefined) return reply(stack(), KINDS);
   const body: Tree[] = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
@@ -62,8 +70,11 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(button("Check again", "check"), button("Skip for now", `skip:${current.id}`)),
-  ));
+    row(
+      ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
+      button("Skip for now", `skip:${current.id}`),
+    ),
+  ), KINDS);
 }
 
 /** Skips a step or queues an install; "check" changes nothing and the redraw reads again.

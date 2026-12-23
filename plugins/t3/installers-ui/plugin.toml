@@ -3,11 +3,14 @@ tier = "t3"
 kind = "ui"
 version = 1
 permissions = [
+  "harness.events",
   "harness.read",
   "harness.write",
+  "installer.events",
   "installer.read",
   "installer.settings_write",
   "installer.write",
+  "setup.events",
   "setup.read",
   "setup.write",
 ]

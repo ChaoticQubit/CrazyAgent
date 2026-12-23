@@ -430,7 +430,18 @@ function saveRefresh(
 )                        {
   return call(host, SAVE_REFRESH, { project, settings }, () => null);
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh };
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -1505,7 +1516,18 @@ function setReset(
     () => null,
   );
 }
-return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
+
+const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
+
+function decodeModelEvent(kind        , body      )                    {
+  switch (kind) {
+    case "ModelChanged":
+      return { kind: "ModelChanged", body: body                 };
+    default:
+      return null;
+  }
+}
+return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m8 = (() => {
@@ -1616,6 +1638,17 @@ const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
 const { readSetup, setupPanel } = __m9;
 
+const KINDS = [
+  "questions.QuestionAsked",
+  "questions.QuestionSettled",
+  "projects.ProjectsChanged",
+  "model.ModelChanged",
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+];
+
 let expanded = false;
 
 async function render(host      , _input             )                       {
@@ -1624,7 +1657,7 @@ async function render(host      , _input             )                       {
   const names = await readNames(host);
   const needs = needsList(waiting, names ?? new Map(), setup.accounts ?? [], expanded);
   const linked = setup.accounts?.some((account) => !account.signed_in) ?? false;
-  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)));
+  return reply(stack(...needs, ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
 }
 
 async function act(host      , action                         )                {

@@ -2,6 +2,20 @@ plugin = "dashboard-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["harness.read", "model.read", "projects.read", "projects.write", "questions.read", "setup.read"]
+permissions = [
+  "harness.events",
+  "harness.read",
+  "installer.events",
+  "installer.read",
+  "model.events",
+  "model.read",
+  "projects.events",
+  "projects.read",
+  "projects.write",
+  "questions.events",
+  "questions.read",
+  "setup.events",
+  "setup.read",
+]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

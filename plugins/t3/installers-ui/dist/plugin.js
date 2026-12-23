@@ -712,6 +712,15 @@ const { harnessAct, harnessSection } = __m5;
 const { installTool, toolSection } = __m7;
 const { SAVED, save, updateSection } = __m8;
 
+const KINDS = [
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "installer.HarnessUpdateEnded",
+  "installer.HarnessUpdateSettingsSaved",
+];
+
 let note = "";
 
 async function render(host      , _input             )                       {
@@ -722,7 +731,7 @@ async function render(host      , _input             )                       {
     await harnessSection(host),
     await toolSection(host),
     await updateSection(host),
-  ));
+  ), KINDS);
 }
 
 async function act(host      , action                                                                                )                {

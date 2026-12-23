@@ -794,7 +794,18 @@ function setReset(
     () => null,
   );
 }
-return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset };
+
+const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
+
+function decodeModelEvent(kind        , body      )                    {
+  switch (kind) {
+    case "ModelChanged":
+      return { kind: "ModelChanged", body: body                 };
+    default:
+      return null;
+  }
+}
+return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m3 = (() => {
@@ -1205,6 +1216,14 @@ const { button, clean, heading, reply, row, stack, text } = __m4;
 const { installTool, toolSection } = __m7;
 const { harnessStep, installHarnesses } = __m8;
 
+const KINDS = [
+  "harness.HarnessPathChosen",
+  "installer.HarnessQueued",
+  "installer.HarnessInstallEnded",
+  "setup.SetupQueued",
+  "model.ModelChanged",
+];
+
 const ACCOUNTS_PAGE = 64;
 
 const STEPS                                                                         = [
@@ -1229,9 +1248,9 @@ async function render(host      , _input             )                       {
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
-  if (!listed.ok) return reply(stack());
+  if (!listed.ok) return reply(stack(), KINDS);
   const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
+  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack(), KINDS);
   const done                                 = {
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
     harnesses: listed.value.every((one) => one.path !== null),
@@ -1239,7 +1258,7 @@ async function render(host      , _input             )                       {
   };
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
-  if (current === undefined) return reply(stack());
+  if (current === undefined) return reply(stack(), KINDS);
   const body         = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
@@ -1254,8 +1273,11 @@ async function render(host      , _input             )                       {
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(button("Check again", "check"), button("Skip for now", `skip:${current.id}`)),
-  ));
+    row(
+      ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
+      button("Skip for now", `skip:${current.id}`),
+    ),
+  ), KINDS);
 }
 
 async function act(host      , action                                                                                )                {
