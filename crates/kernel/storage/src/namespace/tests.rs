@@ -416,14 +416,12 @@ fn the_namespace_walk_skips_nested_checkouts_and_the_claude_folder() {
 /// Whether a source file may name a plugin's namespace without the gateway's grant check.
 /// Input: the path from the repo root. Output: true for the bus gateway's source, the
 /// storage crate's own test-only files that make a namespace (its namespace tests and its
-/// perf rows), the one engine budget row that times a plugin write through the engine's
-/// own appender and the host's projects namespace test fixture; false for every other file.
+/// perf rows) and the host's projects namespace test fixture; false for every other file.
 fn exempt(path: &Path) -> bool {
     path.starts_with("crates/kernel/bus_gateway/src")
         || path == Path::new("crates/kernel/storage/src/namespace/tests.rs")
         || path == Path::new("crates/kernel/storage/src/perf_tests.rs")
         || path.starts_with("crates/kernel/storage/src/perf_tests")
-        || path == Path::new("crates/crazyagent/src/storage/migrations/tests/pins/budget.rs")
         || path == Path::new("apps/host/src/projects_ns_tests.rs")
 }
 
@@ -446,7 +444,6 @@ fn a_storage_perf_row_is_exempt_and_product_code_is_not() {
     for path in [
         "crates/kernel/storage/src/perf_tests.rs",
         "crates/kernel/storage/src/perf_tests/store.rs",
-        "crates/crazyagent/src/storage/migrations/tests/pins/budget.rs",
         "apps/host/src/projects_ns_tests.rs",
     ] {
         assert!(exempt(Path::new(path)), "{path}");
@@ -455,18 +452,18 @@ fn a_storage_perf_row_is_exempt_and_product_code_is_not() {
     for path in [
         "crates/kernel/storage/src/namespace.rs",
         "crates/kernel/storage/src/lib.rs",
-        "crates/crazyagent/src/lib.rs",
+        "apps/host/src/lib.rs",
         "crates/kernel/processes/src/perf_tests/update.rs",
-        "crates/crazyagent/src/storage/migrations.rs",
-        "crates/crazyagent/src/storage/migrations/tests/pins/restore.rs",
-        "crates/crazyagent/src/storage/migrations/tests/pins",
+        "crates/kernel/storage/src/migrations.rs",
+        "crates/kernel/storage/src/migrations/tests/pins/restore.rs",
+        "crates/kernel/storage/src/migrations/tests/pins",
         "apps/host/src/sdk_storage.rs",
     ] {
         assert!(!exempt(Path::new(path)), "{path}");
     }
     for path in [
         "crates/kernel/storage/src/namespace.rs",
-        "crates/crazyagent/src/storage/migrations.rs",
+        "crates/kernel/storage/src/migrations.rs",
         "crates/kernel/bus_gateway/src/lib.rs",
         "crates/x/src/contests.rs",
         "crates/x/src/latests.rs",
@@ -477,12 +474,9 @@ fn a_storage_perf_row_is_exempt_and_product_code_is_not() {
     }
 }
 
-/// Every `storage.*` provider outside the gateway that mints a namespace: the engine's and
-/// the host's, each only for the caller id the bus set.
-const STORAGE_PROVIDERS: [&str; 2] = [
-    "crates/crazyagent/src/sdk_storage.rs",
-    "apps/host/src/sdk_storage.rs",
-];
+/// Every `storage.*` provider outside the gateway that mints a namespace: the host's, only
+/// for the caller id the bus set.
+const STORAGE_PROVIDERS: [&str; 1] = ["apps/host/src/sdk_storage.rs"];
 
 /// The one mint a storage provider holds: `fn own(caller)` over the bus-set caller id.
 const MINT: &str = "fn own(caller: &str) -> Result<Namespace, Refusal> {\n    \

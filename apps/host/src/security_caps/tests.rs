@@ -235,13 +235,13 @@ fn a_net_refusal_keeps_its_code_and_kind() {
     ));
 }
 
-/// The host and engine source files, each with whether it is a test file:
+/// The host source files, each with whether it is a test file:
 /// named `tests.rs`, ending `_tests.rs`, or under a `tests` folder. Output: path, flag and
 /// text per file.
 fn crate_sources() -> Vec<(std::path::PathBuf, bool, String)> {
     let host = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
-    for root in [host.join("src"), host.join("../../crates/crazyagent/src")] {
+    for root in [host.join("src")] {
         let mut pending = vec![root.clone()];
         while let Some(folder) = pending.pop() {
             for entry in std::fs::read_dir(&folder).unwrap() {

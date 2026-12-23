@@ -431,7 +431,7 @@ fn a_hello_for_a_plugin_that_is_not_a_tier_three_ui_plugin_or_of_another_wire_is
     let mut host = Host::start(&base);
     let (endpoint, _line) = host.serving();
     let packet = desktop_packet(&root);
-    for plugin in ["workflow", "agent-quit", "comms"] {
+    for plugin in ["workflow", "agents", "comms"] {
         let refused = call(
             &endpoint,
             &json!({"op":"hello","wire":1,"packet":packet,"plugin":plugin}),

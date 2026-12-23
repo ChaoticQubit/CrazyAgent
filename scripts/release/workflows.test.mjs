@@ -349,71 +349,6 @@ test("macOS release signing keeps the certificate in a job keychain under RUNNER
 });
 
 /**
- * Reads one test exclusion list of the CI workflow's top-level env.
- * Inputs: the workflow text and the list's name. Output: the set of excluded target names,
- * from the key's own line and every following line indented deeper than the key.
- */
-function excluded(text, name) {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => line.startsWith(`  ${name}:`));
-  assert(start >= 0, `no ${name} in the CI env`);
-  const end = lines.findIndex((line, index) => index > start && line.length - line.trimStart().length <= 2);
-  return new Set([lines[start].slice(lines[start].indexOf(":") + 1), ...lines.slice(start + 1, end)].join(" ").split(/\s+/).filter((word) => word && word !== ">-"));
-}
-
-/**
- * Finds the functions in one Rust test file that read `name`: one entry per function, holding
- * its test row when it is a plain unindented `fn` or `async fn` under a test attribute, else
- * no row, so the read counts for the whole target. Inputs: the file text and the name.
- * Output: the entries, in file order.
- */
-function readersOf(text, name) {
-  const readers = new Map();
-  for (const { index } of text.matchAll(new RegExp(name, "g"))) {
-    const before = text.slice(0, index);
-    const fn = [...before.matchAll(/^([ \t]*)([^\n]*?)\bfn (\w+)\s*[(<]/gm)].at(-1);
-    const plain = fn !== undefined && fn[1] === "" && (fn[2] === "" || fn[2] === "async ");
-    const row = plain && /#\[(?:tokio::)?test[^\]\n]*\]\s*$/.test(before.slice(0, fn.index)) ? fn[3] : undefined;
-    readers.set(fn === undefined ? -1 : fn.index, { row });
-  }
-  assert(readers.size <= text.split(name).length - 1);
-  return [...readers.values()];
-}
-
-/**
- * Names the test targets a file under crates/crazyagent/tests/ belongs to: its own target for
- * a top-level file, else every top-level target that declares the module folder it sits in.
- * Inputs: the path relative to that folder and the top-level files' texts by target. Output:
- * the target names.
- */
-function targetsOf(path, tops) {
-  const parts = path.split(/[\\/]/);
-  if (parts.length === 1) return [path.slice(0, -3)];
-  const module = new RegExp(`^\\s*(?:pub\\s+)?mod ${parts[0]};`, "m");
-  return [...tops].filter(([, text]) => module.test(text)).map(([target]) => target);
-}
-
-test("the srt guard credits a read to a test row only when it sits in that row's own unindented fn, and counts readers, not mentions (#499 F1)", () => {
-  const row = "#[test]\nfn a() {\n    let srt = std::env::var_os(\"CRAZYAGENT_SRT\").expect(\"CRAZYAGENT_SRT\");\n}\n";
-  assert.deepEqual(readersOf(row, "CRAZYAGENT_SRT"), [{ row: "a" }], "two mentions in one row are one reader");
-  assert.deepEqual(readersOf("#[tokio::test(flavor = \"multi_thread\")]\nasync fn b() {\n    CRAZYAGENT_SRT;\n}\n", "CRAZYAGENT_SRT"), [{ row: "b" }]);
-  for (const [label, helper] of [
-    ["an impl helper", "struct Fixture;\nimpl Fixture {\n    fn srt() {\n        CRAZYAGENT_SRT;\n    }\n}\n"],
-    ["a pub helper", "pub fn srt() {\n    CRAZYAGENT_SRT;\n}\n"],
-    ["a pub(crate) helper", "pub(crate) fn srt() {\n    CRAZYAGENT_SRT;\n}\n"],
-    ["a const helper", "const fn srt() {\n    CRAZYAGENT_SRT;\n}\n"],
-    ["a row inside a module", "mod inner {\n    #[test]\n    fn c() {\n        CRAZYAGENT_SRT;\n    }\n}\n"],
-  ]) {
-    assert.deepEqual(readersOf(`#[test]\nfn a() {}\n${helper}`, "CRAZYAGENT_SRT"), [{ row: undefined }], `${label} after a row counts for the whole target`);
-  }
-  const tops = new Map([["e2e_add_existing", "mod e2e_support;\n"], ["onboarding", "#![cfg(unix)]\n\nmod research_support;\n"], ["harness_catalog_owner", "fn a() {}\n"]]);
-  assert.deepEqual(targetsOf("e2e_support/mod.rs", tops), ["e2e_add_existing"], "a support module counts for every target that declares it");
-  assert.deepEqual(targetsOf("research_support/fixtures/mod.rs", tops), ["onboarding"]);
-  assert.deepEqual(targetsOf("harness_catalog_owner.rs", tops), ["harness_catalog_owner"]);
-  assert.deepEqual(targetsOf("orphan/mod.rs", tops), [], "a module no target declares names none, which the guard refuses");
-});
-
-/**
  * Lists the matrix entries of one job, read from its `include:` list in block form: an entry
  * starts with `- key: value` at 10-space indent and goes on with `key: value` at 12.
  * Inputs: the workflow text and the job name. Output: one object of strings per entry.
@@ -435,6 +370,18 @@ function matrixEntries(workflowText, job) {
 }
 
 const FARM_OS = Object.freeze(["linux", "macos", "windows"]);
+
+/**
+ * Reads one list of a workflow's top-level env. Inputs: the workflow text and the list's name.
+ * Output: its words, from the key's own line and every following line indented deeper.
+ */
+function envList(text, name) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`  ${name}:`));
+  assert(start >= 0, `no ${name} in the workflow env`);
+  const end = lines.findIndex((line, index) => index > start && line.length - line.trimStart().length <= 2);
+  return new Set([lines[start].slice(lines[start].indexOf(":") + 1), ...lines.slice(start + 1, end)].join(" ").split(/\s+/).filter((word) => word && word !== ">-"));
+}
 
 /**
  * Lists the matrix entries of one test farm job kind across its per-OS jobs, `<kind>-<os>`.
@@ -488,7 +435,7 @@ test("every test farm part is one matrix entry that uploads one JUnit report, ev
     }
   }
   const parts = [...rust.map((entry) => `${entry.os}-rust-${entry.part}`), ...node.map((entry) => `${entry.os}-node-${entry.part}`), "linux-bun-1", ...[...jobs.matchAll(/^ {10}name: farm-junit-([a-z0-9-]+)$/gm)].map((match) => match[1])];
-  assert.deepEqual([...excluded(farm, "FARM_PARTS")].sort(), parts.sort(), "the report expects exactly the parts the matrices run");
+  assert.deepEqual([...envList(farm, "FARM_PARTS")].sort(), parts.sort(), "the report expects exactly the parts the matrices run");
   const report = (all, label, name) => {
     const keep = all.findIndex((step) => /^ *- name: Keep a JUnit report for this part\n *if: always\(\)\n/.test(step));
     assert(keep >= 0 && all[keep].includes('if [ ! -s "$FARM_JUNIT" ]; then'), `${label} writes a failing report when none was written`);

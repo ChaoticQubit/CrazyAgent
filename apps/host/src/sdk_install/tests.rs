@@ -602,10 +602,11 @@ fn only_the_installers_plugin_holds_process_install() {
     assert_eq!(holders, ["installers"]);
 }
 
-/// The bundled agent-quit plugin calling `process.install` is refused by the gateway and
+/// A bundled plugin without the grant calling `process.install` is refused by the gateway and
 /// logged once, and the provider is never reached.
 #[test]
-fn agent_quit_calling_process_install_is_refused_and_logs_one_call_refused() {
+fn a_bundled_plugin_without_the_grant_calling_process_install_is_refused_and_logs_one_call_refused()
+{
     let refusals = HostRefusals::new();
     let gateway = Gateway::new(bundled_grants(), &refusals, &AllOn);
     let provider = InstallCaps::with(never_run);

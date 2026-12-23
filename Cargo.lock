@@ -1108,14 +1108,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crazyagent-plugin-agent-quit"
-version = "2.5.0"
-dependencies = [
- "crazyagent-plugin-check",
- "crazyagent-sdk",
-]
-
-[[package]]
 name = "crazyagent-plugin-agents"
 version = "2.5.0"
 dependencies = [

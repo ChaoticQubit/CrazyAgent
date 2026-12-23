@@ -3,5 +3,5 @@
   "crates/crazyagent-win-sandbox/src/dacl.rs": 1980,
   "crates/crazyagent-win-sandbox/tests/boundary.rs": 1638,
   "crates/kernel/processes/src/terminal/tmux/tests.rs": 3434,
-  "scripts/release/workflows.test.mjs": 1541
+  "scripts/release/workflows.test.mjs": 1488
 }
