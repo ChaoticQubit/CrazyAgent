@@ -21,6 +21,10 @@ const fixtures = (extra = {}, signed_in = false, provider = "claude") => ({
   "model.catalog": CATALOG,
   "model.add": ok("1"),
   "model.remove": ok(null),
+  "harness.list": ok([
+    { id: "claude-code", name: "Claude Code", path: "/bin/claude", version: null, chosen: false },
+    { id: "codex", name: "Codex", path: "/bin/codex", version: null, chosen: false },
+  ]),
   "harness.sign_in": view("starting"),
   "harness.sign_in_status": view("waiting", { url: URL_CLAUDE, wants_code: true }),
   "harness.sign_in_code": ok(null),
@@ -136,4 +140,30 @@ test("leaving a finished sign-in keeps the account", async () => {
   await plugin.act("signin-start");
   await plugin.act("add-close");
   assert.deepEqual(called(plugin, "model.remove"), []);
+});
+
+test("Get ready for agents names each blocker with the page that fixes it", async () => {
+  const missing = ok([{ id: "claude-code", name: "Claude Code", path: null, version: null, chosen: false }]);
+  const plugin = await open({ "harness.list": missing });
+  await plugin.act("open:1");
+  const page = await draw(plugin);
+  const words = texts(page);
+  for (const each of ["Get ready for agents", "Claude Code isn't installed.", "It isn't signed in.",
+    "No project uses a pool with this account."]) assert.ok(words.includes(each), each);
+  for (const id of ["go:settings:harnesses", "signin-open", "go:settings:pools"]) {
+    assert.equal(actions(page).filter((each) => each === id).length, 1, id);
+  }
+});
+
+test("a signed-in account in a project's pool is ready, and a key account never is", async () => {
+  const pools = ok({ pools: [{ id: "a", name: "A", members: ["1"], projects: ["p"], strategy: null, fallback_allowed: false }] });
+  const ready = await open({ "model.pools": pools }, true);
+  await ready.act("open:1");
+  assert.ok((await shown(ready)).includes("Ready for agents."));
+  const key = ok({ ...profile().ok, method: "api_key", keyed: true });
+  const keyed = await open({ "model.pools": pools, "model.profile": key }, true);
+  await keyed.act("open:1");
+  const words = await shown(keyed);
+  assert.ok(words.includes("Agents run only on a ChatGPT or Claude sign-in for now."));
+  assert.ok(!words.includes("Ready for agents."));
 });

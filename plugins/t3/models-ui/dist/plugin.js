@@ -1342,10 +1342,53 @@ return { adding, addPage, addAct };
 })();
 
 const __m7 = (() => {
+const { list } = __m2;
+const { button, clean, heading, row, stack, text } = __m0;
+const { harnessOf, subscriptionProvider } = __m5;
+const blocker = (words        , ...fix                 )       =>
+  fix.length === 0 ? text(words, "warning") : row(text(words, "warning"), ...fix);
+
+async function harnessBlocker(host      , provider        )                           {
+  const listed = await list(host);
+  if (!listed.ok) return [];
+  const needed = listed.value.find((one) => one.id === harnessOf(provider));
+  if (needed === undefined || needed.path !== null) return [];
+  return [blocker(clean(`${needed.name} isn't installed.`), button("View harnesses", "go:settings:harnesses"))];
+}
+
+async function readyPart(
+  host      ,
+  account         ,
+  set                       ,
+  pools                        ,
+  signIn             ,
+)                           {
+  if (set === null) return [];
+  const own = set.method === "subscription" && subscriptionProvider(account.provider);
+  const blockers         = [];
+  if (!own) {
+    blockers.push(blocker("Agents run only on a ChatGPT or Claude sign-in for now."));
+  } else {
+    blockers.push(...await harnessBlocker(host, account.provider));
+    if (!account.signed_in) blockers.push(blocker("It isn't signed in.", ...(signIn === null ? [] : [signIn])));
+  }
+  if (pools !== null && !pools.some((pool) => pool.members.includes(account.id) && pool.projects.length > 0)) {
+    blockers.push(blocker("No project uses a pool with this account.", button("Open pools", "go:settings:pools")));
+  }
+  return [stack(
+    heading("Get ready for agents"),
+    ...(blockers.length === 0 ? [text("Ready for agents.", "success")] : blockers),
+  )];
+}
+return { readyPart };
+})();
+
+const __m8 = (() => {
 const { signOut } = __m2;
 const { check, pools, profile, remove, rename } = __m3;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { adding, addAct, addPage } = __m6;
+const { readyPart } = __m7;
 const { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } = __m5;
 const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m4;
 let after                = null;
@@ -1410,10 +1453,8 @@ const subscribed = (held       )          =>
 async function signInPart(host      , held       )                           {
   if (!subscribed(held)) return [];
   if (panel?.account === held.account.id) return [await signInPanel(host, panel)];
-  return [row(
-    button(held.account.signed_in ? "Sign in again" : "Sign in", "signin-open"),
-    ...(held.account.signed_in ? [button("Sign out", "signin-out")] : []),
-  )];
+  if (!held.account.signed_in) return [];
+  return [row(button("Sign in again", "signin-open"), button("Sign out", "signin-out"))];
 }
 
 function details(held       , list                 , signing                 )       {
@@ -1519,7 +1560,11 @@ async function accountsPage(host      )                {
   const list = poolRead.ok ? poolRead.value.pools : null;
   const current = held.find((each) => each.account.id === opened);
   const drawer = current === undefined ? []
-    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], await signInPart(host, current))];
+    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], [
+      ...await readyPart(host, current.account, current.profile, list,
+        panel?.account === current.account.id ? null : button("Sign in", "signin-open")),
+      ...await signInPart(host, current),
+    ])];
   return stack(...head, button("Add account", "add-open"), ...drawer, ...listed(held, read.value.more, list));
 }
 
@@ -1620,7 +1665,7 @@ async function accountsAct(host      , id        , inputs                       
 return { accountsPage, accountsAct };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { setLiveMaster, setPlan, setStrategy } = __m3;
 const { el, heading, stack } = __m0;
 const { field, form, hint, picker, why } = __m4;
@@ -1733,7 +1778,7 @@ async function saveChoice(host      , id        , inputs        )               
 return { STRATEGIES, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { providerRetry, setProviderRetry } = __m3;
 const { el, heading, stack } = __m0;
 const { form, hint, picker, why } = __m4;
@@ -1762,12 +1807,12 @@ async function saveRetry(host      , choice        )                            
 return { retrySection, saveRetry };
 })();
 
-const __m10 = (() => {
+const __m11 = (() => {
 const { pools, ranking, removePool, savePool, schedule } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m8;
+const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m9;
 const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m4;
-const { retrySection, saveRetry } = __m9;
+const { retrySection, saveRetry } = __m10;
 const MEMBERS_MAX = 15;
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
@@ -2087,8 +2132,8 @@ return { poolsPage, poolsAct };
 })();
 
 const { reply } = __m0;
-const { accountsAct, accountsPage } = __m7;
-const { poolsAct, poolsPage } = __m10;
+const { accountsAct, accountsPage } = __m8;
+const { poolsAct, poolsPage } = __m11;
 
 let page = "accounts";
 

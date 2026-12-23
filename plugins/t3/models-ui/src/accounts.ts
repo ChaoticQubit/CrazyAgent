@@ -5,6 +5,7 @@ import type { Account, AccountProfile, Pool } from "../../../../crates/sdk/ts/sr
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { adding, addAct, addPage } from "./add.ts";
+import { readyPart } from "./ready.ts";
 import { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } from "./sign_in.ts";
 import type { Panel } from "./sign_in.ts";
 import { allAccounts, andList, failed, field, form, hint, note, picker, why } from "./common.ts";
@@ -72,14 +73,13 @@ function confirmDelete(held: Entry, list: readonly Pool[]): Tree {
 const subscribed = (held: Entry): boolean =>
   held.profile?.method === "subscription" && subscriptionProvider(held.account.provider);
 
-/** The sign-in part of the drawer: the open panel, else the buttons that fit the account. */
+/** The sign-in part of the drawer: the open panel, else the buttons that fit the account. A
+ * signed-out account's "Sign in" is drawn by its blocker, so it is not repeated here. */
 async function signInPart(host: Host, held: Entry): Promise<readonly Tree[]> {
   if (!subscribed(held)) return [];
   if (panel?.account === held.account.id) return [await signInPanel(host, panel)];
-  return [row(
-    button(held.account.signed_in ? "Sign in again" : "Sign in", "signin-open"),
-    ...(held.account.signed_in ? [button("Sign out", "signin-out")] : []),
-  )];
+  if (!held.account.signed_in) return [];
+  return [row(button("Sign in again", "signin-open"), button("Sign out", "signin-out"))];
 }
 
 function details(held: Entry, list: readonly Pool[], signing: readonly Tree[]): Tree {
@@ -185,7 +185,11 @@ export async function accountsPage(host: Host): Promise<Tree> {
   const list = poolRead.ok ? poolRead.value.pools : null;
   const current = held.find((each) => each.account.id === opened);
   const drawer = current === undefined ? []
-    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], await signInPart(host, current))];
+    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], [
+      ...await readyPart(host, current.account, current.profile, list,
+        panel?.account === current.account.id ? null : button("Sign in", "signin-open")),
+      ...await signInPart(host, current),
+    ])];
   return stack(...head, button("Add account", "add-open"), ...drawer, ...listed(held, read.value.more, list));
 }
 
