@@ -865,7 +865,7 @@ fn the_capabilities_key_refuses_anything_but_distinct_snake_stems() {
 
 /// A `kind = "ui"` manifest text with the given tier, permissions, module and files.
 /// Inputs: the four values as TOML. Output: the text.
-fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
+pub(crate) fn ui_text(tier: &str, permissions: &str, module: &str, files: &str) -> String {
     format!(
         "plugin = \"keys-help\"\ntier = {tier}\nkind = \"ui\"\nversion = 1\n\
          permissions = {permissions}\nmodule = {module}\nfiles = {files}\n"
@@ -1004,35 +1004,6 @@ fn a_ui_manifest_holding_any_other_capability_permission_is_refused_with_its_cod
     assert_eq!(
         ui_held("projects.write_all"),
         Err("plugin_manifest_invalid")
-    );
-}
-
-fn ui_holding(words: &[&str]) -> Result<(), &'static str> {
-    let list = format!("[\"{}\"]", words.join("\", \""));
-    let text = ui_text("\"t3\"", &list, "\"keys-help.js\"", "[\"keys-help.js\"]");
-    manifest::parse(&text).map(|_| ()).map_err(|no| no.code)
-}
-
-#[test]
-fn a_ui_manifest_watches_only_the_events_of_a_stem_it_reads() {
-    for stem in ["harness", "installer", "questions", "setup", "workflow"] {
-        let (read, events) = (format!("{stem}.read"), format!("{stem}.events"));
-        assert_eq!(ui_holding(&[&read, &events]), Ok(()), "{stem}");
-        for unread in [vec![events.as_str()], vec![&events, "projects.read"]] {
-            assert_eq!(
-                ui_holding(&unread),
-                Err("plugin_manifest_not_allowed"),
-                "{unread:?}"
-            );
-        }
-    }
-    assert_eq!(
-        ui_holding(&["questions.answer", "questions.events"]),
-        Err("plugin_manifest_not_allowed")
-    );
-    assert_eq!(
-        ui_holding(&["keys.read", "keys.events"]),
-        Err("plugin_manifest_not_allowed")
     );
 }
 
