@@ -1,3 +1,4 @@
+use crate::prune;
 use crate::sdk_storage::HostLog;
 use bus_gateway::{EMIT_BATCH_MAX, Emits};
 use kernel_storage::StorageError;
@@ -8,7 +9,7 @@ use rusqlite::Transaction;
 use sdk::Refusal;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The refusal of a batch past its plugin's budget, the one store refusal a plugin sees by
 /// its own code.
@@ -41,11 +42,36 @@ impl<'l, 'a, 'c> HostEmits<'l, 'a, 'c> {
         Self { log, at_ms, floor }
     }
 
+    /// A sink whose floor is the bundled plugins' subscriptions, so a pass never tombstones
+    /// an event one of them has not read. Inputs: the log and the time its events carry.
+    /// Output: the sink.
+    pub fn bundled(log: &'l HostLog<'a, 'c>, at_ms: u64) -> Self {
+        Self::new(log, at_ms, &prune::bundled_floor)
+    }
+
+    /// Appends a batch as [`Self::append_batch`] does and, when it is refused, takes back the
+    /// count of events it appended before the refusal, since the log rolls them back: a
+    /// refused batch never spends the request's allowance. Inputs: the open appender, the
+    /// plugin id and the events. Output: Ok, or the budget's or the store's refusal.
+    fn append(
+        &self,
+        appender: &mut Appender<'a, 'c>,
+        provider: &'static str,
+        events: &[(&'static str, &[u8])],
+    ) -> Result<(), StorageError> {
+        let mark = appender.appended();
+        let result = self.append_batch(appender, provider, events);
+        if result.is_err() {
+            appender.rewind(mark);
+        }
+        result
+    }
+
     /// Counts a batch against its plugin's budget and appends it, then, on the plugin's first
     /// emit of a minute, runs one pass that tombstones plugin events past the keep days.
     /// Inputs: the open appender, the plugin id and the events. Output: Ok, or the budget's
     /// or the store's refusal, after which the log undoes all of it.
-    fn append(
+    fn append_batch(
         &self,
         appender: &mut Appender<'a, 'c>,
         provider: &'static str,

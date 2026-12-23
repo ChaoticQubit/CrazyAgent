@@ -472,3 +472,35 @@ fn the_read_before_an_append_never_scans_the_log() {
         "the read scans the whole log: {plan:#?}"
     );
 }
+
+/// Rewinding the count after a rolled back batch frees the allowance the batch spent, and
+/// the next append takes the seq the rolled back rows held.
+#[test]
+fn rewinding_to_a_mark_restores_the_transaction_allowance_after_a_rollback() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+    assert_eq!(log.appended(), 0);
+    log.append(&plugin_draft("One")).unwrap();
+    let mark = log.appended();
+    tx.execute_batch("SAVEPOINT batch").unwrap();
+    log.append(&plugin_draft("Two")).unwrap();
+    log.append(&plugin_draft("Three")).unwrap();
+    assert_eq!(log.appended(), 3);
+    tx.execute_batch("ROLLBACK TO batch; RELEASE batch")
+        .unwrap();
+    log.rewind(mark);
+    assert_eq!(log.appended(), 1);
+    assert_eq!(log.append(&plugin_draft("Four")).unwrap(), 3);
+    assert_eq!(log.appended(), 2);
+}
+
+/// A rewind past what the transaction appended is a caller bug and panics.
+#[test]
+#[should_panic(expected = "a rewind goes back, never forward")]
+fn rewinding_past_the_appended_count_panics() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let mut log = Appender::owner(&tx, 4, passing(), any).unwrap();
+    log.rewind(1);
+}

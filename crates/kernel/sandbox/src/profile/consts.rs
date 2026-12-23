@@ -217,6 +217,7 @@ pub const ENGINE_SECRET_FILES: &[&str] = &[
     "engine.db-shm",
     "engine.db-journal",
     "owner.sock",
+    "host.sock",
     "github.json",
     "github.toml",
     "owner-tui.cap",

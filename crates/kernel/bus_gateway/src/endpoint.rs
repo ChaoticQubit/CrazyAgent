@@ -1,7 +1,8 @@
 use std::io;
 use std::path::Path;
 
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use zeroize::Zeroize;
 
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -480,6 +481,74 @@ pub(crate) async fn bind_owner_socket(
     Ok(listener)
 }
 
+/// Holds a buffer that carries a secret and wipes it over its whole capacity when dropped,
+/// unless disarmed, so an error, a cut-off future or a panic never frees the bytes as they are.
+pub struct Wiping<'b> {
+    buffer: &'b mut Vec<u8>,
+    armed: bool,
+}
+
+impl<'b> Wiping<'b> {
+    /// Guards a buffer, which is wiped at the drop. Input: the buffer. Output: the guard.
+    pub fn new(buffer: &'b mut Vec<u8>) -> Self {
+        Self {
+            buffer,
+            armed: true,
+        }
+    }
+
+    /// The guarded buffer. Output: it.
+    pub fn buffer(&mut self) -> &mut Vec<u8> {
+        self.buffer
+    }
+
+    /// Ends the guard without a wipe, for a buffer whose owner takes over the wipe.
+    pub fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Wiping<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.buffer.zeroize();
+        }
+    }
+}
+
+/// Reads one frame into a buffer: a big-endian u32 length, then that many bytes. A length of
+/// zero or over `bytes_max` is refused before any byte of the body is read or allocated. A
+/// read that fails or is cut off part-way leaves the buffer wiped and empty. Inputs: the
+/// stream, the bound, 1 to `u32::MAX`, and the empty buffer. Output: the frame in the buffer
+/// with its 4-byte length first, or `invalid_frame_length`, or the error reading the stream.
+///
+/// # Panics
+///
+/// When the buffer is not empty.
+pub async fn read_into<S: AsyncRead + Unpin>(
+    stream: &mut S,
+    bytes_max: usize,
+    buffer: &mut Vec<u8>,
+) -> io::Result<()> {
+    assert!(bytes_max > 0 && u32::try_from(bytes_max).is_ok());
+    assert!(buffer.is_empty(), "a frame is read into an empty buffer");
+    let length = stream.read_u32().await? as usize;
+    if length == 0 || length > bytes_max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid_frame_length",
+        ));
+    }
+    buffer.resize(length + 4, 0);
+    let mut guard = Wiping::new(buffer);
+    guard.buffer()[..4].copy_from_slice(&(length as u32).to_be_bytes());
+    stream.read_exact(&mut guard.buffer()[4..]).await?;
+    assert_eq!(guard.buffer().len(), length + 4);
+    assert!(guard.buffer().len() <= bytes_max + 4);
+    guard.disarm();
+    Ok(())
+}
+
 /// Reads one frame: a big-endian u32 length, then that many bytes. A length of zero or over
 /// `bytes_max` is refused before any byte of the body is read or allocated. Inputs: the
 /// stream and the bound, 1 to `u32::MAX`. Output: the frame with its 4-byte length first, or
@@ -488,20 +557,20 @@ pub async fn read_frame<S: AsyncRead + Unpin>(
     stream: &mut S,
     bytes_max: usize,
 ) -> io::Result<Vec<u8>> {
-    assert!(bytes_max > 0 && u32::try_from(bytes_max).is_ok());
-    let length = stream.read_u32().await? as usize;
-    if length == 0 || length > bytes_max {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid_frame_length",
-        ));
-    }
-    let mut frame = vec![0; length + 4];
-    frame[..4].copy_from_slice(&(length as u32).to_be_bytes());
-    stream.read_exact(&mut frame[4..]).await?;
-    assert_eq!(frame.len(), length + 4);
-    assert!(frame.len() <= bytes_max + 4);
+    let mut frame = Vec::new();
+    read_into(stream, bytes_max, &mut frame).await?;
     Ok(frame)
+}
+
+/// Writes a reply that may carry a secret and wipes it over its whole capacity, whether the
+/// write ends, fails or is cut off. Inputs: the stream and the reply. Output: Ok, or the
+/// error writing the stream; the reply is empty either way.
+pub async fn write_reply<S: AsyncWrite + Unpin>(
+    stream: &mut S,
+    reply: &mut Vec<u8>,
+) -> io::Result<()> {
+    let mut guard = Wiping::new(reply);
+    stream.write_all(guard.buffer()).await
 }
 
 #[cfg(all(test, unix))]

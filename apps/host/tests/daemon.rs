@@ -7,12 +7,12 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
 use bus_gateway::listener;
 use host::daemon::ENDPOINT_NAME;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::{host_root, spawn_gate};
+#[cfg(unix)]
+use serde_json::{Value, json};
 
 /// The host's usage line, which both the help form and a usage error print.
 const USAGE: &str = "usage: crazyagent-host";
@@ -145,9 +145,10 @@ impl Drop for Host {
     }
 }
 
-/// Sends one request frame to a host and reads what it answers, in a runtime of its own.
-/// A stream the host closed with no byte written reads as no answer on every platform.
-/// Inputs: the endpoint path and the request body. Output: the answer bytes.
+/// Sends one request to a host through the client's own exchange and reads its reply frame, in
+/// a runtime of its own. A host that sends no frame reads as no answer on every platform.
+/// Inputs: the endpoint path and the request body. Output: the reply body, empty when the
+/// exchange failed with `host_unanswered`.
 fn asked(endpoint: &Path, body: &[u8]) -> Vec<u8> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -155,30 +156,12 @@ fn asked(endpoint: &Path, body: &[u8]) -> Vec<u8> {
         .build()
         .unwrap();
     runtime.block_on(async {
-        let mut stream = listener::connect(endpoint, WAIT).await.unwrap();
-        let mut request = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
-        request.extend_from_slice(body);
-        stream.write_all(&request).await.unwrap();
-        let mut answer = Vec::new();
-        match tokio::time::timeout(WAIT, stream.read_to_end(&mut answer)).await {
-            Ok(Ok(_)) => {}
-            Ok(Err(error)) if closed(&error) && answer.is_empty() => {}
-            Ok(Err(error)) => panic!("the host's answer did not read: {error}"),
-            Err(_) => panic!("the host neither answered nor closed within {WAIT:?}"),
+        match listener::exchange(endpoint, body, WAIT).await {
+            Ok(answer) => answer,
+            Err(error) if error.to_string() == "host_unanswered" => Vec::new(),
+            Err(error) => panic!("the host's answer did not read: {error}"),
         }
-        answer
     })
-}
-
-/// Whether an error is how a platform reads a stream the host closed without writing a byte.
-/// Input: the error. Output: the answer.
-fn closed(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::BrokenPipe
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::ConnectionAborted
-    )
 }
 
 /// Every entry of a folder by name with its length, bytes and modification time, so a row
@@ -324,4 +307,206 @@ fn the_windows_state_root_is_private() {
     let held = crazyagent_win_sandbox::private::open_dir(&root)
         .unwrap_or_else(|error| panic!("the host's state root is not private: {error}"));
     drop(held);
+}
+
+#[cfg(unix)]
+/// The hex of the owner packet for the desktop capability file the host made.
+/// Input: the state root. Output: the text.
+fn desktop_packet(root: &Path) -> String {
+    let token = fs::read(root.join("owner-desktop.cap")).unwrap();
+    let mut packet = b"CAO1".to_vec();
+    packet.push(1);
+    packet.extend_from_slice(&token);
+    packet.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(unix)]
+/// Sends one JSON request and parses the answer. Inputs: the endpoint and the request.
+/// Output: the JSON, or null for no bytes.
+fn call(endpoint: &Path, request: &Value) -> Value {
+    let answer = asked(endpoint, &serde_json::to_vec(request).unwrap());
+    if answer.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&answer).unwrap()
+}
+
+#[test]
+fn a_fresh_host_makes_its_store_at_revision_zero() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (_endpoint, _line) = host.serving();
+    assert!(root.join(ENGINE_DATABASE).is_file());
+    let read = host::store::reader(&root).unwrap();
+    let revision: i64 = read
+        .query_row("SELECT revision FROM state WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(revision, 0);
+}
+
+#[cfg(unix)]
+/// Opens a client session as one plugin over the real socket. Inputs: the endpoint, the state
+/// root and the plugin. Output: the session id's hex.
+fn session(endpoint: &Path, root: &Path, plugin: &str) -> String {
+    let hello = call(
+        endpoint,
+        &json!({"op":"hello","wire":1,"packet":desktop_packet(root),"plugin":plugin}),
+    );
+    let token = hello["token"].as_str().expect("a token").to_owned();
+    let opened = call(endpoint, &json!({"op":"open","token":token}));
+    opened["session"].as_str().expect("a session").to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn an_owner_client_opens_a_tier_three_session_with_a_single_use_token() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+
+    let hello = call(
+        &endpoint,
+        &json!({"op":"hello","wire":1,"packet":desktop_packet(&root),"plugin":"keys-help"}),
+    );
+    let token = hello["token"].as_str().expect("a token").to_owned();
+    let opened = call(&endpoint, &json!({"op":"open","token":token}));
+    let id = opened["session"].as_str().expect("a session").to_owned();
+    assert_eq!(
+        call(&endpoint, &json!({"op":"open","token":token}))["refused"],
+        "session_token_refused"
+    );
+    let poll = |after: u64| {
+        call(
+            &endpoint,
+            &json!({"op":"after","session":id,"stem":"workflow","kinds":["WorkflowRunEnded"],"after":after}),
+        )
+    };
+    assert_eq!(poll(0)["refused"], "session_kinds_refused");
+    let wrong = call(
+        &endpoint,
+        &json!({"op":"hello","wire":1,"packet":format!("{}{}", "43414f31", "01".to_owned() + &"00".repeat(32)),"plugin":"keys-help"}),
+    );
+    assert_eq!(wrong["refused"], "hello_refused");
+    assert_eq!(
+        call(&endpoint, &json!({"op":"close","session":id}))["closed"],
+        true
+    );
+    assert_eq!(poll(0)["refused"], "session_unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hello_for_a_plugin_that_is_not_a_tier_three_ui_plugin_or_of_another_wire_is_refused() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let packet = desktop_packet(&root);
+    for plugin in ["workflow", "agent-quit", "comms"] {
+        let refused = call(
+            &endpoint,
+            &json!({"op":"hello","wire":1,"packet":packet,"plugin":plugin}),
+        );
+        assert_eq!(refused["refused"], "session_plugin_unknown", "{plugin}");
+    }
+    for request in [
+        json!({"op":"hello","packet":packet,"plugin":"keys-help"}),
+        json!({"op":"hello","wire":2,"packet":packet,"plugin":"keys-help","newer":1}),
+    ] {
+        assert_eq!(call(&endpoint, &request)["refused"], "wire_version");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_call_through_the_real_host_is_the_gateways_answer_as_the_sessions_plugin() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut host = Host::start(&base);
+    let (endpoint, _line) = host.serving();
+    let id = session(&endpoint, &root, "keys-help");
+
+    let read = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.runs","phase":"render",
+            "input":r#"{"after":null,"limit":10}"#}),
+    );
+    assert!(read["refusal"].is_object(), "{read}");
+    assert!(read["refused"].is_null(), "{read}");
+
+    let storage = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"storage.keys","phase":"render",
+            "input":r#"{"after":null}"#}),
+    );
+    assert!(storage["refusal"].is_object(), "{storage}");
+
+    let render = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.start","phase":"render",
+            "input":r#"{"project":"p","workflow":"w","input":""}"#}),
+    );
+    assert_eq!(render["refused"], "plugin_call_in_render");
+    let act = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.start","phase":"act",
+            "input":r#"{"project":"p","workflow":"w","input":""}"#}),
+    );
+    assert_eq!(act["refused"], "call_write_unserved");
+
+    call(&endpoint, &json!({"op":"close","session":id}));
+    let closed = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"workflow.runs","phase":"render",
+            "input":r#"{"after":null,"limit":10}"#}),
+    );
+    assert_eq!(closed["refused"], "session_unknown");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_host_leaves_old_capabilities_that_its_successor_replaces() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut first = Host::start(&base);
+    let (_endpoint, _line) = first.serving();
+    let old = desktop_packet(&root);
+    drop(first);
+
+    let mut second = Host::start(&base);
+    let (endpoint, _line) = second.serving();
+    let new = desktop_packet(&root);
+    assert_ne!(old, new);
+    let refused = call(
+        &endpoint,
+        &json!({"op":"hello","wire":1,"packet":old,"plugin":"keys-help"}),
+    );
+    assert_eq!(refused["refused"], "hello_refused");
+    let admitted = call(
+        &endpoint,
+        &json!({"op":"hello","wire":1,"packet":new,"plugin":"keys-help"}),
+    );
+    assert!(admitted["token"].is_string());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_behind_a_link_still_serves_an_owner_hello() {
+    let (_folder, base) = fixture_base();
+    let real = base.join("real");
+    fs::create_dir_all(&real).unwrap();
+    let link = base.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut host = Host::start(&link);
+    let (endpoint, _line) = host.serving();
+    let root = state_root(&real);
+    let hello = call(
+        &endpoint,
+        &json!({"op":"hello","wire":1,"packet":desktop_packet(&root),"plugin":"keys-help"}),
+    );
+    assert!(hello["token"].is_string(), "{hello}");
 }

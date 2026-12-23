@@ -1,13 +1,27 @@
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use bus_gateway::listener::{self, ClientLimits};
 
+use crate::gateway;
 use crate::layout::{self, HostLayout};
+#[cfg(unix)]
+use crate::owner_auth::Identity;
+use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys};
+use crate::prune;
 use crate::sdk_exec;
+use crate::serving::Serving;
+use crate::session::{SessionStore, system_fill};
+use crate::store;
+use crate::switches::HostSwitches;
 
-mod unserved;
+mod dispatch;
+mod requests;
+
+use dispatch::Dispatch;
+use requests::{HostOwner, Requests, SocketCheck};
 
 /// The file name of the host's endpoint in its state root: the socket on Unix and the pipe
 /// purpose on Windows.
@@ -23,8 +37,8 @@ const USAGE_CODE: u8 = 2;
 ///
 /// The help form, then the layout of this process's environment, this state root's
 /// single-instance lock, the host folders, the layout and data root every later call reads,
-/// the leftover runs of an earlier host, and the accept loop on the endpoint, which only an
-/// accept failure ends. Input: the arguments after the program name. Output: success for the
+/// the leftover runs of an earlier host, the periodic prune of plugin events, and the accept
+/// loop on the endpoint, which only an accept failure ends. Input: the arguments after the program name. Output: success for the
 /// help form, 2 for any other argument, and failure with the reason on stderr for every
 /// refusal and for the end of the accept loop.
 ///
@@ -67,6 +81,21 @@ fn stopped() -> String {
     let layout = layout::record_host_layout(layout);
     kernel_processes::finding::record_engine_root(layout.state_root());
     eprintln!("host_swept runs={}", sdk_exec::sweep_leftovers(layout));
+    let writer = match store::open(layout.state_root()) {
+        Ok(db) => db,
+        Err(refusal) => return refusal.0,
+    };
+    let reader = match store::reader(layout.state_root()) {
+        Ok(db) => db,
+        Err(refusal) => return refusal.0,
+    };
+    let switches = HostSwitches::load(&writer);
+    let sessions = SessionStore::new(
+        reader,
+        gateway::bundled_grants(),
+        requests::bundled,
+        system_fill,
+    );
     let endpoint = layout.state_root().join(ENDPOINT_NAME);
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
@@ -82,12 +111,132 @@ fn stopped() -> String {
             Ok(listener) => listener,
             Err(error) => return format!("host_bind_failed {error}"),
         };
+        let root = match kernel_sandbox::paths::canonical(layout.state_root())
+            .map_err(|_| OwnerError("owner_root_requires_canonical_trusted_path".to_owned()))
+            .and_then(|path| KeyRoot::open(&path))
+        {
+            Ok(root) => root,
+            Err(error) => return error.0,
+        };
+        let mut created = Vec::new();
+        let owners = match owner_keys(&root, &mut created) {
+            Ok(owners) => owners,
+            Err(error) => {
+                unlink(&root, &created);
+                return error.0;
+            }
+        };
+        let socket = match endpoint_check(&endpoint) {
+            Ok(check) => check,
+            Err(error) => {
+                unlink(&root, &created);
+                return error.0;
+            }
+        };
+        let dispatch = Dispatch::new(
+            layout.state_root().to_path_buf(),
+            gateway::bundled_grants(),
+            switches,
+        );
+        let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
+        let running = Arc::new(Serving::new());
+        let pruner = match prune::spawn(writer, Arc::clone(&running)) {
+            Ok(pruner) => pruner,
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_prune_unavailable {error}");
+            }
+        };
         serving(&endpoint);
-        match listener::serve(listener, limits, unserved::unserved).await {
+        let served = listener::serve(listener, limits, move |frame: Vec<u8>| {
+            let requests = Arc::clone(&requests);
+            async move {
+                tokio::task::spawn_blocking(move || requests.answer(frame))
+                    .await
+                    .unwrap_or_default()
+            }
+        })
+        .await;
+        running.stop();
+        let _ = pruner.join();
+        unlink(&root, &created);
+        match served {
             Ok(()) => "host_serve_ended".to_owned(),
             Err(error) => format!("host_accept_failed {error}"),
         }
     })
+}
+
+/// Makes the two owner capability files in the state root, after clearing the ones an earlier
+/// host left, which this host's lock now makes its own to clear. Inputs: the held state root
+/// and the list the files made are pushed to. Output: the keys, or the refusal.
+fn owner_keys(
+    root: &KeyRoot,
+    created: &mut Vec<Created>,
+) -> Result<OwnerKeys<HostOwner>, OwnerError> {
+    for name in KEYS {
+        if std::fs::symlink_metadata(root.path.join(name)).is_ok() {
+            clear_stale(root, name)?;
+        }
+    }
+    OwnerKeys::create(
+        root,
+        [(true, HostOwner::of(0)), (true, HostOwner::of(1))],
+        created,
+    )
+}
+
+/// Removes one capability file an earlier host left. Inputs: the held state root and the
+/// file name. Output: Ok, or the refusal when the entry is not the private file the host made.
+#[cfg(unix)]
+fn clear_stale(root: &KeyRoot, name: &str) -> Result<(), OwnerError> {
+    let file = root.open_key(name, false)?;
+    root.unlink_owned(name, Identity::of_file(&file)?, false, None)
+}
+
+/// Removes one capability file an earlier host left, once it is the private labelled entry
+/// the host makes. Inputs: the held state root and the file name. Output: Ok, or the refusal.
+#[cfg(windows)]
+fn clear_stale(root: &KeyRoot, name: &str) -> Result<(), OwnerError> {
+    let file = root.open_key(name, false)?;
+    root.held_entry(name, &file, "owner_capability_replaced_or_unsafe")?;
+    drop(file);
+    std::fs::remove_file(root.path.join(name)).map_err(|error| OwnerError(error.to_string()))
+}
+
+/// Removes the capability files this host made, each only while it is still the file made.
+/// Inputs: the held state root and the files made. Output: none.
+fn unlink(root: &KeyRoot, created: &[Created]) {
+    for made in created {
+        let _ = root.unlink_owned(made.name, made.identity, false, Some(&made.file));
+    }
+}
+
+/// The check that the endpoint is still the socket this host bound, by its identity at the
+/// time of the bind. Windows pipes have no file to compare, so the check there admits. Input:
+/// the endpoint path. Output: the check, or the refusal when the endpoint is not a socket.
+#[cfg(unix)]
+fn endpoint_check(endpoint: &Path) -> Result<SocketCheck, OwnerError> {
+    use std::os::unix::fs::FileTypeExt;
+    let held =
+        std::fs::symlink_metadata(endpoint).map_err(|error| OwnerError(error.to_string()))?;
+    if !held.file_type().is_socket() {
+        return Err(OwnerError("owner_socket_unsafe".to_owned()));
+    }
+    let bound = Identity::of(&held);
+    let endpoint = endpoint.to_path_buf();
+    Ok(Box::new(move || {
+        let now =
+            std::fs::symlink_metadata(&endpoint).map_err(|error| OwnerError(error.to_string()))?;
+        Ok(now.file_type().is_socket() && Identity::of(&now) == bound)
+    }))
+}
+
+/// The check that the endpoint is still the pipe this host bound. Input: the endpoint path.
+/// Output: the check, which admits.
+#[cfg(windows)]
+fn endpoint_check(_endpoint: &Path) -> Result<SocketCheck, OwnerError> {
+    Ok(Box::new(|| Ok(true)))
 }
 
 /// Prints the line a client waits for before it connects: the endpoint the host serves, and
