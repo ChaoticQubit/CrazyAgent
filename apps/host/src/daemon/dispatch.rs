@@ -13,8 +13,9 @@ use serde::Deserialize;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::sdk_fs::FsCaps;
-use crate::sdk_questions::QuestionsCaps;
+use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::security_caps::Absent;
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -102,7 +103,12 @@ impl Dispatch {
         let log = HostLog::reading(&tx);
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
-        let questions = QuestionsCaps::new(&log, now_ms());
+        let runs = Runs {
+            grants: self.grants,
+            switches: &self.switches,
+            graphs: &Absent,
+        };
+        let questions = QuestionsCaps::new(&log, now_ms(), runs);
         let providers = Providers {
             questions: &questions,
             storage: &storage,

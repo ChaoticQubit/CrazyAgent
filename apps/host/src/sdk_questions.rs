@@ -1,10 +1,16 @@
-use crate::sdk_storage::HostLog;
+use crate::gateway::host_refusals;
+use crate::sdk_emit::HostEmits;
+use crate::sdk_storage::{HostLog, StorageCaps};
+use bus_gateway::{Gateway, Grants, Switches};
+use crazyagent_plugin_workflow::{Answer, Caller, encode_answer, serve};
 use kernel_storage::StorageError;
 use kernel_storage::namespace::PLUGINS;
 use kernel_storage::questions::{self as store, How};
 use kernel_storage::state_log::{Appender, Draft};
 use sdk::Refusal;
-use sdk::generated::questions;
+use sdk::generated::workflow::{self, Outcome};
+use sdk::generated::{questions, workflow_graphs};
+use sdk_host::{Bound, Providers};
 
 #[cfg(test)]
 mod run_tests;
@@ -42,18 +48,28 @@ const REJECTED: [&str; 8] = [
     "questions_page_invalid",
 ];
 
-/// The host's provider of `questions.*` inside one request. Every write goes through the
-/// request's log, so a question's row and its event are kept or lost together.
-pub struct QuestionsCaps<'l, 'a, 'c> {
-    log: &'l HostLog<'a, 'c>,
-    at_ms: u64,
+/// What settling a workflow run's question needs to finish the block the run waits on.
+#[derive(Clone, Copy)]
+pub struct Runs<'r> {
+    pub grants: &'r Grants,
+    pub switches: &'r dyn Switches,
+    pub graphs: &'r dyn workflow_graphs::Provide,
 }
 
-impl<'l, 'a, 'c> QuestionsCaps<'l, 'a, 'c> {
-    /// A provider over a request's log. Inputs: the log and the time its writes carry.
-    /// Output: the provider.
-    pub fn new(log: &'l HostLog<'a, 'c>, at_ms: u64) -> Self {
-        Self { log, at_ms }
+/// The host's provider of `questions.*` inside one request. Every write goes through the
+/// request's log, so a question's row, its event and the run's step are kept or lost
+/// together: the caller commits the request only when the call succeeded.
+pub struct QuestionsCaps<'l, 'a, 'c, 'r> {
+    log: &'l HostLog<'a, 'c>,
+    at_ms: u64,
+    runs: Runs<'r>,
+}
+
+impl<'l, 'a, 'c, 'r> QuestionsCaps<'l, 'a, 'c, 'r> {
+    /// A provider over a request's log. Inputs: the log, the time its writes carry and
+    /// what finishing a run's block needs. Output: the provider.
+    pub fn new(log: &'l HostLog<'a, 'c>, at_ms: u64, runs: Runs<'r>) -> Self {
+        Self { log, at_ms, runs }
     }
 
     /// Runs one write on the request's log, or refuses `questions_read_only`. Input: the
@@ -90,34 +106,24 @@ impl<'l, 'a, 'c> QuestionsCaps<'l, 'a, 'c> {
         Ok(())
     }
 
-    /// The question with an id, or `questions_not_found`. Input: the id. Output: it.
-    fn found(&self, id: u64) -> Result<store::Question, Refusal> {
+    /// The question with an id and its key, or `questions_not_found`. Input: the id.
+    /// Output: them.
+    fn found(&self, id: u64) -> Result<(store::Question, String), Refusal> {
         let found = store::find(self.log.tx(), id).map_err(refusal)?;
-        let Some((question, _)) = found else {
-            return Err(rejected("questions_not_found"));
-        };
-        Ok(question)
+        found.ok_or_else(|| rejected("questions_not_found"))
     }
 
-    /// Settles a pending question read at `version` and emits `QuestionSettled`. Inputs: the
-    /// question, the version the caller read and how it settles. Output: Settled, or Stale
-    /// when it was settled or changed since, or the refusal.
-    fn settle(
-        &self,
-        question: &store::Question,
-        version: u64,
-        how: How,
-    ) -> Result<questions::Settlement, Refusal> {
-        if question.status != store::Status::Pending || question.version != version {
-            return Ok(questions::Settlement::Stale);
-        }
+    /// Records how a pending question settled and emits `QuestionSettled`. Inputs: the
+    /// question, read pending in this transaction, and how it settles. Output: Ok, or the
+    /// refusal.
+    fn record(&self, question: &store::Question, how: How) -> Result<(), Refusal> {
         let status = match how {
             How::Answer(_) => "answered",
             How::Dismiss | How::Close(_) => "dismissed",
         };
-        let settled = self.write(|appender| {
+        self.write(|appender| {
             let tx = self.log.tx();
-            let settled = store::settle(tx, question.id, version, how, self.at_ms)?;
+            let settled = store::settle(tx, question.id, question.version, how, self.at_ms)?;
             assert_eq!(
                 settled,
                 store::Settlement::Settled,
@@ -127,8 +133,101 @@ impl<'l, 'a, 'c> QuestionsCaps<'l, 'a, 'c> {
                 "id": question.id, "project": question.project, "status": status,
             });
             self.emit(appender, "QuestionSettled", body)
-        });
-        settled.map(|()| questions::Settlement::Settled)
+        })
+    }
+
+    /// Settles a question read at `version` and finishes the block its run waits on, as the
+    /// engine: done with the owner's answer, or refused with no output. A run that is gone
+    /// or has moved on only gets the question settled. Inputs: the question, its key, the
+    /// version the caller read, how it settles, the outcome and the block's output.
+    /// Output: Settled, Stale when it was settled or changed since, or
+    /// `questions_delivery_paused` while the run is paused, or the run's refusal; after a
+    /// refusal the request must not commit.
+    fn settle(
+        &self,
+        (question, key): &(store::Question, String),
+        version: u64,
+        how: How,
+        outcome: Outcome,
+        output: Vec<u8>,
+    ) -> Result<questions::Settlement, Refusal> {
+        if question.status != store::Status::Pending || question.version != version {
+            return Ok(questions::Settlement::Stale);
+        }
+        let (run, step) = origin(&question.asker, key);
+        let sink = HostEmits::bundled(self.log, self.at_ms);
+        let gateway =
+            Gateway::new(self.runs.grants, host_refusals(), self.runs.switches).with_emits(&sink);
+        let storage = StorageCaps::new(self.log, self.at_ms);
+        let providers = Providers {
+            storage: &storage,
+            workflow_graphs: self.runs.graphs,
+            questions: self,
+            ..Providers::NONE
+        };
+        gateway.bind_for(WORKFLOW, &workflow::BLOCK_DONE, |caller| {
+            let host = Bound::new(caller, &providers);
+            let block = waiting_block(&host, run, step)?;
+            self.record(question, how)?;
+            if let Some(block) = block {
+                serve::block_done(
+                    &host,
+                    run,
+                    step,
+                    block,
+                    None,
+                    outcome,
+                    output,
+                    Caller::Engine,
+                )
+                .map_err(undelivered)?;
+            }
+            Ok(questions::Settlement::Settled)
+        })
+    }
+
+    /// Dismisses one question, finishing its run's block as refused. Inputs: the id and the
+    /// version the caller read. Output: as [`Self::settle`].
+    fn dropped(&self, id: u64, version: u64, how: How) -> Result<questions::Settlement, Refusal> {
+        let found = self.found(id)?;
+        self.settle(&found, version, how, Outcome::Refused, Vec::new())
+    }
+}
+
+/// The run and step a workflow question was asked for. Inputs: the asker the host stamped
+/// and the key the ask was checked against. Output: the run and the step.
+fn origin(asker: &str, key: &str) -> (u64, u32) {
+    let asked = asker
+        .strip_prefix(store::WORKFLOW_ASKER_PREFIX)
+        .and_then(|rest| rest.split_once('.'))
+        .and_then(|(run, _)| run.parse::<u64>().ok());
+    let step = key
+        .split_once('.')
+        .and_then(|(_, step)| step.parse::<u32>().ok());
+    asked
+        .zip(step)
+        .expect("only a checked workflow ask is stored")
+}
+
+/// The block a run waits on at `step`, or none when the run is gone or has moved on. Inputs:
+/// the workflow plugin's host, the run and the step. Output: the block's name,
+/// `questions_delivery_paused` while the run is paused, or the run's refusal.
+fn waiting_block(host: &dyn sdk::Host, run: u64, step: u32) -> Result<Option<String>, Refusal> {
+    match serve::status(host, run) {
+        Ok(view) if view.paused.is_some() => Err(rejected("questions_delivery_paused")),
+        Ok(view) => Ok(view.block.filter(|_| view.step == step)),
+        Err(Refusal::Rejected { code }) if code == "workflow_run_unknown" => Ok(None),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// A refusal of the run after its question was recorded, as a `Failed` one, so a bulk
+/// dismiss never tells it as one question's refusal and keeps the rest. Input: the refusal.
+/// Output: it, as `Failed`.
+fn undelivered(refusal: Refusal) -> Refusal {
+    match refusal {
+        Refusal::Rejected { code } => Refusal::Failed { code },
+        other => other,
     }
 }
 
@@ -151,15 +250,16 @@ fn refusal(error: StorageError) -> Refusal {
     }
 }
 
-/// The words stored as the owner's answer: the picked option, then the comment. Inputs:
-/// the question, the picked option numbers and the comment. Output: the words, or
+/// The owner's answer: the words stored, the picked option then the comment, and what the
+/// run's block takes. Inputs: the question, the picked option numbers and the comment.
+/// Output: both, or
 /// `questions_pick_required` for no pick, `questions_option_invalid` for more than one or
 /// an unknown one, `questions_text_invalid` or `questions_answer_invalid` for the comment.
 fn answer_words(
     question: &store::Question,
     picks: &[u16],
     comment: Option<&str>,
-) -> Result<String, Refusal> {
+) -> Result<(String, Answer), Refusal> {
     let [pick] = picks else {
         return Err(rejected(match picks.is_empty() {
             true => "questions_pick_required",
@@ -170,7 +270,11 @@ fn answer_words(
         return Err(rejected("questions_option_invalid"));
     };
     let Some(comment) = comment else {
-        return Ok(option.clone());
+        let answer = Answer {
+            pick: *pick,
+            comment: None,
+        };
+        return Ok((option.clone(), answer));
     };
     if ui::hidden_text(comment) {
         return Err(rejected("questions_text_invalid"));
@@ -180,7 +284,11 @@ fn answer_words(
     if comment.is_empty() || comment.len() > COMMENT_BYTES_MAX || comment.chars().any(control) {
         return Err(rejected("questions_answer_invalid"));
     }
-    Ok(format!("{option}{COMMENT_PREFIX}{comment}"))
+    let answer = Answer {
+        pick: *pick,
+        comment: Some(comment.to_owned()),
+    };
+    Ok((format!("{option}{COMMENT_PREFIX}{comment}"), answer))
 }
 
 /// The store's question as the capability's. Input: the store's. Output: the SDK's.
@@ -216,7 +324,7 @@ fn shown(question: store::Question) -> questions::Question {
     }
 }
 
-impl questions::Provide for QuestionsCaps<'_, '_, '_> {
+impl questions::Provide for QuestionsCaps<'_, '_, '_, '_> {
     fn ask(&self, caller: &'static str, new: questions::NewQuestion) -> Result<u64, Refusal> {
         if caller != WORKFLOW {
             return Err(rejected("questions_ask_caller"));
@@ -229,6 +337,13 @@ impl questions::Provide for QuestionsCaps<'_, '_, '_> {
             return Err(rejected("questions_ask_name"));
         }
         if new.kind != questions::QuestionKind::Single {
+            return Err(rejected("questions_ask_invalid"));
+        }
+        let step = new
+            .key
+            .split_once('.')
+            .and_then(|(_, step)| step.parse::<u32>().ok());
+        if step.is_none_or(|step| new.key != format!("{}.{step}", new.run)) {
             return Err(rejected("questions_ask_invalid"));
         }
         let asker = format!("{}{}.{name}", store::WORKFLOW_ASKER_PREFIX, new.run);
@@ -262,11 +377,7 @@ impl questions::Provide for QuestionsCaps<'_, '_, '_> {
         if caller != WORKFLOW {
             return Err(rejected("questions_ask_caller"));
         }
-        let question = self.found(id)?;
-        if !question.asker.starts_with(store::WORKFLOW_ASKER_PREFIX) {
-            return Err(rejected("questions_not_found"));
-        }
-        self.settle(&question, version, How::Close(store::ClosedBy::Asker))
+        self.dropped(id, version, How::Close(store::ClosedBy::Asker))
     }
 
     fn list(
@@ -309,9 +420,10 @@ impl questions::Provide for QuestionsCaps<'_, '_, '_> {
         picks: Vec<u16>,
         comment: Option<String>,
     ) -> Result<questions::Settlement, Refusal> {
-        let question = self.found(id)?;
-        let words = answer_words(&question, &picks, comment.as_deref())?;
-        self.settle(&question, version, How::Answer(words))
+        let found = self.found(id)?;
+        let (words, answer) = answer_words(&found.0, &picks, comment.as_deref())?;
+        let output = encode_answer(&answer);
+        self.settle(&found, version, How::Answer(words), Outcome::Done, output)
     }
 
     fn dismiss(
@@ -320,8 +432,7 @@ impl questions::Provide for QuestionsCaps<'_, '_, '_> {
         id: u64,
         version: u64,
     ) -> Result<questions::Settlement, Refusal> {
-        let question = self.found(id)?;
-        self.settle(&question, version, How::Dismiss)
+        self.dropped(id, version, How::Dismiss)
     }
 
     fn dismiss_many(

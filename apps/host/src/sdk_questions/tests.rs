@@ -1,7 +1,9 @@
 use super::*;
 use crate::gateway::HostRefusals;
-use crate::sdk_emit::tests::{body, logged, passing, store as log_store};
+use crate::sdk_emit::tests::{body, logged, passing};
+use crate::security_caps::Absent;
 use bus_gateway::{AllOn, Gateway, Grants};
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use rusqlite::Connection;
 use sdk::Host;
 use sdk::Tier;
@@ -14,9 +16,7 @@ const OTHER: &str = "other";
 
 /// A store with the log, namespace and questions tables. Output: its folder and connection.
 fn store() -> (tempfile::TempDir, Connection) {
-    let (temp, db) = log_store();
-    kernel_storage::questions::initialize(&db).unwrap();
-    (temp, db)
+    crate::sdk_questions::run_tests::store()
 }
 
 /// Runs one call as a plugin, as one request that commits only when the call succeeded.
@@ -27,16 +27,25 @@ fn request_with<T>(
     events: fn(u64) -> Result<String, StorageError>,
     act: impl FnOnce(&dyn Host) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    let grants = Grants::new(&[
-        (WORKFLOW, Tier::T1, &["questions.ask"]),
-        (OTHER, Tier::T1, &["questions.ask"]),
-        (UI, Tier::T3, &["questions.read", "questions.answer"]),
-    ])
+    let grants = Grants::new_serving(
+        &[
+            (WORKFLOW, Tier::T1, &["questions.ask", "storage.read"]),
+            (OTHER, Tier::T1, &["questions.ask"]),
+            (UI, Tier::T3, &["questions.read", "questions.answer"]),
+        ],
+        &[("workflow", WORKFLOW)],
+        &PERMISSIONS,
+    )
     .expect("the grants build");
     let tx = db.transaction().expect("the request opens");
     let result = {
         let log = HostLog::writing(&tx, passing(), events);
-        let caps = QuestionsCaps::new(&log, 5_000);
+        let runs = Runs {
+            grants: &grants,
+            switches: &AllOn,
+            graphs: &Absent,
+        };
+        let caps = QuestionsCaps::new(&log, 5_000, runs);
         let providers = Providers {
             questions: &caps,
             ..Providers::NONE
