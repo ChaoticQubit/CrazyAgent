@@ -1,7 +1,7 @@
 use sdk::Refusal;
 use sdk::generated::{
     context_rows, editor, events, exec, fs, landing, message_rows, model_rows, net, process,
-    project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
+    project_rows, questions, sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -316,6 +316,70 @@ impl project_rows::Provide for Unprovided {
     }
 }
 
+impl questions::Provide for Unprovided {
+    fn ask(
+        &self,
+        _caller: &'static str,
+        _question: sdk::generated::questions::NewQuestion,
+    ) -> Result<u64, Refusal> {
+        Err(unprovided())
+    }
+
+    fn withdraw(
+        &self,
+        _caller: &'static str,
+        _id: u64,
+        _version: u64,
+    ) -> Result<sdk::generated::questions::Settlement, Refusal> {
+        Err(unprovided())
+    }
+
+    fn list(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _after: core::option::Option<u64>,
+    ) -> Result<sdk::generated::questions::QuestionPage, Refusal> {
+        Err(unprovided())
+    }
+
+    fn counts(
+        &self,
+        _caller: &'static str,
+        _after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::questions::CountPage, Refusal> {
+        Err(unprovided())
+    }
+
+    fn answer(
+        &self,
+        _caller: &'static str,
+        _id: u64,
+        _version: u64,
+        _picks: alloc::vec::Vec<u16>,
+        _comment: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::questions::Settlement, Refusal> {
+        Err(unprovided())
+    }
+
+    fn dismiss(
+        &self,
+        _caller: &'static str,
+        _id: u64,
+        _version: u64,
+    ) -> Result<sdk::generated::questions::Settlement, Refusal> {
+        Err(unprovided())
+    }
+
+    fn dismiss_many(
+        &self,
+        _caller: &'static str,
+        _items: alloc::vec::Vec<sdk::generated::questions::Read>,
+    ) -> Result<sdk::generated::questions::Dismissed, Refusal> {
+        Err(unprovided())
+    }
+}
+
 impl sandbox::Provide for Unprovided {
     fn save_settings(
         &self,
@@ -457,6 +521,7 @@ impl Providers<'static> {
         net: &Unprovided,
         process: &Unprovided,
         project_rows: &Unprovided,
+        questions: &Unprovided,
         sandbox: &Unprovided,
         secrets: &Unprovided,
         service: &Unprovided,

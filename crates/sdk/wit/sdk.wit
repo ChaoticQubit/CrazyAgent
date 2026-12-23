@@ -711,6 +711,127 @@ interface projects {
   %list: func(after: option<string>, limit: u16) -> result<project-page, refusal>;
 }
 
+interface questions-types {
+  enum question-kind {
+    single,
+    multi,
+    text,
+  }
+
+  enum question-status {
+    pending,
+    answered,
+    dismissed,
+    answered-in-terminal,
+  }
+
+  enum closed-by {
+    asker,
+    replaced,
+    run-ended,
+  }
+
+  enum settlement {
+    settled,
+    stale,
+  }
+
+  record new-question {
+    project: string,
+    key: string,
+    run: u64,
+    workflow: string,
+    question: string,
+    kind: question-kind,
+    options: list<string>,
+    recommended: option<string>,
+    context: option<string>,
+  }
+
+  record question {
+    id: u64,
+    project: string,
+    asker: string,
+    question: string,
+    kind: question-kind,
+    options: list<string>,
+    recommended: option<string>,
+    context: option<string>,
+    status: question-status,
+    version: u64,
+    answer: option<string>,
+    created: u64,
+    settled: option<u64>,
+    closed-by: option<closed-by>,
+  }
+
+  record question-page {
+    items: list<question>,
+    next: option<u64>,
+  }
+
+  record pending-count {
+    project: string,
+    pending: u32,
+  }
+
+  record count-page {
+    counts: list<pending-count>,
+    next: option<string>,
+  }
+
+  record read {
+    id: u64,
+    version: u64,
+  }
+
+  record refused {
+    id: u64,
+    code: string,
+  }
+
+  record dismissed {
+    settled: list<u64>,
+    stale: list<u64>,
+    refused: list<refused>,
+  }
+
+  record question-asked {
+    id: u64,
+    project: string,
+  }
+
+  record question-settled {
+    id: u64,
+    project: string,
+    status: question-status,
+  }
+}
+
+interface questions {
+  use sdk-types.{refusal};
+  use questions-types.{count-page, dismissed, new-question, question-page, read, settlement};
+
+  ask: func(question: new-question) -> result<u64, refusal>;
+
+  withdraw: func(id: u64, version: u64) -> result<settlement, refusal>;
+
+  %list: func(project: string, after: option<u64>) -> result<question-page, refusal>;
+
+  counts: func(after: option<string>) -> result<count-page, refusal>;
+
+  answer: func(
+    id: u64,
+    version: u64,
+    picks: list<u16>,
+    comment: option<string>,
+  ) -> result<settlement, refusal>;
+
+  dismiss: func(id: u64, version: u64) -> result<settlement, refusal>;
+
+  dismiss-many: func(items: list<read>) -> result<dismissed, refusal>;
+}
+
 interface sandbox-types {
   enum linux-sockets {
     tcp-only,
@@ -970,6 +1091,7 @@ world plugin {
   import process;
   import project-rows;
   import projects;
+  import questions;
   import sandbox;
   import secrets;
   import service;
