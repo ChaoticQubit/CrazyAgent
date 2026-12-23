@@ -52,7 +52,7 @@ fn a_fresh_store_has_every_bundled_plugin_on() {
         .unwrap();
     assert_eq!(rows, 0);
     let switches = HostSwitches::load(&db);
-    assert_eq!(BUNDLED_GRANTS.len(), 8);
+    assert_eq!(BUNDLED_GRANTS.len(), 9);
     for grant in &BUNDLED_GRANTS {
         assert!(switches.is_on(grant.plugin), "{} on", grant.plugin);
     }
