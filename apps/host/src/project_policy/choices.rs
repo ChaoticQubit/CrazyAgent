@@ -27,7 +27,10 @@ pub(super) fn choices(
         .into_iter()
         .map(|level| LevelRow {
             id: level.id().to_owned(),
-            unavailable: level.unavailable().unwrap_or_default().to_owned(),
+            unavailable: match level {
+                AgentAccess::Full => "Full access isn't available in this version.".to_owned(),
+                _ => level.unavailable().unwrap_or_default().to_owned(),
+            },
         })
         .collect();
     let toolchains = Toolchain::ALL

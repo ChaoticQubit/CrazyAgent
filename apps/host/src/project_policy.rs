@@ -33,6 +33,10 @@ pub const RECORD_INVALID: &str = "project_policy_record_invalid";
 /// The refusal for an agent policy that does not parse or breaks its bounds.
 pub const POLICY_INVALID: &str = "agent_policy_invalid";
 
+/// The refusal for a launch at Full access, which this host cannot run yet: it has nothing
+/// to stop the processes such a run leaves behind.
+pub const FULL_UNSERVED: &str = "agents_full_access_unserved";
+
 /// The refusal for a save that names another version than the saved one.
 pub const STALE: &str = "stale_revision";
 
@@ -233,6 +237,9 @@ fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
     policy.validate().map_err(failed)?;
     if let Some((_, code)) = policy.access.refusal() {
         return Err(failed(code));
+    }
+    if policy.access == AgentAccess::Full {
+        return Err(failed(FULL_UNSERVED));
     }
     Ok(policy)
 }

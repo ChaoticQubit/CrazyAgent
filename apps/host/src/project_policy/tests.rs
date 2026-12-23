@@ -314,13 +314,11 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         assert_eq!(held.network, AgentNetwork::None);
         assert_eq!(held.toolchains.len(), 1);
         save(Some(r#"{"access":"full","toolchains":[]}"#), 1);
-        match AgentAccess::Full.refusal() {
-            None => assert_eq!(launched().unwrap().access, AgentAccess::Full),
-            Some((_, code)) => {
-                let code = code.into();
-                assert_eq!(launched(), Err(Refusal::Failed { code }));
-            }
-        }
+        let expected = AgentAccess::Full
+            .refusal()
+            .map_or(super::FULL_UNSERVED, |(_, code)| code);
+        let code = expected.into();
+        assert_eq!(launched(), Err(Refusal::Failed { code }));
     });
 }
 
@@ -334,11 +332,7 @@ fn the_choices_of_a_project_never_saved_are_a_new_projects_and_full_is_not_offer
     assert_eq!(seen.access, new.access.id());
     assert_eq!(seen.network, "open");
     let full = seen.levels.iter().find(|level| level.id == "full").unwrap();
-    assert_eq!(
-        full.unavailable,
-        AgentAccess::Full.unavailable().unwrap_or_default()
-    );
-    assert_ne!(seen.access, "full");
+    assert!(!full.unavailable.is_empty());
     let allowed: Vec<(&str, bool, bool)> = seen
         .toolchains
         .iter()

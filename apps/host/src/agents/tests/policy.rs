@@ -96,45 +96,44 @@ fn an_agent_with_its_own_branch_does_not_restart_once_the_project_is_sandboxed()
 
 #[cfg(target_os = "macos")]
 #[test]
-fn a_full_access_agent_has_no_sandbox_and_stops_once_the_level_is_lowered() {
-    let (case, saved) = under(AgentPolicy {
-        access: AgentAccess::Full,
-        network: AgentNetwork::None,
-        ..AgentPolicy::default()
-    });
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
-    let port = listener.local_addr().expect("an address").port();
-    std::thread::spawn(move || {
-        use std::io::{Read, Write};
-        for mut stream in listener.incoming().flatten() {
-            let _ = stream.read(&mut [0; 1024]);
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-        }
-    });
-    let outside = case.project.parent().expect("a folder").join("outside.txt");
-    let script = harness(port).replace(
-        "echo tried-",
-        &format!("echo x > '{}'\necho tried-", outside.display()),
+fn lowering_the_level_ends_the_process_of_an_agent_started_above_it() {
+    let (case, saved) = under(new_project_policy());
+    case.fake(
+        "claude",
+        "#!/bin/sh\nread -r task\necho \"pid=$$.\"\nwhile read -r line; do :; done\n",
     );
-    case.fake("claude", &script);
     let agent = case.start().expect("started");
-    case.printed(&agent, "tried-2");
+    case.printed(&agent, "pid=");
     let printed = case
         .caps
         .output(PLUGIN, agent.id.clone(), 0)
         .expect("output");
     let printed = String::from_utf8_lossy(&printed.data).into_owned();
-    assert!(printed.contains("reached-2"), "{printed}");
-    assert!(printed.contains("committed-2"), "{printed}");
-    assert!(printed.contains("proxy=\n"), "{printed}");
-    assert!(outside.exists(), "nothing bounds its writes");
-    let state = |case: &Case| {
+    let pid = printed
+        .split_once("pid=")
+        .and_then(|(_, rest)| rest.split_once('.'))
+        .map(|(pid, _)| pid.to_owned())
+        .expect("a process id");
+    let alive = || {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill runs")
+            .success()
+    };
+    let state = || {
         let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
         listed.items[0].state.clone()
     };
     case.caps.enforce_access();
-    assert_eq!(state(&case), "running", "nothing was lowered");
-    saved.lock().expect("policy").access = AgentAccess::OwnBranch;
+    assert_eq!(state(), "running", "nothing was lowered");
+    assert!(alive());
+    saved.lock().expect("policy").access = AgentAccess::Sandboxed;
     case.caps.enforce_access();
-    assert_eq!(state(&case), "stopped");
+    assert_eq!(state(), "stopped");
+    assert!(crate::poll_support::poll_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
+        || !alive()
+    ));
 }
