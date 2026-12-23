@@ -7,7 +7,7 @@ use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
 use sdk::Refusal;
 use serde::Deserialize;
 
-use super::{AgentCaps, Driver, Held, SEQ, State, failed, known_harness, rejected};
+use super::{AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected};
 use crate::layout::project_shell;
 
 /// A read in hex, with its fields, fits one reply.
@@ -369,7 +369,17 @@ impl AgentCaps {
             .accounts
             .pick(spec.id, &project, &task)
             .map_err(failed)?;
-        let started = self.started(&mut held, project, root, harness, task, &picked, Some(size));
+        let started = self.started(
+            &mut held,
+            Asked {
+                project,
+                root,
+                harness,
+                task,
+            },
+            &picked,
+            Some(size),
+        );
         match started {
             Ok(agent) => Ok(Answer::Opened(agent.id)),
             Err(refusal) => {

@@ -600,7 +600,17 @@ impl agents::Provide for AgentCaps {
             .accounts
             .pick(spec.id, &project, &task)
             .map_err(failed)?;
-        let started = self.started(&mut held, project, root, harness, task, &picked, None);
+        let started = self.started(
+            &mut held,
+            Asked {
+                project,
+                root,
+                harness,
+                task,
+            },
+            &picked,
+            None,
+        );
         if started.is_err() {
             self.accounts.release(picked.id);
         }
@@ -857,18 +867,29 @@ impl agents::Provide for AgentCaps {
     }
 }
 
+/// What a start was asked for: the project, its folder, the harness and the task.
+struct Asked {
+    project: String,
+    root: PathBuf,
+    harness: String,
+    task: String,
+}
+
 impl AgentCaps {
     /// The rest of a start once an account is picked: record, worktree, harness.
     fn started(
         &self,
         held: &mut Held,
-        project: String,
-        root: PathBuf,
-        harness: String,
-        task: String,
+        asked: Asked,
         picked: &Picked,
         screen: Option<Size>,
     ) -> Result<Agent, Refusal> {
+        let Asked {
+            project,
+            root,
+            harness,
+            task,
+        } = asked;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
         let base = git.id(&Verb::Head).map_err(failed)?;
