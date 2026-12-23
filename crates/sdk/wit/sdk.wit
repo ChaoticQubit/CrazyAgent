@@ -430,6 +430,11 @@ interface app-settings-types {
     hours: u16,
   }
 
+  record notify-choice {
+    questions: bool,
+    finished: bool,
+  }
+
   record found-update {
     version: string,
     current-version: string,
@@ -439,7 +444,9 @@ interface app-settings-types {
 
 interface app-settings {
   use sdk-types.{refusal};
-  use app-settings-types.{found-update, quit-choice, update-channel};
+  use app-settings-types.{found-update, notify-choice, quit-choice, update-channel};
+
+  save-notify: func(settings: notify-choice) -> result<_, refusal>;
 
   save-quit: func(settings: quit-choice) -> result<_, refusal>;
 
@@ -2076,6 +2083,11 @@ interface settings-types {
     hours: u16,
   }
 
+  record notify-settings {
+    questions: bool,
+    finished: bool,
+  }
+
   record agent-quit-saved {
     settings: quit-settings,
   }
@@ -2083,7 +2095,11 @@ interface settings-types {
 
 interface settings {
   use sdk-types.{refusal};
-  use settings-types.{quit-settings};
+  use settings-types.{notify-settings, quit-settings};
+
+  save-notify: func(settings: notify-settings) -> result<_, refusal>;
+
+  notify: func() -> result<notify-settings, refusal>;
 
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
 

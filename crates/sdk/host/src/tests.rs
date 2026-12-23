@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
 use sdk::net;
 use sdk::secrets::{self, Secret};
-use sdk::settings::{self, LeftRunning, OnQuit, Provide, QuitSettings};
+use sdk::settings::{self, LeftRunning, NotifySettings, OnQuit, Provide, QuitSettings};
 use sdk::{Capability, Refusal, TEXT_BYTES_MAX, Tier};
 
 use super::*;
@@ -42,6 +42,14 @@ impl Provide for CountingProvider {
         self.caller.set(Some(caller));
         self.last.set(Some(settings));
         self.answer.clone()
+    }
+
+    fn save_notify(&self, _: &'static str, _: NotifySettings) -> Result<(), Refusal> {
+        unreachable!("the row never reaches the notification save")
+    }
+
+    fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
+        unreachable!("the row never reaches the notification read")
     }
 }
 

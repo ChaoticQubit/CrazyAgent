@@ -286,3 +286,16 @@ test("Projects folder offers to finish or undo a move that stopped part way, and
   assert.ok(texts((await stuck.render({ page: "home" })).page)
     .includes("A project folder is in neither place. Put it back into one of the two folders, then try again."));
 });
+
+test("notifications shows the saved choices and saves both", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "settings.notify": ok({ questions: true, finished: false }),
+    "app_settings.save_notify": ok(null),
+  });
+  const { desktop, tui } = await plugin.renderBoth({ page: "notify" });
+  for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("Notifications"));
+  assert.equal(found(desktop.page, "questions").selected, 0);
+  assert.equal(found(desktop.page, "finished").selected, 1);
+  await plugin.act("notify:save", { questions: "off", finished: "on" });
+  assert.deepEqual(plugin.calls.at(-1), ["app_settings.save_notify", { settings: { questions: false, finished: true } }]);
+});

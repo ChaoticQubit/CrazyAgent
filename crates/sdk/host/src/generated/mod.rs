@@ -357,6 +357,17 @@ impl agent_desk::Serve for Unserved {
 }
 
 impl app_settings::Serve for Unserved {
+    fn save_notify(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _settings: sdk::generated::app_settings::NotifyChoice,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn save_quit(
         &self,
         _host: &dyn sdk::Host,
@@ -2584,6 +2595,30 @@ impl sdk::Host for Bound<'_, '_> {
                     .sign_out(self.caller.plugin(), harness, account)
             },
             agents::check_sign_out_output,
+        )
+    }
+
+    /// Calls app_settings.save_notify (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_notify(
+        &self,
+        settings: sdk::generated::app_settings::NotifyChoice,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::SAVE_NOTIFY,
+            settings,
+            app_settings::check_save_notify_input,
+            |provider, settings| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .save_notify(&host, self.caller.plugin(), settings)
+            },
+            app_settings::check_save_notify_output,
         )
     }
 
@@ -5791,6 +5826,37 @@ impl sdk::Host for Bound<'_, '_> {
             |_| service::check_uninstall_input(),
             |_| self.providers.service.uninstall(self.caller.plugin()),
             service::check_uninstall_output,
+        )
+    }
+
+    /// Calls settings.save_notify (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_notify(
+        &self,
+        settings: sdk::generated::settings::NotifySettings,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::SAVE_NOTIFY,
+            settings,
+            settings::check_save_notify_input,
+            |settings| {
+                self.providers
+                    .settings
+                    .save_notify(self.caller.plugin(), settings)
+            },
+            settings::check_save_notify_output,
+        )
+    }
+
+    /// Calls settings.notify (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_notify(&self) -> Result<sdk::generated::settings::NotifySettings, Refusal> {
+        self.caller.call(
+            &settings::NOTIFY,
+            (),
+            |_| settings::check_notify_input(),
+            |_| self.providers.settings.notify(self.caller.plugin()),
+            settings::check_notify_output,
         )
     }
 

@@ -2,6 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { change as changeHome, draw as drawHome, end as endMove, forget as forgetHome } from "./home.ts";
+import { draw as drawNotify, forget as forgetNotify, save as saveNotifications } from "./notify.ts";
 import { draw as drawQuitting, forget as forgetQuitting, save as saveQuitting } from "./quitting.ts";
 import { draw as drawSandbox, forget as forgetSandbox, save as saveSandbox } from "./sandbox.ts";
 import { draw as drawService, fix as repairService, forget as forgetService } from "./service.ts";
@@ -10,7 +11,7 @@ import {
   install as installUpdate, linkTerminal, restart as restartApp,
 } from "./updates.ts";
 
-const PAGES = { quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome } as const;
+const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome } as const;
 
 /** Draws the Settings page the placement names; an unknown page is Quitting. Inputs: the bound
  * host and the render input. Output: the reply. */
@@ -23,6 +24,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
  * host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs: Readonly<Record<string, string>> }): Promise<void> {
   if (action.id === "quit:save") await saveQuitting(host, action.inputs);
+  if (action.id === "notify:save") await saveNotifications(host, action.inputs);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
@@ -34,5 +36,5 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   else if (action.id === "home:move") await changeHome(host, true);
   else if (action.id === "home:finish") await endMove(host, true);
   else if (action.id === "home:undo") await endMove(host, false);
-  else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
+  else if (action.id === "retry") [forgetNotify, forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
 }

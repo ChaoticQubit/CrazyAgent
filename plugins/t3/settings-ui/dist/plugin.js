@@ -635,40 +635,26 @@ return { chooseFolder, draw, change, end, forget };
 
 const __m5 = (() => {
 const { call } = __m1;
-const SAVE_QUIT             = {
-  name: "app_settings.save_quit",
-  tier: "t2",
-  needs: "app_settings.write",
+const SAVE_NOTIFY             = {
+  name: "settings.save_notify",
+  tier: "kernel",
+  needs: "settings.write",
 };
 
-function saveQuit(host      , settings            )                        {
-  return call(host, SAVE_QUIT, { settings }, () => null);
+function saveNotify(host      , settings                )                        {
+  return call(host, SAVE_NOTIFY, { settings }, () => null);
 }
 
-const CHECK_UPDATE             = {
-  name: "app_settings.check_update",
-  tier: "t2",
-  needs: "app_settings.write",
+const NOTIFY             = {
+  name: "settings.notify",
+  tier: "kernel",
+  needs: "settings.read",
 };
 
-function checkUpdate(host      )                                      {
-  return call(host, CHECK_UPDATE, {}, (value) => value                      );
+function notify(host      )                                  {
+  return call(host, NOTIFY, {}, (value) => value                  );
 }
 
-const SET_CHANNEL             = {
-  name: "app_settings.set_channel",
-  tier: "t2",
-  needs: "app_settings.write",
-};
-
-function setChannel(host      , channel               )                        {
-  return call(host, SET_CHANNEL, { channel }, () => null);
-}
-return { SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel };
-})();
-
-const __m6 = (() => {
-const { call } = __m1;
 const SAVE_QUIT             = {
   name: "settings.save_quit",
   tier: "kernel",
@@ -699,12 +685,100 @@ function decodeSettingsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { SAVE_QUIT, saveQuit, QUIT, quit, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
+return { SAVE_NOTIFY, saveNotify, NOTIFY, notify, SAVE_QUIT, saveQuit, QUIT, quit, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
+})();
+
+const __m6 = (() => {
+const { call } = __m1;
+const SAVE_NOTIFY             = {
+  name: "app_settings.save_notify",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveNotify(host      , settings              )                        {
+  return call(host, SAVE_NOTIFY, { settings }, () => null);
+}
+
+const SAVE_QUIT             = {
+  name: "app_settings.save_quit",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveQuit(host      , settings            )                        {
+  return call(host, SAVE_QUIT, { settings }, () => null);
+}
+
+const CHECK_UPDATE             = {
+  name: "app_settings.check_update",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function checkUpdate(host      )                                      {
+  return call(host, CHECK_UPDATE, {}, (value) => value                      );
+}
+
+const SET_CHANNEL             = {
+  name: "app_settings.set_channel",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function setChannel(host      , channel               )                        {
+  return call(host, SET_CHANNEL, { channel }, () => null);
+}
+return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel };
 })();
 
 const __m7 = (() => {
-const { saveQuit } = __m5;
-const { quit } = __m6;
+const { notify } = __m5;
+const { saveNotify } = __m6;
+const { button, el, stack, text } = __m0;
+const { failed, noted, top, unread } = __m3;
+const CHOICES = [
+  { value: "on", label: "On" },
+  { value: "off", label: "Off" },
+];
+
+let note       = null;
+
+const choice = (id        , label        , on         )       =>
+  el({ kind: "segmented", id, label, choices: CHOICES, selected: on ? 0 : 1 });
+
+async function draw(host      )                {
+  const title = top("Notifications", "System notifications the app sends while its window is in the background.");
+  const read = await notify(host);
+  if (!read.ok) return stack(title, unread("Couldn't load the notification settings."));
+  return stack(
+    title,
+    choice("questions", "A question is waiting", read.value.questions),
+    choice("finished", "An agent finished", read.value.finished),
+    text("A notification names the project and nothing else.", "muted"),
+    ...noted(note),
+    button("Save changes", "notify:save", ["questions", "finished"]),
+  );
+}
+
+async function save(host      , inputs                                  )                {
+  const { questions, finished } = inputs;
+  if ((questions !== "on" && questions !== "off") || (finished !== "on" && finished !== "off")) return;
+  const saved = await saveNotify(host, { questions: questions === "on", finished: finished === "on" });
+  note = saved.ok
+    ? { tone: "success", text: "Notification settings saved." }
+    : failed("Couldn't save the notification settings.", saved.refusal);
+}
+
+function forget()       {
+  note = null;
+}
+return { draw, save, forget };
+})();
+
+const __m8 = (() => {
+const { saveQuit } = __m6;
+const { quit } = __m5;
 const { button, el, stack, text } = __m0;
 const { failed, noted, top, unread } = __m3;
 const HOURS_MIN = 1;
@@ -776,7 +850,7 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeStoredSandboxSettings(value                       )       {
   return {
@@ -833,8 +907,8 @@ function decodeSandboxEvent(kind        , body      )                      {
 return { encodeStoredSandboxSettings, decodeStoredSandboxSettings, SAVE_SETTINGS, saveSettings, SETTINGS, settings, SANDBOX_EVENT_KINDS, decodeSandboxEvent };
 })();
 
-const __m9 = (() => {
-const { saveSettings, settings: readSandbox } = __m8;
+const __m10 = (() => {
+const { saveSettings, settings: readSandbox } = __m9;
 const { button, el, stack, text } = __m0;
 const { failed, noted, top, unread } = __m3;
 const SOCKETS                        = [
@@ -912,7 +986,7 @@ function forget()       {
 return { draw, save, forget };
 })();
 
-const __m10 = (() => {
+const __m11 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "service.status",
@@ -956,8 +1030,8 @@ function uninstall(host      )                        {
 return { STATUS, status, REPAIR, repair, INSTALL, install, UNINSTALL, uninstall };
 })();
 
-const __m11 = (() => {
-const { repair, status } = __m10;
+const __m12 = (() => {
+const { repair, status } = __m11;
 const { button, el, stack } = __m0;
 const { failed, noted, top, unread } = __m3;
 const SENTENCES                                   = {
@@ -1000,7 +1074,7 @@ function forget()       {
 return { draw, fix, forget };
 })();
 
-const __m12 = (() => {
+const __m13 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeUpdateProgress(value                )       {
   return {
@@ -1098,9 +1172,9 @@ function linkCli(host      )                          {
 return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel, PROGRESS, progress, INSTALL, install, RESTART, restart, LINK_CLI, linkCli };
 })();
 
-const __m13 = (() => {
-const { checkUpdate, setChannel } = __m5;
-const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m12;
+const __m14 = (() => {
+const { checkUpdate, setChannel } = __m6;
+const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m13;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf, failed, noted, top, unread } = __m3;
 const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
@@ -1273,12 +1347,13 @@ return { draw, check, install, restart, linkTerminal, change, forget };
 
 const { reply } = __m0;
 const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m4;
-const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m7;
-const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m9;
-const { draw: drawService, fix: repairService, forget: forgetService } = __m11;
-const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m13;
+const { draw: drawNotify, forget: forgetNotify, save: saveNotifications } = __m7;
+const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m8;
+const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m10;
+const { draw: drawService, fix: repairService, forget: forgetService } = __m12;
+const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m14;
 
-const PAGES = { quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome }         ;
+const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome }         ;
 
 async function render(host      , input             )                       {
   const page = Object.hasOwn(PAGES, input.page) ? PAGES[input.page                      ] : drawQuitting;
@@ -1287,6 +1362,7 @@ async function render(host      , input             )                       {
 
 async function act(host      , action                                                                            )                {
   if (action.id === "quit:save") await saveQuitting(host, action.inputs);
+  if (action.id === "notify:save") await saveNotifications(host, action.inputs);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
@@ -1298,7 +1374,7 @@ async function act(host      , action                                           
   else if (action.id === "home:move") await changeHome(host, true);
   else if (action.id === "home:finish") await endMove(host, true);
   else if (action.id === "home:undo") await endMove(host, false);
-  else if (action.id === "retry") [forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
+  else if (action.id === "retry") [forgetNotify, forgetQuitting, forgetSandbox, forgetService, forgetUpdates, forgetHome].forEach((forget) => forget());
 }
 
 export { render, act };

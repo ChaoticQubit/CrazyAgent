@@ -1,4 +1,5 @@
 mod link;
+mod notify;
 mod terminal_commands;
 mod terminals;
 mod updates;
@@ -180,6 +181,7 @@ fn main() {
             app.manage(Host(host));
             app.manage(Feed::default());
             app.manage(Arc::new(terminals::Terminals::default()));
+            notify::follow(app.handle().clone());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)

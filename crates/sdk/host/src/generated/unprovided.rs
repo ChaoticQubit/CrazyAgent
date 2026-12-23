@@ -859,6 +859,21 @@ impl service::Provide for Unprovided {
 }
 
 impl settings::Provide for Unprovided {
+    fn save_notify(
+        &self,
+        _caller: &'static str,
+        _settings: sdk::generated::settings::NotifySettings,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn notify(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::settings::NotifySettings, Refusal> {
+        Err(unprovided())
+    }
+
     fn save_quit(
         &self,
         _caller: &'static str,

@@ -6,7 +6,7 @@ use sdk::generated::{
     project_rows, questions, sandbox, service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
-use sdk::settings::QuitSettings;
+use sdk::settings::{NotifySettings, QuitSettings};
 use sdk::{Refusal, net, process, secrets, settings};
 
 const _: () = assert!(
@@ -235,6 +235,14 @@ impl settings::Provide for Absent {
     }
 
     fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
+        Err(absent())
+    }
+
+    fn save_notify(&self, _: &'static str, _: NotifySettings) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
         Err(absent())
     }
 }

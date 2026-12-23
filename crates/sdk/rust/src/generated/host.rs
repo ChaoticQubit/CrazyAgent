@@ -321,6 +321,10 @@ pub trait Host {
     /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
 
+    /// Calls app_settings.save_notify (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_notify(&self, settings: app_settings::NotifyChoice)
+    -> Result<(), Refusal>;
+
     /// Calls app_settings.save_quit (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_quit(&self, settings: app_settings::QuitChoice) -> Result<(), Refusal>;
 
@@ -1131,6 +1135,12 @@ pub trait Host {
 
     /// Calls service.uninstall (service.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn service_uninstall(&self) -> Result<(), Refusal>;
+
+    /// Calls settings.save_notify (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_notify(&self, settings: settings::NotifySettings) -> Result<(), Refusal>;
+
+    /// Calls settings.notify (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_notify(&self) -> Result<settings::NotifySettings, Refusal>;
 
     /// Calls settings.save_quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_save_quit(&self, settings: settings::QuitSettings) -> Result<(), Refusal>;
