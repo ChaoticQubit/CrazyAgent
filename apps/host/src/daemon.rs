@@ -10,6 +10,10 @@ use bus_gateway::listener::{self, ClientLimits};
 use kernel_processes::finding::Places;
 use tokio::sync::oneshot;
 
+#[cfg(unix)]
+use crate::agents::AgentCaps;
+#[cfg(unix)]
+use crate::agents::host::{HostAccounts, HostProjects};
 use crate::gateway;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
@@ -173,6 +177,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             Arc::clone(&running),
         )
         .with_exec(exec_provider(layout));
+        #[cfg(unix)]
+        let dispatch = match agent_provider(layout) {
+            Ok(agents) => dispatch.with_agents(agents),
+            Err(error) => {
+                eprintln!("host_agents_unavailable {error}");
+                dispatch
+            }
+        };
         let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
         let parent = match stop_with_stdin.then(stdin_end).transpose() {
             Ok(parent) => parent,
@@ -255,6 +267,22 @@ fn exec_provider(layout: &HostLayout) -> ExecCaps {
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     ExecCaps::new(layout.clone(), places)
+}
+
+/// The process's `agents` provider over the recorded layout: projects and accounts from the
+/// host's own store, programs found as `exec` finds them. Output: it, or the error reading
+/// its records.
+#[cfg(unix)]
+fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
+    let places =
+        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
+    let state_root = layout.state_root().to_path_buf();
+    AgentCaps::new(
+        layout.clone(),
+        places,
+        Box::new(HostProjects(state_root.clone())),
+        Box::new(HostAccounts(state_root)),
+    )
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier

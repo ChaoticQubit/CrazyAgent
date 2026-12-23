@@ -127,6 +127,17 @@ pub(crate) fn decode(key_id: &str, bytes: &[u8]) -> Result<ProjectRow, Refusal> 
     })
 }
 
+/// The storage key of a project's head record. Input: the project id. Output: the key.
+pub fn head_key(project: &str) -> alloc::string::String {
+    alloc::format!("{HEAD}{project}")
+}
+
+/// The folder name a project's head record holds. Inputs: the project id and the record's
+/// bytes. Output: the name, or `projects_record_invalid`.
+pub fn head_name(project: &str, bytes: &[u8]) -> Result<alloc::string::String, Refusal> {
+    decode(project, bytes).map(|row| row.name)
+}
+
 /// Writes a version 1 head record, the layout `decode` reads. Inputs: the id, the name and
 /// the repository count, both texts within their bounds. Output: the bytes.
 pub(crate) fn encode(id: &str, name: &str, repository_count: u16) -> Vec<u8> {
