@@ -4,7 +4,7 @@ export const KEYS_HELP = Object.freeze({ plugin: "keys-help", page: "keys-help" 
 const PLACES_MAX = 64;
 const TEXT_MAX = 64;
 const PLUGIN = /^[a-z0-9-]{1,64}$/u;
-const ROUTE = /^(\*|home|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
+const ROUTE = /^(\*|home|metrics|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
 const KEYS = ["route", "slot", "plugin", "page", "label", "target"];
 
 /** Throws when a placement belief is broken. Inputs: the belief and what it says. */
@@ -63,5 +63,9 @@ export const PLACES = Object.freeze(checkPlaces([
   }),
   Object.freeze({
     route: "project/settings", slot: "main", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
+  }),
+  Object.freeze({ route: "metrics", slot: "main", plugin: "usage-ui", page: "metrics", label: "Metrics", target: null }),
+  Object.freeze({
+    route: "settings/pools", slot: "main", plugin: "usage-ui", page: "spend", label: "Free resets", target: null,
   }),
 ]));

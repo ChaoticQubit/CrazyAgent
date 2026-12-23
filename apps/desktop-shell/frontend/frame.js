@@ -15,6 +15,7 @@ const UNCERTAIN = "We couldn't confirm that change. The page shows what the app 
 const PROJECT_ID_MAX = 256;
 const LINKS = Object.freeze([
   { label: "Home", route: { name: "home" } },
+  { label: "Metrics", route: { name: "metrics" } },
   { label: "Settings", route: { name: "settings", area: "accounts" } },
 ]);
 
