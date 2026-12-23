@@ -273,6 +273,51 @@ pub trait Host {
         limit: u16,
     ) -> Result<projects::CardPage, Refusal>;
 
+    /// Calls projects.found (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_found(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<projects::FoundPage, Refusal>;
+
+    /// Calls projects.home (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_home(&self) -> Result<projects::HomeStatus, Refusal>;
+
+    /// Calls projects.setup (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_setup(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::SetupFields, Refusal>;
+
+    /// Calls projects.save_setup (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_save_setup(
+        &self,
+        project: alloc::string::String,
+        setup: projects::SetupFields,
+    ) -> Result<(), Refusal>;
+
+    /// Calls projects.adopt (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_adopt(
+        &self,
+        folder: alloc::string::String,
+    ) -> Result<projects::ProjectView, Refusal>;
+
+    /// Calls projects.remove (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_remove(&self, project: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls projects.move_project (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_move_project(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<projects::ProjectMoved, Refusal>;
+
+    /// Calls projects.move_home (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_move_home(
+        &self,
+        target: projects::HomePick,
+    ) -> Result<projects::ProjectsHomeMoved, Refusal>;
+
     /// Calls sandbox.save_settings (sandbox.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn sandbox_save_settings(
         &self,

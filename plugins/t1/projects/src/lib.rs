@@ -8,10 +8,16 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
 use sdk::generated::project_rows::{self, RowsPage};
-use sdk::generated::projects::{CardPage, ProjectCard, ProjectPage, ProjectView, Serve};
+use sdk::generated::projects::{
+    CardPage, FoundPage, HomePick, HomeStatus, ProjectCard, ProjectMoved, ProjectPage, ProjectView,
+    ProjectsHomeMoved, Serve, SetupFields,
+};
 
+mod edit;
 mod page;
+mod record;
 
+pub use crate::edit::{adopt, home, remove, save_setup, setup};
 pub use crate::page::{HEADS_MAX, page};
 
 /// The page sizes the list takes, the engine's owner page bound.
@@ -176,6 +182,96 @@ impl Serve for Projects {
         Ok(CardPage {
             cards,
             more: page.more,
+        })
+    }
+
+    /// Serves one page of the projects home's folders, as `fs.watch_home` pages them.
+    /// Inputs: the host, the caller, the name to start after and the size. Output: the
+    /// page, or the kernel's refusal.
+    fn found(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        after: Option<String>,
+        limit: u16,
+    ) -> Result<FoundPage, Refusal> {
+        let page = fs::watch_home(host, after, limit)?;
+        Ok(FoundPage {
+            folders: page.folders,
+            more: page.more,
+            readable: page.readable,
+        })
+    }
+
+    /// Serves `home`.
+    fn home(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<HomeStatus, Refusal> {
+        home(host)
+    }
+
+    /// Serves `setup`.
+    fn setup(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<SetupFields, Refusal> {
+        setup(host, project)
+    }
+
+    /// Serves `save_setup`.
+    fn save_setup(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        fields: SetupFields,
+    ) -> Result<(), Refusal> {
+        save_setup(host, project, fields)
+    }
+
+    /// Serves `adopt`.
+    fn adopt(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        folder: String,
+    ) -> Result<ProjectView, Refusal> {
+        adopt(host, folder)
+    }
+
+    /// Serves `remove`.
+    fn remove(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<bool, Refusal> {
+        remove(host, project)
+    }
+
+    /// Serves `move_project`: the kernel carries out only the move it holds as pending.
+    fn move_project(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<ProjectMoved, Refusal> {
+        let moved = move_project(host, project, name)?;
+        Ok(ProjectMoved { name: moved.name })
+    }
+
+    /// Serves `move_home`: the target is the pick the kernel minted for this plugin, which
+    /// it checks again against the pending home move before any disk work.
+    fn move_home(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        target: HomePick,
+    ) -> Result<ProjectsHomeMoved, Refusal> {
+        let moved = move_home(host, fs::Pick::from_kernel(target.kernel_id()))?;
+        Ok(ProjectsHomeMoved {
+            folders: moved.folders,
         })
     }
 }

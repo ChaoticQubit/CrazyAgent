@@ -8,13 +8,13 @@ use sdk::generated::storage;
 use crate::LIMITS;
 
 /// The most bytes a project id holds, so its head key stays under the namespace key bound.
-const ID_BYTES_MAX: usize = 128;
+pub(crate) const ID_BYTES_MAX: usize = 128;
 
 /// The most bytes a project name holds.
-const NAME_BYTES_MAX: usize = 255;
+pub(crate) const NAME_BYTES_MAX: usize = 255;
 
 /// The key prefix of every project head record; the project id follows it.
-const HEAD: &str = "p/";
+pub(crate) const HEAD: &str = "p/";
 
 /// The head record layout this plugin reads.
 const VERSION: u8 = 1;
@@ -104,7 +104,7 @@ fn head_ids(
 /// names and the bytes. Output: the row, or `projects_record_invalid` for another version,
 /// a length past the end, trailing bytes, an id out of shape or unlike the key's, or a name
 /// out of bounds.
-fn decode(key_id: &str, bytes: &[u8]) -> Result<ProjectRow, Refusal> {
+pub(crate) fn decode(key_id: &str, bytes: &[u8]) -> Result<ProjectRow, Refusal> {
     let (&version, rest) = bytes.split_first().ok_or_else(record_invalid)?;
     let (&id_len, rest) = rest.split_first().ok_or_else(record_invalid)?;
     let (id, rest) = take(rest, usize::from(id_len))?;
@@ -127,15 +127,30 @@ fn decode(key_id: &str, bytes: &[u8]) -> Result<ProjectRow, Refusal> {
     })
 }
 
+/// Writes a version 1 head record, the layout `decode` reads. Inputs: the id, the name and
+/// the repository count, both texts within their bounds. Output: the bytes.
+pub(crate) fn encode(id: &str, name: &str, repository_count: u16) -> Vec<u8> {
+    assert!(is_id(id) && name.len() <= NAME_BYTES_MAX);
+    let mut bytes = Vec::with_capacity(6 + id.len() + name.len());
+    bytes.push(VERSION);
+    bytes.push(u8::try_from(id.len()).expect("an id fits a u8 length"));
+    bytes.extend_from_slice(id.as_bytes());
+    let name_len = u16::try_from(name.len()).expect("a name fits a u16 length");
+    bytes.extend_from_slice(&name_len.to_le_bytes());
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.extend_from_slice(&repository_count.to_le_bytes());
+    bytes
+}
+
 /// Splits a length off the front of a record. Inputs: the bytes and the length. Output:
 /// the front and the rest, or `projects_record_invalid` when fewer bytes are left.
-fn take(bytes: &[u8], len: usize) -> Result<(&[u8], &[u8]), Refusal> {
+pub(crate) fn take(bytes: &[u8], len: usize) -> Result<(&[u8], &[u8]), Refusal> {
     bytes.split_at_checked(len).ok_or_else(record_invalid)
 }
 
 /// Whether a text is a project id: 1 to 128 bytes, each a lowercase ASCII letter, a digit
 /// or `-`. Input: the text. Output: the answer.
-fn is_id(text: &str) -> bool {
+pub(crate) fn is_id(text: &str) -> bool {
     (1..=ID_BYTES_MAX).contains(&text.len())
         && text
             .bytes()
@@ -143,12 +158,12 @@ fn is_id(text: &str) -> bool {
 }
 
 /// A refusal of the caller's own input. Input: the code. Output: the refusal.
-fn rejected(code: &str) -> Refusal {
+pub(crate) fn rejected(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
 /// The refusal of a head record out of shape. Output: the refusal.
-fn record_invalid() -> Refusal {
+pub(crate) fn record_invalid() -> Refusal {
     Refusal::Failed {
         code: "projects_record_invalid".into(),
     }

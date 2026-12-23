@@ -2,6 +2,6 @@ plugin = "projects"
 tier = "t1"
 kind = "foundation"
 version = 1
-permissions = ["fs.move", "fs.watch", "storage.read"]
+permissions = ["fs.move", "fs.watch", "storage.read", "storage.write"]
 essential = true
 capabilities = ["projects"]

@@ -1,3 +1,4 @@
+handle HomePick
 type ProjectView { id: text, name: text, repository_count: u16 }
 type ProjectPage { items: list<ProjectView>, more: bool }
 capability projects.list(after: option<text>, limit: u16) -> ProjectPage
@@ -12,3 +13,52 @@ capability projects.cards(after: option<text>, limit: u16) -> CardPage
   needs: projects.read
   access: read
   words: "See your projects as Home shows them"
+type FoundPage { folders: list<text>, more: bool, readable: bool }
+capability projects.found(after: option<text>, limit: u16) -> FoundPage
+  tier: t1
+  needs: projects.read
+  access: read
+  words: "See the folders in your projects folder"
+type HomeStatus { set: bool, readable: bool }
+capability projects.home() -> HomeStatus
+  tier: t1
+  needs: projects.read
+  access: read
+  words: "See whether your projects folder is set up"
+enum ProjectPlatform { website, mobile_app, desktop_app, cli, api_backend, other }
+type SetupFields { about: text, tech_stack: list<text>, platforms: list<ProjectPlatform>, research: list<text>, pool: option<text> }
+capability projects.setup(project: text) -> SetupFields
+  tier: t1
+  needs: projects.read
+  access: read
+  words: "See how a project is set up"
+capability projects.save_setup(project: text, setup: SetupFields) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.adopt(folder: text) -> ProjectView
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+capability projects.remove(project: text) -> bool
+  tier: t1
+  needs: projects.remove
+  access: write
+  confirm: owner
+  words: "Remove a project from CrazyAgent"
+type ProjectMoved { name: text }
+capability projects.move_project(project: text, name: text) -> ProjectMoved
+  tier: t1
+  needs: projects.move
+  access: write
+  confirm: owner
+  words: "Move your projects and your projects folder"
+type ProjectsHomeMoved { folders: u32 }
+capability projects.move_home(target: HomePick) -> ProjectsHomeMoved
+  tier: t1
+  needs: projects.move
+  access: write
+  confirm: owner
+  words: "Move your projects and your projects folder"

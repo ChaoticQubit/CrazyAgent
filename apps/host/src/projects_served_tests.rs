@@ -19,7 +19,12 @@ pub(crate) const READER: &str = "reader";
 pub(crate) const BARE: &str = "bare";
 
 /// The permissions the reader holds.
-const READER_HOLDS: &[&str] = &["projects.read"];
+const READER_HOLDS: &[&str] = &[
+    "projects.read",
+    "projects.write",
+    "projects.remove",
+    "projects.move",
+];
 
 /// The refusals a row saw, one capability name each.
 #[derive(Default)]

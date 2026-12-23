@@ -328,6 +328,48 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<projects::CardsInput>(input)?.into_parts();
             crate::wire::call_output(host.projects_cards(p0, p1).map(projects::CardsOutput::from))
         }
+        "projects.found" => {
+            let (p0, p1) = crate::wire::call_input::<projects::FoundInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_found(p0, p1).map(projects::FoundOutput::from))
+        }
+        "projects.home" => {
+            crate::wire::call_input::<projects::HomeInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_home().map(projects::HomeOutput::from))
+        }
+        "projects.setup" => {
+            let (p0,) = crate::wire::call_input::<projects::SetupInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_setup(p0).map(projects::SetupOutput::from))
+        }
+        "projects.save_setup" => {
+            let (p0, p1) = crate::wire::call_input::<projects::SaveSetupInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_save_setup(p0, p1)
+                    .map(projects::SaveSetupOutput::from),
+            )
+        }
+        "projects.adopt" => {
+            let (p0,) = crate::wire::call_input::<projects::AdoptInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_adopt(p0).map(projects::AdoptOutput::from))
+        }
+        "projects.remove" => {
+            let (p0,) = crate::wire::call_input::<projects::RemoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.projects_remove(p0).map(projects::RemoveOutput::from))
+        }
+        "projects.move_project" => {
+            let (p0, p1) =
+                crate::wire::call_input::<projects::MoveProjectInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_move_project(p0, p1)
+                    .map(projects::MoveProjectOutput::from),
+            )
+        }
+        "projects.move_home" => {
+            let (p0,) = crate::wire::call_input::<projects::MoveHomeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_move_home(p0)
+                    .map(projects::MoveHomeOutput::from),
+            )
+        }
         "sandbox.save_settings" => {
             let (p0, p1) =
                 crate::wire::call_input::<sandbox::SaveSettingsInput>(input)?.into_parts();
@@ -490,6 +532,14 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "project_rows.page" => Some(&super::project_rows::PAGE),
         "projects.list" => Some(&super::projects::LIST),
         "projects.cards" => Some(&super::projects::CARDS),
+        "projects.found" => Some(&super::projects::FOUND),
+        "projects.home" => Some(&super::projects::HOME),
+        "projects.setup" => Some(&super::projects::SETUP),
+        "projects.save_setup" => Some(&super::projects::SAVE_SETUP),
+        "projects.adopt" => Some(&super::projects::ADOPT),
+        "projects.remove" => Some(&super::projects::REMOVE),
+        "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
+        "projects.move_home" => Some(&super::projects::MOVE_HOME),
         "sandbox.save_settings" => Some(&super::sandbox::SAVE_SETTINGS),
         "sandbox.settings" => Some(&super::sandbox::SETTINGS),
         "secrets.put_from_owner" => Some(&super::secrets::PUT_FROM_OWNER),

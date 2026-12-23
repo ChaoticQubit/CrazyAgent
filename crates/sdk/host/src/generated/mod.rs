@@ -182,6 +182,96 @@ impl projects::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn found(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _after: core::option::Option<alloc::string::String>,
+        _limit: u16,
+    ) -> Result<sdk::generated::projects::FoundPage, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn home(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::projects::HomeStatus, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn setup(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::SetupFields, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_setup(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _setup: sdk::generated::projects::SetupFields,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn adopt(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _folder: alloc::string::String,
+    ) -> Result<sdk::generated::projects::ProjectView, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn remove(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn move_project(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<sdk::generated::projects::ProjectMoved, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn move_home(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _target: sdk::generated::projects::HomePick,
+    ) -> Result<sdk::generated::projects::ProjectsHomeMoved, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl workflow::Serve for Unserved {
@@ -1217,6 +1307,193 @@ impl sdk::Host for Bound<'_, '_> {
                     .cards(&host, self.caller.plugin(), after, limit)
             },
             projects::check_cards_output,
+        )
+    }
+
+    /// Calls projects.found (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_found(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+        limit: u16,
+    ) -> Result<sdk::generated::projects::FoundPage, Refusal> {
+        self.caller.serve(
+            &projects::FOUND,
+            (after, limit),
+            |(after, limit)| projects::check_found_input(after, limit),
+            |provider, (after, limit)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .found(&host, self.caller.plugin(), after, limit)
+            },
+            projects::check_found_output,
+        )
+    }
+
+    /// Calls projects.home (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_home(&self) -> Result<sdk::generated::projects::HomeStatus, Refusal> {
+        self.caller.serve(
+            &projects::HOME,
+            (),
+            |_| projects::check_home_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.projects.home(&host, self.caller.plugin())
+            },
+            projects::check_home_output,
+        )
+    }
+
+    /// Calls projects.setup (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_setup(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::SetupFields, Refusal> {
+        self.caller.serve(
+            &projects::SETUP,
+            project,
+            |project| projects::check_setup_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .setup(&host, self.caller.plugin(), project)
+            },
+            projects::check_setup_output,
+        )
+    }
+
+    /// Calls projects.save_setup (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_save_setup(
+        &self,
+        project: alloc::string::String,
+        setup: sdk::generated::projects::SetupFields,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::SAVE_SETUP,
+            (project, setup),
+            |(project, setup)| projects::check_save_setup_input(project, setup),
+            |provider, (project, setup)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .save_setup(&host, self.caller.plugin(), project, setup)
+            },
+            projects::check_save_setup_output,
+        )
+    }
+
+    /// Calls projects.adopt (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_adopt(
+        &self,
+        folder: alloc::string::String,
+    ) -> Result<sdk::generated::projects::ProjectView, Refusal> {
+        self.caller.serve(
+            &projects::ADOPT,
+            folder,
+            |folder| projects::check_adopt_input(folder),
+            |provider, folder| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .adopt(&host, self.caller.plugin(), folder)
+            },
+            projects::check_adopt_output,
+        )
+    }
+
+    /// Calls projects.remove (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_remove(&self, project: alloc::string::String) -> Result<bool, Refusal> {
+        self.caller.serve(
+            &projects::REMOVE,
+            project,
+            |project| projects::check_remove_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .remove(&host, self.caller.plugin(), project)
+            },
+            projects::check_remove_output,
+        )
+    }
+
+    /// Calls projects.move_project (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_move_project(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<sdk::generated::projects::ProjectMoved, Refusal> {
+        self.caller.serve(
+            &projects::MOVE_PROJECT,
+            (project, name),
+            |(project, name)| projects::check_move_project_input(project, name),
+            |provider, (project, name)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .move_project(&host, self.caller.plugin(), project, name)
+            },
+            projects::check_move_project_output,
+        )
+    }
+
+    /// Calls projects.move_home (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_move_home(
+        &self,
+        target: sdk::generated::projects::HomePick,
+    ) -> Result<sdk::generated::projects::ProjectsHomeMoved, Refusal> {
+        self.caller.serve(
+            &projects::MOVE_HOME,
+            target,
+            projects::check_move_home_input,
+            |provider, target| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .move_home(&host, self.caller.plugin(), target)
+            },
+            projects::check_move_home_output,
         )
     }
 

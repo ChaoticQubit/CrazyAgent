@@ -122,10 +122,19 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         .map(|capability| capability.name.as_str())
         .collect();
     marked.sort_unstable();
-    assert_eq!(marked, ["workflow.cancel", "workflow.start"]);
+    assert_eq!(
+        marked,
+        [
+            "projects.move_home",
+            "projects.move_project",
+            "projects.remove",
+            "workflow.cancel",
+            "workflow.start"
+        ]
+    );
     let flat: String = text.split_whitespace().collect();
     assert!(flat.contains(&format!(
-        "pubconstCONFIRMED:[&str;{}]=[\"workflow.cancel\",\"workflow.start\"];",
+        "pubconstCONFIRMED:[&str;{}]=[\"projects.move_home\",\"projects.move_project\",\"projects.remove\",\"workflow.cancel\",\"workflow.start\",];",
         marked.len()
     )));
 }
