@@ -25,6 +25,10 @@ pub trait Host {
         after: u32,
     ) -> Result<agent_desk::AgentList, Refusal>;
 
+    /// Calls agent_desk.given (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_given(&self, id: alloc::string::String)
+    -> Result<agent_desk::GivenText, Refusal>;
+
     /// Calls agent_desk.output (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_output(
         &self,
@@ -154,6 +158,9 @@ pub trait Host {
         project: alloc::string::String,
         after: u32,
     ) -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.given (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_given(&self, id: alloc::string::String) -> Result<agents::GivenText, Refusal>;
 
     /// Calls agents.output (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_output(

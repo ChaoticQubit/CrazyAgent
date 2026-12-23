@@ -121,6 +121,10 @@ fn a_follow_up_carries_an_edit_once_and_only_when_edits_go_with_messages() {
         .expect("sent");
     case.printed(&agent, "\"content\":\"third\"");
     assert_eq!(kept(&case, &agent.id).matches("Use spaces.").count(), 1);
+    let given = case.caps.given(PLUGIN, agent.id.clone()).expect("read");
+    assert_eq!(given.chunks.concat(), kept(&case, &agent.id));
+    assert!(!given.more);
+    assert!(case.caps.given(PLUGIN, "../../etc".into()).is_err());
 }
 
 #[test]

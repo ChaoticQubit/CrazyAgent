@@ -591,6 +591,10 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
+    fn given(&self, _: &'static str, _: String) -> Result<agents::GivenText, Refusal> {
+        Err(absent())
+    }
+
     fn output(&self, _: &'static str, _: String, _: u64) -> Result<agents::AgentOutput, Refusal> {
         Err(absent())
     }

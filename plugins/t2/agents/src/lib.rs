@@ -7,7 +7,7 @@ use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, ChangedFile, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, LeftoverList, Repository, Serve,
+    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, LeftoverList, Repository, Serve,
 };
 use sdk::generated::agents;
 
@@ -105,6 +105,20 @@ impl Serve for AgentDesk {
     ) -> Result<AgentList, Refusal> {
         check::project(&project)?;
         agents::list(host, project, after).map(list)
+    }
+
+    fn given(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+    ) -> Result<GivenText, Refusal> {
+        check::agent(&id)?;
+        let read = agents::given(host, id)?;
+        Ok(GivenText {
+            chunks: read.chunks,
+            more: read.more,
+        })
     }
 
     fn output(

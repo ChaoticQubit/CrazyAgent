@@ -21,7 +21,7 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings, Diff,
-    LeftoverList, SignIn,
+    GivenText, LeftoverList, SignIn,
 };
 
 use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
@@ -488,7 +488,7 @@ impl AgentCaps {
         };
         if let Some(given) = &given {
             given
-                .install(codex, &leaves.home, &mut argv)
+                .hand_over(codex, &leaves.home, &mut argv)
                 .and_then(|()| given.keep(self.layout.state_root(), &record.id))
                 .map_err(|_| failed("agents_given_unwritten"))?;
         }
@@ -881,6 +881,21 @@ impl agents::Provide for AgentCaps {
         self.reap(&mut held)?;
         self.expire(&held);
         Ok(Self::listed(&held, &project, after, |_| true))
+    }
+
+    fn given(&self, _: &'static str, id: String) -> Result<GivenText, Refusal> {
+        let held = self.held();
+        Self::record(&held, &id)?;
+        let kept = match std::fs::read_to_string(briefed::kept_file(self.layout.state_root(), &id))
+        {
+            Ok(kept) => kept,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(_) => return Err(failed("agents_given_unreadable")),
+        };
+        let mut chunks = crazyagent_plugin_context::chunks(&kept);
+        let more = chunks.len() > sdk::LIST_ITEMS_MAX;
+        chunks.truncate(sdk::LIST_ITEMS_MAX);
+        Ok(GivenText { chunks, more })
     }
 
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {

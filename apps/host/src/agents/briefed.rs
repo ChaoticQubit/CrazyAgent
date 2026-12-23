@@ -43,7 +43,7 @@ impl Given {
     /// file appended to its system prompt, Codex gets the set as its developer instructions
     /// and the owner's text as its home's `AGENTS.md`. Inputs: whether it is Codex, the
     /// agent's home and the launch words. Output: nothing, or the refusal of a write.
-    pub(super) fn install(
+    pub(super) fn hand_over(
         &self,
         codex: bool,
         home: &Path,
@@ -99,11 +99,18 @@ impl Given {
         let mut kept = std::fs::read_to_string(kept_file(state_root, agent)).map_err(failed)?;
         kept.push('\n');
         kept.push_str(&block);
+        if kept.len() > KEPT_BYTES_MAX {
+            kept = brief::whole(&self.set, &now.owner);
+        }
         std::fs::write(kept_file(state_root, agent), kept).map_err(failed)?;
         self.owner = now.owner;
         Ok(format!("{block}\n{text}"))
     }
 }
+
+/// The most bytes kept of what one agent was given; past it the record starts again from the
+/// set and the owner's current text.
+const KEPT_BYTES_MAX: usize = 256 * 1024;
 
 /// The file that keeps what an agent was given. Inputs: the state folder and the agent id,
 /// which the host made. Output: the path.
