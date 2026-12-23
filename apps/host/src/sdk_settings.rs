@@ -14,9 +14,6 @@ use serde_json::Value;
 #[cfg(test)]
 mod tests;
 
-/// The namespace of the host's own settings records. A manifest refuses `_` in a plugin
-/// name, so no plugin's storage reaches it.
-const NAMESPACE: &str = "_host";
 const QUIT_KEY: &str = "settings/quit";
 const SANDBOX_KEY: &str = "settings/sandbox";
 const HOURS_MIN: u16 = 1;
@@ -49,12 +46,11 @@ impl<'l, 'a, 'c> SettingsCaps<'l, 'a, 'c> {
     }
 
     fn save(&self, key: &str, value: &impl serde::Serialize) -> Result<(), Refusal> {
-        let ns = Namespace::for_plugin(NAMESPACE).map_err(failed)?;
         let bytes = serde_json::to_vec(value).map_err(|_| Refusal::Failed {
             code: "host_settings_encode".to_owned(),
         })?;
         self.log
-            .with(|appender| namespace::put(appender, &ns, key, &bytes, self.at_ms))
+            .with(|appender| namespace::put(appender, &Namespace::host(), key, &bytes, self.at_ms))
             .map_err(failed)
     }
 }
@@ -70,7 +66,7 @@ fn rejected(code: &str) -> Refusal {
 }
 
 fn record(tx: &Transaction<'_>, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-    namespace::get(tx, &Namespace::for_plugin(NAMESPACE)?, key)
+    namespace::get(tx, &Namespace::host(), key)
 }
 
 /// The owner's agents-on-quit setting. Input: an open transaction on the host's state.

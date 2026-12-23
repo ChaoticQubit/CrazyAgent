@@ -107,7 +107,11 @@ fn the_host_binding_has_an_unprovided_base_for_every_kernel_namespace() {
 fn the_host_binding_is_generated_for_every_capability() {
     let loaded = load(&sdk("caps")).expect("the caps load");
     let files = binding_from_caps();
-    let flat: String = files[0].1.split_whitespace().collect();
+    let flat = files[0]
+        .1
+        .split_whitespace()
+        .collect::<String>()
+        .replace("(&self,)->", "(&self)->");
     let mut stems: Vec<&str> = loaded.iter().map(|(stem, _)| stem.as_str()).collect();
     stems.sort_unstable();
     assert!(stems.len() >= 6);

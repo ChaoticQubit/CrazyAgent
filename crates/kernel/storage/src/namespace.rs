@@ -30,6 +30,9 @@ pub const RECORD_PUT: &str = "RecordPut";
 /// The kind of the event that removes one record.
 pub const RECORD_DELETED: &str = "RecordDeleted";
 
+/// The id of the host's own namespace, which is never a plugin id.
+pub const HOST: &str = "_host";
+
 /// A plugin's own namespace, named by the plugin id of the bound host that makes the call.
 /// Storage never checks grants: the bus gateway does, for every SDK call. Input: the plugin
 /// id, 1 to 64 bytes of `[a-z0-9_-]`. Output: the namespace, or `namespace_plugin_name`.
@@ -52,6 +55,14 @@ impl Namespace {
         Ok(Self {
             plugin: plugin.to_string(),
         })
+    }
+
+    /// Names the namespace of the host's own records. A manifest refuses `_` in a plugin name,
+    /// so no plugin's storage reaches it. Output: the namespace.
+    pub fn host() -> Self {
+        Self {
+            plugin: HOST.to_string(),
+        }
     }
 }
 
