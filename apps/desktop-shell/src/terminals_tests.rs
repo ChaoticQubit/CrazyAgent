@@ -383,3 +383,19 @@ fn the_real_host_admits_the_terminal_session_and_serves_its_requests() {
         );
     });
 }
+
+#[test]
+fn a_lost_read_is_asked_again_and_the_view_stays() {
+    block_on(async {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&reads);
+        let stub = Stub::start(move |_| match seen.fetch_add(1, Ordering::SeqCst) {
+            0 => Reply::Silent,
+            _ => Reply::Text(output("6f6b", 2, true, "0")),
+        })
+        .await;
+        let mut run = Run::start(&stub, false);
+        assert!(matches!(run.next().await, Fed::Output { .. }));
+        run.finish().await;
+    });
+}

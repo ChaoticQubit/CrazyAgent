@@ -156,6 +156,8 @@ fn main() {
             }
         })
         .setup(|app| {
+            #[cfg(windows)]
+            native_terminal::host::mark_main();
             let (sidecar, link) = link::open(std::env::current_exe());
             let host = Arc::new(Mutex::new(sidecar));
             app.manage(session_over(link, Arc::clone(&host)));

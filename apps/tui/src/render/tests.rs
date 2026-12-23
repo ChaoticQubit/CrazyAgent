@@ -193,6 +193,7 @@ fn the_dropped_components_draw_their_fallback_line() {
     let only = Component::DesktopOnly {
         feature: ::ui::Feature::Chart,
         title: "Usage".into(),
+        handle: None,
     };
     let stack = Component::Stack {
         direction: Direction::Column,

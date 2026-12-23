@@ -899,6 +899,10 @@ impl Native {
 /// Whether a covered or uncovered view takes an event. A covered view is not the terminal
 /// the owner sees, so nothing types into it or reads its board.
 fn heard(covered: bool, event: &ViewEvent) -> bool {
+    #[cfg(windows)]
+    if matches!(event, ViewEvent::Faulted) {
+        return true;
+    }
     !covered || matches!(event, ViewEvent::Focus(_) | ViewEvent::Marked)
 }
 

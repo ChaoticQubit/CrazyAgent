@@ -29,7 +29,10 @@ const INPUT_CHUNK_BYTES: usize = 16 * 1024;
 const BUSY_GAP: Duration = Duration::from_millis(4);
 
 /// The longest gap between two reads of a quiet terminal.
-const QUIET_GAP: Duration = Duration::from_millis(33);
+/// A read may be repeated, so one lost this many times in a row ends the view.
+const LOST_READS_MAX: u32 = 20;
+const LOST_WAIT: Duration = Duration::from_millis(250);
+const QUIET_GAP: Duration = Duration::from_millis(100);
 
 /// How long after the last typing or output a terminal counts as busy.
 const BUSY_FOR: Duration = Duration::from_millis(500);
@@ -323,6 +326,7 @@ pub async fn pump<F, T>(
     let mut gap = Duration::ZERO;
     let mut busy = Instant::now();
     let mut over = false;
+    let mut lost = 0;
     loop {
         let step = tokio::select! {
             biased;
@@ -344,7 +348,13 @@ pub async fn pump<F, T>(
                 Some(_) => Ok(()),
             },
             () = tokio::time::sleep(gap), if !over => match read(session, terminal, from).await {
+                Err(Ending::Lost) if lost < LOST_READS_MAX => {
+                    lost += 1;
+                    gap = LOST_WAIT;
+                    Ok(())
+                }
                 Ok(output) => {
+                    lost = 0;
                     let said = !output.data.is_empty() || output.dropped > 0;
                     let full = output.data.len() == OUTPUT_BYTES_MAX;
                     from = output.next;
