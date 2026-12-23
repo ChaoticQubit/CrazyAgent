@@ -66,7 +66,7 @@ const UI_TIERS: [&str; 1] = ["t3"];
 /// confirmation. A kernel write that needs no confirmation is never listed, and neither is any
 /// `exec`, `fs`, `net`, `secrets` or `storage` permission, `workflow.start` or
 /// `workflow.cancel`; a permission not listed is refused.
-pub const UI_PERMISSIONS: [&str; 32] = [
+pub const UI_PERMISSIONS: [&str; 35] = [
     "agent_desk.confirm",
     "agent_desk.read",
     "agent_desk.write",
@@ -98,7 +98,10 @@ pub const UI_PERMISSIONS: [&str; 32] = [
     "setup.read",
     "setup.write",
     "update.read",
+    "workflow.cancel",
     "workflow.read",
+    "workflow.recover",
+    "workflow.start",
 ];
 /// The keys only a code or UI plugin's `plugin.toml` holds: its module and its file list.
 const CODE_KEYS: [&str; 2] = ["module", "files"];
