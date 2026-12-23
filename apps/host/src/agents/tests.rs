@@ -222,7 +222,12 @@ pub(super) fn signed_in(state_root: &Path, harness: &str, expires: u64) -> PathB
 }
 
 /// Signs an account in as [`signed_in`] does account 7.
-fn signed_in_as(state_root: &Path, harness: &str, account: u64, expires: u64) -> PathBuf {
+pub(crate) fn signed_in_as(
+    state_root: &Path,
+    harness: &str,
+    account: u64,
+    expires: u64,
+) -> PathBuf {
     let home = super::account_home::sign_in_home(state_root, harness, account);
     fs::create_dir_all(&home).expect("a sign-in home");
     let (name, record) = if harness == "codex" {
@@ -792,7 +797,7 @@ fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) -> u64 {
         head.extend_from_slice(&4u16.to_le_bytes());
         head.extend_from_slice(b"demo");
         head.extend_from_slice(&0u16.to_le_bytes());
-        let key = crazyagent_plugin_projects::head_key("demo-1");
+        let key = crazyagent_plugin_projects::head_key("demo-1").expect("a project id");
         storage.put("projects", key, head).expect("the project");
         let policy = serde_json::json!({
             "policy": null,

@@ -10,8 +10,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::mpsc;
 
-use crate::session::Session;
 use crate::terminals::{self, Listed, Target, Terminals};
+use host_client::session::Session;
 
 /// The largest page coordinate a rect or a viewport may carry, in CSS pixels.
 const PLACE_MAX: f64 = 100_000.0;

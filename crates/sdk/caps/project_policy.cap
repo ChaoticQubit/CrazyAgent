@@ -10,3 +10,9 @@ capability project_policy.save(project: text, policy: option<text>, read_paths: 
   access: write
   confirm: owner
   words: "Change what your project's agents may reach"
+type InstructionFile { found: bool, chunks: list<text>, refused: option<text> }
+capability project_policy.instruction_file(project: text, name: text) -> InstructionFile
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "Read an instruction file in your project's folder"

@@ -1,14 +1,82 @@
-use std::sync::Arc;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bus_gateway::listener;
+use bus_gateway::owner_client::KEYS;
+use host_client::session::{Session, Timing};
 use native_terminal::host::{Ending, Fed, Wire};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::*;
 use crate::link::tests::block_on;
-use crate::session::tests::{Reply, Stub};
+
+/// What the stub host answers to one terminal request.
+enum Reply {
+    Say(&'static str),
+    Text(String),
+    Silent,
+}
+
+/// A framed host on a temporary socket with the desktop's capability beside it, which admits
+/// any session and records every request.
+struct Stub {
+    _base: tempfile::TempDir,
+    endpoint: PathBuf,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Stub {
+    async fn start(script: impl Fn(&Value) -> Reply + Send + Sync + 'static) -> Self {
+        let base = tempfile::tempdir().unwrap();
+        let run = base.path().canonicalize().unwrap().join("run");
+        std::fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
+        let mut key = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(run.join(KEYS[1]))
+            .unwrap();
+        std::io::Write::write_all(&mut key, &[0xc3; 32]).unwrap();
+        let endpoint = run.join("host.sock");
+        let limits = listener::ClientLimits::default();
+        let bound = listener::bind(&endpoint, &limits).await.unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        tokio::spawn(listener::serve(bound, limits, move |frame: Vec<u8>| {
+            let request: Value = serde_json::from_slice(&frame[4..]).unwrap();
+            log.lock().unwrap().push(request.clone());
+            let secret = "a1".repeat(32);
+            let answer = match request["op"].as_str().unwrap() {
+                "hello" => format!(r#"{{"token":"{secret}"}}"#),
+                "open" => format!(r#"{{"session":"{secret}"}}"#),
+                "terminal" => match script(&request) {
+                    Reply::Say(text) => text.to_owned(),
+                    Reply::Text(text) => text,
+                    Reply::Silent => String::new(),
+                },
+                _ => r#"{"closed":true}"#.to_owned(),
+            };
+            async move { answer.into_bytes() }
+        }));
+        Self {
+            _base: base,
+            endpoint,
+            seen,
+        }
+    }
+
+    fn session(&self) -> Session {
+        Session::new(
+            Ok(self.endpoint.clone()),
+            Box::new(|| false),
+            Timing::default(),
+        )
+    }
+}
 
 const DONE: &str = r#"{"done":true}"#;
 
@@ -20,16 +88,6 @@ fn output(data_hex: &str, next: u64, ended: bool, exit: &str) -> String {
 
 fn did(request: &Value) -> &str {
     request["action"]["do"].as_str().unwrap_or_default()
-}
-
-/// A host whose terminal echoes what was typed, one reply per action.
-fn terminal(
-    script: impl Fn(&Value) -> Reply + Send + Sync + 'static,
-) -> impl Fn(&Value) -> Reply + Send + Sync + 'static {
-    move |request| match request["op"].as_str() {
-        Some("terminal") => script(request),
-        _ => Reply::Usual,
-    }
 }
 
 fn actions(stub: &Stub, name: &str) -> Vec<Value> {
@@ -88,7 +146,7 @@ fn typing_goes_once_in_hex_and_the_output_comes_back() {
         let typed = Arc::new(AtomicUsize::new(0));
         let (seen_reads, seen_typed) = (Arc::clone(&reads), Arc::clone(&typed));
         let (resized, mut heard) = mpsc::unbounded_channel();
-        let stub = Stub::start(terminal(move |request| match did(request) {
+        let stub = Stub::start(move |request| match did(request) {
             "input" => {
                 seen_typed.fetch_add(1, Ordering::SeqCst);
                 Reply::Say(DONE)
@@ -107,7 +165,7 @@ fn typing_goes_once_in_hex_and_the_output_comes_back() {
                 let _ = resized.send(());
                 Reply::Say(DONE)
             }
-        }))
+        })
         .await;
         let mut run = Run::start(&stub, false);
         run.wire.send(Wire::Input(b"ls".to_vec())).await.unwrap();
@@ -137,10 +195,10 @@ fn typing_goes_once_in_hex_and_the_output_comes_back() {
 #[test]
 fn a_lost_input_is_not_typed_again_and_the_loss_is_told() {
     block_on(async {
-        let stub = Stub::start(terminal(|request| match did(request) {
+        let stub = Stub::start(|request| match did(request) {
             "input" => Reply::Silent,
             _ => Reply::Text(output("", 0, false, "null")),
-        }))
+        })
         .await;
         let mut run = Run::start(&stub, false);
         run.wire.send(Wire::Input(b"x".to_vec())).await.unwrap();
@@ -164,7 +222,7 @@ fn a_lost_input_is_not_typed_again_and_the_loss_is_told() {
 #[test]
 fn an_ended_program_is_told_once_and_read_no_more() {
     block_on(async {
-        let stub = Stub::start(terminal(|_| Reply::Text(output("6f6b", 2, true, "3")))).await;
+        let stub = Stub::start(|_| Reply::Text(output("6f6b", 2, true, "3"))).await;
         let mut run = Run::start(&stub, false);
         assert!(matches!(run.next().await, Fed::Output { .. }));
         let ended = run.next().await;
@@ -187,10 +245,7 @@ fn an_ended_program_is_told_once_and_read_no_more() {
 #[test]
 fn a_refused_read_ends_with_the_hosts_code() {
     block_on(async {
-        let stub = Stub::start(terminal(|_| {
-            Reply::Say(r#"{"refused":"terminal_unknown"}"#)
-        }))
-        .await;
+        let stub = Stub::start(|_| Reply::Say(r#"{"refused":"terminal_unknown"}"#)).await;
         let mut run = Run::start(&stub, false);
         let ended = run.next().await;
         assert!(
@@ -204,13 +259,11 @@ fn a_refused_read_ends_with_the_hosts_code() {
 #[test]
 fn what_was_printed_before_the_view_is_marked_quiet_until_it_is_caught_up() {
     block_on(async {
-        let stub = Stub::start(terminal(|request| {
-            match request["action"]["from"].as_u64() {
-                Some(0) => Reply::Text(output("61", 1, false, "null")),
-                Some(1) => Reply::Text(output("62", 2, false, "null")),
-                _ => Reply::Text(output("", 2, false, "null")),
-            }
-        }))
+        let stub = Stub::start(|request| match request["action"]["from"].as_u64() {
+            Some(0) => Reply::Text(output("61", 1, false, "null")),
+            Some(1) => Reply::Text(output("62", 2, false, "null")),
+            _ => Reply::Text(output("", 2, false, "null")),
+        })
         .await;
         let mut run = Run::start(&stub, true);
         assert!(matches!(run.next().await, Fed::Output { quiet: true, .. }));
@@ -225,7 +278,7 @@ fn a_full_input_queue_is_waited_for() {
         let tries = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&tries);
         let (typed, mut heard) = mpsc::unbounded_channel();
-        let stub = Stub::start(terminal(move |request| match did(request) {
+        let stub = Stub::start(move |request| match did(request) {
             "input" if seen.fetch_add(1, Ordering::SeqCst) < 2 => {
                 Reply::Say(r#"{"refused":"exec_input_full"}"#)
             }
@@ -234,7 +287,7 @@ fn a_full_input_queue_is_waited_for() {
                 Reply::Say(DONE)
             }
             _ => Reply::Text(output("", 0, false, "null")),
-        }))
+        })
         .await;
         let run = Run::start(&stub, false);
         run.wire.send(Wire::Input(b"z".to_vec())).await.unwrap();
@@ -247,10 +300,10 @@ fn a_full_input_queue_is_waited_for() {
 #[test]
 fn an_opening_answers_its_id_or_the_hosts_code_and_is_sent_once() {
     block_on(async {
-        let stub = Stub::start(terminal(|request| match did(request) {
+        let stub = Stub::start(|request| match did(request) {
             "shell" => Reply::Say(r#"{"terminal":"shell-1"}"#),
             _ => Reply::Say(r#"{"refused":"agents_already_running"}"#),
-        }))
+        })
         .await;
         let session = stub.session();
         let shell = Target::Shell {

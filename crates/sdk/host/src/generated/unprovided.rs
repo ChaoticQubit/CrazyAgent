@@ -646,6 +646,15 @@ impl project_policy::Provide for Unprovided {
     ) -> Result<u64, Refusal> {
         Err(unprovided())
     }
+
+    fn instruction_file(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {

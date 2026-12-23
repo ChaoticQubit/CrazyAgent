@@ -1,16 +1,23 @@
 use std::ffi::OsString;
 use std::future::Future;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use bus_gateway::listener;
+use host_client::session::{Session, Timing};
 use kernel_processes::host_root;
 
 /// What the client prints for its help form and for any other argument.
-const USAGE: &str = "usage: crazyagent-tui\n";
+const USAGE: &str = "usage: crazyagent-tui [SOCKET]\n";
 
-/// The exit code of a usage error, the plain form 2.4.4 uses for one.
+const HELP: &str = "usage: crazyagent-tui [SOCKET]\n\
+\n\
+Opens the app's screens in this terminal. SOCKET is the background service's socket;\n\
+without it the one of this user is used. Outside a terminal it reports whether the\n\
+service answers and leaves. Press ? inside for the keys, Ctrl-Q to quit.\n";
+
 const USAGE_CODE: u8 = 2;
 
 /// The request the client sends to learn the host answers: a `close` of a session that was
@@ -79,21 +86,26 @@ pub fn link_of(answer: std::io::Result<Vec<u8>>) -> Link {
 /// usage on stderr for any other argument; success with the usage on stdout for `--help`.
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
-    match args.as_slice() {
-        [] => {}
-        [one] if one == "--help" => {
-            print!("{USAGE}");
+    let named = match args.as_slice() {
+        [] => None,
+        [one] if one == "--help" || one == "-h" => {
+            print!("{HELP}");
             return ExitCode::SUCCESS;
         }
+        [one] if !one.to_string_lossy().starts_with('-') => std::path::absolute(one).ok(),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(USAGE_CODE);
         }
-    }
-    let Some(root) = host_root::host_data_root() else {
+    };
+    let default = || host_root::host_data_root().map(|root| listener::host_endpoint(&root));
+    let Some(endpoint) = named.or_else(default) else {
         eprintln!("{}", Link::Failed("no_state_root".to_owned()).status_line());
         return ExitCode::FAILURE;
     };
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        return screens(endpoint);
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,7 +116,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let link = runtime.block_on(connect(&root));
+    let wait = Duration::from_millis(listener::EXCHANGE_MS);
+    let link =
+        runtime.block_on(async { link_of(listener::exchange(&endpoint, PROBE, wait).await) });
     match link {
         Link::Connected { .. } => {
             println!("{}", link.status_line());
@@ -112,6 +126,18 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
         }
         Link::Failed(_) => {
             eprintln!("{}", link.status_line());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the screens over one host endpoint. Input: the endpoint. Output: the exit code.
+fn screens(endpoint: PathBuf) -> ExitCode {
+    let session = Session::new(Ok(endpoint), Box::new(|| false), Timing::default());
+    match crate::app::run::run(session.for_terminal()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("tui_terminal_failed {error}");
             ExitCode::FAILURE
         }
     }

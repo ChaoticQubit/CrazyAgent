@@ -2,6 +2,7 @@ import { checkInput, checkReply, ITEMS_MAX, PAGE_MAIN } from "./sdk/ui.js";
 
 export const PLUGIN_WALL_MS_MAX = 2000;
 export const HOST_CALLS_PER_CALL_MAX = 256;
+export const OWNER_ASKS_PER_CALL_MAX = 4;
 export const ACTION_ID_BYTES_MAX = 192;
 export const ACTION_INPUTS_MAX = ITEMS_MAX;
 export const CAPABILITY_BYTES_MAX = 128;
@@ -201,7 +202,7 @@ class Running {
     invariant(message.call === this.next, "calls are numbered in order");
     this.next += 1;
     const timer = this.opening.timers.set(() => this.stop({ kind: "time" }), PLUGIN_WALL_MS_MAX);
-    this.call = { call: message.call, render: message.type === "render", timer, hostCalls: 0 };
+    this.call = { call: message.call, render: message.type === "render", timer, hostCalls: 0, asks: 0, asking: 0 };
     this.worker.postMessage(message);
     return true;
   }
@@ -244,10 +245,28 @@ class Running {
     call.hostCalls += 1;
     invariant(call.hostCalls <= HOST_CALLS_PER_CALL_MAX, "host calls stay within budget");
     if (!this.opening.answer) return this.reply(message.id, OFFLINE);
-    this.opening.answer(call.render ? "render" : "act", message).then((answer) => {
+    this.opening.answer(call.render ? "render" : "act", message, () => this.hold(call)).then((answer) => {
       if (answer.uncertain) this.opening.uncertain?.();
       if (!this.done && this.call === call) this.reply(message.id, answer.reply);
     });
+  }
+
+  /** Stops the wall clock of the running call while one owner prompt is open for it. Only the
+   * frame calls this, for an ask the shell raised. A call has a fixed number of prompts, so a
+   * plugin cannot put its cap off without end. Input: the call. Output: the function that
+   * closes the prompt and, after the last one, arms a fresh cap; null when the call ended or
+   * has no prompt left. */
+  hold(call) {
+    if (this.done || this.call !== call || call.asks >= OWNER_ASKS_PER_CALL_MAX) return null;
+    call.asks += 1;
+    call.asking += 1;
+    this.opening.timers.clear(call.timer);
+    return () => {
+      invariant(call.asking > 0, "a prompt closes once");
+      call.asking -= 1;
+      if (call.asking > 0 || this.done || this.call !== call) return;
+      call.timer = this.opening.timers.set(() => this.stop({ kind: "time" }), PLUGIN_WALL_MS_MAX);
+    };
   }
 
   reply(id, reply) {

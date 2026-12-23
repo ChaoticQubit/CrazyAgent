@@ -1,6 +1,6 @@
 use super::{
-    agents, context, context_rows, editor, events, exec, fs, harness, installer, landing,
-    message_rows, model, model_rows, model_store, net, process, programs, project_policy,
+    agents, app_settings, context, context_rows, editor, events, exec, fs, harness, installer,
+    landing, message_rows, model, model_rows, model_store, net, process, programs, project_policy,
     project_rows, projects, questions, sandbox, secrets, service, settings, setup, storage, update,
     workflow, workflow_graphs,
 };
@@ -137,6 +137,18 @@ pub trait Host {
 
     /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
+
+    /// Calls app_settings.save_quit (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_quit(&self, settings: app_settings::QuitChoice) -> Result<(), Refusal>;
+
+    /// Calls app_settings.check_update (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_check_update(
+        &self,
+    ) -> Result<core::option::Option<app_settings::FoundUpdate>, Refusal>;
+
+    /// Calls app_settings.set_channel (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_set_channel(&self, channel: app_settings::UpdateChannel)
+    -> Result<(), Refusal>;
 
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
@@ -667,6 +679,13 @@ pub trait Host {
         version: u64,
     ) -> Result<u64, Refusal>;
 
+    /// Calls project_policy.instruction_file (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_instruction_file(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<project_policy::InstructionFile, Refusal>;
+
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
         &self,
@@ -732,6 +751,26 @@ pub trait Host {
         &self,
         target: projects::HomePick,
     ) -> Result<projects::ProjectsHomeMoved, Refusal>;
+
+    /// Calls projects.roadmap (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::Roadmap, Refusal>;
+
+    /// Calls projects.roadmap_accept (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_accept(
+        &self,
+        project: alloc::string::String,
+        version: u64,
+        proposal_version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls projects.roadmap_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_reject(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls projects.overview_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_overview_refresh(&self, project: alloc::string::String) -> Result<(), Refusal>;
 
     /// Calls projects.overview (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview(

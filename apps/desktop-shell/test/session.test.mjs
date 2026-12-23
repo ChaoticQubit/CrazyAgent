@@ -13,7 +13,7 @@ test("a host call invokes host_call with exactly the plugin, phase, capability a
   const { invoked, session } = recorded();
   const call = { type: "host_call", id: 3, call: 1, capability: "a.b", input: { x: 1 } };
   assert.equal(await session.answer("usage", "act", call), "out");
-  assert.deepEqual(invoked, [["host_call", { plugin: "usage", phase: "act", capability: "a.b", input: { x: 1 } }]]);
+  assert.deepEqual(invoked, [["host_call", { plugin: "usage", phase: "act", capability: "a.b", input: { x: 1 }, page: 0 }]]);
 });
 
 test("a command the shell refused is an offline reply, never a rejection or an uncertain act", async () => {
@@ -28,7 +28,7 @@ test("status and close name their commands", async () => {
   const { invoked, session } = recorded();
   await session.status();
   await session.close("usage", false);
-  assert.deepEqual(invoked, [["shell_status"], ["session_close", { plugin: "usage", release: false }]]);
+  assert.deepEqual(invoked, [["shell_status"], ["session_close", { plugin: "usage", release: false, page: 0 }]]);
 });
 
 const { createLinkBar } = await import(new URL("../frontend/session.js", import.meta.url).href);
@@ -81,4 +81,13 @@ test("Check again checks once per trusted click, one at a time, and never on an 
   release({ state: "connected", failure: null });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(root.childNodes.map((node) => node.textContent), ["host connected"]);
+});
+
+test("a release numbers the plugin's next page, and a cancel does not", async () => {
+  const { invoked, session } = recorded();
+  await session.close("usage", false);
+  await session.close("usage", true);
+  await session.answer("usage", "act", { capability: "a.b", input: {} });
+  await session.answer("other", "act", { capability: "a.b", input: {} });
+  assert.deepEqual(invoked.map(([, sent]) => sent.page), [0, 0, 1, 0]);
 });

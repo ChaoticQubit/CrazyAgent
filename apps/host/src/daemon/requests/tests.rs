@@ -527,6 +527,34 @@ fn a_confirm_token_is_spent_once_by_its_own_call() {
     assert_eq!(call("zz", input)["refused"], "confirm_refused");
 }
 
+/// A paste for a plugin that keeps no key, or with a key that is no hex, empty or too long, is
+/// refused before any call runs, and no reply carries what was sent.
+#[test]
+fn a_paste_that_cannot_be_taken_is_refused_without_echoing_it() {
+    let rig = rig();
+    let id = rig.session();
+    let long = "61".repeat(1025);
+    let cases = [
+        ("keys-help", "736b"),
+        ("no-such-plugin", "736b"),
+        ("model-access", ""),
+        ("model-access", "73k"),
+        ("model-access", "zz"),
+        ("model-access", long.as_str()),
+    ];
+    for (plugin, secret) in cases {
+        let reply = rig.ask(&json!({
+            "op":"paste","session":id,"capability":"model.add","input":"{}",
+            "plugin":plugin,"hosts":[],"secret":secret
+        }));
+        assert_eq!(
+            reply,
+            json!({"refused":"paste_refused"}),
+            "{plugin} {secret}"
+        );
+    }
+}
+
 #[test]
 fn a_terminal_request_needs_a_session_and_is_no_capability() {
     let rig = rig();

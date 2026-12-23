@@ -1,13 +1,15 @@
+use background::BACKGROUND;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
 use kernel_processes::finding::Places;
+use kernel_storage::StorageError;
 use tokio::sync::oneshot;
 
 #[cfg(unix)]
@@ -20,12 +22,17 @@ use crate::layout::{self, HostLayout};
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::sdk_exec::{self, ExecCaps};
+use crate::sdk_install::drain;
+use crate::sdk_install::programs::HostPrograms;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::tick::{self, Tick};
+#[cfg(unix)]
+use crate::workflow_agents;
 
+mod background;
 pub(crate) mod dispatch;
 mod requests;
 
@@ -37,7 +44,7 @@ use requests::{HostOwner, Requests, SocketCheck};
 pub const ENDPOINT_NAME: &str = "host.sock";
 
 /// What the host prints for its help form and for any other argument.
-const USAGE: &str = "usage: crazyagent-host [--stop-with-stdin]\n";
+const USAGE: &str = "usage: crazyagent-host [--stop-with-stdin | --background]\n";
 
 /// The argument a parent that owns the host passes, so the host ends when its stdin closes.
 const STOP_WITH_STDIN: &str = "--stop-with-stdin";
@@ -67,8 +74,10 @@ const ROOT_MISMATCH: &str = "host_service_root_mismatch";
 /// [`kernel_processes::finding::record_engine_root`]).
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
+    let background = args.len() == 1 && args[0] == BACKGROUND;
     let (service_root, stop_with_stdin) = match args.as_slice() {
         [] => (None, false),
+        [_] if background => (None, false),
         [one] if one == STOP_WITH_STDIN => (None, true),
         [one] if one == "--help" => {
             print!("{USAGE}");
@@ -82,7 +91,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::from(USAGE_CODE);
         }
     };
-    let ended = stopped(service_root.as_deref(), stop_with_stdin);
+    let ended = stopped(service_root.as_deref(), stop_with_stdin, background);
     let _ = writeln!(std::io::stderr(), "{ended}");
     let settled = ended == ALREADY_RUNNING || ended == ROOT_MISMATCH;
     match settled && service_root.is_some() {
@@ -93,7 +102,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
 
 /// Serves until something stops the host, every step under the instance lock.
 /// Output: why it stopped, which a start always reaches.
-fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
+fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool) -> String {
     let layout = match HostLayout::current() {
         Ok(layout) => layout,
         Err(refusal) => return refusal.to_owned(),
@@ -103,7 +112,13 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
     }
     let _lock = match layout.lock_instance() {
         Ok(lock) => lock,
-        Err(refusal) => return refusal.to_owned(),
+        Err(refusal) => {
+            if refusal == ALREADY_RUNNING {
+                let endpoint = layout.state_root().join(ENDPOINT_NAME);
+                eprintln!("host_running endpoint_hex={}", hex_of(&endpoint));
+            }
+            return refusal.to_owned();
+        }
     };
     if let Err(refusal) = layout.prepare() {
         return refusal.to_owned();
@@ -178,12 +193,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
         )
         .with_exec(exec_provider(layout));
         #[cfg(unix)]
-        let dispatch = match agent_provider(layout) {
-            Ok(agents) => dispatch.with_agents(agents),
-            Err(error) => {
-                eprintln!("host_agents_unavailable {error}");
-                dispatch
-            }
+        let agents = agent_provider(layout)
+            .map(Arc::new)
+            .inspect_err(|error| eprintln!("host_agents_unavailable {error}"))
+            .ok();
+        #[cfg(unix)]
+        let dispatch = match &agents {
+            Some(agents) => dispatch.with_agents(Arc::clone(agents)),
+            None => dispatch,
         };
         let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
         let parent = match stop_with_stdin.then(stdin_end).transpose() {
@@ -199,11 +216,24 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             resumed,
             Arc::clone(&running),
         ));
+        let jobs = match drain_job(layout, &running) {
+            Ok(job) => jobs.with(job),
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_install_unavailable {}", error.0);
+            }
+        };
         let ticking = tokio::spawn({
             let running = Arc::clone(&running);
             async move { jobs.serve(running).await }
         });
+        #[cfg(unix)]
+        let working =
+            agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         serving(&endpoint);
+        if background && let Err(error) = background::detach(layout.state_root()) {
+            eprintln!("host_log_unavailable {error}");
+        }
         let serve = listener::serve(listener, limits, move |frame: Vec<u8>| {
             let requests = Arc::clone(&requests);
             async move {
@@ -215,6 +245,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
         let served = until(parent, serve).await;
         running.stop();
         let _ = ticking.await;
+        #[cfg(unix)]
+        if let Some(working) = working {
+            let _ = working.await;
+        }
         unlink(&root, &created);
         match served {
             None => "host_stdin_closed".to_owned(),
@@ -283,6 +317,22 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
         Box::new(HostProjects(state_root.clone())),
         Box::new(HostAccounts(state_root)),
     )
+}
+
+/// The tick's job that installs what the installer queue holds, over a writer of its own.
+/// Inputs: the layout and the serving flag its writes are fenced by. Output: the job, or
+/// the error opening the store.
+fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, StorageError> {
+    let writer = store::open(layout.state_root())?;
+    let switches = HostSwitches::load(&writer);
+    Ok(drain::job(
+        Arc::new(Mutex::new(writer)),
+        layout.state_root().to_path_buf(),
+        gateway::bundled_grants(),
+        switches,
+        Arc::clone(serving),
+        HostPrograms::new(layout.clone()),
+    ))
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier

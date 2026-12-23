@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod app;
 pub mod cli;
 pub mod glyphs;
 pub mod js_host;

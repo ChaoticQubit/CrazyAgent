@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zeroize::Zeroizing;
 
-use crate::session::{Lost, Phase, Session};
+use host_client::session::{Lost, Phase, Session};
 
 /// The name the shell's terminal requests take their host session under.
 pub const SESSION_PLUGIN: &str = "native-terminal";

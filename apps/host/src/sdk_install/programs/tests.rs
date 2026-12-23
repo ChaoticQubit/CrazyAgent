@@ -62,8 +62,9 @@ impl Case {
     fn over(&self, folders: &[&str]) -> Programs {
         assert!(self.dir.path().exists());
         let seed = layout::host_finding_seed(&self.layout);
-        let places = Places::new(Vec::new(), Some(self.base.join("home")), seed.clone());
-        let places = finding::test_support::with_projects(places, Some(Vec::new()));
+        let mut read = seed.clone();
+        read.hooks.registered_projects = |_| Some(Vec::new());
+        let places = Places::new(Vec::new(), Some(self.base.join("home")), read);
         let folders = folders.iter().map(|name| self.base.join(name)).collect();
         Programs::over(places, seed, folders, stated)
     }
