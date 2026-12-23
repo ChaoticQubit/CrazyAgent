@@ -7,7 +7,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
-import { follow, shown, transcript } from "./output.ts";
+import { follow, instructions, shown, transcript } from "./output.ts";
 import type { Transcript } from "./output.ts";
 import { failed, words } from "./words.ts";
 
@@ -26,6 +26,7 @@ const STATES: { readonly [state: string]: { readonly word: string; readonly tone
 const page = {
   project: "",
   open: null as string | null,
+  given: null as string | null,
   problem: "",
   turn: 0,
   skip: { open: 0, done: 0, left: 0 },
@@ -67,8 +68,10 @@ function buttons(agent: Agent): Tree[] {
   page.harnesses.set(id, agent.harness);
   const open = page.open === id;
   const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
-  if (agent.state === "running") return [output, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
-  const kept = page.read.has(id) ? [output] : [];
+  const given = page.given === id
+    ? button("Hide instructions", "hide-given") : button("Show instructions", `given:${id}`);
+  if (agent.state === "running") return [output, given, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
+  const kept = page.read.has(id) ? [output, given] : [given];
   if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
   if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
   return [...kept, button("Start again", `restart:${id}`), ...terminal(id)];
@@ -94,6 +97,7 @@ async function card(host: Host, agent: Agent): Promise<Tree> {
       ));
     }
   }
+  if (page.given === agent.id) below.push(await instructions(host, agent.id));
   return el(
     { kind: "card", action: null },
     heading(clean(agent.task)),
@@ -214,6 +218,8 @@ export async function act(
     if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
   } else if (verb === "show") page.open = id;
   else if (verb === "hide") page.open = null;
+  else if (verb === "given") page.given = id;
+  else if (verb === "hide-given") page.given = null;
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});

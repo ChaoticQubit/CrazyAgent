@@ -230,3 +230,16 @@ test("the desktop opens a terminal of a harness session or of an agent that is n
   await plugin.act("start", { harness: "codex", "task.0": "x" });
   assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
 });
+
+test("Show instructions draws what the host kept for the agent, and hides again", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.given": ok({ chunks: ["# Project rules\n", "Use tabs.\n"], more: false }),
+  }));
+  assert.ok(actions(await draw(plugin)).includes("given:ag-2"));
+  await plugin.act("given:ag-2");
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).join("").includes("# Project rules\nUse tabs.\n") || texts(shown).includes("Use tabs.\n"));
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "agent_desk.given").at(-1), ["agent_desk.given", { id: "ag-2" }]);
+  await plugin.act("hide-given");
+  assert.ok(!texts(await draw(plugin)).includes("Use tabs.\n"));
+});

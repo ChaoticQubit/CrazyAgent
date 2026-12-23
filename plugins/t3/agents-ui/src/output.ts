@@ -1,5 +1,5 @@
 import type { Host, Wire } from "../../../../crates/sdk/ts/src/core.ts";
-import { output } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
+import { given, output } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
@@ -100,5 +100,18 @@ export function shown(held: Transcript | undefined): Tree {
     ...held.entries.map((entry) => el({
       kind: "message", author: entry.author, tone: entry.author === "Tool" ? "muted" : "normal", text: drawn(entry.body),
     })),
+  );
+}
+
+/** What the agent was given at its start and with later messages, as the host kept it.
+ * Inputs: the host and the agent id. Output: the text, or why there is none. */
+export async function instructions(host: Host, id: string): Promise<Tree> {
+  const read = await given(host, id);
+  if (!read.ok) return text("The instructions could not be read.", "warning");
+  const { chunks, more } = read.value;
+  if (chunks.length === 0) return text("No instructions were recorded for this agent.", "muted");
+  return stack(
+    ...chunks.map((chunk) => el({ kind: "message", author: "Instructions", tone: "muted", text: chunk.replace(UNDRAWABLE, " ") })),
+    ...(more ? [text("The rest is not shown.", "muted")] : []),
   );
 }
