@@ -7,3 +7,8 @@ capability settings.save_quit(settings: QuitSettings) -> unit
   access: write
   words: "Change what team agents do when the app quits"
   emits: AgentQuitSaved { settings: QuitSettings }
+capability settings.quit() -> QuitSettings
+  tier: kernel
+  needs: settings.read
+  access: read
+  words: "Read what happens to team agents when the app quits"

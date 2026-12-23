@@ -1,0 +1,103 @@
+use kernel_processes::update::{
+    Channel, MANIFEST_BYTES_MAX, UpdateError, download, is_newer, not_published, read_channel,
+    write_channel,
+};
+use kernel_processes::version::VERSION;
+use sdk::Refusal;
+use sdk::generated::update;
+use serde::Deserialize;
+use std::path::Path;
+use std::time::Duration;
+
+#[cfg(test)]
+mod tests;
+
+const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
+const NOTES_CHARS_MAX: usize = 4000;
+
+/// The fields a check reads from the release feed the app's updater installs from.
+#[derive(Deserialize)]
+struct Feed {
+    version: String,
+    notes: Option<String>,
+}
+
+/// The `update.*` provider: the channel saved in the host's state root, and whether the
+/// release feed of that channel names a newer version. It installs nothing.
+pub struct UpdateCaps<'a> {
+    state_root: &'a Path,
+    feed: fn(Channel) -> String,
+}
+
+impl<'a> UpdateCaps<'a> {
+    /// The provider over a state root, reading the released app's feed. Input: the folder.
+    /// Output: the provider.
+    pub fn new(state_root: &'a Path) -> Self {
+        Self {
+            state_root,
+            feed: |channel| channel.desktop_manifest_url().to_owned(),
+        }
+    }
+
+    fn channel(&self) -> Result<Channel, Refusal> {
+        read_channel(self.state_root).map_err(refusal)
+    }
+}
+
+fn refusal(error: UpdateError) -> Refusal {
+    Refusal::Failed {
+        code: error.code.to_owned(),
+    }
+}
+
+fn sdk_channel(channel: Channel) -> update::UpdateChannel {
+    match channel {
+        Channel::Stable => update::UpdateChannel::Stable,
+        Channel::Dev => update::UpdateChannel::Dev,
+    }
+}
+
+impl update::Provide for UpdateCaps<'_> {
+    fn settings(&self, _: &'static str) -> Result<update::UpdateSettings, Refusal> {
+        Ok(update::UpdateSettings {
+            current_version: VERSION.to_owned(),
+            channel: sdk_channel(self.channel()?),
+        })
+    }
+
+    fn check(&self, _: &'static str) -> Result<Option<update::AvailableUpdate>, Refusal> {
+        let channel = self.channel()?;
+        let mut bytes = Vec::new();
+        download(
+            &(self.feed)(channel),
+            &mut bytes,
+            MANIFEST_BYTES_MAX,
+            CHECK_TIMEOUT,
+        )
+        .map_err(|error| match error.code {
+            "update_download_missing" => refusal(not_published(channel)),
+            _ => refusal(error),
+        })?;
+        let feed: Feed = serde_json::from_slice(&bytes).map_err(|_| Refusal::Failed {
+            code: "update_manifest_invalid".to_owned(),
+        })?;
+        if !is_newer(&feed.version, VERSION).map_err(refusal)? {
+            return Ok(None);
+        }
+        Ok(Some(update::AvailableUpdate {
+            version: feed.version,
+            current_version: VERSION.to_owned(),
+            notes: feed
+                .notes
+                .map(|notes| notes.chars().take(NOTES_CHARS_MAX).collect()),
+        }))
+    }
+
+    fn set_channel(&self, _: &'static str, channel: update::UpdateChannel) -> Result<(), Refusal> {
+        let channel = match channel {
+            update::UpdateChannel::Stable => Channel::Stable,
+            update::UpdateChannel::Dev => Channel::Dev,
+        };
+        write_channel(self.state_root, channel).map_err(refusal)
+    }
+}

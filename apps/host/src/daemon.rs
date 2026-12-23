@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -33,6 +33,10 @@ const USAGE: &str = "usage: crazyagent-host\n";
 /// The exit code of a usage error, the plain form 2.4.4 uses for one.
 const USAGE_CODE: u8 = 2;
 
+const ALREADY_RUNNING: &str = "host_already_running";
+
+const ROOT_MISMATCH: &str = "host_service_root_mismatch";
+
 /// Runs the host daemon's start sequence.
 ///
 /// The help form, then the layout of this process's environment, this state root's
@@ -49,28 +53,37 @@ const USAGE_CODE: u8 = 2;
 /// [`kernel_processes::finding::record_engine_root`]).
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
-    match args.as_slice() {
-        [] => {}
+    let service_root = match args.as_slice() {
+        [] => None,
         [one] if one == "--help" => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        [engine, home, root] if engine == "engine" && home == "--home" => Some(PathBuf::from(root)),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(USAGE_CODE);
         }
+    };
+    let ended = stopped(service_root.as_deref());
+    eprintln!("{ended}");
+    let settled = ended == ALREADY_RUNNING || ended == ROOT_MISMATCH;
+    match settled && service_root.is_some() {
+        true => ExitCode::SUCCESS,
+        false => ExitCode::FAILURE,
     }
-    eprintln!("{}", stopped());
-    ExitCode::FAILURE
 }
 
 /// Serves until something stops the host, every step under the instance lock.
 /// Output: why it stopped, which a start always reaches.
-fn stopped() -> String {
+fn stopped(service_root: Option<&Path>) -> String {
     let layout = match HostLayout::current() {
         Ok(layout) => layout,
         Err(refusal) => return refusal.to_owned(),
     };
+    if service_root.is_some_and(|root| root != layout.state_root()) {
+        return ROOT_MISMATCH.to_owned();
+    }
     let _lock = match layout.lock_instance() {
         Ok(lock) => lock,
         Err(refusal) => return refusal.to_owned(),

@@ -425,7 +425,7 @@ fn holds(root: &Path, path: &Path) -> bool {
 /// Whether a folder is a real folder no other user can reach: not a link, and on Unix owned
 /// by this process's user with no group or other bits, on Windows no reparse point.
 /// Input: the folder. Output: the answer, or the read error.
-fn private_folder(folder: &Path) -> io::Result<bool> {
+pub(crate) fn private_folder(folder: &Path) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(folder)?;
     let kind = metadata.file_type();
     if kind.is_symlink() || !kind.is_dir() {

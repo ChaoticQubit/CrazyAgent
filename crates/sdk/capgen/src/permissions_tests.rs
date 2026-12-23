@@ -101,7 +101,7 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;8]"));
+    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;9]"));
     assert!(flat.contains(
         "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
     ));
@@ -122,14 +122,21 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         .map(|capability| capability.name.as_str())
         .collect();
     marked.sort_unstable();
-    assert_eq!(
-        marked,
-        ["workflow.cancel", "workflow.retry", "workflow.start"]
-    );
+    let reviewed = [
+        "questions.answer",
+        "questions.dismiss",
+        "questions.dismiss_many",
+        "workflow.cancel",
+        "workflow.retry",
+        "workflow.start",
+    ];
+    assert_eq!(marked, reviewed);
     let flat: String = text.split_whitespace().collect();
+    let quoted: Vec<String> = reviewed.iter().map(|name| format!("\"{name}\"")).collect();
     assert!(flat.contains(&format!(
-        "pubconstCONFIRMED:[&str;{}]=[\"workflow.cancel\",\"workflow.retry\",\"workflow.start\"];",
-        marked.len()
+        "pubconstCONFIRMED:[&str;{}]=[{},];",
+        marked.len(),
+        quoted.join(",")
     )));
 }
 
@@ -143,7 +150,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
                 "t1",
                 "c-plugin",
                 &format!(
-                    "{}capabilities = [\"context\", \"model\", \"projects\", \"workflow\"]\n",
+                    "{}capabilities = [\"context\", \"installer\", \"model\", \"projects\", \"workflow\"]\n",
                     manifest("c-plugin", "t1", "[\"secrets.find\"]")
                 ),
             ),
@@ -167,7 +174,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
     assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;3]"));
     assert!(flat.contains("plugin:\"b-plugin\",tier:Tier::T3,permissions:&[],essential:false,"));
     assert!(flat.contains(
-        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"model\",\"projects\",\"workflow\"],"
+        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"context\",\"installer\",\"model\",\"projects\",\"workflow\"],"
     ));
     assert_eq!(flat.matches("capabilities:&[\"").count(), 1);
     fs::remove_dir_all(&root).expect("the folder is removed");
@@ -228,7 +235,7 @@ fn a_manifest_refusal_names_its_file_and_line() {
 
 /// Every essential bundled code plugin is marked so in its own `plugin.toml`, and the
 /// generated table carries each file's mark: exactly `agent-quit`, `comms`, `context`,
-/// `harnesses`, `model-access`, `projects` and `workflow`.
+/// `harnesses`, `installers`, `model-access`, `projects` and `workflow`.
 #[test]
 fn every_essential_plugin_is_marked_in_its_plugin_file() {
     use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
@@ -244,6 +251,7 @@ fn every_essential_plugin_is_marked_in_its_plugin_file() {
             "comms",
             "context",
             "harnesses",
+            "installers",
             "model-access",
             "projects",
             "workflow"

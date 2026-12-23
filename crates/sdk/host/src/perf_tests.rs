@@ -289,6 +289,12 @@ impl service::Provide for Noop {
 }
 
 impl settings::Provide for Noop {
+    fn quit(&self, _: &'static str) -> Result<settings::QuitSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn save_quit(&self, _: &'static str, settings: settings::QuitSettings) -> Result<(), Refusal> {
         black_box(settings);
         Ok(())
@@ -296,6 +302,18 @@ impl settings::Provide for Noop {
 }
 
 impl update::Provide for Noop {
+    fn settings(&self, _: &'static str) -> Result<update::UpdateSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn check(&self, _: &'static str) -> Result<Option<update::AvailableUpdate>, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn set_channel(&self, _: &'static str, channel: update::UpdateChannel) -> Result<(), Refusal> {
         black_box(channel);
         Ok(())
@@ -373,6 +391,7 @@ fn capability_calls() {
         context_rows: &Noop,
         editor: &Noop,
         exec: &crate::generated::Unprovided,
+        questions: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &Noop,
         fs: &Noop,

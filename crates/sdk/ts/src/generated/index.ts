@@ -15,6 +15,7 @@ import * as net from "./net.ts";
 import * as process from "./process.ts";
 import * as project_rows from "./project_rows.ts";
 import * as projects from "./projects.ts";
+import * as questions from "./questions.ts";
 import * as sandbox from "./sandbox.ts";
 import * as secrets from "./secrets.ts";
 import * as service from "./service.ts";
@@ -40,6 +41,7 @@ export {
   process,
   project_rows,
   projects,
+  questions,
   sandbox,
   secrets,
   service,
@@ -94,6 +96,13 @@ export const CAPABILITIES: readonly Capability[] = [
   process.INSTALL,
   project_rows.PAGE,
   projects.LIST,
+  questions.ASK,
+  questions.WITHDRAW,
+  questions.LIST,
+  questions.COUNTS,
+  questions.ANSWER,
+  questions.DISMISS,
+  questions.DISMISS_MANY,
   sandbox.SAVE_SETTINGS,
   sandbox.SETTINGS,
   secrets.PUT_FROM_OWNER,
@@ -104,10 +113,13 @@ export const CAPABILITIES: readonly Capability[] = [
   service.INSTALL,
   service.UNINSTALL,
   settings.SAVE_QUIT,
+  settings.QUIT,
   storage.GET,
   storage.PUT,
   storage.REMOVE,
   storage.KEYS,
+  update.SETTINGS,
+  update.CHECK,
   update.SET_CHANNEL,
   workflow.START,
   workflow.STATUS,

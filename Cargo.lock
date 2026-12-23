@@ -1042,6 +1042,7 @@ dependencies = [
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
  "crazyagent-sdk-host",
+ "crazyagent-ui",
  "crazyagent-win-sandbox",
  "getrandom 0.4.3",
  "rusqlite",

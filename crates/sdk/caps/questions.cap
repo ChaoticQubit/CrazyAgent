@@ -1,0 +1,55 @@
+enum QuestionKind { single, multi, text }
+enum QuestionStatus { pending, answered, dismissed, answered_in_terminal }
+enum ClosedBy { asker, replaced, run_ended }
+enum Settlement { settled, stale }
+type NewQuestion { project: text, key: text, run: u64, workflow: text, question: text, kind: QuestionKind, options: list<text>, recommended: option<text>, context: option<text> }
+type Question { id: u64, project: text, asker: text, question: text, kind: QuestionKind, options: list<text>, recommended: option<text>, context: option<text>, status: QuestionStatus, version: u64, answer: option<text>, created: u64, settled: option<u64>, closed_by: option<ClosedBy> }
+type QuestionPage { items: list<Question>, next: option<u64> }
+type PendingCount { project: text, pending: u32 }
+type CountPage { counts: list<PendingCount>, next: option<text> }
+type Read { id: u64, version: u64 }
+type Refused { id: u64, code: text }
+type Dismissed { settled: list<u64>, stale: list<u64>, refused: list<Refused> }
+capability questions.ask(question: NewQuestion) -> u64
+  tier: kernel
+  needs: questions.ask
+  access: write
+  words: "Ask you a question and wait for your answer"
+  emits: QuestionAsked { id: u64, project: text }
+capability questions.withdraw(id: u64, version: u64) -> Settlement
+  tier: kernel
+  needs: questions.ask
+  access: write
+  words: "Take back a question it asked you"
+  emits: QuestionSettled { id: u64, project: text, status: QuestionStatus }
+capability questions.list(project: text, after: option<u64>) -> QuestionPage
+  tier: kernel
+  needs: questions.read
+  access: read
+  words: "See the questions waiting for you"
+capability questions.counts(after: option<text>) -> CountPage
+  tier: kernel
+  needs: questions.read
+  access: read
+  words: "See how many questions wait in each project"
+capability questions.answer(id: u64, version: u64, picks: list<u16>, comment: option<text>) -> Settlement
+  tier: kernel
+  needs: questions.answer
+  access: write
+  confirm: owner
+  words: "Send your answer to a question"
+  emits: QuestionSettled { id: u64, project: text, status: QuestionStatus }
+capability questions.dismiss(id: u64, version: u64) -> Settlement
+  tier: kernel
+  needs: questions.answer
+  access: write
+  confirm: owner
+  words: "Dismiss a question"
+  emits: QuestionSettled { id: u64, project: text, status: QuestionStatus }
+capability questions.dismiss_many(items: list<Read>) -> Dismissed
+  tier: kernel
+  needs: questions.answer
+  access: write
+  confirm: owner
+  words: "Dismiss several questions at once"
+  emits: QuestionSettled { id: u64, project: text, status: QuestionStatus }

@@ -1,7 +1,7 @@
 use super::{
     context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, net, process, project_rows, projects, sandbox, secrets, service, settings, storage,
-    update, workflow, workflow_graphs,
+    model_rows, net, process, project_rows, projects, questions, sandbox, secrets, service,
+    settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -266,6 +266,43 @@ pub trait Host {
         limit: u16,
     ) -> Result<projects::ProjectPage, Refusal>;
 
+    /// Calls questions.ask (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_ask(&self, question: questions::NewQuestion) -> Result<u64, Refusal>;
+
+    /// Calls questions.withdraw (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_withdraw(&self, id: u64, version: u64) -> Result<questions::Settlement, Refusal>;
+
+    /// Calls questions.list (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_list(
+        &self,
+        project: alloc::string::String,
+        after: core::option::Option<u64>,
+    ) -> Result<questions::QuestionPage, Refusal>;
+
+    /// Calls questions.counts (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_counts(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<questions::CountPage, Refusal>;
+
+    /// Calls questions.answer (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_answer(
+        &self,
+        id: u64,
+        version: u64,
+        picks: alloc::vec::Vec<u16>,
+        comment: core::option::Option<alloc::string::String>,
+    ) -> Result<questions::Settlement, Refusal>;
+
+    /// Calls questions.dismiss (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_dismiss(&self, id: u64, version: u64) -> Result<questions::Settlement, Refusal>;
+
+    /// Calls questions.dismiss_many (questions.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn questions_dismiss_many(
+        &self,
+        items: alloc::vec::Vec<questions::Read>,
+    ) -> Result<questions::Dismissed, Refusal>;
+
     /// Calls sandbox.save_settings (sandbox.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn sandbox_save_settings(
         &self,
@@ -306,6 +343,9 @@ pub trait Host {
     /// Calls settings.save_quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_save_quit(&self, settings: settings::QuitSettings) -> Result<(), Refusal>;
 
+    /// Calls settings.quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_quit(&self) -> Result<settings::QuitSettings, Refusal>;
+
     /// Calls storage.get (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(
         &self,
@@ -327,6 +367,12 @@ pub trait Host {
         &self,
         after: core::option::Option<alloc::string::String>,
     ) -> Result<storage::KeyPage, Refusal>;
+
+    /// Calls update.settings (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_settings(&self) -> Result<update::UpdateSettings, Refusal>;
+
+    /// Calls update.check (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_check(&self) -> Result<core::option::Option<update::AvailableUpdate>, Refusal>;
 
     /// Calls update.set_channel (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_set_channel(&self, channel: update::UpdateChannel) -> Result<(), Refusal>;

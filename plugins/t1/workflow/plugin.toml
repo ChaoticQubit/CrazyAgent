@@ -2,6 +2,6 @@ plugin = "workflow"
 tier = "t1"
 kind = "workflow"
 version = 1
-permissions = ["storage.read", "storage.write", "workflow_graphs.read"]
+permissions = ["storage.read", "storage.write", "workflow_graphs.read", "questions.ask"]
 essential = true
 capabilities = ["workflow"]

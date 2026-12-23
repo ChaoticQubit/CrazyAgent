@@ -1008,3 +1008,30 @@ fn a_page_serves_a_cursor_in_range_and_lists_nothing_of_other_projects() {
     let listed = page(&db, "p1", Some(1 << 3)).unwrap();
     assert!(listed.items.iter().all(|q| q.project == "p1"));
 }
+
+#[test]
+fn page_and_counts_read_inside_an_open_transaction() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let id = ask(&tx, "agent:one", &new("proj", "k1"), 1).unwrap();
+    assert_eq!(page(&tx, "proj", None).unwrap().items[0].id, id);
+    assert_eq!(counts(&tx, None).unwrap().counts[0].pending, 1);
+    assert_eq!(find(&tx, id).unwrap().unwrap().1, "k1");
+    assert_eq!(find(&tx, id + 1).unwrap(), None);
+    assert!(!tx.is_autocommit(), "the caller's transaction stays open");
+}
+
+#[test]
+fn only_a_workflow_asker_may_ask_a_choice_with_no_recommendation() {
+    let mut db = store();
+    let tx = db.transaction().unwrap();
+    let plain = NewQuestion {
+        recommended: None,
+        ..new("proj", "k1")
+    };
+    assert_eq!(
+        ask(&tx, "agent:one", &plain, 1).unwrap_err().0,
+        "questions_ask_invalid"
+    );
+    ask(&tx, "workflow:1.fix", &plain, 1).unwrap();
+}
