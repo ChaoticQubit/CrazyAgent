@@ -1,3 +1,4 @@
+import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
 import { hashForAction } from "./go.js";
 import { createMount } from "./mount.js";
@@ -71,6 +72,26 @@ export function createFrame(env) {
   body.append(tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
+  const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
+
+  /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
+   * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
+   * shell's first answer and hold, which stops the call's clock while one prompt is open.
+   * Output: the last answer. */
+  async function answered(plugin, first, hold) {
+    let answer = await first;
+    while (answer.ask !== undefined) {
+      const { ticket } = answer.ask;
+      const resume = hold();
+      let choice = { approve: false };
+      if (resume !== null) {
+        choice = await ask.open(answer.ask, plugin, () => env.session.choose(ticket));
+        resume();
+      }
+      answer = await env.session.settle(ticket, choice.approve, choice.key);
+    }
+    return answer;
+  }
 
   function drawEntry(entry, state) {
     try {
@@ -130,6 +151,7 @@ export function createFrame(env) {
 
   function show(plugin, state) {
     plugin.last = state;
+    if (state.kind === "stopped") ask.drop(plugin);
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
@@ -170,12 +192,13 @@ export function createFrame(env) {
         plugin.acted = true;
         flush(plugin);
       },
-      answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
+      answer: env.session && ((phase, call, hold) => answered(plugin, env.session.answer(plugin.name, phase, call), hold)),
       uncertain: () => unconfirmed(plugin),
     }, keys);
   }
 
   function reopen(plugin) {
+    ask.drop(plugin);
     plugin.handle?.close();
     plugin.handle = null;
     start(plugin);
@@ -216,6 +239,7 @@ export function createFrame(env) {
     if (plugin.users.size > 0) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
+    ask.drop(plugin);
     if (!sibling(plugin)) env.session?.close(plugin.name, true);
   }
 
@@ -385,10 +409,11 @@ export function createFrame(env) {
   }
 
   function refreshInert() {
-    if (overlays.length > 0) shell.setAttribute("inert", "");
+    const asking = ask.active();
+    if (overlays.length > 0 || asking) shell.setAttribute("inert", "");
     else shell.removeAttribute("inert");
     overlays.forEach((overlay, at) => {
-      if (at === overlays.length - 1) overlay.backdrop.removeAttribute("inert");
+      if (at === overlays.length - 1 && !asking) overlay.backdrop.removeAttribute("inert");
       else overlay.backdrop.setAttribute("inert", "");
     });
   }
@@ -436,6 +461,7 @@ export function createFrame(env) {
   }
 
   function key(event) {
+    if (ask.active()) return false;
     return dispatch(table, event, (action) => (action === "keys-help" ? open(KEYS_HELP.plugin, KEYS_HELP.page) : closeTop()));
   }
 
