@@ -1082,6 +1082,22 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(update::SetChannelOutput::from),
             )
         }
+        "update.progress" => {
+            crate::wire::call_input::<update::ProgressInput>(input)?.into_parts();
+            crate::wire::call_output(host.update_progress().map(update::ProgressOutput::from))
+        }
+        "update.install" => {
+            let (p0,) = crate::wire::call_input::<update::InstallInput>(input)?.into_parts();
+            crate::wire::call_output(host.update_install(p0).map(update::InstallOutput::from))
+        }
+        "update.restart" => {
+            crate::wire::call_input::<update::RestartInput>(input)?.into_parts();
+            crate::wire::call_output(host.update_restart().map(update::RestartOutput::from))
+        }
+        "update.link_cli" => {
+            crate::wire::call_input::<update::LinkCliInput>(input)?.into_parts();
+            crate::wire::call_output(host.update_link_cli().map(update::LinkCliOutput::from))
+        }
         "workflow.start" => {
             let (p0, p1, p2) = crate::wire::call_input::<workflow::StartInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1317,6 +1333,10 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "update.settings" => Some(&super::update::SETTINGS),
         "update.check" => Some(&super::update::CHECK),
         "update.set_channel" => Some(&super::update::SET_CHANNEL),
+        "update.progress" => Some(&super::update::PROGRESS),
+        "update.install" => Some(&super::update::INSTALL),
+        "update.restart" => Some(&super::update::RESTART),
+        "update.link_cli" => Some(&super::update::LINK_CLI),
         "workflow.start" => Some(&super::workflow::START),
         "workflow.status" => Some(&super::workflow::STATUS),
         "workflow.runs" => Some(&super::workflow::RUNS),

@@ -4620,6 +4620,54 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls update.progress (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_progress(&self) -> Result<sdk::generated::update::UpdateProgress, Refusal> {
+        self.caller.call(
+            &update::PROGRESS,
+            (),
+            |_| update::check_progress_input(),
+            |_| self.providers.update.progress(self.caller.plugin()),
+            update::check_progress_output,
+        )
+    }
+
+    /// Calls update.install (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_install(&self, version: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &update::INSTALL,
+            version,
+            |version| update::check_install_input(version),
+            |version| self.providers.update.install(self.caller.plugin(), version),
+            update::check_install_output,
+        )
+    }
+
+    /// Calls update.restart (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_restart(&self) -> Result<(), Refusal> {
+        self.caller.call(
+            &update::RESTART,
+            (),
+            |_| update::check_restart_input(),
+            |_| self.providers.update.restart(self.caller.plugin()),
+            update::check_restart_output,
+        )
+    }
+
+    /// Calls update.link_cli (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_link_cli(&self) -> Result<alloc::string::String, Refusal> {
+        self.caller.call(
+            &update::LINK_CLI,
+            (),
+            |_| update::check_link_cli_input(),
+            |_| self.providers.update.link_cli(self.caller.plugin()),
+            |output| update::check_link_cli_output(output),
+        )
+    }
+
     /// Calls workflow.start (workflow.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_start(

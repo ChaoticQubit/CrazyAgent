@@ -7,8 +7,10 @@ use bus_gateway::endpoint::Wiping;
 use bus_gateway::listener::WIRE_VERSION;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_plugin_host::permission::Tier;
+use kernel_processes::version::{VERSION, commit};
 use kernel_security::secret::{SECRET_BYTES_MAX, SecretString};
 use kernel_security::secrets::OwnerEntry;
+use sdk::Refusal;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -85,7 +87,9 @@ struct Lenient {
 /// for one capability and input, after the owner's click; `paste` runs an `act` call with the
 /// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
 /// acts on a folder or name the owner chose; `terminal`
-/// is the owner's own use of a terminal, which no capability reaches.
+/// is the owner's own use of a terminal, which no capability reaches. `version` answers the host's version, build and
+/// running agents with no session, and `stop` ends the host for the owner, so an app can
+/// replace a host of another build.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
@@ -114,6 +118,11 @@ enum Request<'a> {
         input: String,
         #[serde(default)]
         confirm: Option<&'a str>,
+    },
+    Version {},
+    Stop {
+        packet: &'a str,
+        agents: bool,
     },
     Confirm {
         session: &'a str,
@@ -165,6 +174,7 @@ pub struct Requests {
     socket: SocketCheck,
     dispatch: Dispatch,
     started: Instant,
+    on_stop: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Requests {
@@ -183,6 +193,15 @@ impl Requests {
             socket,
             dispatch,
             started: Instant::now(),
+            on_stop: None,
+        }
+    }
+
+    /// Lets `stop` end the host by calling `end`. Without it `stop` is refused.
+    pub(crate) fn stopping_with(self, end: Box<dyn Fn() + Send + Sync>) -> Self {
+        Self {
+            on_stop: Some(end),
+            ..self
         }
     }
 
@@ -241,6 +260,13 @@ impl Requests {
         };
         let now = self.now_ms();
         match request {
+            Request::Version {} => format!(
+                r#"{{"version":"{VERSION}","build":"{}","agents":{}}}"#,
+                commit(),
+                self.dispatch.running_agents()
+            )
+            .into_bytes(),
+            Request::Stop { packet, agents } => self.stop(packet, agents),
             Request::Hello {
                 wire,
                 packet,
@@ -384,6 +410,31 @@ impl Requests {
     /// Admits an owner client by its packet and mints a token for a session of one plugin.
     /// Inputs: the packet in hex, the plugin id and the time. Output: the token, or a refusal
     /// whose code says nothing about why the packet failed.
+    /// Ends the host for an app of another build: it takes the owner packet, and stops running
+    /// agents only when `agents` says the owner agreed.
+    fn stop(&self, packet: &str, agents: bool) -> Vec<u8> {
+        let mut bytes = owner_packet_buffer();
+        if !hex_into(packet.as_bytes(), &mut **bytes)
+            || self
+                .owners
+                .authenticate(&bytes, || (self.socket)())
+                .is_err()
+        {
+            return refused(HELLO_REFUSED);
+        }
+        let Some(end) = &self.on_stop else {
+            return refused("host_stop_unserved");
+        };
+        match self.dispatch.close_agents(agents) {
+            Ok(()) => {
+                end();
+                br#"{"stopping":true}"#.to_vec()
+            }
+            Err(Refusal::Failed { code } | Refusal::Rejected { code }) => refused(&code),
+            Err(_) => refused("agents_running"),
+        }
+    }
+
     fn hello(&self, packet: &str, plugin: &str, now: u64) -> Vec<u8> {
         let mut bytes = owner_packet_buffer();
         if !hex_into(packet.as_bytes(), &mut **bytes) {

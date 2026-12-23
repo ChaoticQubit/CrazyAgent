@@ -1016,11 +1016,17 @@ dependencies = [
 name = "crazyagent-desktop-shell"
 version = "2.4.4"
 dependencies = [
+ "base64 0.22.1",
  "crazyagent-bus-gateway",
  "crazyagent-host-client",
+ "crazyagent-kernel-processes",
+ "flate2",
+ "minisign",
  "serde_json",
+ "tar",
  "tauri",
  "tauri-build",
+ "tauri-plugin-updater",
  "tempfile",
  "tokio",
  "zeroize",

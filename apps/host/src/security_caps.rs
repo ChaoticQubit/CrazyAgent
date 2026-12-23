@@ -455,6 +455,22 @@ impl update::Provide for Absent {
     fn set_channel(&self, _: &'static str, _: update::UpdateChannel) -> Result<(), Refusal> {
         Err(absent())
     }
+
+    fn progress(&self, _: &'static str) -> Result<update::UpdateProgress, Refusal> {
+        Err(absent())
+    }
+
+    fn install(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
+        Err(absent())
+    }
 }
 
 #[cfg(test)]

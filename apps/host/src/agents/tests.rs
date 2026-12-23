@@ -394,6 +394,31 @@ fn start_refuses_a_repository_that_runs_programs_over_files() {
 }
 
 #[test]
+fn closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    assert_eq!(
+        case.caps.close(false),
+        Err(Refusal::Failed {
+            code: "agents_running".into()
+        })
+    );
+    assert_eq!(case.caps.running().expect("still running"), 1);
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    assert_eq!(
+        case.caps
+            .restart(PLUGIN, agent.id.clone())
+            .expect_err("closed"),
+        Refusal::Failed {
+            code: "agents_host_stopping".into()
+        }
+    );
+}
+
+#[test]
 fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     let case = Case::new();
     let agent = case.start().expect("started");

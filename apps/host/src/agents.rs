@@ -130,6 +130,7 @@ struct Held {
     owners: u64,
     sign_ins: sign_in::SignIns,
     shells: terminal::Shells,
+    closing: bool,
 }
 
 /// The `agents` provider: it gives each agent a git worktree of its project on a branch of
@@ -166,6 +167,7 @@ impl AgentCaps {
                 owners: 0,
                 sign_ins: sign_in::SignIns::default(),
                 shells: terminal::Shells::new(),
+                closing: false,
             }),
         })
     }
@@ -238,6 +240,9 @@ impl AgentCaps {
         picked: &Picked,
         screen: Option<Size>,
     ) -> Result<(), Refusal> {
+        if held.closing {
+            return Err(failed("agents_host_stopping"));
+        }
         let spec = known_harness(&record.harness).map_err(rejected)?;
         if held
             .live
@@ -545,6 +550,41 @@ impl AgentCaps {
             let mut record = Self::record(held, &id)?;
             record.state = state;
             Self::put(held, record)?;
+        }
+        Ok(())
+    }
+
+    /// The ids of the agents whose run has not ended.
+    fn unended(&self, held: &mut Held) -> Result<Vec<String>, Refusal> {
+        self.reap(held)?;
+        let running = held.live.iter().filter(|(_, live)| live.account.is_some());
+        Ok(running.map(|(id, _)| id.clone()).collect())
+    }
+
+    /// How many agents are running now.
+    ///
+    /// # Errors
+    ///
+    /// When the record of an ended agent cannot be written.
+    pub(crate) fn running(&self) -> Result<usize, Refusal> {
+        Ok(self.unended(&mut self.held())?.len())
+    }
+
+    /// Readies the provider for the host to stop: no agent starts afterwards. Input: whether
+    /// the owner agreed to stop running agents. Output: nothing, every agent stopped.
+    ///
+    /// # Errors
+    ///
+    /// `agents_running`, with nothing changed, when agents run and the owner did not agree.
+    pub(crate) fn close(&self, stop_running: bool) -> Result<(), Refusal> {
+        let mut held = self.held();
+        let running = self.unended(&mut held)?;
+        if !running.is_empty() && !stop_running {
+            return Err(failed("agents_running"));
+        }
+        held.closing = true;
+        for id in running {
+            self.halt(&mut held, &id)?;
         }
         Ok(())
     }

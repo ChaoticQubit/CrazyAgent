@@ -1819,9 +1819,26 @@ interface update-types {
     dev,
   }
 
+  enum update-stage {
+    unavailable,
+    idle,
+    downloading,
+    installing,
+    installed,
+    failed,
+  }
+
   record update-settings {
     current-version: string,
     channel: update-channel,
+  }
+
+  record update-progress {
+    stage: update-stage,
+    version: option<string>,
+    downloaded: u64,
+    total: option<u64>,
+    failure: option<string>,
   }
 
   record available-update {
@@ -1833,13 +1850,21 @@ interface update-types {
 
 interface update {
   use sdk-types.{refusal};
-  use update-types.{available-update, update-channel, update-settings};
+  use update-types.{available-update, update-channel, update-progress, update-settings};
 
   settings: func() -> result<update-settings, refusal>;
 
   check: func() -> result<option<available-update>, refusal>;
 
   set-channel: func(channel: update-channel) -> result<_, refusal>;
+
+  progress: func() -> result<update-progress, refusal>;
+
+  install: func(version: string) -> result<_, refusal>;
+
+  restart: func() -> result<_, refusal>;
+
+  link-cli: func() -> result<string, refusal>;
 }
 
 interface workflow-types {
