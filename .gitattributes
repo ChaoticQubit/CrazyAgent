@@ -16,3 +16,4 @@ crates/sdk/ts/src/fixture_two/** linguist-generated
 crates/sdk/ts/src/fixture_wire/** linguist-generated
 apps/desktop-shell/frontend/sdk/** linguist-generated
 plugins/t3/agents-ui/dist/** linguist-generated
+plugins/t3/changes-ui/dist/** linguist-generated
