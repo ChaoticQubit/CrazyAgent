@@ -155,6 +155,14 @@ fn adopt_adds_a_listed_folder_once() {
 }
 
 #[test]
+fn adopt_counts_a_folder_that_holds_a_repository() {
+    let case = Case::with_home();
+    disk::create_dir(case.home.join("Beta App").join(".git")).unwrap();
+    assert_eq!(case.adopt("Beta App").unwrap().repository_count, 1);
+    assert_eq!(case.adopt("alpha").unwrap().repository_count, 0);
+}
+
+#[test]
 fn adopt_refuses_a_path_and_a_folder_the_home_does_not_list() {
     let case = Case::with_home();
     for path in ["../work", "/etc", "a/b", ".hidden", ""] {

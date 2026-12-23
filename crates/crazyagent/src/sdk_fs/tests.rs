@@ -141,6 +141,7 @@ fn escaping(_: &dyn sdk::Host) -> Result<fs::HomeFolders, Refusal> {
 /// A found-folders answer of the given names. Input: the names. Output: the answer.
 fn answering(names: &[&str]) -> Result<fs::HomeFolders, Refusal> {
     Ok(fs::HomeFolders {
+        repositories: Vec::new(),
         generation: 1,
         folders: names.iter().map(|name| (*name).to_owned()).collect(),
         more: false,

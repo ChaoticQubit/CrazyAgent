@@ -503,6 +503,7 @@ impl fs::Provide for FsCaps<'_> {
         let folders = all[start..end].to_vec();
         assert!(folders.len() <= PAGE_MAX);
         Ok(HomeFolders {
+            repositories: Vec::new(),
             generation,
             folders,
             more: end < all.len(),

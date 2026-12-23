@@ -64,9 +64,11 @@ pub fn adopt(host: &dyn sdk::Host, folder: String) -> Result<ProjectView, Refusa
     if !plain(&folder) || folder.len() > NAME_BYTES_MAX || folder.chars().any(char::is_control) {
         return Err(rejected("fs_scope"));
     }
-    if !found_folders(host)?.folders.contains(&folder) {
+    let found = found_folders(host)?;
+    if !found.folders.contains(&folder) {
         return Err(rejected("projects_folder_unknown"));
     }
+    let repository_count = u16::from(found.repositories.contains(&folder));
     let id = id_for(&folder);
     let key = format!("{HEAD}{id}");
     if let Some(bytes) = storage::get(host, key.clone())? {
@@ -80,11 +82,11 @@ pub fn adopt(host: &dyn sdk::Host, folder: String) -> Result<ProjectView, Refusa
             repository_count: row.repository_count,
         });
     }
-    storage::put(host, key, encode(&id, &folder, 0))?;
+    storage::put(host, key, encode(&id, &folder, repository_count))?;
     Ok(ProjectView {
         id,
         name: folder,
-        repository_count: 0,
+        repository_count,
     })
 }
 

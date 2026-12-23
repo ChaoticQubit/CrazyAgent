@@ -433,6 +433,7 @@ interface fs-types {
     folders: list<string>,
     more: bool,
     readable: bool,
+    repositories: list<string>,
   }
 }
 

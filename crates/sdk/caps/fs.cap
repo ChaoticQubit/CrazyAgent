@@ -1,7 +1,7 @@
 handle Pick
 type Moved { name: text }
 type HomeMoved { folders: u32 }
-type HomeFolders { generation: u64, folders: list<text>, more: bool, readable: bool }
+type HomeFolders { generation: u64, folders: list<text>, more: bool, readable: bool, repositories: list<text> }
 capability fs.watch_home(after: option<text>, limit: u16) -> HomeFolders
   tier: kernel
   needs: fs.watch
