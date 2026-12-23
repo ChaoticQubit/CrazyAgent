@@ -38,6 +38,8 @@ pub enum Picking {
     DropMove,
     CopyIn,
     KeepPlace,
+    PlanTrash,
+    Trash,
 }
 
 impl Picking {
@@ -45,6 +47,7 @@ impl Picking {
     pub fn needs(self) -> &'static str {
         match self {
             Self::SetHome | Self::NewFolder | Self::CopyIn | Self::KeepPlace => "projects.write",
+            Self::PlanTrash | Self::Trash => "projects.remove",
             Self::MoveHome | Self::DropMove => "projects.move",
         }
     }
@@ -244,10 +247,18 @@ impl Dispatch {
         if picking == Picking::KeepPlace {
             return self.keep_place(value);
         }
+        if picking == Picking::PlanTrash {
+            return self.plan_trash(value);
+        }
+        if picking == Picking::Trash {
+            return self.trash(value);
+        }
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         let done = match picking {
-            Picking::CopyIn | Picking::KeepPlace => unreachable!("answered above"),
+            Picking::CopyIn | Picking::KeepPlace | Picking::PlanTrash | Picking::Trash => {
+                unreachable!("answered above")
+            }
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),
             Picking::NewFolder => new_folder(&db, value).map(|()| None),
             Picking::DropMove => {

@@ -272,3 +272,17 @@ test("a refused read of where work lands says so and offers to try again", async
   const { desktop } = await plugin.renderBoth(LANDS);
   assert.ok(desktop.page.nodes.some((node) => node.component.kind === "load_error" && node.component.text.startsWith("Couldn't load where accepted work lands.")));
 });
+
+test("moving the folder to the Trash removes the project only after the move", async () => {
+  const plugin = await settings({ "owner.trash_project": refused("projects_trash_agents") });
+  await plugin.render(LANDS);
+  await plugin.act("trash");
+  assert.ok(!plugin.calls.some(([name]) => name === "projects.remove"));
+  assert.ok(texts((await plugin.render(LANDS)).page).includes("An agent works in this project, or its work isn't accepted yet. Accept or discard it first."));
+  const moved = await settings({ "owner.trash_project": ok({}), "projects.remove": ok(true) });
+  await moved.render(LANDS);
+  await moved.act("trash");
+  assert.deepEqual(moved.calls.filter(([name]) => name === "owner.trash_project" || name === "projects.remove"),
+    [["owner.trash_project", { project: "p1" }], ["projects.remove", { project: "p1" }]]);
+  assert.ok(texts((await moved.render(LANDS)).page).includes("Project removed. Its folder is in the Trash."));
+});

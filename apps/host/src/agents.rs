@@ -224,6 +224,14 @@ impl AgentCaps {
         })
     }
 
+    /// Whether an agent works in a project, or one's work there is neither accepted nor
+    /// discarded. Input: the project id. Output: true for either.
+    pub(crate) fn holds(&self, project: &str) -> bool {
+        self.held().records.all().any(|record| {
+            record.project == project && !matches!(record.state, State::Accepted | State::Discarded)
+        })
+    }
+
     fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }

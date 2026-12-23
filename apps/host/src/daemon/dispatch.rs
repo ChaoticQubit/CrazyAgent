@@ -49,6 +49,7 @@ use super::requests::refused;
 use security::Security;
 
 mod owner_pick;
+mod owner_trash;
 mod paste;
 mod running;
 mod security;

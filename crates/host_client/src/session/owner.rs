@@ -38,6 +38,7 @@ pub(super) enum Folder {
     MoveHome,
     CopyIn,
     KeepPlace,
+    Trash,
 }
 
 /// The move capability, whose target only the owner's dialog fills in.
@@ -51,6 +52,7 @@ impl Folder {
             "owner.new_project_folder" => Some(Self::New),
             "owner.copy_folder_in" => Some(Self::CopyIn),
             "owner.add_folder_in_place" => Some(Self::KeepPlace),
+            "owner.trash_project" => Some(Self::Trash),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -63,6 +65,7 @@ impl Folder {
             Self::MoveHome => "Move your projects and your projects folder to a folder you pick",
             Self::CopyIn => "Copy a folder you pick into your projects folder",
             Self::KeepPlace => "Add a folder you pick as a project where it is",
+            Self::Trash => "Move this project's folder to the Trash",
         }
     }
 
@@ -72,7 +75,7 @@ impl Folder {
             Self::MoveHome => Some(Title::MoveHome),
             Self::CopyIn => Some(Title::CopyIn),
             Self::KeepPlace => Some(Title::KeepPlace),
-            Self::New => None,
+            Self::New | Self::Trash => None,
         }
     }
 }
@@ -226,6 +229,7 @@ impl Session {
             Folder::SetHome | Folder::MoveHome | Folder::CopyIn | Folder::KeepPlace => {
                 String::new()
             }
+            Folder::Trash => return answered(failed("sdk_input_invalid")),
         };
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
@@ -255,6 +259,64 @@ impl Session {
             want: Want::Folder {
                 folder,
                 chosen: None,
+            },
+        };
+        asks.held.insert(ticket, held);
+        let mut answer = answered(failed("capability_needs_owner"));
+        answer["ask"] = ask;
+        answer
+    }
+
+    /// Asks the host for the folder a project would put in the Trash and holds the call
+    /// until the owner confirms that exact path. Inputs: the plugin and the call's input.
+    /// Output: the page's answer with its ask, or the host's refusal.
+    pub(super) async fn ask_trash(&self, plugin: &str, input: &Value) -> Value {
+        let Some(project) = input["project"].as_str() else {
+            return answered(failed("sdk_input_invalid"));
+        };
+        let Ok(slot) = self.slot(plugin) else {
+            return answered(failed("sdk_input_invalid"));
+        };
+        let generation = slot.generation.load(Ordering::SeqCst);
+        let named = Value::from(project).to_string();
+        let planned = self
+            .on_session(plugin, Phase::Act, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"pick","session":"{id}","picking":"plan_trash","value":{named}}}"#
+                ))
+            })
+            .await;
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(lost) => return answered(failed(lost.code())),
+        };
+        let Some(path) = planned["path"].as_str() else {
+            return answered(failed(code_of(&planned["refused"]).code()));
+        };
+        let mut asks = lock(&self.asks);
+        if asks.held.len() >= ASKS_MAX {
+            return answered(failed("owner_asks_full"));
+        }
+        asks.last += 1;
+        let ticket = asks.last;
+        let ask = json!({
+            "ticket": ticket,
+            "kind": "confirm",
+            "plugin": plugin,
+            "capability": "owner.trash_project",
+            "words": Folder::Trash.words(),
+            "detail": path,
+        });
+        let held = Held {
+            plugin: plugin.to_owned(),
+            generation,
+            slot,
+            session: Zeroizing::default(),
+            capability: "owner.trash_project".to_owned(),
+            input: String::new(),
+            want: Want::Folder {
+                folder: Folder::Trash,
+                chosen: Some(json!([project, path]).to_string()),
             },
         };
         asks.held.insert(ticket, held);
@@ -345,9 +407,11 @@ impl Session {
             Want::Folder { folder, chosen } => {
                 let value = match folder {
                     Folder::New => Some(held.input),
-                    Folder::SetHome | Folder::MoveHome | Folder::CopyIn | Folder::KeepPlace => {
-                        chosen
-                    }
+                    Folder::SetHome
+                    | Folder::MoveHome
+                    | Folder::CopyIn
+                    | Folder::KeepPlace
+                    | Folder::Trash => chosen,
                 };
                 match value {
                     Some(value) => {
@@ -376,6 +440,7 @@ impl Session {
             Folder::MoveHome => "move_home",
             Folder::CopyIn => "copy_in",
             Folder::KeepPlace => "keep_place",
+            Folder::Trash => "trash",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));

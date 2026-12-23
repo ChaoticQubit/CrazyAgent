@@ -581,7 +581,10 @@ impl Session {
             return refused("sdk_input_invalid");
         }
         if let (None, Phase::Act, Some(folder)) = (confirm, phase, owner::Folder::of(capability)) {
-            return self.ask_folder(plugin, folder, capability, input);
+            return match folder {
+                owner::Folder::Trash => self.ask_trash(plugin, input).await,
+                _ => self.ask_folder(plugin, folder, capability, input),
+            };
         }
         let text = input.to_string();
         let quoted = (
