@@ -68,6 +68,9 @@ pub struct Launch<'a> {
     pub agent_files: AgentFilesRule,
 }
 
+/// What narrowing a shell's sandbox gives back.
+pub type Restricted = Result<crate::profile::ProjectSandbox, crate::error::SandboxError>;
+
 /// Builds an engine-hosted terminal's command: the shell under the project's agent sandbox with the
 /// network its level allows, the engine runtime guarded (its IDE folder with each capability and
 /// server token lies outside every allowed root), the project's toolchains and extra folders
@@ -100,9 +103,7 @@ pub fn command_reaching(
     hooks: &'static ProfileHooks,
     launch: &Launch<'_>,
     network: crate::net::SandboxNetwork,
-    restrict: impl FnOnce(
-        crate::profile::ProjectSandbox,
-    ) -> Result<crate::profile::ProjectSandbox, SandboxError>,
+    restrict: impl FnOnce(crate::profile::ProjectSandbox) -> Restricted,
 ) -> Result<Command, SandboxError> {
     built(hooks, launch, network, |sandbox, _| restrict(sandbox))
 }
@@ -113,10 +114,7 @@ fn built(
     hooks: &'static ProfileHooks,
     launch: &Launch<'_>,
     network: crate::net::SandboxNetwork,
-    restrict: impl FnOnce(
-        crate::profile::ProjectSandbox,
-        &crate::toolchains::ToolHomes,
-    ) -> Result<crate::profile::ProjectSandbox, SandboxError>,
+    restrict: impl FnOnce(crate::profile::ProjectSandbox, &crate::toolchains::ToolHomes) -> Restricted,
 ) -> Result<Command, SandboxError> {
     use crate::error::invalid;
     use crate::paths::canonical;
@@ -159,7 +157,7 @@ fn built(
         .allow_scratch(&scratch)?
         .keep_owner_config()
         .protect_agent_files(launch.agent_files);
-    let sandbox = restrict(sandbox, &homes)?;
+    let sandbox = restrict(sandbox, &homes)?.guard_engine(launch.root)?;
     still_made_here(&home, &home_folder)?;
     let profile = place.join("shell.sb");
     sandbox.install(&profile)?;
@@ -214,9 +212,7 @@ pub fn command_reaching(
     _hooks: &'static ProfileHooks,
     _launch: &Launch<'_>,
     _network: crate::net::SandboxNetwork,
-    _restrict: impl FnOnce(
-        crate::profile::ProjectSandbox,
-    ) -> Result<crate::profile::ProjectSandbox, SandboxError>,
+    _restrict: impl FnOnce(crate::profile::ProjectSandbox) -> Restricted,
 ) -> Result<Command, SandboxError> {
     Err(SandboxError::Unavailable(UNAVAILABLE.into()))
 }
