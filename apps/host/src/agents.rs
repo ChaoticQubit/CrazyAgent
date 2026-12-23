@@ -26,6 +26,7 @@ use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 mod finished;
 mod git;
+pub(crate) mod host;
 mod land;
 mod records;
 #[cfg(test)]
@@ -119,7 +120,6 @@ pub struct AgentCaps {
 impl AgentCaps {
     /// A provider over a prepared layout, the places programs are found in, the projects and
     /// the accounts. Output: the provider, or the error reading its records.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn new(
         layout: HostLayout,
         places: Places,

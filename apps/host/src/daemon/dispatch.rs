@@ -15,12 +15,14 @@ use sdk::{Access, CAPABILITIES, Refusal};
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 
+#[cfg(unix)]
+use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::layout::installed_layout;
 use crate::model_rows::ModelRows;
-use crate::project_policy::PolicyCaps;
+use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
@@ -54,13 +56,17 @@ pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 5] = [
+const OUTSIDE_THE_STORE: [&str; 6] = [
+    "agents.",
     "exec.",
     "model.check",
     "model.local_models",
     "net.",
     "secrets.",
 ];
+
+/// The capability that forgets a project, whose host-owned policy record goes with it.
+const PROJECT_REMOVE: &str = "projects.remove";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -92,6 +98,8 @@ pub struct Dispatch {
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
     security: Security,
     exec: Option<ExecCaps>,
+    #[cfg(unix)]
+    agents: Option<AgentCaps>,
 }
 
 impl Dispatch {
@@ -107,6 +115,8 @@ impl Dispatch {
         let security = Security::new(&state_root);
         Self {
             exec: None,
+            #[cfg(unix)]
+            agents: None,
             security,
             state_root,
             grants,
@@ -122,6 +132,16 @@ impl Dispatch {
     pub(super) fn with_exec(self, exec: ExecCaps) -> Self {
         Self {
             exec: Some(exec),
+            ..self
+        }
+    }
+
+    /// The dispatcher serving `agents` from the process's one provider, which holds the
+    /// running agents. Without it `agents` answers its absent refusal.
+    #[cfg(unix)]
+    pub(crate) fn with_agents(self, agents: AgentCaps) -> Self {
+        Self {
+            agents: Some(agents),
             ..self
         }
     }
@@ -244,7 +264,15 @@ impl Dispatch {
             state_root: &self.state_root,
         };
         let programs = installed_layout().map(HostPrograms::new);
+        #[cfg(unix)]
+        let agents = self
+            .agents
+            .as_ref()
+            .map_or(Providers::NONE.agents, |agents| agents);
+        #[cfg(not(unix))]
+        let agents = Providers::NONE.agents;
         let providers = Providers {
+            agents,
             questions: &questions,
             model_rows: &models,
             model_store: &models,
@@ -275,7 +303,11 @@ impl Dispatch {
             gateway = gateway.confirming(confirmed);
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
-        call_wire(&host, capability, input)
+        let output = call_wire(&host, capability, input)?;
+        if capability == PROJECT_REMOVE {
+            project_policy::forget(&storage, input)?;
+        }
+        Ok(output)
     }
 
     /// The process's watch of the saved home for a call that may read it, started on the

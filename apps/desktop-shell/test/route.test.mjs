@@ -60,3 +60,11 @@ test("with a segment keeps the family and the id and refuses home", () => {
   assert.throws(() => withSegment(HOME, "x"), /route invariant/u);
   assert.throws(() => withSegment({ name: "project", id: "p1", tab: "agents" }, "Bad"), /route invariant/u);
 });
+
+test("the metrics route reads and writes its own hash and matches its own places", () => {
+  const route = parseRoute("#/metrics");
+  assert.deepEqual(route, { name: "metrics" });
+  assert.equal(formatRoute(route), "#/metrics");
+  assert.equal(routeKey(route), "metrics");
+  assert.deepEqual(parseRoute("#/metrics/extra"), HOME);
+});
