@@ -1,5 +1,5 @@
-use bus_gateway::{Grants, Refusals, Switches};
-use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
+use bus_gateway::{Confirmed, Confirms, Gateway, Grants, Refusals, Switches};
+use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, CONFIRMED, PERMISSIONS};
 use kernel_plugin_host::permission::{BundledGrant, Tier};
 use sdk::generated::projects::{self, CardPage, ProjectCard, ProjectPage, ProjectView};
 use sdk::{Capability, Refusal};
@@ -79,6 +79,43 @@ pub(crate) fn served_call<T>(
 ) -> T {
     let grants = grants();
     let gateway = bus_gateway::Gateway::new(&grants, refusals, switches);
+    let served = served();
+    let host = Bound::serving(gateway.bind(caller), providers, &served);
+    call(&host)
+}
+
+/// The proof of one owner click, minted and spent through the host's confirm table. Input: a
+/// capability the owner confirms. Output: the proof a gateway takes.
+pub(crate) fn owner_confirmed(capability: &str) -> Confirmed {
+    let mut table = Confirms::new();
+    table
+        .mint(b"token", b"session", capability, b"input", 1)
+        .expect("the capability is the owner's to confirm");
+    table
+        .spend(b"token", b"session", capability, b"input", 2)
+        .expect("the fresh token spends")
+}
+
+/// The gateway holding the owner's proof when the capability needs one. Inputs: the gateway
+/// and the capability. Output: the gateway.
+pub(crate) fn as_owner<'a>(gateway: Gateway<'a>, capability: &str) -> Gateway<'a> {
+    match CONFIRMED.contains(&capability) {
+        true => gateway.confirming(owner_confirmed(capability)),
+        false => gateway,
+    }
+}
+
+/// [`served_call`] of a call the owner confirmed.
+pub(crate) fn served_owner_call<T>(
+    providers: &Providers<'_>,
+    switches: &dyn Switches,
+    refusals: &dyn Refusals,
+    caller: &'static str,
+    capability: &str,
+    call: impl FnOnce(&dyn sdk::Host) -> T,
+) -> T {
+    let grants = grants();
+    let gateway = as_owner(Gateway::new(&grants, refusals, switches), capability);
     let served = served();
     let host = Bound::serving(gateway.bind(caller), providers, &served);
     call(&host)

@@ -13,7 +13,7 @@ use std::fs as disk;
 use std::path::PathBuf;
 
 use crate::projects_ns_tests::TestStorage;
-use crate::projects_served_tests::{BARE, READER, Recorded, served_call};
+use crate::projects_served_tests::{BARE, READER, Recorded, served_call, served_owner_call};
 use crate::sdk_fs::FsCaps;
 
 /// A projects home on disk holding the folders `alpha` and `Beta App`, the kernel state that
@@ -71,6 +71,24 @@ impl Case {
             ..Providers::NONE
         };
         served_call(&providers, &AllOn, &Recorded::default(), caller, call)
+    }
+
+    fn owner_call<T>(&self, capability: &str, call: impl FnOnce(&dyn sdk::Host) -> T) -> T {
+        let fs = FsCaps::new(&self.state, None, &self.tickets)
+            .with_home_move(&self.picks, &self.state_root);
+        let providers = Providers {
+            storage: &self.store,
+            fs: &fs,
+            ..Providers::NONE
+        };
+        served_owner_call(
+            &providers,
+            &AllOn,
+            &Recorded::default(),
+            READER,
+            capability,
+            call,
+        )
     }
 
     fn adopt(&self, folder: &str) -> Result<projects::ProjectView, Refusal> {
@@ -189,7 +207,7 @@ fn remove_forgets_the_project_and_keeps_its_folder() {
     let id = case.adopt("alpha").unwrap().id;
     let remove = |case: &Case| {
         let id = id.clone();
-        case.call(READER, |host| projects::remove(host, id))
+        case.owner_call("projects.remove", |host| projects::remove(host, id))
     };
     case.call(READER, |host| {
         projects::save_setup(host, id.clone(), fields())
@@ -211,7 +229,7 @@ fn move_project_runs_only_the_move_the_kernel_holds() {
     disk::create_dir_all(&origin).unwrap();
     let target = case.home.join("app");
     let ask = |case: &Case| {
-        case.call(READER, |host| {
+        case.owner_call("projects.move_project", |host| {
             projects::move_project(host, "app".to_owned(), "app".to_owned())
         })
     };
@@ -254,7 +272,7 @@ fn move_home_moves_only_to_the_picked_folder() {
     .unwrap();
     tx.commit().unwrap();
     let ask = |case: &Case, id: u64| {
-        case.call(READER, |host| {
+        case.owner_call("projects.move_home", |host| {
             projects::move_home(host, HomePick::from_kernel(id))
         })
     };
@@ -385,7 +403,7 @@ fn refresh_settings_default_and_round_trip_and_go_with_the_project() {
     })
     .unwrap();
     assert_eq!(read(), Ok(chosen));
-    case.call(READER, |host| projects::remove(host, id.clone()))
+    case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
         .unwrap();
     assert_eq!(read(), Err(rejected("projects_unknown")));
     case.adopt("alpha").unwrap();

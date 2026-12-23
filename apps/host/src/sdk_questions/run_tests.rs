@@ -1,5 +1,6 @@
 use super::*;
 use crate::gateway::HostRefusals;
+use crate::projects_served_tests::as_owner;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_emit::tests::{body, logged, passing, store as log_store};
 use crate::sdk_storage::StorageCaps;
@@ -113,7 +114,10 @@ pub(super) fn flow<T>(
         let grants =
             Grants::from_table(&BUNDLED_GRANTS, &PERMISSIONS).expect("the bundled grants build");
         let refusals = HostRefusals::new();
-        let gateway = Gateway::new(&grants, &refusals, &AllOn).with_emits(&sink);
+        let gateway = as_owner(
+            Gateway::new(&grants, &refusals, &AllOn).with_emits(&sink),
+            capability.name,
+        );
         let runs = Runs {
             grants: &grants,
             switches: &AllOn,
@@ -255,6 +259,7 @@ fn owner_over<T>(
     db: &mut Connection,
     graph: &Graph,
     workflow: &[&'static str],
+    capability: &str,
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let grants = Grants::new_serving(
@@ -281,7 +286,7 @@ fn owner_over<T>(
             ..Providers::NONE
         };
         let refusals = HostRefusals::new();
-        let gateway = Gateway::new(&grants, &refusals, &AllOn);
+        let gateway = as_owner(Gateway::new(&grants, &refusals, &AllOn), capability);
         let result = act(&Bound::new(gateway.bind("questions-ui"), &providers));
         log.healthy().expect("the request's log stays healthy");
         result
@@ -305,9 +310,10 @@ const RUNTIME: &[&str] = &[
 fn owner<T>(
     db: &mut Connection,
     graph: &Graph,
+    capability: &str,
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
-    owner_over(db, graph, RUNTIME, act)
+    owner_over(db, graph, RUNTIME, capability, act)
 }
 
 /// The values of a run's state. Inputs: the
@@ -328,7 +334,7 @@ fn answering_it_finishes_the_block_with_the_pick_in_one_transaction() {
     let (_temp, mut db) = store();
     let run = waiting(&mut db, &graph);
     let id = asked(&db)[0].id;
-    let told = owner(&mut db, &graph, |host| {
+    let told = owner(&mut db, &graph, "questions.answer", |host| {
         questions::answer(host, id, 1, vec![1], Some("not today".into()))
     });
     assert_eq!(told, Ok(questions::Settlement::Settled));
@@ -336,7 +342,7 @@ fn answering_it_finishes_the_block_with_the_pick_in_one_transaction() {
     assert_eq!(view.block.as_deref(), Some("ship"));
     assert_eq!(written(&graph, &view), [text("Hold"), text("not today")]);
     assert_eq!(asked(&db)[0].status, store::Status::Answered);
-    let again = owner(&mut db, &graph, |host| {
+    let again = owner(&mut db, &graph, "questions.answer", |host| {
         questions::answer(host, id, 1, vec![0], None)
     });
     assert_eq!(again, Ok(questions::Settlement::Stale));
@@ -352,7 +358,9 @@ fn dismissing_it_finishes_the_block_refused() {
     let (_temp, mut db) = store();
     let run = waiting(&mut db, &graph);
     let id = asked(&db)[0].id;
-    let told = owner(&mut db, &graph, |host| questions::dismiss(host, id, 1));
+    let told = owner(&mut db, &graph, "questions.dismiss", |host| {
+        questions::dismiss(host, id, 1)
+    });
     assert_eq!(told, Ok(questions::Settlement::Settled));
     let view = status(&mut db, &graph, run);
     assert_eq!(view.block.as_deref(), Some("ship"));
@@ -370,7 +378,10 @@ fn bulk_dismiss_and_withdraw_also_finish_it() {
         id: asked[0].id,
         version: 1,
     }];
-    let told = owner(&mut db, &graph, |host| questions::dismiss_many(host, items)).unwrap();
+    let told = owner(&mut db, &graph, "questions.dismiss_many", |host| {
+        questions::dismiss_many(host, items)
+    })
+    .unwrap();
     assert_eq!(told.settled, [asked[0].id]);
     let withdrawn = flow(&mut db, &graph, &workflow::BLOCK_DONE, |host| {
         questions::withdraw(host, asked[1].id, 1)
@@ -390,7 +401,7 @@ fn an_answer_to_a_paused_run_is_refused_and_the_question_stays_pending() {
     let before = logged(&db).len();
     let mut changed = graph.clone();
     changed.steps -= 1;
-    let paused = owner(&mut db, &changed, |host| {
+    let paused = owner(&mut db, &changed, "questions.answer", |host| {
         questions::answer(host, id, 1, vec![0], None)
     });
     assert_eq!(
@@ -416,7 +427,7 @@ fn an_answer_to_a_run_that_is_gone_still_settles_the_question() {
         )
         .unwrap();
     assert_eq!(removed, 1, "the run's head is gone");
-    let told = owner(&mut db, &graph, |host| {
+    let told = owner(&mut db, &graph, "questions.answer", |host| {
         questions::answer(host, id, 1, vec![0], None)
     });
     assert_eq!(told, Ok(questions::Settlement::Settled));
@@ -431,7 +442,7 @@ fn an_answer_the_run_cannot_store_leaves_the_question_pending() {
     let id = asked(&db)[0].id;
     let before = logged(&db).len();
     let read_only = &["storage.read", "workflow_graphs.read"];
-    let refused = owner_over(&mut db, &graph, read_only, |host| {
+    let refused = owner_over(&mut db, &graph, read_only, "questions.answer", |host| {
         questions::answer(host, id, 1, vec![0], None)
     });
     assert!(matches!(refused, Err(Refusal::NotGranted { .. })));
