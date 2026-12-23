@@ -20,6 +20,12 @@ const PLUGIN: &str = "overhead";
 struct Noop;
 
 impl Provide for Noop {
+    fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn save_quit(&self, caller: &'static str, settings: QuitSettings) -> Result<(), Refusal> {
         black_box((caller, settings));
         Ok(())
@@ -282,6 +288,21 @@ impl sdk::generated::sandbox::Provide for NoSandbox {
 struct NoUpdate;
 
 impl sdk::generated::update::Provide for NoUpdate {
+    fn settings(&self, _: &'static str) -> Result<sdk::generated::update::UpdateSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn check(
+        &self,
+        _: &'static str,
+    ) -> Result<Option<sdk::generated::update::AvailableUpdate>, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn set_channel(
         &self,
         _: &'static str,
@@ -491,6 +512,21 @@ fn gateway_secrets_call_p95() {
 struct Saved;
 
 impl sdk::generated::update::Provide for Saved {
+    fn settings(&self, _: &'static str) -> Result<sdk::generated::update::UpdateSettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn check(
+        &self,
+        _: &'static str,
+    ) -> Result<Option<sdk::generated::update::AvailableUpdate>, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
     fn set_channel(
         &self,
         caller: &'static str,

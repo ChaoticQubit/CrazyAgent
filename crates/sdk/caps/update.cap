@@ -1,4 +1,16 @@
 enum UpdateChannel { stable, dev }
+type UpdateSettings { current_version: text, channel: UpdateChannel }
+type AvailableUpdate { version: text, current_version: text, notes: option<text> }
+capability update.settings() -> UpdateSettings
+  tier: kernel
+  needs: update.read
+  access: read
+  words: "Read the app's version and the update channel it follows"
+capability update.check() -> option<AvailableUpdate>
+  tier: kernel
+  needs: update.write
+  access: write
+  words: "Ask the release feed whether a newer version of the app is out"
 capability update.set_channel(channel: UpdateChannel) -> unit
   tier: kernel
   needs: update.write

@@ -1328,6 +1328,18 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls settings.quit (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_quit(&self) -> Result<sdk::generated::settings::QuitSettings, Refusal> {
+        self.caller.call(
+            &settings::QUIT,
+            (),
+            |_| settings::check_quit_input(),
+            |_| self.providers.settings.quit(self.caller.plugin()),
+            settings::check_quit_output,
+        )
+    }
+
     /// Calls storage.get (storage.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(
@@ -1383,6 +1395,32 @@ impl sdk::Host for Bound<'_, '_> {
             storage::check_keys_input,
             |after| self.providers.storage.keys(self.caller.plugin(), after),
             storage::check_keys_output,
+        )
+    }
+
+    /// Calls update.settings (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_settings(&self) -> Result<sdk::generated::update::UpdateSettings, Refusal> {
+        self.caller.call(
+            &update::SETTINGS,
+            (),
+            |_| update::check_settings_input(),
+            |_| self.providers.update.settings(self.caller.plugin()),
+            update::check_settings_output,
+        )
+    }
+
+    /// Calls update.check (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_check(
+        &self,
+    ) -> Result<core::option::Option<sdk::generated::update::AvailableUpdate>, Refusal> {
+        self.caller.call(
+            &update::CHECK,
+            (),
+            |_| update::check_check_input(),
+            |_| self.providers.update.check(self.caller.plugin()),
+            update::check_check_output,
         )
     }
 

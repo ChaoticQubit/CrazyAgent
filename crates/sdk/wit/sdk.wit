@@ -816,6 +816,8 @@ interface settings {
   use settings-types.{quit-settings};
 
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
+
+  quit: func() -> result<quit-settings, refusal>;
 }
 
 interface storage-types {
@@ -843,11 +845,26 @@ interface update-types {
     stable,
     dev,
   }
+
+  record update-settings {
+    current-version: string,
+    channel: update-channel,
+  }
+
+  record available-update {
+    version: string,
+    current-version: string,
+    notes: option<string>,
+  }
 }
 
 interface update {
   use sdk-types.{refusal};
-  use update-types.{update-channel};
+  use update-types.{available-update, update-channel, update-settings};
+
+  settings: func() -> result<update-settings, refusal>;
+
+  check: func() -> result<option<available-update>, refusal>;
 
   set-channel: func(channel: update-channel) -> result<_, refusal>;
 }
