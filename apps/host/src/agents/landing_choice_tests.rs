@@ -108,6 +108,8 @@ fn every_branch_and_kind_of_commit_lands_and_undoes() {
                 );
             }
             case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
+            let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+            assert_eq!(listed.items[0].target, branch);
             assert_eq!(tip(&case, branch), before);
             assert!(!case.project.join("later.txt").exists());
             assert_eq!(

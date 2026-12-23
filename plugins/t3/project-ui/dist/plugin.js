@@ -1168,6 +1168,472 @@ return { forgetAccess, accessSection, accessAct };
 })();
 
 const __m9 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeAgentOutput(value             )       {
+  return {
+    data: encodeBytes(value.data),
+    next: encodeU64(value.next),
+    ended: value.ended,
+    dropped: encodeU64(value.dropped),
+  };
+}
+
+function decodeAgentOutput(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_output");
+  }
+  const record = value                                    ;
+  return {
+    data: decodeBytes(record.data),
+    next: decodeU64(record.next),
+    ended: record.ended           ,
+    dropped: decodeU64(record.dropped),
+  };
+}
+
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
+    pages: value.pages,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
+  };
+}
+
+function decodeDiff(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_diff");
+  }
+  const record = value                                    ;
+  return {
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
+  };
+}
+
+const START             = {
+  name: "agent_desk.start",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function start(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, START, { project, harness, task }, (value) => value         );
+}
+
+const LIST             = {
+  name: "agent_desk.list",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, (value) => value             );
+}
+
+const OUTPUT             = {
+  name: "agent_desk.output",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function output(host      , id        , from        )                               {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
+}
+
+const SEND             = {
+  name: "agent_desk.send",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function send(host      , id        , text        )                        {
+  return call(host, SEND, { id, text }, () => null);
+}
+
+const STOP             = {
+  name: "agent_desk.stop",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function stop(host      , id        )                        {
+  return call(host, STOP, { id }, () => null);
+}
+
+const INTERRUPT             = {
+  name: "agent_desk.interrupt",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function interrupt(host      , id        )                        {
+  return call(host, INTERRUPT, { id }, () => null);
+}
+
+const RESTART             = {
+  name: "agent_desk.restart",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restart(host      , id        )                        {
+  return call(host, RESTART, { id }, () => null);
+}
+
+const CHANGES             = {
+  name: "agent_desk.changes",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function changes(host      , id        , after        )                              {
+  return call(host, CHANGES, { id, after }, (value) => value              );
+}
+
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
+const ACCEPT             = {
+  name: "agent_desk.accept",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function accept(host      , id        , tree        )                            {
+  return call(host, ACCEPT, { id, tree }, (value) => value            );
+}
+
+const DISCARD             = {
+  name: "agent_desk.discard",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discard(host      , id        )                        {
+  return call(host, DISCARD, { id }, () => null);
+}
+
+const RESTORE             = {
+  name: "agent_desk.restore",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restore(host      , id        )                        {
+  return call(host, RESTORE, { id }, () => null);
+}
+
+const UNDO             = {
+  name: "agent_desk.undo",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function undo(host      , id        )                        {
+  return call(host, UNDO, { id }, () => null);
+}
+
+const UPDATE             = {
+  name: "agent_desk.update",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function update(host      , id        )                        {
+  return call(host, UPDATE, { id }, () => null);
+}
+
+const BRANCHES             = {
+  name: "agent_desk.branches",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function branches(host      , project        )                              {
+  return call(host, BRANCHES, { project }, (value) => value              );
+}
+
+const REPOSITORY             = {
+  name: "agent_desk.repository",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function repository(host      , project        )                              {
+  return call(host, REPOSITORY, { project }, (value) => value              );
+}
+
+const CREATE_REPOSITORY             = {
+  name: "agent_desk.create_repository",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function createRepository(
+  host      ,
+  project        ,
+  commit                   ,
+  left_out                   ,
+  digest        ,
+)                            {
+  return call(
+    host,
+    CREATE_REPOSITORY,
+    {
+      project,
+      commit,
+      left_out,
+      digest,
+    },
+    (value) => value            ,
+  );
+}
+
+const COMMIT_OWNER_FILES             = {
+  name: "agent_desk.commit_owner_files",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function commitOwnerFiles(
+  host      ,
+  project        ,
+  message        ,
+)                            {
+  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
+}
+
+const FINISHED             = {
+  name: "agent_desk.finished",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, (value) => value             );
+}
+
+const REMOVE             = {
+  name: "agent_desk.remove",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
+const LANDING             = {
+  name: "agent_desk.landing",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function landing(host      , project        )                           {
+  return call(host, LANDING, { project }, (value) => value           );
+}
+
+const SAVE_LANDING             = {
+  name: "agent_desk.save_landing",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function saveLanding(host      , project        , landing         )                        {
+  return call(host, SAVE_LANDING, { project, landing }, () => null);
+}
+
+const CLEANUP             = {
+  name: "agent_desk.cleanup",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function cleanup(host      )                                   {
+  return call(host, CLEANUP, {}, (value) => value                   );
+}
+
+const SAVE_CLEANUP             = {
+  name: "agent_desk.save_cleanup",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveCleanup(host      , settings                 )                        {
+  return call(host, SAVE_CLEANUP, { settings }, () => null);
+}
+
+const LEFTOVERS             = {
+  name: "agent_desk.leftovers",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function leftovers(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
+}
+
+const REMOVE_LEFTOVER             = {
+  name: "agent_desk.remove_leftover",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function removeLeftover(host      , project        , name        )                        {
+  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
+}
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+})();
+
+const __m10 = (() => {
+const { button, el, stack, text } = __m0;
+const WORDS                                      = {
+  agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
+  agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
+  agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
+  agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
+  agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
+  agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
+  agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_account_key_missing: "This account has no saved key. Add it again on Models.",
+  agents_account_key_refused: "The saved key can't be sent to this account's address. Add the account again.",
+  agents_key_relay_unavailable: "A saved key can't be used on this computer right now, so the agent didn't start.",
+  agents_account_key_unserved: "Agents can't run on this account with this tool.",
+  agents_endpoint_refused: "The model's address isn't one an agent may reach.",
+  agents_repository_changed: "The files changed since you were asked. Check the list and confirm again.",
+  agents_repository_exists: "This project already has a repository with a commit.",
+  agents_repository_failed: "The repository couldn't be made.",
+  agents_repository_name_unsupported: "A file name in this folder has a line break or isn't text. Rename it and try again.",
+  agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
+  agents_harness_unserved: "This build can't run that harness yet.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
+  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
+  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  agents_project_missing: "The project folder is missing.",
+  agents_project_unknown: "This project is no longer listed.",
+  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_unknown: "That agent is no longer listed.",
+  agents_not_running: "That agent is not running.",
+  agents_already_closed: "Those changes were already accepted or discarded.",
+  agents_still_open: "Accept or discard this agent's changes first.",
+  agents_leftover_unknown: "That copy is no longer there.",
+  agents_nothing_to_accept: "This agent changed nothing.",
+  agents_still_running: "Stop the agent first.",
+  agents_nothing_to_commit: "You have no uncommitted files.",
+  agents_nothing_to_restore: "There is nothing to restore.",
+  agents_nothing_to_undo: "There is nothing to undo.",
+  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
+  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
+  capability_needs_owner: "Nothing was done. This needs your confirmation.",
+};
+
+function words(refusal         )         {
+  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
+  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
+  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+function failed(what        , refusal         )       {
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
+    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
+}
+return { words, failed };
+})();
+
+const __m11 = (() => {
+const { landing, saveLanding } = __m9;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { words } = __m10;
+const MODES                                                                     = [
+  { value: "squash", label: "Squash" },
+  { value: "merge", label: "Merge commit" },
+];
+
+let note = "";
+
+function forgetLanding()       {
+  note = "";
+}
+
+async function landingSection(host      , project        )                {
+  const read = await landing(host, project);
+  if (!read.ok) {
+    return stack(
+      heading("Accepted work"),
+      el({ kind: "load_error", text: `Couldn't load where accepted work lands. ${words(read.refusal)}` }),
+      button("Try again", "retry"),
+    );
+  }
+  const branch = read.value.branch ?? "";
+  return stack(
+    heading("Accepted work"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    el({ kind: "field", id: "land-on", label: "Land on", value: clean(branch), multiline: false }),
+    text("Empty lands on the branch each agent started from. A named branch can be one that is checked out nowhere: then your project folder's files stay as they are. New agents start from its tip.", "muted"),
+    el({
+      kind: "segmented", id: "landing-mode", label: "Landing",
+      choices: MODES.map(({ value, label }) => ({ value, label })),
+      selected: Math.max(0, MODES.findIndex((each) => each.value === read.value.mode)),
+    }),
+    text("Squash lands each accepted change set as one commit. Merge commit keeps every agent commit in your history.", "muted"),
+    row(button("Save", "save-landing", ["land-on", "landing-mode"])),
+  );
+}
+
+async function landingAct(host      , project        , id        , inputs                                    )                {
+  if (id !== "save-landing") return;
+  const mode = MODES.find((each) => each.value === inputs["landing-mode"])?.value;
+  if (mode === undefined) return;
+  const branch = (inputs["land-on"] ?? "").trim();
+  const saved = await saveLanding(host, project, { branch: branch === "" ? null : branch, mode });
+  note = saved.ok ? "" : words(saved.refusal);
+}
+return { forgetLanding, landingSection, landingAct };
+})();
+
+const __m12 = (() => {
 const { remove } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
@@ -1204,12 +1670,13 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m10 = (() => {
+const __m13 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
 const { accessAct, accessSection, forgetAccess } = __m8;
+const { forgetLanding, landingAct, landingSection } = __m11;
 const { PLATFORMS, codeOf, projectName, prose } = __m3;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m9;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m12;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -1274,6 +1741,7 @@ async function settingsPage(host      , id        , mac         )               
     note = "";
     forgetAccess();
     forgetRemove();
+    forgetLanding();
   }
   const gone = removedPage();
   if (gone !== null) return gone;
@@ -1286,6 +1754,7 @@ async function settingsPage(host      , id        , mac         )               
     fields.ok ? general(id, fields.value) : unread("project details", fields),
     ...(read.ok ? [refreshing(read.value.refresh)] : []),
     await accessSection(host, id, mac),
+    await landingSection(host, id),
     removeSection(),
   );
 }
@@ -1324,6 +1793,7 @@ async function settingsAct(host      , id        , inputs                       
   if (id === "save-setup") await saveGeneral(host, project, inputs);
   if (id === "save-refresh") await saveOverviewSettings(host, project, inputs);
   await accessAct(host, project, id, inputs);
+  await landingAct(host, project, id, inputs);
   await removeAct(host, project, id);
 }
 return { settingsPage, settingsAct };
@@ -1331,7 +1801,7 @@ return { settingsPage, settingsAct };
 
 const { el, reply } = __m0;
 const { overviewAct, overviewPage } = __m5;
-const { settingsAct, settingsPage } = __m10;
+const { settingsAct, settingsPage } = __m13;
 
 const KINDS = ["projects.ProjectsChanged"];
 

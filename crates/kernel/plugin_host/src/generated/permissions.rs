@@ -2260,6 +2260,8 @@ pub const BUNDLED_GRANTS: [BundledGrant; 23] = [
         plugin: "project-ui",
         tier: Tier::T3,
         permissions: &[
+            "agent_desk.confirm",
+            "agent_desk.read",
             "project_policy.read",
             "project_policy.write",
             "projects.events",
