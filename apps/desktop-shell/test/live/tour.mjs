@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { close, dispose, home, start, until } from "./harness.mjs";
-import { waitUntil } from "./wait.mjs";
 
 /** Walks every screen of the real app on a throwaway home and keeps a picture of each, dark and
  * light, plus a narrow and a wide window, prints the frame's measured boxes and fails when the
@@ -19,20 +18,19 @@ for (const name of NAMES) mkdirSync(join(home, "CrazyAgent", name), { recursive:
 let app = null;
 
 const QUIET_READS = 7;
-const SETTLE_MAX_MS = 30000;
 
 /** Waits until the window's size, theme and content read the same several times in a row. No
  * input. Output: nothing, or a failure when the page never stops changing. */
 const settled = async () => {
   let last = null;
   let same = 0;
-  await waitUntil("the page to settle", () => app.page(`
-    return JSON.stringify([innerWidth, innerHeight, document.documentElement.dataset.theme, document.body.innerHTML])`),
-  (now) => {
+  await until("the page to settle", async () => {
+    const now = await app.page(`
+    return JSON.stringify([innerWidth, innerHeight, document.documentElement.dataset.theme, document.body.innerHTML])`);
     same = now === last ? same + 1 : 0;
     last = now;
     return same >= QUIET_READS;
-  }, SETTLE_MAX_MS);
+  });
 };
 
 const go = async (hash) => {

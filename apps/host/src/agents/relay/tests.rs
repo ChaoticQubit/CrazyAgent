@@ -955,7 +955,7 @@ fn dropping_an_idle_relay_stops_its_accept_thread_at_once() {
         relay.port(),
         &post("/v1/messages", "x-api-key: wrong", "{}"),
     );
-    assert!(status >= 400, "{status}");
+    assert_eq!(status, 401);
     let started = Instant::now();
     drop(relay);
     let took = started.elapsed();
