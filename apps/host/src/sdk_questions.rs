@@ -7,6 +7,8 @@ use sdk::Refusal;
 use sdk::generated::questions;
 
 #[cfg(test)]
+mod run_tests;
+#[cfg(test)]
 mod tests;
 
 /// The one plugin that may ask and withdraw.

@@ -739,7 +739,12 @@ pub const BUNDLED_GRANTS: [BundledGrant; 9] = [
     BundledGrant {
         plugin: "workflow",
         tier: Tier::T1,
-        permissions: &["storage.read", "storage.write", "workflow_graphs.read"],
+        permissions: &[
+            "storage.read",
+            "storage.write",
+            "workflow_graphs.read",
+            "questions.ask",
+        ],
         essential: true,
         capabilities: &["workflow"],
         subscribes: &[],
