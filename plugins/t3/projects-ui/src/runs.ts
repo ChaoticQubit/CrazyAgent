@@ -3,7 +3,7 @@ import { setup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { cancel, dismiss, recovery, retry, runs, start, status } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { codeOf } from "../../project-ui/src/common.ts";
+import { codeOf, utf8 } from "../../project-ui/src/common.ts";
 
 const RUNS_PAGE = 64;
 const TITLES: Readonly<Record<string, string>> = {
@@ -35,7 +35,7 @@ export function startInput(kinds: readonly string[] | null): Uint8Array {
     out.push(RESEARCH_FIELD, LIST_VALUE);
     length(kinds.length);
     for (const kind of kinds) {
-      const bytes = new TextEncoder().encode(kind);
+      const bytes = utf8(kind);
       length(bytes.length);
       out.push(...bytes);
     }

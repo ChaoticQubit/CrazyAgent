@@ -1606,7 +1606,7 @@ const __m8 = (() => {
 const { setup } = __m1;
 const { cancel, dismiss, recovery, retry, runs, start, status } = __m7;
 const { actionable, button, clean, el, heading, row, stack, text } = __m2;
-const { codeOf } = __m4;
+const { codeOf, utf8 } = __m4;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
   research: "Research",
@@ -1634,7 +1634,7 @@ function startInput(kinds                          )             {
     out.push(RESEARCH_FIELD, LIST_VALUE);
     length(kinds.length);
     for (const kind of kinds) {
-      const bytes = new TextEncoder().encode(kind);
+      const bytes = utf8(kind);
       length(bytes.length);
       out.push(...bytes);
     }
