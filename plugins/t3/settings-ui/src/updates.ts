@@ -72,19 +72,18 @@ function found(installs: boolean): Tree[] {
     text(clean(`CrazyAgent ${version} is available. You have ${current_version}.`)),
     ...(notes === null ? [] : [text(clean(notes), "muted")]),
     ...(installs ? [
-      text("CrazyAgent keeps running while it installs. After the restart it asks before it stops anything still running.", "muted"),
+      text("CrazyAgent keeps running while it installs. Finish what is running before you restart, since a restart can stop it.", "muted"),
       button("Download and install", "updates:install"),
     ] : []),
     button("Check again", "updates:check"),
   ];
 }
 
-function failedInstall({ version, failure }: UpdateProgress): Tree[] {
+function failedInstall({ failure }: UpdateProgress): Tree[] {
   const code = failure ?? "unknown";
   const reason = el({ kind: "notice", text: why(code), tone: "danger" });
   if (!STALE.includes(code)) return [reason, button("Try again", "updates:install")];
-  const newer = checked?.found != null && checked.found.version !== version;
-  if (newer) return found(true);
+  if (checked?.found != null) return found(true);
   const current = checked !== null && checked.found === null ? [text("CrazyAgent is up to date.")] : [];
   return [reason, ...current, button("Try again", "updates:check")];
 }
@@ -98,7 +97,7 @@ function status(progress: UpdateProgress): Tree[] {
     case "installing": return [text(`Installing ${named}.`), text("Installing...", "muted")];
     case "installed": return [
       text(`${named} is installed. Restart to finish.`),
-      text("CrazyAgent asks before it stops anything still running.", "muted"),
+      text("Finish what is running first, since a restart can stop it.", "muted"),
       button("Restart now", "updates:restart"),
     ];
     case "failed": return failedInstall(progress);
@@ -153,6 +152,7 @@ export async function install(host: Host): Promise<void> {
   const version = checked?.found?.version ?? (await progressOf(host)).version;
   if (version === null) return;
   const done = await installVersion(host, version);
+  if (done.ok) checked = null;
   note = done.ok ? null : refusedNote(note, "Couldn't install the update.", done.refusal);
 }
 

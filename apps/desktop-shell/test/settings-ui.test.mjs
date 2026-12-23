@@ -259,3 +259,13 @@ test("Projects folder says an unreadable folder, a refused move and a refused re
   const down = await loadPlugin("settings-ui", { "projects.home": refused() });
   assert.deepEqual(actions((await down.render({ page: "home" })).page), ["retry"]);
 });
+
+test("after a stale failure a later check offers even the same version again", async () => {
+  const failed = await app("failed", { version: "2.6.0", failure: "update_version_changed" }, { "update.install": ok(null) });
+  await failed.act("updates:check");
+  assert.ok(actions(await drawn(failed)).includes("updates:install"));
+  await failed.act("updates:install");
+  assert.ok(!actions(await drawn(failed)).includes("updates:install"), "the accepted order drops the old check");
+  await failed.act("updates:check");
+  assert.ok(actions(await drawn(failed)).includes("updates:install"));
+});
