@@ -128,11 +128,10 @@ async function entryForm(host: Host, offer: Offer, at: Extract<Step, { kind: "fo
 export async function addPage(host: Host): Promise<Tree> {
   const at = step;
   if (at.kind === "signin") {
-    return stack(
-      await signInPanel(host, at.panel),
+    return signInPanel(host, at.panel, [
       hint("Leaving before it's signed in removes this account."),
       row(button("Stop signing in", "add-close")),
-    );
+    ]);
   }
   if (at.kind === "done") {
     return stack(

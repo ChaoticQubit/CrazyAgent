@@ -1381,15 +1381,16 @@ function body(panel       , read        )                  {
   return [starts(panel.provider)];
 }
 
-async function signInPanel(host      , panel       )                {
+async function signInPanel(host      , panel       , unfinished                  = [])                {
   const maker = MAKERS[panel.provider]?.maker ?? "";
   const head = [heading(`Sign in with ${maker}`), ...note(panel.problem, "danger")];
-  if (!panel.started) return stack(...head, starts(panel.provider));
+  if (!panel.started) return stack(...head, starts(panel.provider), ...unfinished);
   const read = await signInStatus(host, harnessOf(panel.provider), panel.account);
   if (!read.ok) {
-    return stack(...head, el({ kind: "notice", text: why(read.refusal), tone: "danger" }), row(button("Check now", "signin-check")));
+    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
+    return stack(...head, refused, row(button("Check now", "signin-check")), ...unfinished);
   }
-  return stack(...head, ...body(panel, read.value));
+  return stack(...head, ...body(panel, read.value), ...(read.value.state === "signed_in" ? [] : unfinished));
 }
 
 async function signInAct(
@@ -1524,11 +1525,10 @@ async function entryForm(host      , offer       , at                           
 async function addPage(host      )                {
   const at = step;
   if (at.kind === "signin") {
-    return stack(
-      await signInPanel(host, at.panel),
+    return signInPanel(host, at.panel, [
       hint("Leaving before it's signed in removes this account."),
       row(button("Stop signing in", "add-close")),
-    );
+    ]);
   }
   if (at.kind === "done") {
     return stack(

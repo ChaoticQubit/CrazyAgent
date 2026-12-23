@@ -138,6 +138,7 @@ test("leaving a finished sign-in keeps the account", async () => {
   await plugin.act("add-pick:chatgpt");
   await plugin.act("add-save", { "account-name": "Mine" });
   await plugin.act("signin-start");
+  assert.ok(!(await ids(plugin)).includes("add-close"), "a signed-in account offers no stop");
   await plugin.act("add-close");
   assert.deepEqual(called(plugin, "model.remove"), []);
 });
