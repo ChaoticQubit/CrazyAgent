@@ -1,6 +1,6 @@
 mod key_root;
-pub mod packet;
 
+pub use bus_gateway::owner_client::packet;
 pub use key_root::{Identity, KeyRoot};
 #[cfg(windows)]
 pub use key_root::{plain_entry, private_refusal};

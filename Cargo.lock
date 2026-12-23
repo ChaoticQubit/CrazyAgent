@@ -941,6 +941,7 @@ version = "2.4.4"
 dependencies = [
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
+ "crazyagent-kernel-security",
  "crazyagent-sdk",
  "crazyagent-win-sandbox",
  "getrandom 0.4.3",
