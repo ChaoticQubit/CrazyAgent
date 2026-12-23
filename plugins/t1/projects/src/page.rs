@@ -127,15 +127,16 @@ pub(crate) fn decode(key_id: &str, bytes: &[u8]) -> Result<ProjectRow, Refusal> 
     })
 }
 
-/// The storage key of a project's head record. Input: the project id. Output: the key.
-pub fn head_key(project: &str) -> alloc::string::String {
-    alloc::format!("{HEAD}{project}")
+/// The key of a project's head record in the projects plugin's namespace. Input: the id.
+/// Output: the key, or none for a text that is no project id.
+pub fn head_key(id: &str) -> Option<String> {
+    is_id(id).then(|| format!("{HEAD}{id}"))
 }
 
-/// The folder name a project's head record holds. Inputs: the project id and the record's
-/// bytes. Output: the name, or `projects_record_invalid`.
-pub fn head_name(project: &str, bytes: &[u8]) -> Result<alloc::string::String, Refusal> {
-    decode(project, bytes).map(|row| row.name)
+/// The name of the folder a project's head record holds. Inputs: the id its key names and
+/// the record's bytes. Output: the name, or `projects_record_invalid`.
+pub fn folder_name(id: &str, record: &[u8]) -> Result<String, Refusal> {
+    decode(id, record).map(|row| row.name)
 }
 
 /// Writes a version 1 head record, the layout `decode` reads. Inputs: the id, the name and

@@ -160,6 +160,46 @@ interface agents {
   sign-out: func(harness: string, account: u64) -> result<_, refusal>;
 }
 
+interface app-settings-types {
+  enum on-quit {
+    keep-running,
+    stop,
+  }
+
+  enum left-running {
+    after-hours,
+    never,
+  }
+
+  enum update-channel {
+    stable,
+    dev,
+  }
+
+  record quit-choice {
+    on-quit: on-quit,
+    left-running: left-running,
+    hours: u16,
+  }
+
+  record found-update {
+    version: string,
+    current-version: string,
+    notes: option<string>,
+  }
+}
+
+interface app-settings {
+  use sdk-types.{refusal};
+  use app-settings-types.{found-update, quit-choice, update-channel};
+
+  save-quit: func(settings: quit-choice) -> result<_, refusal>;
+
+  check-update: func() -> result<option<found-update>, refusal>;
+
+  set-channel: func(channel: update-channel) -> result<_, refusal>;
+}
+
 interface context-types {
   enum mode {
     project-only,
@@ -1275,11 +1315,17 @@ interface project-policy-types {
     hidden-paths: list<string>,
     version: u64,
   }
+
+  record instruction-file {
+    found: bool,
+    chunks: list<string>,
+    refused: option<string>,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{stored-policy};
+  use project-policy-types.{instruction-file as project-policy-instruction-file, stored-policy};
 
   get: func(project: string) -> result<stored-policy, refusal>;
 
@@ -1290,6 +1336,11 @@ interface project-policy {
     hidden-paths: list<string>,
     version: u64,
   ) -> result<u64, refusal>;
+
+  instruction-file: func(
+    project: string,
+    name: string,
+  ) -> result<project-policy-instruction-file, refusal>;
 }
 
 interface project-rows-types {
@@ -1899,6 +1950,7 @@ interface workflow-graphs {
 
 world plugin {
   import agents;
+  import app-settings;
   import context;
   import context-rows;
   import editor;

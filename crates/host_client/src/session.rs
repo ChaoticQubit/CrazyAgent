@@ -1,3 +1,4 @@
+use crate::picker;
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
@@ -11,6 +12,11 @@ use bus_gateway::owner_client::{open_root, read_capability};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
+
+mod owner;
+
+/// What shows the owner a folder dialog and answers what was picked.
+type Picker = dyn Fn(picker::Title) -> Result<Option<String>, &'static str> + Send + Sync;
 
 /// The most sessions held at once, the host's own session table size.
 pub const SESSIONS_MAX: usize = 32;
@@ -26,6 +32,9 @@ const PROBE_PLUGIN: &str = "keys-help";
 
 /// The capability file slot of the desktop app.
 const DESKTOP_SLOT: u8 = 1;
+
+/// The owner client slot of the terminal, whose capability the host writes first.
+const TERMINAL_SLOT: u8 = 0;
 
 /// How long one exchange may take and how long a read waits before its one retry.
 #[derive(Clone, Copy)]
@@ -147,6 +156,10 @@ pub struct Session {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     permits: Semaphore,
     timing: Timing,
+    asks: Mutex<owner::Asks>,
+    picker: Arc<Picker>,
+    pages: Mutex<HashMap<String, u64>>,
+    owner: u8,
 }
 
 /// Locks a table whose every write is a whole value, so a poisoned lock still holds one.
@@ -174,8 +187,45 @@ fn code_of(value: &Value) -> Lost {
 }
 
 /// The reply a plugin reads for a call that the bus did not complete.
+/// Whether a call's words may go on the wire.
+fn is_call(plugin: &str, capability: &str, input: &Value) -> bool {
+    is_plugin_name(plugin)
+        && (1..=CAPABILITY_BYTES_MAX).contains(&capability.len())
+        && input.is_object()
+}
+
 fn failed(code: &str) -> Value {
     json!({ "refused": { "kind": "failed", "code": code } })
+}
+
+/// The page's answer for a reply the host sent. Input: the reply. Output: `reply` and
+/// `uncertain`.
+fn answer_of_value(mut value: Value) -> Value {
+    let reply = if let Some(output) = value.get_mut("output") {
+        json!({ "ok": output.take() })
+    } else if value["refusal"].is_object() {
+        json!({ "refused": value["refusal"].take() })
+    } else {
+        failed(code_of(&value["refused"]).code())
+    };
+    json!({ "reply": reply, "uncertain": false })
+}
+
+/// The page's answer for a call that got no reply, uncertain only for an `act` that was sent.
+fn answer_of_lost(phase: Phase, lost: &Lost) -> Value {
+    let uncertain = phase == Phase::Act && matches!(lost, Lost::NoFrame(_));
+    json!({ "reply": failed(lost.code()), "uncertain": uncertain })
+}
+
+/// The page's answer for one sent `act`. Input: the reply bytes or why none came.
+fn answer_of(sent: Result<Zeroizing<Vec<u8>>, Lost>) -> Value {
+    let value = sent.and_then(|bytes| {
+        serde_json::from_slice(&bytes).map_err(|_| Lost::Refused("host_reply_malformed".to_owned()))
+    });
+    match value {
+        Ok(value) => answer_of_value(value),
+        Err(lost) => answer_of_lost(Phase::Act, &lost),
+    }
 }
 
 /// The one field a handshake reply must carry: 64 hex digits under `key`, borrowed from the
@@ -225,7 +275,23 @@ impl Session {
             slots: Mutex::new(HashMap::new()),
             permits: Semaphore::new(EXCHANGES_MAX),
             timing,
+            asks: Mutex::default(),
+            picker: Arc::new(picker::choose),
+            pages: Mutex::default(),
+            owner: DESKTOP_SLOT,
         }
+    }
+
+    /// The same session introducing itself as the terminal client. Output: the session.
+    pub fn for_terminal(mut self) -> Self {
+        self.owner = TERMINAL_SLOT;
+        self
+    }
+
+    /// The same sessions with another picker in the OS dialog's place.
+    #[cfg(test)]
+    fn with_picker(self, picker: Arc<Picker>) -> Self {
+        Self { picker, ..self }
     }
 
     /// What the last exchanges showed.
@@ -320,8 +386,8 @@ impl Session {
         let endpoint = self.host.as_ref().map_err(|_| UNREADABLE)?;
         let folder = endpoint.parent().ok_or(UNREADABLE)?;
         let root = open_root(folder).map_err(|_| UNREADABLE)?;
-        let token = read_capability(&root, usize::from(DESKTOP_SLOT)).map_err(|_| UNREADABLE)?;
-        let packet = owner_packet(b"CAO1", DESKTOP_SLOT, &token);
+        let token = read_capability(&root, usize::from(self.owner)).map_err(|_| UNREADABLE)?;
+        let packet = owner_packet(b"CAO1", self.owner, &token);
         let mut body = Zeroizing::new(String::with_capacity(256));
         body.push_str(r#"{"op":"hello","wire":"#);
         body.push_str(&listener::WIRE_VERSION.to_string());
@@ -419,11 +485,8 @@ impl Session {
             let body = request(&id);
             let sent = match phase {
                 Phase::Render => self.read(body.as_bytes(), Some(&call)).await,
-                Phase::Act => self.send(body.as_bytes(), Some(&call)).await,
+                Phase::Act => self.act_once(&body, &call).await,
             };
-            if phase == Phase::Act && matches!(sent, Err(Lost::NoFrame(_))) {
-                self.set(State::HostSilent);
-            }
             let value: Value = serde_json::from_slice(&sent?)
                 .map_err(|_| Lost::Refused("host_reply_malformed".to_owned()))?;
             if value["refused"] != "session_unknown" || reopened {
@@ -437,69 +500,187 @@ impl Session {
         }
     }
 
+    /// Sends one `act` request once. A missing reply frame marks the host silent. Inputs: the
+    /// body and the call's wait. Output: the reply bytes.
+    async fn act_once(&self, body: &str, call: &Waiting) -> Result<Zeroizing<Vec<u8>>, Lost> {
+        let sent = self.send(body.as_bytes(), Some(call)).await;
+        if matches!(sent, Err(Lost::NoFrame(_))) {
+            self.set(State::HostSilent);
+        }
+        sent
+    }
+
     /// Runs one capability as a plugin. `input` is the call's input object.
     ///
     /// Output: `reply`, the value the plugin's host call resolves to, and `uncertain`, true
     /// only for an `act` that was sent and got no reply frame.
     pub async fn call(&self, plugin: &str, phase: Phase, capability: &str, input: &Value) -> Value {
+        self.carry(plugin, phase, capability, input, None).await
+    }
+
+    /// One call the owner confirmed by an input this process took itself: mints the host's
+    /// token for this session, capability and input, then makes the call with it in the act
+    /// phase. Inputs: as [`Self::call`]. Output: as [`Self::call`]; a refused mint is the
+    /// reply and no call is made.
+    pub async fn confirmed_call(&self, plugin: &str, capability: &str, input: &Value) -> Value {
         let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
-        if !is_plugin_name(plugin)
-            || capability.is_empty()
-            || capability.len() > CAPABILITY_BYTES_MAX
-            || !input.is_object()
-        {
+        if !is_call(plugin, capability, input) {
             return refused("sdk_input_invalid");
         }
-        let capability = Value::from(capability).to_string();
-        let input = Value::from(input.to_string()).to_string();
-        let answered = self
-            .on_session(plugin, phase, |id| {
+        let named = Value::from(capability).to_string();
+        let text = Value::from(input.to_string()).to_string();
+        let minted = self
+            .on_session(plugin, Phase::Render, |id| {
                 Zeroizing::new(format!(
-                    r#"{{"op":"call","session":"{id}","capability":{capability},"phase":"{}","input":{input}}}"#,
-                    phase.word()
+                    r#"{{"op":"confirm","session":"{id}","capability":{named},"input":{text}}}"#
                 ))
             })
             .await;
-        let reply = match answered {
-            Ok(mut value) => {
-                if let Some(output) = value.get_mut("output") {
-                    json!({ "ok": output.take() })
-                } else if value["refusal"].is_object() {
-                    json!({ "refused": value["refusal"].take() })
-                } else {
-                    failed(code_of(&value["refused"]).code())
-                }
-            }
-            Err(lost) => {
-                let uncertain = phase == Phase::Act && matches!(lost, Lost::NoFrame(_));
-                return json!({ "reply": failed(lost.code()), "uncertain": uncertain });
-            }
+        let minted = match minted {
+            Ok(minted) => minted,
+            Err(lost) => return refused(lost.code()),
         };
-        json!({ "reply": reply, "uncertain": false })
+        let token = minted["confirm"]
+            .as_str()
+            .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+        let Some(token) = token else {
+            return refused(code_of(&minted["refused"]).code());
+        };
+        let token = Zeroizing::new(token.to_owned());
+        self.carry(plugin, Phase::Act, capability, input, Some(&token))
+            .await
     }
 
-    /// Ends a plugin's calls that are still waiting to be sent. With `release`, also closes its
-    /// session, since its last page is gone.
-    pub async fn close(&self, plugin: &str, release: bool) {
-        let slot = {
-            let mut slots = lock(&self.slots);
-            let found = if release {
-                slots.remove(plugin)
-            } else {
-                slots.get(plugin).map(Arc::clone)
-            };
-            let Some(slot) = found else {
-                return;
-            };
-            slot.generation.fetch_add(1, Ordering::SeqCst);
-            slot
-        };
-        if !release {
-            return;
+    async fn carry(
+        &self,
+        plugin: &str,
+        phase: Phase,
+        capability: &str,
+        input: &Value,
+        confirm: Option<&str>,
+    ) -> Value {
+        let refused = |code: &str| json!({ "reply": failed(code), "uncertain": false });
+        if !is_call(plugin, capability, input) {
+            return refused("sdk_input_invalid");
         }
+        if let (None, Phase::Act, Some(folder)) = (confirm, phase, owner::Folder::of(capability)) {
+            return self.ask_folder(plugin, folder, capability, input);
+        }
+        let text = input.to_string();
+        let quoted = (
+            Value::from(capability).to_string(),
+            Value::from(text.as_str()).to_string(),
+        );
+        let token = confirm.map_or(String::new(), |token| format!(r#","confirm":"{token}""#));
+        let token = Zeroizing::new(token);
+        let Ok(slot) = self.slot(plugin) else {
+            return refused("sdk_input_invalid");
+        };
+        let generation = slot.generation.load(Ordering::SeqCst);
+        let used = Mutex::new(Zeroizing::new(String::new()));
+        let answered = self
+            .on_session(plugin, phase, |id| {
+                *lock(&used) = Zeroizing::new(id.to_owned());
+                Zeroizing::new(format!(
+                    r#"{{"op":"call","session":"{id}","capability":{},"phase":"{}","input":{}{}}}"#,
+                    quoted.0,
+                    phase.word(),
+                    quoted.1,
+                    token.as_str()
+                ))
+            })
+            .await;
+        let ask = match (&answered, phase, confirm) {
+            (Ok(value), Phase::Act, None) => {
+                let sent = owner::Sent {
+                    plugin: plugin.to_owned(),
+                    slot,
+                    generation,
+                    session: std::mem::take(&mut *lock(&used)),
+                };
+                self.ask_of(sent, capability, &text, value)
+            }
+            _ => None,
+        };
+        let mut answer = match answered {
+            Ok(value) => answer_of_value(value),
+            Err(lost) => answer_of_lost(phase, &lost),
+        };
+        if let Some(ask) = ask {
+            answer["ask"] = ask;
+        }
+        answer
+    }
+
+    /// Takes a plugin's call for one of its pages. A plugin's pages are numbered in the order
+    /// they open, so a newer page drops what an older one left, and an older page's late call
+    /// is turned away. Inputs: the plugin and the page. Output: whether the page is current.
+    pub async fn admit(&self, plugin: &str, page: u64) -> bool {
+        let left = {
+            let mut pages = lock(&self.pages);
+            let latest = pages.entry(plugin.to_owned()).or_insert(page);
+            if page < *latest {
+                return false;
+            }
+            let newer = page > *latest;
+            *latest = page;
+            newer.then(|| self.retire(plugin)).flatten()
+        };
+        if let Some(slot) = left {
+            self.end(slot).await;
+        }
+        true
+    }
+
+    /// Releases a plugin whose page is gone, unless a newer page has already called: a release
+    /// that arrives late leaves that page's session and calls alone. Inputs: the plugin and
+    /// the page that closed.
+    pub async fn release(&self, plugin: &str, page: u64) {
+        let left = {
+            let mut pages = lock(&self.pages);
+            if pages.get(plugin).is_some_and(|latest| *latest > page) {
+                return;
+            }
+            pages.insert(plugin.to_owned(), page.saturating_add(1));
+            self.retire(plugin)
+        };
+        if let Some(slot) = left {
+            self.end(slot).await;
+        }
+    }
+
+    /// Ends a plugin's calls that are still waiting to be sent, keeping its session.
+    pub fn cancel(&self, plugin: &str) {
+        if let Some(slot) = lock(&self.slots).get(plugin) {
+            slot.generation.fetch_add(1, Ordering::SeqCst);
+        }
+        lock(&self.asks).forget(plugin);
+    }
+
+    /// Takes a plugin's slot out of use and ends what waits on it. Output: the slot, whose
+    /// session is still to be closed.
+    fn retire(&self, plugin: &str) -> Option<Arc<Slot>> {
+        lock(&self.asks).forget(plugin);
+        let slot = lock(&self.slots).remove(plugin)?;
+        slot.generation.fetch_add(1, Ordering::SeqCst);
+        Some(slot)
+    }
+
+    /// Closes the session of a retired slot.
+    async fn end(&self, slot: Arc<Slot>) {
         let id = slot.id.lock().await.take();
         if let Some(id) = id {
             self.send_close(&id).await;
+        }
+    }
+
+    /// Ends a plugin's waiting calls and, with `release`, its session, whatever its page.
+    pub async fn close(&self, plugin: &str, release: bool) {
+        if !release {
+            return self.cancel(plugin);
+        }
+        if let Some(slot) = self.retire(plugin) {
+            self.end(slot).await;
         }
     }
 }

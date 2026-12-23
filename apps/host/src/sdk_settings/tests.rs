@@ -2,7 +2,7 @@ use super::{QUIT_KEY, SANDBOX_KEY, SettingsCaps};
 use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::HostLog;
-use bus_gateway::{AllOn, Gateway, Grants};
+use bus_gateway::{AllOn, Confirmed, Gateway, Grants};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_storage::StorageError;
@@ -54,6 +54,22 @@ fn call<T>(
     db: &mut Connection,
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
+    call_with(db, None, act)
+}
+
+/// [`call`] of a sandbox save the owner confirmed.
+fn owner_save<T>(
+    db: &mut Connection,
+    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    call_with(db, Some(owner_confirmed("sandbox.save_settings")), act)
+}
+
+fn call_with<T>(
+    db: &mut Connection,
+    proof: Option<Confirmed>,
+    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
     let grants = Grants::new(&[(
         PLUGIN,
         Tier::T1,
@@ -69,9 +85,11 @@ fn call<T>(
     let log = HostLog::writing(&tx, passing(), body);
     let caps = SettingsCaps::new(&log, AT_MS);
     let emits = HostEmits::bundled(&log, AT_MS);
-    let gateway = Gateway::new(&grants, &Silent, &AllOn)
-        .with_emits(&emits)
-        .confirming(owner_confirmed("sandbox.save_settings"));
+    let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&emits);
+    let gateway = match proof {
+        Some(proof) => gateway.confirming(proof),
+        None => gateway,
+    };
     let providers = Providers {
         settings: &caps,
         sandbox: &caps,
@@ -155,7 +173,7 @@ fn a_saved_setting_reads_back() {
     let (_temp, mut db) = store();
     call(&mut db, |host| settings::save_quit(host, quit(168))).unwrap();
     assert_eq!(read_quit(&mut db), quit(168));
-    call(&mut db, |host| sandbox::save_settings(host, chosen(), 0)).unwrap();
+    owner_save(&mut db, |host| sandbox::save_settings(host, chosen(), 0)).unwrap();
     let stored = read_sandbox(&mut db);
     assert_eq!((stored.settings, stored.version), (chosen(), 1));
 }
@@ -175,11 +193,11 @@ fn hours_out_of_range_are_rejected_and_change_nothing() {
 #[test]
 fn a_save_from_an_older_read_is_stale_and_changes_nothing() {
     let (_temp, mut db) = store();
-    call(&mut db, |host| sandbox::save_settings(host, chosen(), 0)).unwrap();
+    owner_save(&mut db, |host| sandbox::save_settings(host, chosen(), 0)).unwrap();
     let mut other = chosen();
     other.linux_strict = sandbox::LinuxStrict::Off;
     assert_eq!(
-        call(&mut db, |host| sandbox::save_settings(host, other, 0)),
+        owner_save(&mut db, |host| sandbox::save_settings(host, other, 0)),
         Err(rejected("stale_revision"))
     );
     assert_eq!(read_sandbox(&mut db).settings, chosen());
@@ -216,7 +234,7 @@ fn an_unreadable_record_reads_as_the_safer_option() {
         }
     );
     assert_eq!(stored.version, 4);
-    call(&mut db, |host| sandbox::save_settings(host, chosen(), 4)).unwrap();
+    owner_save(&mut db, |host| sandbox::save_settings(host, chosen(), 4)).unwrap();
     assert_eq!(read_sandbox(&mut db).settings, chosen());
 }
 

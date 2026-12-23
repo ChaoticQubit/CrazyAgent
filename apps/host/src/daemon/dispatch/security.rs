@@ -6,7 +6,7 @@ use kernel_sandbox::egress::Curl;
 use kernel_security::error::StoreError;
 use kernel_security::net::CaptureRules;
 use kernel_security::secret::SecretString;
-use kernel_security::secrets::{Handles, Scopes, Secrets};
+use kernel_security::secrets::{Handles, OwnerEntry, Scopes, Secrets};
 use kernel_security::store::{SecretRef, Store};
 use sha2::{Digest, Sha256};
 
@@ -45,15 +45,15 @@ impl Security {
         }
     }
 
-    /// The secrets module of one call. No owner paste travels on the wire, so
-    /// `secrets.put_from_owner` is refused `secret_owner_entry_missing`.
-    pub(super) fn secrets(&self) -> Secrets<'_> {
+    /// The secrets module of one call, with the owner's paste when the call carried one.
+    /// Without it `secrets.put_from_owner` is refused `secret_owner_entry_missing`.
+    pub(super) fn secrets(&self, paste: Option<OwnerEntry>) -> Secrets<'_> {
         Secrets::for_request(
             &self.store,
             &self.namespace,
             &self.scopes,
             &self.handles,
-            None,
+            paste,
         )
     }
 

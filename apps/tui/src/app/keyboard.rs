@@ -1,0 +1,290 @@
+//! What each key does: moving the focus, editing a field, pressing a control.
+
+use std::time::Instant;
+
+use ::ui::Component;
+use host_client::session::Phase;
+
+use super::route::{DEFAULT_AREA, Route};
+use super::view::{Activation, Stop};
+use super::{App, Effect, Instance, Item};
+use crate::keys::Key;
+
+const PAGE_LINES: usize = 10;
+
+impl App {
+    /// The controls in reading order: the app's links, the tabs or areas, then the pages.
+    /// Output: the items. An open overlay holds the focus alone.
+    pub fn items(&self) -> Vec<Item> {
+        let stops = |page: &Instance| {
+            let serial = page.serial;
+            let found = page.values.stops(page.shown.page());
+            found
+                .into_iter()
+                .map(move |stop| Item::Page { page: serial, stop })
+        };
+        if self.overlay {
+            let top = self.pages.iter().filter(|page| page.slot == "overlay");
+            return top.flat_map(stops).collect();
+        }
+        let mut items = vec![Item::Home, Item::Settings];
+        items.extend(self.sections().into_iter().map(|(item, ..)| item));
+        for slot in ["main", "nav"] {
+            let placed = self.pages.iter().filter(|page| page.slot == slot);
+            items.extend(placed.flat_map(stops));
+        }
+        items
+    }
+
+    /// The tabs of the open project or the areas of Settings. Output: each one's item, label
+    /// and whether it is open.
+    pub(crate) fn sections(&self) -> Vec<(Item, String, bool)> {
+        match &self.route {
+            Route::Home => Vec::new(),
+            Route::Project { tab: open, .. } => {
+                let mut found: Vec<(Item, String, bool)> = Vec::new();
+                for row in self.places.rows.iter().filter(|row| row.slot == "tabs") {
+                    let Some(tab) = row.route.strip_prefix("project/") else {
+                        continue;
+                    };
+                    let placed = |other: &super::places::Place| {
+                        other.slot == "main" && other.route == row.route
+                    };
+                    let item = Item::Tab(tab.to_owned());
+                    if self.places.rows.iter().any(placed)
+                        && found.iter().all(|(other, ..)| *other != item)
+                    {
+                        found.push((item, row.label.clone(), tab == open));
+                    }
+                }
+                found
+            }
+            Route::Settings { area: open } => {
+                let areas = self.places.groups.iter().flat_map(|group| &group.areas);
+                let later = (
+                    super::places::LATER_AREA.to_owned(),
+                    super::places::LATER_TITLE.to_owned(),
+                );
+                areas
+                    .map(|area| (area.id.clone(), area.label.clone()))
+                    .chain([later])
+                    .map(|(id, label)| {
+                        let current = id == *open;
+                        (Item::Area(id), label, current)
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    /// The focused item, or the one focus starts on: the first control of a page.
+    pub(crate) fn focused(&self) -> Option<Item> {
+        let items = self.items();
+        let held = self.focus.as_ref().filter(|&item| items.contains(item));
+        held.cloned().or_else(|| {
+            let page = items.iter().find(|item| matches!(item, Item::Page { .. }));
+            page.or(items.first()).cloned()
+        })
+    }
+
+    fn step(&mut self, step: isize) {
+        let items = self.items();
+        if items.is_empty() {
+            return;
+        }
+        let at = self
+            .focused()
+            .and_then(|held| items.iter().position(|item| *item == held))
+            .unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(items.len() as isize) as usize;
+        self.focus = items.get(next).cloned();
+        self.follow = true;
+    }
+
+    fn section(&mut self, step: isize, now: Instant) {
+        let sections = self.sections();
+        if sections.is_empty() {
+            return;
+        }
+        let at = sections.iter().position(|(.., open)| *open).unwrap_or(0);
+        let next = (at as isize + step).rem_euclid(sections.len() as isize) as usize;
+        if let Some((item, ..)) = sections.get(next) {
+            self.open_section(item.clone(), now);
+        }
+    }
+
+    fn open_section(&mut self, item: Item, now: Instant) {
+        let route = match (&item, &self.route) {
+            (Item::Tab(tab), Route::Project { id, .. }) => Route::Project {
+                id: id.clone(),
+                tab: tab.clone(),
+            },
+            (Item::Area(area), _) => Route::Settings { area: area.clone() },
+            (Item::Home, _) => Route::Home,
+            (Item::Settings, _) => Route::Settings {
+                area: DEFAULT_AREA.into(),
+            },
+            _ => return,
+        };
+        self.go(route, now);
+        self.focus = Some(item);
+    }
+
+    fn page_of(&self, serial: u64) -> Option<usize> {
+        self.pages.iter().position(|page| page.serial == serial)
+    }
+
+    fn component(&self, serial: u64, stop: Stop) -> Option<&Component> {
+        let page = &self.pages[self.page_of(serial)?];
+        let node = page.shown.page().nodes.get(usize::from(stop.node))?;
+        Some(&node.component)
+    }
+
+    /// Sends a page's action: a `go:` id moves the client, any other goes to the plugin.
+    fn act(&mut self, at: usize, action: Activation, now: Instant) {
+        let page = &mut self.pages[at];
+        if page.quiet_until.is_some_and(|until| now < until) {
+            return;
+        }
+        if let Some(route) = Route::of_action(&action.id) {
+            self.go(route, now);
+            return;
+        }
+        if page.running.is_some() {
+            return;
+        }
+        let Some(js) = page.js.as_mut() else {
+            return;
+        };
+        match js.start_act(&action.id, &action.inputs, now) {
+            Ok(()) => page.running = Some(Phase::Act),
+            Err(stop) => {
+                page.shown = crate::js_host::stopped_page(&page.label, stop);
+                page.js = None;
+            }
+        }
+    }
+
+    fn activate(&mut self, item: Item, now: Instant) {
+        let Item::Page { page: serial, stop } = item else {
+            self.open_section(item, now);
+            return;
+        };
+        let Some(at) = self.page_of(serial) else {
+            return;
+        };
+        let page = &mut self.pages[at];
+        let turns = matches!(
+            page.shown.page().nodes[usize::from(stop.node)].component,
+            Component::Switch { .. }
+                | Component::Select { .. }
+                | Component::Segmented { .. }
+                | Component::Tabs { .. }
+        );
+        if turns {
+            page.values.turn(page.shown.page(), stop, 1);
+        } else if let Some(action) = page.values.press(page.shown.page(), stop) {
+            self.act(at, action, now);
+        }
+    }
+
+    /// A key while a text field has the focus.
+    fn typing(&mut self, serial: u64, stop: Stop, key: &Key, now: Instant) {
+        let Some(at) = self.page_of(serial) else {
+            return;
+        };
+        let page = &mut self.pages[at];
+        match key {
+            Key::Enter => match page.values.submit(page.shown.page(), stop) {
+                Some(action) => self.act(at, action, now),
+                None => self.step(1),
+            },
+            Key::Esc => self.step(1),
+            other => {
+                page.values.edit(page.shown.page(), stop, other);
+            }
+        }
+    }
+
+    /// Takes one key press. Inputs: the key and when it was typed.
+    pub fn key(&mut self, key: &Key, now: Instant) {
+        if matches!(key, Key::Ctrl('q' | 'c')) {
+            self.effects.push(Effect::Quit);
+            return;
+        }
+        if self.prompt().is_some() {
+            return self.confirm_key(key, now);
+        }
+        match key {
+            Key::Tab | Key::Down => return self.step(1),
+            Key::BackTab | Key::Up => return self.step(-1),
+            Key::PageUp => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_sub(PAGE_LINES);
+                return;
+            }
+            Key::PageDown => {
+                self.follow = false;
+                self.scroll = self.scroll.saturating_add(PAGE_LINES);
+                return;
+            }
+            Key::ShiftLeft => return self.section(-1, now),
+            Key::ShiftRight => return self.section(1, now),
+            _ => {}
+        }
+        let focused = self.focused();
+        if let Some(Item::Page { page, stop }) = focused
+            && matches!(self.component(page, stop), Some(Component::Field { .. }))
+        {
+            self.focus = Some(Item::Page { page, stop });
+            return self.typing(page, stop, key, now);
+        }
+        match key {
+            Key::Esc => self.escape(now),
+            Key::Char('?') if !self.overlay => {
+                self.overlay = true;
+                self.focus = None;
+                self.sync(now);
+            }
+            Key::Char('[') => self.section(-1, now),
+            Key::Char(']') => self.section(1, now),
+            Key::Left | Key::Right => {
+                if let Some(Item::Page { page, stop }) = focused
+                    && let Some(at) = self.page_of(page)
+                {
+                    let step = if *key == Key::Left { -1 } else { 1 };
+                    let page = &mut self.pages[at];
+                    page.values.turn(page.shown.page(), stop, step);
+                }
+            }
+            Key::Enter | Key::Char(' ') => {
+                if let Some(item) = focused {
+                    self.focus = Some(item.clone());
+                    self.activate(item, now);
+                }
+            }
+            Key::Char(letter) => {
+                let found = self.pages.iter().enumerate().find_map(|(at, page)| {
+                    let action = page.values.shortcut(page.shown.page(), *letter);
+                    action.map(|action| (at, action))
+                });
+                if let Some((at, action)) = found {
+                    self.act(at, action, now);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn escape(&mut self, now: Instant) {
+        if self.overlay {
+            self.overlay = false;
+            self.focus = None;
+            self.sync(now);
+            return;
+        }
+        for page in &mut self.pages {
+            page.uncertain = false;
+        }
+    }
+}

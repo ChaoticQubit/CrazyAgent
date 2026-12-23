@@ -792,7 +792,7 @@ fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) -> u64 {
         head.extend_from_slice(&4u16.to_le_bytes());
         head.extend_from_slice(b"demo");
         head.extend_from_slice(&0u16.to_le_bytes());
-        let key = crazyagent_plugin_projects::head_key("demo-1");
+        let key = crazyagent_plugin_projects::head_key("demo-1").expect("a project id");
         storage.put("projects", key, head).expect("the project");
         let policy = serde_json::json!({
             "policy": null,

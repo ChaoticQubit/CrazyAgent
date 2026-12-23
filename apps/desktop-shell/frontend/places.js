@@ -48,11 +48,40 @@ export const PLACES = Object.freeze(checkPlaces([
     route: "*", slot: "overlay", plugin: "keys-help", page: "keys-help", label: "Keyboard shortcuts", target: null,
   }),
   Object.freeze({ route: "*", slot: "nav", plugin: "projects-ui", page: "nav", label: "Projects", target: null }),
+  Object.freeze({ route: "home", slot: "main", plugin: "first-run-ui", page: "setup", label: "Set up", target: null }),
   Object.freeze({ route: "home", slot: "main", plugin: "dashboard-ui", page: "home", label: "Needs you", target: null }),
   Object.freeze({ route: "home", slot: "main", plugin: "projects-ui", page: "projects", label: "Projects", target: null }),
+  Object.freeze({ route: "project/context", slot: "tabs", plugin: "context-ui", page: "context", label: "Context", target: null }),
+  Object.freeze({ route: "project/context", slot: "main", plugin: "context-ui", page: "context", label: "Context", target: "id" }),
+  Object.freeze({ route: "project/process", slot: "tabs", plugin: "context-ui", page: "process", label: "Process", target: null }),
+  Object.freeze({ route: "project/process", slot: "main", plugin: "context-ui", page: "process", label: "Process", target: "id" }),
+  Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
+  Object.freeze({ route: "settings/quit", slot: "main", plugin: "settings-ui", page: "quit", label: "Quitting", target: null }),
+  Object.freeze({ route: "settings/sandbox", slot: "main", plugin: "settings-ui", page: "sandbox", label: "Sandbox", target: null }),
+  Object.freeze({ route: "settings/service", slot: "main", plugin: "settings-ui", page: "service", label: "Service", target: null }),
+  Object.freeze({ route: "settings/updates", slot: "main", plugin: "settings-ui", page: "updates", label: "Updates", target: null }),
   Object.freeze({ route: "project/questions", slot: "tabs", plugin: "questions-ui", page: "tab", label: "Questions", target: "id" }),
   Object.freeze({ route: "project/questions", slot: "main", plugin: "questions-ui", page: "questions", label: "Questions", target: "id" }),
+  Object.freeze({ route: "settings/harnesses", slot: "main", plugin: "installers-ui", page: "harnesses", label: "Harnesses", target: null }),
+  Object.freeze({
+    route: "project/overview", slot: "tabs", plugin: "project-ui", page: "overview", label: "Overview", target: "id",
+  }),
+  Object.freeze({
+    route: "project/overview", slot: "main", plugin: "project-ui", page: "overview", label: "Overview", target: "id",
+  }),
+  Object.freeze({
+    route: "project/settings", slot: "tabs", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
+  }),
+  Object.freeze({
+    route: "project/settings", slot: "main", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
+  }),
   Object.freeze({ route: "metrics", slot: "main", plugin: "usage-ui", page: "metrics", label: "Metrics", target: null }),
+  Object.freeze({
+    route: "settings/accounts", slot: "main", plugin: "models-ui", page: "accounts", label: "Accounts", target: null,
+  }),
+  Object.freeze({
+    route: "settings/pools", slot: "main", plugin: "models-ui", page: "pools", label: "Pools", target: null,
+  }),
   Object.freeze({
     route: "settings/pools", slot: "main", plugin: "usage-ui", page: "spend", label: "Free resets", target: null,
   }),

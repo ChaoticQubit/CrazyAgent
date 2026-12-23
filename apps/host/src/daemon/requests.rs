@@ -1,4 +1,4 @@
-use super::dispatch::{Dispatch, Phase};
+use super::dispatch::{Dispatch, Phase, Picking};
 use crate::owner_auth::packet::owner_packet_buffer;
 use crate::owner_auth::{Admitted, OwnerError, OwnerKeys};
 use crate::session::{self, SessionStore, hex_into, secret_from_hex, secret_hex};
@@ -7,6 +7,8 @@ use bus_gateway::endpoint::Wiping;
 use bus_gateway::listener::WIRE_VERSION;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_plugin_host::permission::Tier;
+use kernel_security::secret::{SECRET_BYTES_MAX, SecretString};
+use kernel_security::secrets::OwnerEntry;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
@@ -19,6 +21,12 @@ const LENGTH_BYTES: usize = 4;
 /// The refusal of a hello that does not admit its client: one code for a wrong packet, a
 /// wrong capability, a replaced socket and a capability file that changed.
 pub const HELLO_REFUSED: &str = "hello_refused";
+
+/// The refusal of a pick from a session whose plugin may not change projects.
+pub const PICK_REFUSED: &str = "pick_refused";
+
+/// The refusal of a paste whose plugin or key cannot be taken.
+pub const PASTE_REFUSED: &str = "paste_refused";
 
 /// Whether the host's endpoint is still the one it bound. Output: the answer, or the refusal
 /// of the check itself.
@@ -74,8 +82,10 @@ struct Lenient {
 /// token for a session id; `after` polls one stem's events after a seq; `close` ends a
 /// session; `call` runs one capability as the session's plugin in the phase of the export
 /// that made it, spending the owner's token when it carries one; `confirm` mints that token
-/// for one capability and input, after the owner's click; `terminal` is the owner's own use of
-/// a terminal, which no capability reaches.
+/// for one capability and input, after the owner's click; `paste` runs an `act` call with the
+/// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
+/// acts on a folder or name the owner chose; `terminal` is the owner's own use of a terminal,
+/// which no capability reaches.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
@@ -113,6 +123,19 @@ enum Request<'a> {
     Terminal {
         session: &'a str,
         action: serde_json::Value,
+    },
+    Paste {
+        session: &'a str,
+        capability: &'a str,
+        input: String,
+        plugin: &'a str,
+        hosts: Vec<String>,
+        secret: &'a str,
+    },
+    Pick {
+        session: &'a str,
+        picking: Picking,
+        value: String,
     },
 }
 
@@ -295,6 +318,47 @@ impl Requests {
                 }
                 self.dispatch.terminal(action)
             }
+            Request::Paste {
+                session,
+                capability,
+                input,
+                plugin: asker,
+                hosts,
+                secret,
+            } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let Some(plugin) = self.sessions.touch(&id, now) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let Some(entry) = owner_entry(asker, hosts, secret) else {
+                    return refused(PASTE_REFUSED);
+                };
+                eprintln!("host_key_pasted plugin={}", entry.plugin);
+                self.dispatch
+                    .paste(plugin, capability, input.as_bytes(), entry)
+            }
+            Request::Pick {
+                session,
+                picking,
+                value,
+            } => {
+                let Some(id) = secret_from_hex(session.as_bytes()) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let Some(plugin) = self.sessions.touch(&id, now) else {
+                    return refused(session::SESSION_UNKNOWN);
+                };
+                let may = BUNDLED_GRANTS.iter().any(|grant| {
+                    grant.plugin == plugin && grant.permissions.contains(&picking.needs())
+                });
+                if !may {
+                    return refused(PICK_REFUSED);
+                }
+                eprintln!("host_owner_pick plugin={plugin} picking={picking:?}");
+                self.dispatch.pick(picking, &value)
+            }
             Request::Confirm {
                 session,
                 capability,
@@ -333,6 +397,31 @@ impl Requests {
             Err(code) => refused(code),
         }
     }
+}
+
+/// The permission a plugin holds to be given a key.
+const KEEPS_KEYS: &str = "secrets.put";
+
+/// The owner's paste as the kernel takes it. Inputs: the plugin that asked, the hosts the
+/// owner was shown and the key in hex. Output: the paste, or none for a plugin that may keep
+/// no key, a text that is no hex or a key that is empty or too long.
+fn owner_entry(plugin: &str, hosts: Vec<String>, secret: &str) -> Option<OwnerEntry> {
+    let plugin = BUNDLED_GRANTS
+        .iter()
+        .find(|grant| grant.plugin == plugin && grant.permissions.contains(&KEEPS_KEYS))?
+        .plugin;
+    let length = secret.len() / 2;
+    if length == 0 || length > SECRET_BYTES_MAX || secret.len() != length * 2 {
+        return None;
+    }
+    let mut value = vec![0; length];
+    let whole = hex_into(secret.as_bytes(), &mut value);
+    let value = SecretString::new(value).ok()?;
+    whole.then_some(OwnerEntry {
+        plugin,
+        hosts,
+        value,
+    })
 }
 
 /// A refusal reply. Input: the fixed code. Output: the JSON.

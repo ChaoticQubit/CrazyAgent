@@ -1,6 +1,4 @@
-mod feed;
 mod link;
-mod session;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,8 +8,8 @@ use tauri::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use tauri::http::{HeaderValue, Request, Response};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-use feed::Feed;
-use session::{Phase, Session, Timing};
+use host_client::feed::Feed;
+use host_client::session::{Phase, Session, Timing};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
 /// nothing else, so the worker reaches no network (the IPC endpoint included), starts no
@@ -37,9 +35,31 @@ async fn host_call(
     phase: String,
     capability: String,
     input: Value,
+    page: u64,
 ) -> Result<Value, String> {
     let phase = Phase::of(&phase).ok_or("phase_unknown")?;
+    if !session.admit(&plugin, page).await {
+        return Err("page_closed".to_owned());
+    }
     Ok(session.call(&plugin, phase, &capability, &input).await)
+}
+
+/// Answers the owner's sheet for one held call, as [`Session::settle`].
+#[tauri::command]
+async fn owner_answer(
+    session: tauri::State<'_, Session>,
+    ticket: u64,
+    approve: bool,
+    key: Option<String>,
+) -> Result<Value, String> {
+    let key = key.map(zeroize::Zeroizing::new);
+    Ok(session.settle(ticket, approve, key).await)
+}
+
+/// Shows the folder dialog for one held call, as [`Session::choose`].
+#[tauri::command]
+async fn owner_choose(session: tauri::State<'_, Session>, ticket: u64) -> Result<Value, String> {
+    Ok(session.choose(ticket).await)
 }
 
 /// Ends a plugin's waiting calls and, with `release`, its session.
@@ -48,8 +68,12 @@ async fn session_close(
     session: tauri::State<'_, Session>,
     plugin: String,
     release: bool,
+    page: u64,
 ) -> Result<(), String> {
-    session.close(&plugin, release).await;
+    match release {
+        true => session.release(&plugin, page).await,
+        false => session.cancel(&plugin),
+    }
     Ok(())
 }
 
@@ -115,7 +139,9 @@ fn main() {
             shell_status,
             host_call,
             session_close,
-            session_feed
+            session_feed,
+            owner_answer,
+            owner_choose
         ])
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());

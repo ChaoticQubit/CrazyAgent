@@ -357,7 +357,7 @@ test("Settings draws its sections as links and the later list when nothing is pl
   const { root, location, target } = setup({ places: place({}), hash: "#/settings/accounts" });
   const [sections] = withClass(root, "settings-nav");
   assert.equal(sections.attrs.get("aria-label"), "Settings sections");
-  assert.deepEqual(texts(sections), ["Coming in later builds"]);
+  assert.deepEqual(texts(sections), ["You", "Theme", "Coming in later builds"]);
   assert.ok(texts(root).includes("Master"));
   location.hash = "#/home";
   target.emit("hashchange", {});
@@ -410,7 +410,7 @@ test("a plugin's host call is answered under its own name", async () => {
   assert.deepEqual(workers[0].posted.at(-1), { type: "host_reply", id: 0, reply: { ok: 1 } });
 });
 
-test("closing or stopping one of a plugin's two pages keeps the session the other one uses", () => {
+test("closing or stopping one of a plugin's two pages keeps the session the other one uses, and a stop drops waiting calls", () => {
   const closed = [];
   const session = { answer: async () => ({ reply: {}, uncertain: false }), close: (...args) => closed.push(args) };
   const two = place({ route: "*", slot: "nav", page: "nav" }, {});
@@ -421,5 +421,15 @@ test("closing or stopping one of a plugin's two pages keeps the session the othe
   frame.go(location.hash);
   assert.ok(workers[1].ended > 0);
   assert.equal(workers[0].ended, 0);
-  assert.deepEqual(closed, []);
+  assert.deepEqual(closed, [["alpha", false]]);
+});
+
+test("the Theme area is built by the frame and leaves the page on another area", () => {
+  const places = place({ route: "settings/quit", plugin: "beta", page: "quit" });
+  const { root, location, target, workers } = setup({ places, hash: "#/settings/theme" });
+  assert.equal(withClass(root, "settings-theme").length, 1);
+  assert.equal(workers.length, 0);
+  location.hash = "#/settings/quit";
+  target.emit("hashchange", {});
+  assert.equal(withClass(root, "settings-theme").length, 0);
 });

@@ -2,6 +2,6 @@ plugin = "dashboard-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["model.read", "projects.read", "projects.write", "questions.read"]
+permissions = ["harness.read", "model.read", "projects.read", "projects.write", "questions.read", "setup.read"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

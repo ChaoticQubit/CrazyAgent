@@ -1,0 +1,98 @@
+use crate::security_caps::SecretsCaps;
+use crazyagent_plugin_model_access::catalog;
+use kernel_security::net::capture::host_key;
+use kernel_security::secrets::OwnerEntry;
+use sdk::Refusal;
+use sdk::secrets::{self, Secret};
+use std::cell::Cell;
+
+/// The refusal a provider answers when a call needs a key the owner has not pasted.
+const KEY_MISSING: &str = "secret_owner_entry_missing";
+
+/// The owner's side of one call's secrets: the paste the call carried, and the plugin that
+/// asked for a key when it carried none.
+#[derive(Default)]
+pub(super) struct Turn {
+    paste: Cell<Option<OwnerEntry>>,
+    asked: Cell<Option<&'static str>>,
+}
+
+impl Turn {
+    /// The turn of a call that carries the owner's paste.
+    pub(super) fn pasting(entry: OwnerEntry) -> Self {
+        Self {
+            paste: Cell::new(Some(entry)),
+            asked: Cell::new(None),
+        }
+    }
+
+    /// The paste, once.
+    pub(super) fn take_paste(&self) -> Option<OwnerEntry> {
+        self.paste.take()
+    }
+
+    /// The plugin that asked for a key, when one did.
+    pub(super) fn asked(&self) -> Option<&'static str> {
+        self.asked.get()
+    }
+}
+
+/// The `secrets` provider of one call, which remembers a plugin that asked for a key the call
+/// did not carry.
+pub(super) struct Asking<'a, 'r> {
+    pub(super) inner: &'a SecretsCaps<'r>,
+    pub(super) turn: &'a Turn,
+}
+
+impl secrets::Provide for Asking<'_, '_> {
+    fn put_from_owner(&self, caller: &'static str, name: String) -> Result<Secret, Refusal> {
+        let put = self.inner.put_from_owner(caller, name);
+        if matches!(&put, Err(Refusal::Rejected { code } | Refusal::Failed { code }) if code == KEY_MISSING)
+        {
+            self.turn.asked.set(Some(caller));
+        }
+        put
+    }
+
+    fn find(&self, caller: &'static str, name: String) -> Result<Option<Secret>, Refusal> {
+        self.inner.find(caller, name)
+    }
+
+    fn forget(&self, caller: &'static str, secret: Secret) -> Result<(), Refusal> {
+        self.inner.forget(caller, secret)
+    }
+}
+
+/// The host keys a key pasted for a call may be sent to, from the address that call names,
+/// which the owner approves with the paste. A call that names no address allows none.
+/// Inputs: the capability and its input. Output: the host keys.
+pub(super) fn hosts_of(capability: &str, input: &[u8]) -> Vec<String> {
+    if capability != "model.add" {
+        return Vec::new();
+    }
+    let Ok(input) = serde_json::from_slice::<serde_json::Value>(input) else {
+        return Vec::new();
+    };
+    let draft = &input["draft"];
+    let text = |key: &str| draft[key].as_str().map(str::to_owned);
+    let (Some(provider), Some(method), Some(name)) =
+        (text("provider"), text("method"), text("name"))
+    else {
+        return Vec::new();
+    };
+    let draft = sdk::generated::model::AccountDraft {
+        provider,
+        method,
+        name,
+        url: text("url"),
+        model: text("model"),
+        with_key: draft["with_key"] == true,
+    };
+    catalog::check(&draft)
+        .ok()
+        .and_then(|checked| checked.url)
+        .and_then(|url| url::Url::parse(&url).ok())
+        .filter(url::Url::has_host)
+        .map(|url| vec![host_key(&url)])
+        .unwrap_or_default()
+}
