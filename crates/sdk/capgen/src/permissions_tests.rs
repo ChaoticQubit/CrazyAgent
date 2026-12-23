@@ -101,7 +101,18 @@ fn the_permission_table_lists_every_capability() {
     assert!(flat.contains(
         "name:\"settings.save_quit\",tier:Tier::Kernel,needs:\"settings.write\",emits:&[\"AgentQuitSaved\"],"
     ));
-    assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;10]"));
+    let bundled = ["t1", "t2", "t3"]
+        .iter()
+        .flat_map(|tier| {
+            std::fs::read_dir(repo("plugins").join(tier)).expect("the tier folder reads")
+        })
+        .filter(|entry| {
+            let folder = entry.as_ref().expect("the plugin folder reads").path();
+            folder.join("plugin.toml").is_file()
+        })
+        .count();
+    assert!(bundled > 0, "the bundled plugins are found");
+    assert!(flat.contains(&format!("pubconstBUNDLED_GRANTS:[BundledGrant;{bundled}]")));
     assert!(flat.contains(
         "plugin:\"comms\",tier:Tier::T1,permissions:&[\"message_rows.read\",\"message_rows.write\"],essential:true,"
     ));
