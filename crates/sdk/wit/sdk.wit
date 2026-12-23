@@ -15,6 +15,43 @@ interface sdk-types {
   }
 }
 
+interface agents-types {
+  record agent {
+    id: string,
+    project: string,
+    harness: string,
+    task: string,
+    state: string,
+    branch: string,
+    base: string,
+    target: string,
+  }
+
+  record agent-list {
+    items: list<agent>,
+  }
+
+  record agent-output {
+    data: list<u8>,
+    next: u64,
+    ended: bool,
+    dropped: u64,
+  }
+}
+
+interface agents {
+  use sdk-types.{refusal};
+  use agents-types.{agent, agent-list, agent-output};
+
+  start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  %list: func(project: string) -> result<agent-list, refusal>;
+
+  output: func(id: string, %from: u64) -> result<agent-output, refusal>;
+
+  send: func(id: string, text: string) -> result<_, refusal>;
+}
+
 interface context-types {
   enum mode {
     project-only,
@@ -955,6 +992,7 @@ interface workflow-graphs {
 }
 
 world plugin {
+  import agents;
   import context;
   import context-rows;
   import editor;

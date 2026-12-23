@@ -1,7 +1,7 @@
 use super::{
-    context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, net, process, project_rows, projects, sandbox, secrets, service, settings, storage,
-    update, workflow, workflow_graphs,
+    agents, context, context_rows, editor, events, exec, fs, installer, landing, message_rows,
+    model, model_rows, net, process, project_rows, projects, sandbox, secrets, service, settings,
+    storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -9,6 +9,31 @@ use crate::Refusal;
 /// Only the kernel's bus gateway implements it; each plugin gets a host bound to
 /// its own id, so a plugin never names itself or reaches a provider.
 pub trait Host {
+    /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_start(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<agents::Agent, Refusal>;
+
+    /// Calls agents.list (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_list(&self, project: alloc::string::String) -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.output (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_output(
+        &self,
+        id: alloc::string::String,
+        from: u64,
+    ) -> Result<agents::AgentOutput, Refusal>;
+
+    /// Calls agents.send (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_send(
+        &self,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls context.bundle (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_bundle(
         &self,

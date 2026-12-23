@@ -1,0 +1,23 @@
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
+type AgentList { items: list<Agent> }
+type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
+capability agents.start(project: text, harness: text, task: text) -> Agent
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Start an agent in its own copy of your project, inside the agent sandbox"
+capability agents.list(project: text) -> AgentList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read the list of agents on your projects"
+capability agents.output(id: text, from: u64) -> AgentOutput
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read what your agents print"
+capability agents.send(id: text, text: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Send messages to your agents"

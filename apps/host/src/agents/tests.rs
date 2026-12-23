@@ -1,0 +1,274 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use crazyagent_plugin_harnesses::launch::Account;
+use kernel_common::names::ENGINE_DATABASE;
+use kernel_processes::finding::Places;
+use sdk::Refusal;
+use sdk::generated::agents::{Agent, Provide};
+
+use super::{Accounts, AgentCaps, Picked, Projects};
+use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
+use crate::poll_support::poll_until;
+
+const WAIT: Duration = Duration::from_secs(60);
+pub(super) const PLUGIN: &str = "agents-ui";
+
+/// A harness that keeps its task, writes a file and tries to write outside its worktree.
+const HARNESS: &str = "#!/bin/sh\n\
+    read -r task\n\
+    printf '%s\\n' \"$task\" > task.json\n\
+    printf 'changed\\n' > kept.txt\n\
+    printf 'new\\n' > added.txt\n\
+    printf 'x' > ../../../escaped.txt 2>/dev/null\n\
+    echo ready\n\
+    while read -r line; do printf 'got %s\\n' \"$line\"; done\n";
+
+struct OneProject(PathBuf);
+
+impl Projects for OneProject {
+    fn root(&self, project: &str) -> Option<PathBuf> {
+        (project == "p1").then(|| self.0.clone())
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Counted(pub(super) Arc<Mutex<Vec<String>>>);
+
+impl Accounts for Counted {
+    fn pick(&self, harness: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
+        self.0.lock().expect("log").push(format!("pick {harness}"));
+        Ok(Picked {
+            id: 7,
+            account: Account::Subscription,
+            model: None,
+        })
+    }
+
+    fn release(&self, account: u64) {
+        self.0
+            .lock()
+            .expect("log")
+            .push(format!("release {account}"));
+    }
+}
+
+pub(super) fn git(folder: &Path, args: &[&str]) -> String {
+    let out = Command::new("/usr/bin/git")
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .trim()
+        .to_owned()
+}
+
+/// A provider over a temp home, a temp repository and the fake harness.
+pub(super) struct Case {
+    pub(super) caps: AgentCaps,
+    pub(super) project: PathBuf,
+    pub(super) accounts: Counted,
+    bin: PathBuf,
+    env: Vec<(&'static str, OsString)>,
+    _scope: LayoutScope,
+    _root: tempfile::TempDir,
+}
+
+impl Case {
+    pub(super) fn new() -> Self {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
+        let home = base.join("home");
+        let data = base.join("data");
+        let bin = home.join(".local/bin");
+        let project = base.join("project");
+        for folder in [&home, &data, &bin, &project] {
+            fs::create_dir_all(folder).expect("a fixture folder");
+        }
+        fs::write(bin.join("claude"), HARNESS).expect("the fake harness");
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["config", "user.name", "Owner"]);
+        git(&project, &["config", "user.email", "owner@example.invalid"]);
+        fs::write(project.join("kept.txt"), "first\n").expect("a file");
+        git(&project, &["add", "-A"]);
+        git(&project, &["commit", "-qm", "first"]);
+        let env = vec![
+            ("HOME", home.into_os_string()),
+            ("LOCALAPPDATA", data.into_os_string()),
+        ];
+        let layout = layout_of(&env);
+        layout.prepare().expect("prepared");
+        fs::write(layout.state_root().join(ENGINE_DATABASE), b"").expect("the database");
+        let scope = LayoutScope::enter(&layout);
+        let accounts = Counted::default();
+        let caps = provider(&env, &bin, &project, &accounts);
+        Self {
+            caps,
+            project,
+            accounts,
+            bin,
+            env,
+            _scope: scope,
+            _root: root,
+        }
+    }
+
+    /// The provider a restarted host would build.
+    pub(super) fn restarted(&self) -> AgentCaps {
+        provider(&self.env, &self.bin, &self.project, &self.accounts)
+    }
+
+    pub(super) fn start(&self) -> Result<Agent, Refusal> {
+        self.caps.start(
+            PLUGIN,
+            "p1".into(),
+            "claude-code".into(),
+            "fix the thing".into(),
+        )
+    }
+
+    pub(super) fn worktree(&self, agent: &Agent) -> PathBuf {
+        self.project.join(".crazyagent/worktrees").join(&agent.id)
+    }
+
+    /// Waits until the agent has printed `text`.
+    pub(super) fn printed(&self, agent: &Agent, text: &str) {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = String::new();
+        poll_until(deadline, || {
+            let out = self
+                .caps
+                .output(PLUGIN, agent.id.clone(), 0)
+                .expect("output");
+            seen = String::from_utf8_lossy(&out.data).into_owned();
+            seen.contains(text)
+        });
+        assert!(seen.contains(text), "the agent printed {seen:?}");
+    }
+}
+
+fn layout_of(env: &[(&'static str, OsString)]) -> HostLayout {
+    HostLayout::from_env(|name| {
+        env.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone())
+    })
+    .expect("the fixture layout resolves")
+}
+
+fn provider(
+    env: &[(&'static str, OsString)],
+    bin: &Path,
+    project: &Path,
+    accounts: &Counted,
+) -> AgentCaps {
+    let layout = layout_of(env);
+    let home = PathBuf::from(&env[0].1);
+    let folders = vec![bin.to_path_buf(), "/usr/bin".into(), "/bin".into()];
+    let places = Places::new(folders, Some(home), host_finding_seed(&layout));
+    AgentCaps::new(
+        layout,
+        places,
+        Box::new(OneProject(project.to_path_buf())),
+        Box::new(accounts.clone()),
+    )
+    .expect("the provider")
+}
+
+#[test]
+fn start_runs_the_harness_in_its_own_worktree_and_sandbox() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    assert_eq!(agent.state, "running");
+    assert_eq!(agent.target, "main");
+    case.printed(&agent, "ready");
+    let worktree = case.worktree(&agent);
+    let task = fs::read_to_string(worktree.join("task.json")).expect("the task");
+    assert!(task.contains("fix the thing"), "{task}");
+    assert_eq!(
+        fs::read_to_string(case.project.join("kept.txt")).expect("the owner file"),
+        "first\n"
+    );
+    assert!(!case.project.join("escaped.txt").exists());
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), agent.branch);
+    case.caps
+        .send(PLUGIN, agent.id.clone(), "more".into())
+        .expect("sent");
+    case.printed(&agent, "got {");
+    let listed = case.caps.list(PLUGIN, "p1".into()).expect("list");
+    assert_eq!(listed.items.len(), 1);
+}
+
+#[test]
+fn start_refuses_what_it_must_not_run() {
+    let case = Case::new();
+    let start = |project: &str, harness: &str, task: &str| {
+        case.caps
+            .start(PLUGIN, project.into(), harness.into(), task.into())
+            .expect_err("refused")
+    };
+    let rejected = |code: &str| Refusal::Rejected { code: code.into() };
+    assert_eq!(
+        start("p1", "claude-code", " "),
+        rejected("agents_task_invalid")
+    );
+    assert_eq!(
+        start("p2", "claude-code", "t"),
+        rejected("agents_project_unknown")
+    );
+    assert_eq!(
+        start("p1", "codex", "t"),
+        rejected("agents_harness_unserved")
+    );
+    assert_eq!(start("p1", "nope", "t"), rejected("harness_unknown"));
+    assert_eq!(
+        case.accounts.0.lock().expect("log").as_slice(),
+        ["pick codex", "release 7"]
+    );
+}
+
+#[test]
+fn start_refuses_a_state_folder_that_is_a_link() {
+    let case = Case::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    std::os::unix::fs::symlink(outside.path(), case.project.join(".crazyagent")).expect("a link");
+    assert_eq!(
+        case.start().expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_project_folder_unsafe".into()
+        }
+    );
+    assert_eq!(fs::read_dir(outside.path()).expect("read").count(), 0);
+}
+
+#[test]
+fn start_refuses_a_repository_that_runs_programs_over_files() {
+    let case = Case::new();
+    git(&case.project, &["config", "filter.x.smudge", "cat"]);
+    assert_eq!(
+        case.start().expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_repo_runs_programs".into()
+        }
+    );
+}

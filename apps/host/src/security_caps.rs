@@ -2,7 +2,7 @@ use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
-    context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows, sandbox,
+    agents, context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows, sandbox,
     service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
@@ -446,6 +446,30 @@ impl landing::Provide for Absent {
         _: String,
         _: u32,
     ) -> Result<landing::Diff, Refusal> {
+        Err(absent())
+    }
+}
+
+impl agents::Provide for Absent {
+    fn start(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<agents::Agent, Refusal> {
+        Err(absent())
+    }
+
+    fn list(&self, _: &'static str, _: String) -> Result<agents::AgentList, Refusal> {
+        Err(absent())
+    }
+
+    fn output(&self, _: &'static str, _: String, _: u64) -> Result<agents::AgentOutput, Refusal> {
+        Err(absent())
+    }
+
+    fn send(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
         Err(absent())
     }
 }

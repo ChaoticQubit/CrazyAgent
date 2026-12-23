@@ -1,0 +1,515 @@
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
+use crazyagent_plugin_harnesses::spec::harness as known_harness;
+use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues};
+use kernel_processes::exec::{Owner, RunId, Runs, WRITE_BYTES_MAX};
+use kernel_processes::finding::Places;
+use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
+use landing::Verb;
+use sdk::Refusal;
+use sdk::generated::agents::{self, Agent, AgentList, AgentOutput};
+
+use crate::layout::{HostLayout, agent_sandbox_running};
+use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
+
+mod git;
+mod records;
+#[cfg(test)]
+mod tests;
+
+use git::Git;
+use records::{Record, Records, State};
+
+/// The most bytes of a task.
+pub const TASK_BYTES_MAX: usize = 32 * 1024;
+
+/// The most agents running at once.
+pub const RUNNING_MAX: usize = 8;
+
+/// The most agents one list answers.
+const LIST_MAX: usize = 256;
+
+/// The folder of the agent records under the host's state folder.
+const RECORDS_FOLDER: &str = "agent-records";
+
+/// The object id of the empty tree in a SHA-1 and a SHA-256 repository.
+const EMPTY_TREES: [&str; 2] = [
+    "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+];
+
+/// The endpoint a harness with its own sign-in or key and no address of its own reaches.
+const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
+
+/// The number of the next run this process makes, for its folder and profile names.
+pub(crate) static SEQ: AtomicU64 = AtomicU64::new(1 << 32);
+
+/// Where the owner's projects are. The host answers from its own store, never from a
+/// caller's text.
+pub trait Projects: Send + Sync {
+    /// The folder of a project. Input: the project id. Output: the folder, when known.
+    fn root(&self, project: &str) -> Option<PathBuf>;
+}
+
+/// The account one agent runs as.
+pub struct Picked {
+    /// The account's number, given back on release.
+    pub id: u64,
+    pub account: Account,
+    pub model: Option<String>,
+}
+
+/// The owner's model accounts.
+pub trait Accounts: Send + Sync {
+    /// Picks an account for one agent. Inputs: the harness, the project and the task.
+    /// Output: the account, or a refusal code.
+    fn pick(&self, harness: &str, project: &str, task: &str) -> Result<Picked, &'static str>;
+
+    /// Gives an account back when its agent stops. Input: the account's number.
+    fn release(&self, account: u64);
+}
+
+/// One running harness: its run, its files and the sandbox it runs in.
+struct Live {
+    run: RunId,
+    leaves: Leaves,
+    _installed: InstalledSandbox,
+}
+
+/// What the provider holds between calls.
+struct Held {
+    records: Records,
+    live: HashMap<String, Live>,
+    owners: u64,
+}
+
+/// The `agents` provider: it gives each agent a git worktree of its project on a branch of
+/// its own, runs the harness in the host's agent sandbox confined to that worktree, and
+/// keeps a record of it across restarts.
+pub struct AgentCaps {
+    layout: HostLayout,
+    exec: ExecCaps,
+    runs: Runs,
+    projects: Box<dyn Projects>,
+    accounts: Box<dyn Accounts>,
+    held: Mutex<Held>,
+}
+
+impl AgentCaps {
+    /// A provider over a prepared layout, the places programs are found in, the projects and
+    /// the accounts. Output: the provider, or the error reading its records.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn new(
+        layout: HostLayout,
+        places: Places,
+        projects: Box<dyn Projects>,
+        accounts: Box<dyn Accounts>,
+    ) -> io::Result<Self> {
+        let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
+        Ok(Self {
+            exec: ExecCaps::new(layout.clone(), places),
+            layout,
+            runs: Runs::default(),
+            projects,
+            accounts,
+            held: Mutex::new(Held {
+                records,
+                live: HashMap::new(),
+                owners: 0,
+            }),
+        })
+    }
+
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn git<'a>(&'a self, root: &'a Path) -> Git<'a> {
+        Git {
+            layout: &self.layout,
+            exec: &self.exec,
+            runs: &self.runs,
+            root,
+        }
+    }
+
+    /// The folder of an agent's worktree. Input: the record. Output: the folder.
+    fn worktree(record: &Record) -> PathBuf {
+        record
+            .root
+            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
+            .join("worktrees")
+            .join(&record.id)
+    }
+
+    /// The project's folder with every link followed. Input: the id. Output: the folder.
+    fn project_root(&self, project: &str) -> Result<PathBuf, Refusal> {
+        let root = self
+            .projects
+            .root(project)
+            .ok_or_else(|| rejected("agents_project_unknown"))?;
+        kernel_sandbox::paths::canonical(&root).map_err(|_| failed("agents_project_missing"))
+    }
+
+    /// Adds the agent's branch and worktree at the project's head and writes its files.
+    fn checkout(&self, record: &Record, worktree: &Path) -> Result<(), &'static str> {
+        let git = self.git(&record.root);
+        git.run(&Verb::Add {
+            branch: record.branch.clone(),
+            path: worktree.to_path_buf(),
+            commit: record.base.clone(),
+        })?
+        .ok()?;
+        let lease = Self::lease(record);
+        git.no_programs(&lease)?;
+        let empty = EMPTY_TREES[usize::from(record.base.len() != 40)];
+        git.run(&Verb::SwitchFiles {
+            lease: Some(lease),
+            from: empty.to_owned(),
+            to: record.base.clone(),
+        })?
+        .ok()?;
+        Ok(())
+    }
+
+    /// The lease of an agent's worktree, from the host's record alone. Output: the lease.
+    fn lease(record: &Record) -> landing::Lease {
+        landing::Lease {
+            gitdir: record.root.join(".git/worktrees").join(&record.id),
+            path: Self::worktree(record),
+        }
+    }
+
+    /// Starts the harness of an agent in its sandbox and sends it its task.
+    fn launch(&self, held: &mut Held, record: &Record, picked: &Picked) -> Result<(), Refusal> {
+        let spec = known_harness(&record.harness).map_err(rejected)?;
+        if spec.id != "claude-code" {
+            return Err(rejected("agents_harness_unserved"));
+        }
+        if held.live.len() >= RUNNING_MAX {
+            return Err(failed("agents_running_full"));
+        }
+        let name = spec.programs.first().expect("a harness names a program");
+        let (program, first) = self.exec.found(name).map_err(failed)?;
+        let program = std::fs::canonicalize(program)
+            .map_err(|_| failed("agents_program_unreadable"))?
+            .into_os_string();
+        let start = std::iter::once(program)
+            .chain(first)
+            .map(|word| word.into_string())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| failed("agents_program_path_not_text"))?;
+        held.owners += 1;
+        let owner = Owner(held.owners);
+        let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+        let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
+        match self.spawn(record, picked, start, &leaves) {
+            Ok((run, installed)) => {
+                held.live.insert(
+                    record.id.clone(),
+                    Live {
+                        run,
+                        leaves,
+                        _installed: installed,
+                    },
+                );
+                Ok(())
+            }
+            Err(refusal) => {
+                torn_down(&leaves.folder, &leaves.profile);
+                Err(refusal)
+            }
+        }
+    }
+
+    fn spawn(
+        &self,
+        record: &Record,
+        picked: &Picked,
+        start: Vec<String>,
+        leaves: &Leaves,
+    ) -> Result<(RunId, InstalledSandbox), Refusal> {
+        let text = |path: &Path| {
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| failed("agents_path_not_text"))
+        };
+        let worktree = Self::worktree(record);
+        let identity = landing::engine_identity();
+        let state = text(self.layout.state_root())?;
+        let owner_home = std::env::var("HOME").map_err(|_| failed("agents_home_unset"))?;
+        let built = build(&Launch {
+            harness: known_harness(&record.harness).map_err(rejected)?,
+            start,
+            working_dir: text(&worktree)?,
+            trust_folders: vec![text(&worktree)?],
+            agent_home: text(&leaves.home)?,
+            data_root_244: format!("{owner_home}/.crazyagent"),
+            owner_home,
+            data_root_25: state,
+            model: picked.model.clone(),
+            tools: true,
+            account: picked.account.clone(),
+            git_identity: GitIdentity {
+                name: identity.name.clone(),
+                email: identity.email.clone(),
+            },
+        })
+        .map_err(rejected)?;
+        let (account, endpoint) = claude_account(&picked.account, picked.model.as_deref());
+        let remote = SandboxRemote::for_endpoint(endpoint.unwrap_or(CLAUDE_ENDPOINT))
+            .map_err(|_| rejected("agents_endpoint_refused"))?;
+        let (program, words) = built.argv.split_first().expect("a launch has a program");
+        let installed = agent_sandbox_running(
+            &self.layout,
+            &record.root,
+            &worktree,
+            &leaves.home,
+            &leaves.folder.join("tmp"),
+            SandboxNetwork::Only(vec![remote]),
+            &leaves.profile,
+            LinuxSupervisor::On,
+            LinuxStrict::On,
+            Some(Path::new(program)),
+        )
+        .map_err(|error| {
+            eprintln!("agents_sandbox_refused {error}");
+            failed("agents_sandbox_refused")
+        })?;
+        let mut command = Command::new(program);
+        command.args(words).current_dir(&worktree);
+        let values = HarnessValues {
+            harness: Harness::Claude(account),
+            tools: true,
+            identity_name: &identity.name,
+            identity_email: &identity.email,
+        };
+        let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
+            .map_err(failed)?;
+        let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
+        if let Err(code) = self.say(leaves.owner, run, &record.task) {
+            let _ = self.runs.stop(leaves.owner, run);
+            return Err(failed(code));
+        }
+        Ok((run, installed))
+    }
+
+    /// Writes one user message to a harness in its stream-json shape.
+    fn say(&self, owner: Owner, run: RunId, text: &str) -> Result<(), &'static str> {
+        let mut line = serde_json::json!({
+            "type": "user",
+            "message": { "role": "user", "content": text },
+        })
+        .to_string()
+        .into_bytes();
+        line.push(b'\n');
+        for chunk in line.chunks(WRITE_BYTES_MAX) {
+            self.runs.write(owner, run, chunk)?;
+        }
+        Ok(())
+    }
+
+    /// The record with its state as the run table shows it now.
+    fn view(&self, held: &Held, record: &Record) -> Agent {
+        let mut state = record.state;
+        if state == State::Running {
+            state = match held.live.get(&record.id) {
+                Some(live) => match self.runs.read(live.leaves.owner, live.run, 0) {
+                    Ok(read) if !read.ended => State::Running,
+                    Ok(read) if read.exit_code == Some(0) => State::Finished,
+                    _ => State::Stopped,
+                },
+                None => State::Stopped,
+            };
+        }
+        Agent {
+            id: record.id.clone(),
+            project: record.project.clone(),
+            harness: record.harness.clone(),
+            task: record.task.clone(),
+            state: state.word().to_owned(),
+            branch: record.branch.clone(),
+            base: record.base.clone(),
+            target: record.target.clone(),
+        }
+    }
+
+    fn record(held: &Held, id: &str) -> Result<Record, Refusal> {
+        held.records
+            .get(id)
+            .cloned()
+            .ok_or_else(|| rejected("agents_unknown"))
+    }
+
+    fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
+        held.records
+            .put(record)
+            .map_err(|_| failed("agents_record_write_failed"))
+    }
+}
+
+impl agents::Provide for AgentCaps {
+    fn start(
+        &self,
+        _: &'static str,
+        project: String,
+        harness: String,
+        task: String,
+    ) -> Result<Agent, Refusal> {
+        if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
+            return Err(rejected("agents_task_invalid"));
+        }
+        let spec = known_harness(&harness).map_err(rejected)?;
+        let root = self.project_root(&project)?;
+        let mut held = self.held();
+        let picked = self
+            .accounts
+            .pick(spec.id, &project, &task)
+            .map_err(failed)?;
+        let started = self.started(&mut held, project, root, harness, task, &picked);
+        if started.is_err() {
+            self.accounts.release(picked.id);
+        }
+        started
+    }
+
+    fn list(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
+        let held = self.held();
+        let items = held
+            .records
+            .all()
+            .filter(|record| record.project == project)
+            .take(LIST_MAX)
+            .map(|record| self.view(&held, record))
+            .collect();
+        Ok(AgentList { items })
+    }
+
+    fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
+        let held = self.held();
+        let live = held
+            .live
+            .get(&id)
+            .ok_or_else(|| rejected("agents_not_running"))?;
+        let read = self
+            .runs
+            .read(live.leaves.owner, live.run, from)
+            .map_err(failed)?;
+        Ok(AgentOutput {
+            data: read.data,
+            next: read.next,
+            ended: read.ended,
+            dropped: read.dropped,
+        })
+    }
+
+    fn send(&self, _: &'static str, id: String, text: String) -> Result<(), Refusal> {
+        if text.trim().is_empty() || text.len() > TASK_BYTES_MAX || text.contains('\0') {
+            return Err(rejected("agents_message_invalid"));
+        }
+        let held = self.held();
+        let live = held
+            .live
+            .get(&id)
+            .ok_or_else(|| rejected("agents_not_running"))?;
+        self.say(live.leaves.owner, live.run, &text).map_err(failed)
+    }
+}
+
+impl AgentCaps {
+    /// The rest of a start once an account is picked: record, worktree, harness.
+    fn started(
+        &self,
+        held: &mut Held,
+        project: String,
+        root: PathBuf,
+        harness: String,
+        task: String,
+        picked: &Picked,
+    ) -> Result<Agent, Refusal> {
+        let git = self.git(&root);
+        git.worktrees_folder().map_err(failed)?;
+        let base = git.id(&Verb::Head).map_err(failed)?;
+        let target = git.current_branch().map_err(failed)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis());
+        let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+        let mut record = Record {
+            branch: format!("agent/{id}"),
+            id,
+            project,
+            root,
+            harness,
+            task,
+            state: State::Stopped,
+            base,
+            target,
+            account: picked.id,
+        };
+        Self::put(held, record.clone())?;
+        self.checkout(&record, &Self::worktree(&record))
+            .map_err(failed)?;
+        self.launch(held, &record, picked)?;
+        record.state = State::Running;
+        Self::put(held, record.clone())?;
+        Ok(self.view(held, &record))
+    }
+}
+
+impl Drop for AgentCaps {
+    fn drop(&mut self) {
+        let mut held = self.held();
+        for (_, live) in held.live.drain() {
+            let _ = self.runs.stop(live.leaves.owner, live.run);
+            torn_down(&live.leaves.folder, &live.leaves.profile);
+        }
+    }
+}
+
+/// The kernel's account of a launch's account and the address it reaches, if it names one.
+fn claude_account<'a>(
+    account: &'a Account,
+    model: Option<&'a str>,
+) -> (ClaudeAccount<'a>, Option<&'a str>) {
+    match account {
+        Account::Subscription => (ClaudeAccount::Subscription, None),
+        Account::Keyed { base_url, .. } => (
+            ClaudeAccount::Keyed {
+                key_file: true,
+                base_url: base_url.as_deref(),
+                model,
+            },
+            base_url.as_deref(),
+        ),
+        Account::Endpoint { base_url, key_file } => (
+            ClaudeAccount::Keyed {
+                key_file: key_file.is_some(),
+                base_url: Some(base_url),
+                model,
+            },
+            Some(base_url),
+        ),
+    }
+}
+
+fn rejected(code: &str) -> Refusal {
+    Refusal::Rejected {
+        code: code.to_owned(),
+    }
+}
+
+fn failed(code: &str) -> Refusal {
+    Refusal::Failed {
+        code: code.to_owned(),
+    }
+}

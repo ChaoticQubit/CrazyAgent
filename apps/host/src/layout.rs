@@ -556,6 +556,37 @@ pub(crate) fn agent_sandbox(
     calls: LinuxSupervisor,
     strict: LinuxStrict,
 ) -> Result<InstalledSandbox, SandboxError> {
+    agent_sandbox_running(
+        layout,
+        project_root,
+        worktree,
+        agent_home,
+        agent_tmp,
+        network,
+        profile,
+        calls,
+        strict,
+        None,
+    )
+}
+
+/// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
+/// folder of the program's real file, and the `node` beside a Node harness, are also
+/// readable. Inputs: those of [`agent_sandbox`] and the program. Output: the installed
+/// sandbox, or the refusal, which a folder holding a secret path gives.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn agent_sandbox_running(
+    layout: &HostLayout,
+    project_root: &Path,
+    worktree: &Path,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    network: SandboxNetwork,
+    profile: &Path,
+    calls: LinuxSupervisor,
+    strict: LinuxStrict,
+    program: Option<&Path>,
+) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
         hook_layout().as_ref(),
@@ -575,7 +606,56 @@ pub(crate) fn agent_sandbox(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    let sandbox = match program {
+        Some(program) => {
+            let real = kernel_sandbox::paths::canonical(program)?;
+            let folder = real
+                .parent()
+                .ok_or_else(|| invalid("layout_program_unrooted"))?;
+            sandbox.allow_node_for(&real)?.allow_read(folder)?
+        }
+        None => sandbox,
+    };
     InstalledSandbox::install(sandbox, profile, calls, strict)
+}
+
+/// Builds the installed sandbox the host's own git runs in for a project's agents: the same
+/// guards as [`agent_sandbox`] with the whole project writable, so it can add a worktree and
+/// move a branch, and no network. No agent program ever runs in it. Inputs: the layout, the
+/// project, the run's home and temp folders and the profile. Output: the installed sandbox,
+/// or the refusal.
+#[cfg(unix)]
+pub(crate) fn repo_sandbox(
+    layout: &HostLayout,
+    project_root: &Path,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
+    assert_eq!(
+        hook_layout().as_ref(),
+        Some(layout),
+        "the hooks read the layout given"
+    );
+    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
+    let mut sandbox = ProjectSandbox::new(
+        &HOST_HOOKS,
+        project_root,
+        agent_home,
+        agent_tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )?
+    .guard_engine(&engine)?;
+    for root in layout.retained() {
+        sandbox = sandbox.guard_retained(root)?;
+    }
+    let sandbox = sandbox.adding_worktrees();
+    let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
+        HOST_HOOKS.toolchain,
+        agent_home,
+    )?)?;
+    InstalledSandbox::install(sandbox, profile, LinuxSupervisor::On, LinuxStrict::On)
 }
 
 /// The finding seed of the host: its hooks and its state root as the data folder.
