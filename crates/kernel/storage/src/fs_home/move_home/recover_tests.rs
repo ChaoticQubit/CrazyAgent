@@ -436,3 +436,30 @@ fn a_rolled_back_move_is_forgotten_and_only_an_unmoved_one_is_dropped() {
     assert!(home::pending(&case.db).unwrap().is_some());
     assert!(case.next.join("alpha/one").is_file());
 }
+
+#[test]
+fn a_copy_whose_source_cannot_be_cleared_or_restored_stays_on_record() {
+    let case = Case::new();
+    let from = hold(&case.home).unwrap();
+    let to = hold(&case.next).unwrap();
+    let changed = case.home.join("alpha/one");
+    BEFORE_CLEAR_SOURCE.with(|step| {
+        *step.borrow_mut() = Some(Box::new(move || std::fs::write(changed, "edited").unwrap()));
+    });
+    FORCE_COPY.with(|cell| cell.set(true));
+    let moved = move_folders(&from, &to, &["alpha".to_owned()], EXCHANGE);
+    FORCE_COPY.with(|cell| cell.set(false));
+    assert_eq!(moved.unwrap_err().0, "home_move_partial");
+    let settled = settle(
+        &case.db,
+        &case.state,
+        Some(EXCHANGE),
+        Ran::Through,
+        Some((&from, &to)),
+    );
+    assert!(settled.unwrap().unwrap().refused.is_some());
+    assert!(finish_or_undo(&case.db, &case.state, Way::Undo).is_err());
+    assert!(home::pending(&case.db).unwrap().is_some());
+    assert_eq!(files(&case.home)["alpha/one"], "edited");
+    assert_eq!(files(&case.next)["alpha/one"], "first");
+}
