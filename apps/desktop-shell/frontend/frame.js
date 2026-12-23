@@ -1,9 +1,10 @@
 import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
 import { hashForAction } from "./go.js";
+import { createGoTo, goToTargets, listedProjects } from "./goto.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
-import { KEYS_HELP, PLACES, PROJECT_TAB_ORDER, checkPlaces } from "./places.js";
+import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
 import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
@@ -46,6 +47,7 @@ export function createFrame(env) {
   const overlays = [];
   let route = parseRoute("");
   let theme = null;
+  let wantsNewProject = false;
 
   function el(tag, cls = "", text = null) {
     const node = doc.createElement(tag);
@@ -74,6 +76,7 @@ export function createFrame(env) {
   shell.append(nav, body);
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
+  const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => refreshInert() });
 
   /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
    * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
@@ -160,6 +163,7 @@ export function createFrame(env) {
     if (state.kind !== "drawn") return;
     if (plugin.acted) dwell(plugin);
     flush(plugin);
+    startNewProject();
   }
 
   /** Drops acts for a moment after the draw that follows a plugin's own act, so a second
@@ -343,16 +347,8 @@ export function createFrame(env) {
   function drawTabs() {
     tabs.textContent = "";
     if (route.name !== "project") return;
-    const seen = new Set();
-    const rank = (place) => PROJECT_TAB_ORDER.indexOf(place.route.split("/")[1]);
-    for (const place of places.filter((row) => row.slot === "tabs").sort((left, right) => rank(left) - rank(right))) {
-      const [family, segment] = place.route.split("/");
-      if (family !== route.name || seen.has(place.route)) continue;
-      const hasPage = places.some((other) => other.slot === "main" && other.route === place.route);
-      if (!hasPage) continue;
-      seen.add(place.route);
-      const current = matches(place.route, route);
-      const tab = link(place.label, withSegment(route, segment), current);
+    for (const { segment, label } of projectTabs(places)) {
+      const tab = link(label, withSegment(route, segment), route.tab === segment);
       tab.className = "tab";
       tabs.append(tab);
     }
@@ -427,6 +423,8 @@ export function createFrame(env) {
     syncRegion("main", main);
     drawLater();
     drawTheme();
+    if (route.name !== "home") wantsNewProject = false;
+    else startNewProject();
     markOpen(navPages);
     if (canonical !== before) main.scrollTop = 0;
     if (redrawn || (inside && !within(held, shell))) main.focus();
@@ -434,7 +432,7 @@ export function createFrame(env) {
 
   function refreshInert() {
     const asking = ask.active();
-    if (overlays.length > 0 || asking) shell.setAttribute("inert", "");
+    if (overlays.length > 0 || asking || goTo.active()) shell.setAttribute("inert", "");
     else shell.removeAttribute("inert");
     overlays.forEach((overlay, at) => {
       if (at === overlays.length - 1 && !asking) overlay.backdrop.removeAttribute("inert");
@@ -484,9 +482,57 @@ export function createFrame(env) {
     return true;
   }
 
+  function listed() {
+    const nav = [...plugins.values()].find((plugin) => plugin.name === "projects-ui" && plugin.page === "nav");
+    const projects = listedProjects(nav?.last?.kind === "drawn" ? nav.last.reply.page : null);
+    return goToTargets(projects, projectTabs(places), shownGroups(settings));
+  }
+
+  function startNewProject() {
+    if (!wantsNewProject || route.name !== "home") return;
+    const home = [...plugins.values()].find((plugin) => plugin.name === "projects-ui" && plugin.page === "projects");
+    if (home?.last?.kind === "drawn" && home.handle?.act("new:open", {}) === true) wantsNewProject = false;
+  }
+
+  function newProject() {
+    wantsNewProject = true;
+    env.location.hash = formatRoute({ name: "home" });
+    startNewProject();
+    return true;
+  }
+
+  function run(target) {
+    if (target.action === "new-project") newProject();
+    else env.location.hash = formatRoute(target.route);
+  }
+
+  const actions = {
+    "go-to": () => overlays.length === 0 && goTo.open(listed()),
+    "keys-help": () => !goTo.active() && open(KEYS_HELP.plugin, KEYS_HELP.page),
+    close: () => goTo.close() || closeTop(),
+    "new-project": () => newProject(),
+    settings: () => {
+      env.location.hash = formatRoute({ name: "settings", area: "accounts" });
+      return true;
+    },
+    history: (key) => {
+      if (key === "[") env.history.back();
+      else env.history.forward();
+      return true;
+    },
+    tab: (key) => {
+      const tab = route.name === "project" ? projectTabs(places)[Number(key) - 1] : undefined;
+      if (tab === undefined) return false;
+      env.location.hash = formatRoute(withSegment(route, tab.segment));
+      return true;
+    },
+  };
+  const LAYERED = new Set(["go-to", "keys-help", "close"]);
+
   function key(event) {
     if (ask.active()) return false;
-    return dispatch(table, event, (action) => (action === "keys-help" ? open(KEYS_HELP.plugin, KEYS_HELP.page) : closeTop()));
+    const covered = overlays.length > 0 || goTo.active();
+    return dispatch(table, event, (action, pressed) => (covered && !LAYERED.has(action) ? false : actions[action](pressed)));
   }
 
   /** Draws again each plugin whose last reply named one of these kinds, and only those. A

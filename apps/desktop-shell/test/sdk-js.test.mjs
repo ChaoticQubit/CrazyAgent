@@ -156,8 +156,8 @@ test("checkInput refuses a bad arrow, modifier and key count", () => {
   assert.equal(checkInput({ ...input, keys: many }), "ui_too_many_items");
 });
 
-test("keys-help passes the checker as a dialog over a list of ten rows", async () => {
-  const input = { client: "desktop", keys: [], arrows: ARROWS, modifier: "Cmd", page: "main", target: { kind: "none" } };
+test("keys-help passes the checker as a dialog over a list of the client's keys", async () => {
+  const input = { client: "desktop", keys: [{ keys: "Cmd+K", meaning: "Go to anything" }], arrows: ARROWS, modifier: "Cmd", page: "main", target: { kind: "none" } };
   assert.equal(checkInput(input), null);
   const verdict = checkReply(await keysHelp.render(null, input));
   assert.equal(verdict.ok, true);
@@ -166,5 +166,5 @@ test("keys-help passes the checker as a dialog over a list of ten rows", async (
   assert.equal(nodes[root].component.title, "Keyboard shortcuts");
   const list = nodes[nodes[root].children[0]].component;
   assert.equal(list.kind, "key_list");
-  assert.equal(list.rows.length, 10);
+  assert.deepEqual(list.rows, input.keys);
 });

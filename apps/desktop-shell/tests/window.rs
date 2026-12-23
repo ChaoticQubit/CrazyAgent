@@ -308,6 +308,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             && names.contains(&"places.js")
             && names.contains(&"route.js")
             && names.contains(&"keys.js")
+            && names.contains(&"goto.js")
             && names.contains(&"view-rich.js")
             && names.contains(&"icons.js")
             && names.contains(&"markdown.js")
@@ -354,6 +355,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "places.js"
             || name == "route.js"
             || name == "keys.js"
+            || name == "goto.js"
             || name == "settings.js"
             || name == "theme.js"
             || name == "ask.js"
@@ -364,6 +366,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &[
                 "./ask.js",
                 "./go.js",
+                "./goto.js",
                 "./keys.js",
                 "./mount.js",
                 "./plugin.js",
