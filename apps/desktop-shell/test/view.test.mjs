@@ -10,7 +10,7 @@ const DRAWN = [
   "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message", "icon",
+  "diff", "message", "icon", "chart",
 ];
 const ACTION = { id: "act:1", inputs: [] };
 
@@ -34,9 +34,9 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 19 layout and display kinds, the 7 input kinds, the 3 rich kinds and icon", () => {
+test("the kind set comes from the SDK and the view draws the 19 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon and chart", () => {
   const sdk = sdkKinds();
-  assert.equal(sdk.length, 31);
+  assert.equal(sdk.length, 32);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
   for (const kind of DRAWN_KINDS) assert.ok(sdk.includes(kind), kind);
   const later = sdk.filter((kind) => !DRAWN_KINDS.includes(kind) && kind !== "owner_confirmation");

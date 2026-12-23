@@ -6,7 +6,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::text::Line;
 
-use super::{GRID_CELL_CELLS_MIN, SPLIT_SIDE_CELLS_MIN, lines, modal};
+use super::{GRID_CELL_CELLS_MIN, SPLIT_SIDE_CELLS_MIN, leaf_lines, lines, modal};
 use crate::glyphs::{Glyphs, UNICODE};
 use crate::modal::Modal;
 use crate::text::width;
@@ -901,4 +901,25 @@ fn a_hinted_row_child_wraps_at_its_hint_and_shows_every_word() {
         rows.iter().all(|row| !row.contains(UNICODE.ellipsis)),
         "{rows:?}"
     );
+}
+
+#[test]
+fn a_chart_draws_its_numbers_as_a_table() {
+    let chart = Component::Chart {
+        title: "Tokens".to_owned(),
+        series: vec!["input".to_owned()],
+        bars: vec![::ui::ChartBar {
+            label: "06:00".to_owned(),
+            values: vec![30],
+            texts: vec!["30k".to_owned()],
+        }],
+    };
+    let drawn: Vec<String> = leaf_lines(&chart, 40, &plain(), &UNICODE)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(drawn.len(), 3, "{drawn:?}");
+    assert!(drawn[0].contains("Tokens"));
+    assert!(drawn[1].contains("input"));
+    assert!(drawn[2].contains("06:00") && drawn[2].contains("30k"));
 }

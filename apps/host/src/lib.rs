@@ -16,6 +16,10 @@ pub mod generated_served {
 /// the host's agent sandbox, and its changes accepted or discarded by the owner.
 #[cfg(unix)]
 pub mod agents;
+/// The `context_rows` provider over the context plugin's own records.
+pub mod context_rows;
+#[cfg(test)]
+mod context_rows_tests;
 #[cfg(test)]
 mod context_sources_tests;
 /// The `landing.diff` provider: a landing diff read through the host's `exec` provider and
@@ -23,14 +27,22 @@ mod context_sources_tests;
 pub mod landing_diff;
 /// The 2.5 host layout and the one entry point that builds an agent's sandbox.
 mod layout;
+/// The host's model access rows and their tables.
+pub mod model_rows;
 /// The owner capability files the host keeps for its owner clients, and the check that
 /// admits an owner client by them.
 pub mod owner_auth;
 #[cfg(test)]
 #[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
 mod poll_support;
+/// The `project_policy.*` provider and the folders a launch takes from a saved policy.
+pub mod project_policy;
+#[cfg(test)]
+mod projects_edit_tests;
 #[cfg(test)]
 mod projects_ns_tests;
+#[cfg(test)]
+mod projects_served_tests;
 /// The periodic prune of plugin events, and the floor an emit's prune stops under.
 pub mod prune;
 /// The sink of plugin events over the 2.5 state: each batch counted against its plugin's
@@ -74,5 +86,9 @@ pub mod store;
 pub mod switches;
 /// The host's one periodic tick: its jobs, each on a blocking task of its own, prune first.
 pub mod tick;
+/// The workflows the app ships with, as the workflow runtime loads them.
+pub mod workflow_graphs;
+/// The host's write requests of the workflow runtime and the resume of its runs.
+pub mod workflow_host;
 #[cfg(test)]
 mod workflow_tests;

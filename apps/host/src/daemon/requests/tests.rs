@@ -3,6 +3,7 @@ use crate::daemon::dispatch::Dispatch;
 use crate::gateway::bundled_grants;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerKeys};
 use crate::sdk_storage::HostLog;
+use crate::serving::Serving;
 use crate::session::{self, SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
@@ -79,6 +80,8 @@ fn rig() -> Rig {
             state.path().to_path_buf(),
             bundled_grants(),
             HostSwitches::load(&writer),
+            store::open(state.path()).unwrap(),
+            Arc::new(Serving::new()),
         ),
     );
     Rig {
@@ -390,9 +393,13 @@ fn a_hello_of_another_wire_version_is_refused_before_its_packet_is_checked() {
 fn only_a_tier_three_bundled_plugin_opens_a_client_session() {
     assert_eq!(bundled("keys-help"), Some("keys-help"));
     for grant in &BUNDLED_GRANTS {
-        if grant.plugin != "keys-help" {
-            assert_eq!(bundled(grant.plugin), None, "{}", grant.plugin);
-        }
+        let ui = grant.tier == kernel_plugin_host::permission::Tier::T3;
+        assert_eq!(
+            bundled(grant.plugin),
+            ui.then_some(grant.plugin),
+            "{}",
+            grant.plugin
+        );
     }
 }
 
@@ -425,10 +432,10 @@ fn a_call_without_the_grant_is_the_gateways_refusal() {
     assert!(reply["refused"].is_null());
 }
 
-/// A write capability is refused in the render phase before the gateway and in the act phase
-/// until a write path is served, whoever calls it.
+/// A write capability is refused in the render phase before the gateway and runs through
+/// the gateway in act.
 #[test]
-fn a_write_call_is_refused_in_render_and_unserved_in_act() {
+fn a_write_call_is_refused_in_render_and_written_in_act() {
     let rig = rig();
     let id = rig.session();
     let input = r#"{"project":"p","workflow":"w","input":""}"#;
@@ -439,12 +446,13 @@ fn a_write_call_is_refused_in_render_and_unserved_in_act() {
     let act = rig.ask(&json!({
         "op":"call","session":id,"capability":"workflow.start","phase":"act","input":input
     }));
-    assert_eq!(act["refused"], "call_write_unserved");
+    assert_eq!(act["refusal"]["kind"], "tier_too_high", "{act}");
     let put = rig.ask(&json!({
         "op":"call","session":id,"capability":"storage.put","phase":"act",
         "input":r#"{"key":"k","value":""}"#
     }));
-    assert_eq!(put["refused"], "call_write_unserved");
+    assert!(put["output"].is_null() && put["refused"].is_null(), "{put}");
+    assert!(put.as_object().unwrap().contains_key("output"), "{put}");
 }
 
 /// A call names no plugin and trusts no id: an unknown, malformed or closed session is
@@ -468,7 +476,7 @@ fn a_call_needs_an_open_session_and_a_known_shape() {
         json!({"op":"call","session":id,"capability":"storage.keys","phase":"run","input":"{}"}),
         json!({"op":"call","session":id,"capability":"storage.keys","input":"{}"}),
         json!({"op":"call","session":id,"capability":"storage.keys","phase":"render","input":"{}","plugin":"workflow"}),
-        json!({"op":"call","session":id,"capability":"storage.keys","phase":"render","input":"{}","confirm":"ab"}),
+        json!({"op":"confirm","session":id,"capability":"workflow.cancel"}),
     ] {
         assert_eq!(rig.ask(&bad), Value::Null, "{bad}");
     }
@@ -485,4 +493,36 @@ fn an_unknown_capability_or_bad_input_is_a_refusal() {
         }));
         assert!(reply["refusal"].is_object(), "{reply}");
     }
+}
+
+/// A confirm token is minted for a guarded capability of an open session and spent once by
+/// the call of the same capability and input; anything else is one refusal.
+#[test]
+fn a_confirm_token_is_spent_once_by_its_own_call() {
+    let rig = rig();
+    let id = rig.session();
+    let input = r#"{"run":"1"}"#;
+    let mint = |capability: &str| {
+        rig.ask(&json!({"op":"confirm","session":id,"capability":capability,"input":input}))
+    };
+    let call = |token: &str, input: &str| {
+        rig.ask(&json!({
+            "op":"call","session":id,"capability":"workflow.cancel","phase":"act",
+            "input":input,"confirm":token
+        }))
+    };
+    assert_eq!(mint("storage.put")["refused"], "confirm_not_guarded");
+    let token = mint("workflow.cancel")["confirm"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(call(&token, r#"{"run":"2"}"#)["refused"], "confirm_refused");
+    assert_eq!(call(&token, input)["refused"], "confirm_refused");
+    let token = mint("workflow.cancel")["confirm"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(call(&token, input)["refusal"]["kind"], "tier_too_high");
+    assert_eq!(call(&token, input)["refused"], "confirm_refused");
+    assert_eq!(call("zz", input)["refused"], "confirm_refused");
 }

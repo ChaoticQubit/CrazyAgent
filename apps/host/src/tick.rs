@@ -1,9 +1,12 @@
 use crate::gateway::bundled_grants;
 use crate::prune::{self, TICK_EVERY};
 use crate::serving::Serving;
+use crate::switches::HostSwitches;
+use crate::workflow_host;
 use kernel_storage::StorageError;
 use kernel_storage::state_log::Clock;
 use rusqlite::Connection;
+use sdk::Refusal;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -62,6 +65,21 @@ pub fn prune_job(writer: Connection) -> Job {
             prune::bundled_held(),
         )
         .map(|_| ())
+    })
+}
+
+/// The resume of workflow runs as a job: each run sends what pending runs owe. Inputs: a
+/// writer of the store, the switches and the serving flag. Output: the job.
+pub fn resume_job(writer: Connection, switches: HostSwitches, serving: Arc<Serving>) -> Job {
+    let writer = Mutex::new(writer);
+    Job::new("workflow-resume", move || {
+        let mut db = writer.lock().unwrap_or_else(PoisonError::into_inner);
+        workflow_host::resume(&mut db, &switches, &serving)
+            .map(|_| ())
+            .map_err(|refusal| match refusal {
+                Refusal::Rejected { code } | Refusal::Failed { code } => StorageError(code),
+                _ => StorageError("workflow_resume_refused".to_owned()),
+            })
     })
 }
 

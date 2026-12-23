@@ -48,6 +48,7 @@ const SPECS                                                                  = {
   diff: { path: "text", lines: "diff_lines" },
   grid: { columns: "u8" },
   message: { author: "text", tone: TONES, text: "text", time: "text?" },
+  chart: { title: "text", series: "labels", bars: "bars" },
   owner_confirmation: {},
 };
 
@@ -205,6 +206,11 @@ function fits(value         , spec      , budget        )          {
     case "kv_rows": return isArrayOf(value, (row) => isBag(row, budget)
       && hasKeys(row, ["key", "value", "tone"], [], budget) && text(row.key) && text(row.value)
       && fits(row.tone, TONES, budget),
+    budget);
+    case "bars": return isArrayOf(value, (bar) => isBag(bar, budget)
+      && hasKeys(bar, ["label", "values", "texts"], [], budget) && text(bar.label)
+      && isArrayOf(bar.values, (each) => isUint(each, 0xffff_ffff, budget), budget)
+      && isArrayOf(bar.texts, text, budget),
     budget);
     case "diff_lines": return isArrayOf(value, (line) => isBag(line, budget)
       && hasKeys(line, ["kind", "text", "clipped"], [], budget) && fits(line.kind, DIFF_KINDS, budget)

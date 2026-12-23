@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use crate::Refused;
-use crate::generated::permissions::PERMISSIONS;
+use crate::generated::permissions::{CONFIRMED, PERMISSIONS};
 use crate::manifest::{
     self, Bounded, CAPABILITIES_MAX, CODE_PERMISSIONS, Code, FILES_MAX, MANIFEST_BYTES_MAX,
     Manifest, NAME_BYTES_MAX, PATH_BYTES_MAX, PLUGIN_ID_MAX, UI_PERMISSIONS, read_bounded,
@@ -920,14 +920,27 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 8] = [
+const UI_SET: [&str; 21] = [
+    "context.edit",
     "context.read",
     "context.settings_write",
     "model.pick",
     "model.read",
+    "model.write",
+    "project_policy.read",
+    "project_policy.write",
+    "projects.move",
     "projects.read",
+    "projects.remove",
+    "projects.write",
+    "questions.answer",
+    "questions.read",
     "sandbox.settings_read",
+    "sandbox.settings_write",
     "service.read",
+    "service.write",
+    "settings.read",
+    "update.read",
     "workflow.read",
 ];
 
@@ -987,7 +1000,7 @@ fn a_ui_manifest_holding_any_other_capability_permission_is_refused_with_its_cod
 }
 
 #[test]
-fn no_ui_permission_reaches_a_kernel_tier_write() {
+fn no_ui_permission_reaches_a_kernel_tier_write_the_owner_does_not_confirm() {
     for allowed in UI_PERMISSIONS {
         let mut needing = PERMISSIONS
             .iter()
@@ -998,7 +1011,7 @@ fn no_ui_permission_reaches_a_kernel_tier_write() {
             "{allowed} is no capability's permission"
         );
         for row in needing {
-            if row.tier == Tier::Kernel {
+            if row.tier == Tier::Kernel && !CONFIRMED.contains(&row.name) {
                 assert!(
                     allowed.ends_with("_read") || allowed.ends_with(".read"),
                     "{allowed} lets a ui plugin call the kernel write {}",

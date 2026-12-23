@@ -12,7 +12,7 @@ export const REPLY_BYTES_MAX = 4_194_304;
 
 type Spec =
   | "text" | "text?" | "id" | "u8" | "u8?" | "u16" | "bool" | "action" | "action?"
-  | "rows" | "choices" | "labels" | "columns" | "table_rows" | "kv_rows" | "diff_lines"
+  | "rows" | "choices" | "labels" | "columns" | "table_rows" | "kv_rows" | "diff_lines" | "bars"
   | readonly string[];
 
 const TONES = ["normal", "muted", "accent", "success", "warning", "danger"] as const;
@@ -48,6 +48,7 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   diff: { path: "text", lines: "diff_lines" },
   grid: { columns: "u8" },
   message: { author: "text", tone: TONES, text: "text", time: "text?" },
+  chart: { title: "text", series: "labels", bars: "bars" },
   owner_confirmation: {},
 };
 
@@ -205,6 +206,11 @@ function fits(value: unknown, spec: Spec, budget: Budget): boolean {
     case "kv_rows": return isArrayOf(value, (row) => isBag(row, budget)
       && hasKeys(row, ["key", "value", "tone"], [], budget) && text(row.key) && text(row.value)
       && fits(row.tone, TONES, budget),
+    budget);
+    case "bars": return isArrayOf(value, (bar) => isBag(bar, budget)
+      && hasKeys(bar, ["label", "values", "texts"], [], budget) && text(bar.label)
+      && isArrayOf(bar.values, (each) => isUint(each, 0xffff_ffff, budget), budget)
+      && isArrayOf(bar.texts, text, budget),
     budget);
     case "diff_lines": return isArrayOf(value, (line) => isBag(line, budget)
       && hasKeys(line, ["kind", "text", "clipped"], [], budget) && fits(line.kind, DIFF_KINDS, budget)

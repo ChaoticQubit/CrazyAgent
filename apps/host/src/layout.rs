@@ -5,6 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::project_policy::LaunchPaths;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::{FindingHooks, FindingSeed};
 use kernel_processes::host_root::{
@@ -34,7 +35,6 @@ const PROFILES_FOLDER: &str = "sandbox-profiles";
 const AGENTS_FOLDER: &str = "agents";
 
 /// The leaf of a run's agent temp folder inside its run folder.
-#[cfg_attr(not(test), expect(dead_code))]
 const RUN_TMP: &str = "tmp";
 
 /// The leaf of a run's agent home inside its run folder.
@@ -67,6 +67,9 @@ const HARNESSES_FOLDER: &str = "harnesses";
 #[cfg(unix)]
 const NODE_FOLDER: &str = "node";
 
+/// The leaf under the setup folder of the pinned uv.
+const UV_FOLDER: &str = "uv";
+
 /// The leaf of the home folder an install child sees, inside the setup folder.
 #[cfg(unix)]
 const SETUP_HOME_FOLDER: &str = "home";
@@ -92,6 +95,15 @@ const INSTANCE_LOCK: &str = "host.lock";
 #[cfg(unix)]
 const NOFOLLOW: i32 = {
     let flag = rustix::fs::OFlags::NOFOLLOW.bits();
+    assert!(flag <= i32::MAX as u32, "the flag fits an i32");
+    flag as i32
+};
+
+/// The `O_NONBLOCK` flag in the form `OpenOptionsExt::custom_flags` takes, so an open of a
+/// FIFO returns instead of waiting for a peer.
+#[cfg(unix)]
+const NONBLOCK: i32 = {
+    let flag = rustix::fs::OFlags::NONBLOCK.bits();
     assert!(flag <= i32::MAX as u32, "the flag fits an i32");
     flag as i32
 };
@@ -208,6 +220,7 @@ impl HostLayout {
         let setup = self.state_root.join(SETUP_FOLDER);
         SetupFolders {
             node: setup.join(NODE_FOLDER),
+            uv: setup.join(UV_FOLDER),
             prefix: setup.join(HARNESSES_FOLDER),
             home: setup.join(SETUP_HOME_FOLDER),
             user_config: setup.join(USER_CONFIG),
@@ -335,6 +348,8 @@ impl HostLayout {
 pub(crate) struct SetupFolders {
     pub(crate) setup: PathBuf,
     pub(crate) node: PathBuf,
+    /// The folder of the pinned uv.
+    pub(crate) uv: PathBuf,
     pub(crate) prefix: PathBuf,
     pub(crate) home: PathBuf,
     pub(crate) user_config: PathBuf,
@@ -348,7 +363,7 @@ impl SetupFolders {
     /// makes the two npm config files empty and private. A name that is a link, not a
     /// folder or file, or shared refuses. Output: done, or `install_setup_unsafe`.
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
         const UNSAFE: &str = "install_setup_unsafe";
         let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
@@ -366,15 +381,16 @@ impl SetupFolders {
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
-                .truncate(true)
+                .truncate(false)
                 .mode(0o600)
-                .custom_flags(NOFOLLOW)
+                .custom_flags(NOFOLLOW | NONBLOCK)
                 .open(config)
                 .map_err(|_| UNSAFE)?;
             let found = file.metadata().map_err(|_| UNSAFE)?;
-            if !found.is_file() {
+            if !found.is_file() || found.nlink() != 1 {
                 return Err(UNSAFE);
             }
+            file.set_len(0).map_err(|_| UNSAFE)?;
         }
         Ok(())
     }
@@ -554,6 +570,7 @@ pub(crate) fn agent_sandbox(
     agent_tmp: &Path,
     network: SandboxNetwork,
     profile: &Path,
+    paths: &LaunchPaths,
 ) -> Result<InstalledSandbox, SandboxError> {
     agent_sandbox_running(
         layout,
@@ -564,6 +581,7 @@ pub(crate) fn agent_sandbox(
         network,
         profile,
         None,
+        paths,
     )
 }
 
@@ -581,6 +599,7 @@ pub(crate) fn agent_sandbox_running(
     network: SandboxNetwork,
     profile: &Path,
     program: Option<&Path>,
+    paths: &LaunchPaths,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -611,6 +630,7 @@ pub(crate) fn agent_sandbox_running(
         }
         None => sandbox,
     };
+    let sandbox = paths.applied(&HOST_ACCESS, sandbox, project_root, &layout.state_root)?;
     let settings = saved_settings(layout);
     InstalledSandbox::install(
         sandbox.limit_sockets(settings.linux_sockets),
@@ -689,7 +709,6 @@ fn saved_settings(layout: &HostLayout) -> SandboxSettings {
 
 /// The finding seed of the host: its hooks and its state root as the data folder.
 /// Input: the layout. Output: the seed.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn host_finding_seed(layout: &HostLayout) -> FindingSeed {
     FindingSeed {
         hooks: HOST_FINDING_HOOKS,
@@ -700,7 +719,6 @@ pub(crate) fn host_finding_seed(layout: &HostLayout) -> FindingSeed {
 
 /// Whether a path lies in a run's agent temp folder of a layout or in an agent's short temp
 /// folder. Inputs: the layout and the path. Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn in_agent_tmp_in(layout: &HostLayout, path: &Path) -> bool {
     kernel_sandbox::toolchains::in_agent_tmp(path)
         || path.strip_prefix(layout.agents()).is_ok_and(|rest| {
@@ -711,7 +729,6 @@ fn in_agent_tmp_in(layout: &HostLayout, path: &Path) -> bool {
 
 /// Whether a path lies in an agent temp folder, true when no layout is set.
 /// Input: the path. Output: the answer.
-#[cfg_attr(not(test), expect(dead_code))]
 fn in_agent_tmp(path: &Path) -> bool {
     hook_layout().is_none_or(|layout| in_agent_tmp_in(&layout, path))
 }
@@ -963,8 +980,8 @@ fn host_sandboxed_git() -> &'static Path {
 }
 
 /// The host's project access hooks.
-static HOST_ACCESS: AccessHooks = AccessHooks {
-    owner_git: |_| Err(()),
+pub(crate) static HOST_ACCESS: AccessHooks = AccessHooks {
+    owner_git: crate::project_policy::tracked_git,
     harness_folders,
     state_folder,
     untracked: |_| None,
@@ -1040,7 +1057,6 @@ pub(crate) static HOST_HOOKS: ProfileHooks = ProfileHooks {
 };
 
 /// The host's program finding hooks, the only [`FindingHooks`] the host passes.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
     link_hops: kernel_processes::finding::links::link_hops,
     home_places: |_| Vec::new(),

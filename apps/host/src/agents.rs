@@ -21,12 +21,14 @@ use sdk::generated::agents::{
 };
 
 use crate::layout::{HostLayout, agent_sandbox_running};
+use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 mod account_home;
 mod codex;
 mod finished;
 mod git;
+pub(crate) mod host;
 mod land;
 mod records;
 mod sign_in;
@@ -77,6 +79,11 @@ pub(crate) static SEQ: AtomicU64 = AtomicU64::new(1 << 32);
 pub trait Projects: Send + Sync {
     /// The folder of a project. Input: the project id. Output: the folder, when known.
     fn root(&self, project: &str) -> Option<PathBuf>;
+
+    /// The project's saved read and hidden folders, as `project_policy::launch_paths`
+    /// answers them. Input: the project id. Output: them, or the refusal, on which no agent
+    /// starts.
+    fn launch_paths(&self, project: &str) -> Result<LaunchPaths, Refusal>;
 }
 
 /// The account one agent runs as.
@@ -132,7 +139,6 @@ pub struct AgentCaps {
 impl AgentCaps {
     /// A provider over a prepared layout, the places programs are found in, the projects and
     /// the accounts. Output: the provider, or the error reading its records.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn new(
         layout: HostLayout,
         places: Places,
@@ -314,6 +320,7 @@ impl AgentCaps {
             SandboxNetwork::Only(remotes),
             &leaves.profile,
             Some(Path::new(program)),
+            &self.projects.launch_paths(&record.project)?,
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");

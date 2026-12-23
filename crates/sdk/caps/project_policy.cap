@@ -1,0 +1,12 @@
+type StoredPolicy { policy: option<text>, read_paths: list<text>, hidden_paths: list<text>, version: u64 }
+capability project_policy.get(project: text) -> StoredPolicy
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "Read what your project's agents may reach"
+capability project_policy.save(project: text, policy: option<text>, read_paths: list<text>, hidden_paths: list<text>, version: u64) -> u64
+  tier: kernel
+  needs: project_policy.write
+  access: write
+  confirm: owner
+  words: "Change what your project's agents may reach"

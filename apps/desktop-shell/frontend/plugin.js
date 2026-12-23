@@ -48,13 +48,13 @@ export function readFromWorker(data) {
   if (exactly(data, ["type", "call"]) && (data.type === "acted" || data.type === "failed")) {
     return isNumber(data.call) ? { type: data.type, call: data.call } : null;
   }
-  if (exactly(data, ["type", "id", "capability", "input"]) && data.type === "host_call") {
+  if (exactly(data, ["type", "id", "call", "capability", "input"]) && data.type === "host_call") {
     const named = typeof data.capability === "string"
       && data.capability.length > 0
       && encoder.encode(data.capability).length <= CAPABILITY_BYTES_MAX;
     const input = data.input;
-    if (!isNumber(data.id) || !named || !isPlain(input)) return null;
-    return { type: "host_call", id: data.id, capability: data.capability, input };
+    if (!isNumber(data.id) || !isNumber(data.call) || !named || !isPlain(input)) return null;
+    return { type: "host_call", id: data.id, call: data.call, capability: data.capability, input };
   }
   return null;
 }
@@ -114,8 +114,9 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers, show, and optionally settled, run when an act ends, and an answer to
- * host calls) and the keys. Output: the
+ * name, start, timers, show, and optionally page, target, settled, run when an act ends, an
+ * answer to host calls giving a promise of the reply and whether an act is uncertain, and
+ * uncertain, run for such an act) and the keys. Output: the
  * handle with render, act and close, each false once the plugin is stopped or busy. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
@@ -167,7 +168,7 @@ class Running {
   render(keys) {
     const input = {
       client: "desktop", keys, arrows: DESKTOP_ARROWS, modifier: this.opening.modifier,
-      page: PAGE_MAIN, target: NO_TARGET,
+      page: this.opening.page ?? PAGE_MAIN, target: this.opening.target ?? NO_TARGET,
     };
     const refused = checkInput(input);
     if (refused !== null) {
@@ -231,19 +232,26 @@ class Running {
   }
 
   /** Answers a host call. The phase is the export the runner is running, never a field of
-   * the message. Until the engine session exists the answer is the offline refusal. A host
-   * call with no call running, or past the per-call budget, ends the plugin. Input: the
-   * host call. */
+   * the message. With no answerer the reply is the offline refusal. A host call with no call
+   * running, past the per-call budget or naming a call that is not running ends the plugin.
+   * Input: the host call. */
   hostCall(message) {
     const call = this.call;
     if (call === null || call.hostCalls >= HOST_CALLS_PER_CALL_MAX) {
       return this.stop({ kind: "refused", code: "ui_plugin_host_calls" });
     }
+    if (message.call !== call.call) return this.stop({ kind: "refused", code: "ui_plugin_message" });
     call.hostCalls += 1;
     invariant(call.hostCalls <= HOST_CALLS_PER_CALL_MAX, "host calls stay within budget");
-    const phase = call.render ? "render" : "act";
-    const reply = this.opening.answer ? this.opening.answer(phase, message) : OFFLINE;
-    this.worker.postMessage({ type: "host_reply", id: message.id, reply });
+    if (!this.opening.answer) return this.reply(message.id, OFFLINE);
+    this.opening.answer(call.render ? "render" : "act", message).then((answer) => {
+      if (answer.uncertain) this.opening.uncertain?.();
+      if (!this.done && this.call === call) this.reply(message.id, answer.reply);
+    });
+  }
+
+  reply(id, reply) {
+    this.worker.postMessage({ type: "host_reply", id, reply });
   }
 
   settle() {

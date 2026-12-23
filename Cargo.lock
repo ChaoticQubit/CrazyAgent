@@ -940,8 +940,10 @@ dependencies = [
 name = "crazyagent-bus-gateway"
 version = "2.4.4"
 dependencies = [
+ "crazyagent-kernel-common",
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
  "crazyagent-kernel-security",
  "crazyagent-sdk",
  "crazyagent-win-sandbox",
@@ -1019,6 +1021,7 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1055,6 +1058,7 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]

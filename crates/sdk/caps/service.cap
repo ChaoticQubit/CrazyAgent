@@ -8,14 +8,17 @@ capability service.repair() -> unit
   tier: kernel
   needs: service.write
   access: write
+  confirm: owner
   words: "Repair the engine's login service"
 capability service.install() -> unit
   tier: kernel
   needs: service.write
   access: write
+  confirm: owner
   words: "Set up the service that starts the engine when you log in"
 capability service.uninstall() -> unit
   tier: kernel
   needs: service.write
   access: write
+  confirm: owner
   words: "Remove the engine's login service"

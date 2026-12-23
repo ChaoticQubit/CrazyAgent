@@ -61,19 +61,32 @@ pub const CODE_KIND: &str = "wasm";
 pub const UI_KIND: &str = "ui";
 /// The tier words a UI plugin may declare: it is always a t3 plugin.
 const UI_TIERS: [&str; 1] = ["t3"];
-/// Every permission a UI plugin may hold. Reads the screens need: `projects.read`,
-/// `model.read`, `model.pick`, `context.read`, `workflow.read`, plus the kernel reads
-/// `sandbox.settings_read` and `service.read`. One write: `context.settings_write`, the
-/// context screen's save. No kernel-tier write and no `workflow.start` or
-/// `workflow.cancel` is listed; a permission not listed is refused.
-pub const UI_PERMISSIONS: [&str; 8] = [
+/// Every permission a UI plugin may hold: the reads the bundled screens need, writes served
+/// by a bundled plugin, and the kernel writes the gateway refuses without the owner's
+/// confirmation. A kernel write that needs no confirmation is never listed, and neither is any
+/// `exec`, `fs`, `net`, `secrets` or `storage` permission, `workflow.start` or
+/// `workflow.cancel`; a permission not listed is refused.
+pub const UI_PERMISSIONS: [&str; 21] = [
+    "context.edit",
     "context.read",
     "context.settings_write",
     "model.pick",
     "model.read",
+    "model.write",
+    "project_policy.read",
+    "project_policy.write",
+    "projects.move",
     "projects.read",
+    "projects.remove",
+    "projects.write",
+    "questions.answer",
+    "questions.read",
     "sandbox.settings_read",
+    "sandbox.settings_write",
     "service.read",
+    "service.write",
+    "settings.read",
+    "update.read",
     "workflow.read",
 ];
 /// The keys only a code or UI plugin's `plugin.toml` holds: its module and its file list.

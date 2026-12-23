@@ -7,6 +7,7 @@ mod ask;
 mod codec;
 mod graph;
 mod head;
+pub mod recovery;
 pub mod serve;
 mod state;
 mod step;

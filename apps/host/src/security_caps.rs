@@ -2,8 +2,8 @@ use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
-    agents, context_rows, editor, events, fs, landing, message_rows, model_rows, project_rows,
-    questions, sandbox, service, update, workflow_graphs,
+    agents, context_rows, editor, events, fs, landing, message_rows, model_rows, project_policy,
+    project_rows, questions, sandbox, service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
 use sdk::settings::QuitSettings;
@@ -377,6 +377,24 @@ impl message_rows::Provide for Absent {
         _: String,
         _: u64,
     ) -> Result<(), Refusal> {
+        Err(absent())
+    }
+}
+
+impl project_policy::Provide for Absent {
+    fn get(&self, _: &'static str, _: String) -> Result<project_policy::StoredPolicy, Refusal> {
+        Err(absent())
+    }
+
+    fn save(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Option<String>,
+        _: Vec<String>,
+        _: Vec<String>,
+        _: u64,
+    ) -> Result<u64, Refusal> {
         Err(absent())
     }
 }

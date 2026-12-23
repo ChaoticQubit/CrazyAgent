@@ -3,7 +3,12 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 1] = ["allow-shell-status"];
+const PERMISSIONS_ALLOWED: [&str; 4] = [
+    "allow-shell-status",
+    "allow-host-call",
+    "allow-session-close",
+    "allow-session-feed",
+];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
 fn root() -> PathBuf {
@@ -312,7 +317,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
         } else if name == "view.js" {
-            &["./view-inputs.js", "./view-rich.js"]
+            &["./view-chart.js", "./view-inputs.js", "./view-rich.js"]
+        } else if name == "view-chart.js" {
+            &["./icons.js", "./view-inputs.js"]
+        } else if name == "go.js" {
+            &["./route.js"]
         } else if name == "mount.js" {
             &["./icons.js", "./view-inputs.js"]
         } else if name == "view-rich.js" {
@@ -324,25 +333,29 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "extent.js" {
             &["./url.js"]
         } else if name == "view-inputs.js"
+            || name == "session.js"
             || name == "icons.js"
             || name == "url.js"
             || name == "places.js"
             || name == "route.js"
             || name == "keys.js"
+            || name == "settings.js"
         {
             &[]
         } else if name == "frame.js" {
             &[
+                "./go.js",
                 "./keys.js",
                 "./mount.js",
                 "./plugin.js",
                 "./places.js",
                 "./route.js",
+                "./settings.js",
                 "./view.js",
             ]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
-            &["./frame.js"]
+            &["./frame.js", "./session.js"]
         };
         for specifier in import_specifiers(text) {
             assert!(
@@ -373,6 +386,16 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(runner.contains("checkReply(message.reply)"));
     assert!(runner.contains("PLUGIN_WALL_MS_MAX"));
     assert!(runner.contains("HOST_CALLS_PER_CALL_MAX"));
+}
+
+#[test]
+fn only_the_session_script_calls_a_host_command() {
+    for (name, text) in frontend_scripts() {
+        for command in ["host_call", "session_close", "session_feed", "shell_status"] {
+            let invoked = text.contains(&format!("invoke(\"{command}\""));
+            assert_eq!(invoked, name == "session.js", "{name} {command}");
+        }
+    }
 }
 
 #[test]

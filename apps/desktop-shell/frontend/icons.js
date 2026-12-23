@@ -1,5 +1,5 @@
 export const SVG_NS = "http://www.w3.org/2000/svg";
-export const SVG_TAGS = Object.freeze(["svg", "path", "circle", "line", "polyline"]);
+export const SVG_TAGS = Object.freeze(["svg", "path", "circle", "line", "polyline", "g", "rect", "title", "text"]);
 
 const shape = (tag, attrs) => Object.freeze({ tag, attrs: Object.freeze(attrs) });
 

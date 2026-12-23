@@ -211,11 +211,35 @@ interface context-types {
     items: list<string>,
     bytes: u32,
   }
+
+  record process-text {
+    chunks: list<string>,
+    version: u64,
+  }
+
+  record item-head {
+    %from: string,
+    id: string,
+    bytes: u32,
+  }
+
+  record item-page {
+    items: list<item-head>,
+    more: bool,
+  }
 }
 
 interface context {
   use sdk-types.{refusal};
-  use context-types.{bundle as context-bundle, item, order, source, source-spec};
+  use context-types.{
+    bundle as context-bundle,
+    item,
+    item-page,
+    order,
+    process-text as context-process-text,
+    source,
+    source-spec,
+  };
 
   bundle: func(project: string, agent: u64, budget: u32) -> result<context-bundle, refusal>;
 
@@ -229,6 +253,26 @@ interface context {
     sources: list<source>,
     budget: u32,
   ) -> result<list<item>, refusal>;
+
+  process-text: func(
+    project: option<string>,
+    agent: option<u64>,
+  ) -> result<context-process-text, refusal>;
+
+  save-process-text: func(
+    project: option<string>,
+    agent: option<u64>,
+    chunks: list<string>,
+    version: u64,
+  ) -> result<u64, refusal>;
+
+  default-process: func() -> result<list<string>, refusal>;
+
+  items: func(project: string, after: option<string>) -> result<item-page, refusal>;
+
+  add-item: func(project: string, id: string, text: string) -> result<_, refusal>;
+
+  delete-item: func(project: string, %from: string, id: string) -> result<bool, refusal>;
 }
 
 interface context-rows-types {
@@ -394,6 +438,46 @@ interface fs {
   move-home: func(target: pick) -> result<home-moved, refusal>;
 }
 
+interface harness-types {
+  record harness-row {
+    id: string,
+    name: string,
+    path: option<string>,
+    version: option<string>,
+    chosen: bool,
+  }
+
+  record harness-found {
+    id: string,
+    candidates: list<string>,
+    path: option<string>,
+    chosen: bool,
+  }
+
+  record harness-versions {
+    id: string,
+    installed: option<string>,
+    latest: option<string>,
+  }
+
+  record harness-path-chosen {
+    id: string,
+  }
+}
+
+interface harness {
+  use sdk-types.{refusal};
+  use harness-types.{harness-found, harness-row, harness-versions};
+
+  %list: func() -> result<list<harness-row>, refusal>;
+
+  versions: func(id: string) -> result<harness-versions, refusal>;
+
+  find: func(id: string) -> result<harness-found, refusal>;
+
+  choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
+}
+
 interface installer-types {
   enum update-mode {
     check-and-update,
@@ -416,6 +500,24 @@ interface installer-types {
     off,
   }
 
+  enum queue-verb {
+    install,
+    update,
+  }
+
+  record pending {
+    id: string,
+    verb: queue-verb,
+  }
+
+  record ended {
+    id: string,
+    ok: bool,
+    code: option<string>,
+    output: list<u8>,
+    ended-ms: u64,
+  }
+
   record update-settings {
     mode: update-mode,
     when: check-when,
@@ -426,15 +528,43 @@ interface installer-types {
   record harness-update-settings-saved {
     settings: update-settings,
   }
+
+  record harness-queued {
+    id: string,
+  }
+
+  record harness-install-ended {
+    ended: ended,
+  }
+
+  record harness-update-ended {
+    ended: ended,
+  }
 }
 
 interface installer {
   use sdk-types.{refusal};
-  use installer-types.{update-settings};
+  use installer-types.{ended, pending, update-settings};
 
   settings: func() -> result<update-settings, refusal>;
 
   save-settings: func(settings: update-settings) -> result<_, refusal>;
+
+  install: func(id: string) -> result<_, refusal>;
+
+  update: func(id: string) -> result<_, refusal>;
+
+  install-many: func(ids: list<string>) -> result<_, refusal>;
+
+  queued: func() -> result<list<string>, refusal>;
+
+  last: func(id: string) -> result<option<ended>, refusal>;
+
+  take: func() -> result<option<pending>, refusal>;
+
+  run: func() -> result<ended, refusal>;
+
+  finish: func(ended: ended) -> result<_, refusal>;
 }
 
 interface landing-types {
@@ -600,11 +730,150 @@ interface model-types {
     output-tokens: u64,
     cents: u64,
   }
+
+  record method-entry {
+    method: string,
+    label: string,
+    url: string,
+    url-preset: option<string>,
+    key: string,
+    model: string,
+  }
+
+  record provider-entry {
+    provider: string,
+    name: string,
+    methods: list<method-entry>,
+  }
+
+  record catalog {
+    providers: list<provider-entry>,
+  }
+
+  record account-draft {
+    provider: string,
+    method: string,
+    name: string,
+    url: option<string>,
+    model: option<string>,
+    with-key: bool,
+  }
+
+  record account-profile {
+    account: u64,
+    provider: string,
+    provider-name: string,
+    method: string,
+    method-label: string,
+    name: string,
+    url: option<string>,
+    model: string,
+    keyed: bool,
+    signed-in: bool,
+  }
+
+  record check-result {
+    reachable: bool,
+    accepted: bool,
+    status: u16,
+    models: list<string>,
+  }
+
+  record model-names {
+    models: list<string>,
+  }
+
+  record pool {
+    id: string,
+    name: string,
+    members: list<u64>,
+    projects: list<string>,
+    strategy: option<string>,
+    fallback-allowed: bool,
+  }
+
+  record pool-list {
+    pools: list<pool>,
+  }
+
+  record account-plan {
+    account: u64,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<string>,
+  }
+
+  record project-strategy {
+    project: string,
+    strategy: string,
+  }
+
+  record schedule-view {
+    strategy: string,
+    live-master: string,
+    projects: list<project-strategy>,
+    accounts: list<account-plan>,
+  }
+
+  record held {
+    account: u64,
+    reason: string,
+    resets-at-ms: option<u64>,
+  }
+
+  record pool-ranking {
+    pool: string,
+    strategy: string,
+    ready: list<u64>,
+    held: list<held>,
+  }
+
+  record rankings {
+    pools: list<pool-ranking>,
+  }
+
+  record money-settings {
+    main-number: string,
+    prices: string,
+    project-limits: string,
+    spend-confirm: string,
+    all-limited: string,
+    resets-source: string,
+  }
+
+  record model-usage {
+    account: u64,
+    model: string,
+    input-tokens: u64,
+    output-tokens: u64,
+    cents: u64,
+  }
+
+  record usage-table {
+    rows: list<model-usage>,
+    more: bool,
+  }
 }
 
 interface model {
   use sdk-types.{refusal};
-  use model-types.{account-page, pick as model-pick, usage as model-usage};
+  use model-types.{
+    account-draft,
+    account-page,
+    account-plan,
+    account-profile,
+    catalog as model-catalog,
+    check-result,
+    model-names,
+    money-settings,
+    pick as model-pick,
+    pool,
+    pool-list,
+    rankings,
+    schedule-view,
+    usage as model-usage,
+    usage-table as model-usage-table,
+  };
 
   accounts: func(after: option<u64>, limit: u16) -> result<account-page, refusal>;
 
@@ -616,6 +885,48 @@ interface model {
   ) -> result<model-pick, refusal>;
 
   usage: func(account: u64, since-ms: u64) -> result<model-usage, refusal>;
+
+  catalog: func() -> result<model-catalog, refusal>;
+
+  profile: func(account: u64) -> result<account-profile, refusal>;
+
+  add: func(draft: account-draft) -> result<u64, refusal>;
+
+  rename: func(account: u64, name: string) -> result<_, refusal>;
+
+  remove: func(account: u64) -> result<_, refusal>;
+
+  check: func(account: u64) -> result<check-result, refusal>;
+
+  local-models: func(url: string) -> result<model-names, refusal>;
+
+  pools: func() -> result<pool-list, refusal>;
+
+  save-pool: func(pool: pool) -> result<_, refusal>;
+
+  remove-pool: func(id: string) -> result<_, refusal>;
+
+  schedule: func() -> result<schedule-view, refusal>;
+
+  set-strategy: func(project: option<string>, strategy: option<string>) -> result<_, refusal>;
+
+  set-live-master: func(choice: string) -> result<_, refusal>;
+
+  set-plan: func(plan: account-plan) -> result<_, refusal>;
+
+  ranking: func() -> result<rankings, refusal>;
+
+  provider-retry: func() -> result<string, refusal>;
+
+  set-provider-retry: func(choice: string) -> result<_, refusal>;
+
+  money: func() -> result<money-settings, refusal>;
+
+  set-money: func(field: string, value: string) -> result<_, refusal>;
+
+  usage-table: func(since-ms: u64) -> result<model-usage-table, refusal>;
+
+  set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<_, refusal>;
 }
 
 interface model-rows-types {
@@ -695,6 +1006,125 @@ interface model-rows {
   choice: func(harness: string, project: option<string>) -> result<choice-rows, refusal>;
 
   usage: func(account: u64, since-ms: u64) -> result<usage-sums, refusal>;
+}
+
+interface model-store-types {
+  record new-account {
+    provider: string,
+    method: string,
+    name: string,
+    url: option<string>,
+    model: string,
+    keyed: bool,
+    signed-in: bool,
+  }
+
+  record stored-account {
+    seq: u64,
+    provider: string,
+    method: string,
+    name: string,
+    url: option<string>,
+    model: string,
+    keyed: bool,
+    signed-in: bool,
+  }
+
+  record local-reply {
+    status: u16,
+    body: list<u8>,
+  }
+
+  record pool-row {
+    id: string,
+    name: string,
+    members: list<u64>,
+    projects: list<string>,
+    strategy: option<string>,
+    fallback-allowed: bool,
+  }
+
+  record pool-rows {
+    pools: list<pool-row>,
+  }
+
+  record setting {
+    key: string,
+    value: string,
+  }
+
+  record settings {
+    items: list<setting>,
+  }
+
+  record plan-row {
+    account: u64,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<string>,
+  }
+
+  record plan-rows {
+    plans: list<plan-row>,
+  }
+
+  record model-sums {
+    account: u64,
+    model: string,
+    input: u64,
+    output: u64,
+    cache-read: u64,
+    cache-write: u64,
+    cost-nanos: u64,
+  }
+
+  record model-sum-rows {
+    rows: list<model-sums>,
+    more: bool,
+  }
+}
+
+interface model-store {
+  use sdk-types.{refusal};
+  use model-store-types.{
+    local-reply,
+    model-sum-rows,
+    new-account,
+    plan-row,
+    plan-rows,
+    pool-row,
+    pool-rows,
+    settings as model-store-settings,
+    stored-account,
+  };
+
+  account: func(account: u64) -> result<option<stored-account>, refusal>;
+
+  insert: func(account: new-account) -> result<u64, refusal>;
+
+  rename: func(account: u64, name: string) -> result<bool, refusal>;
+
+  discard: func(account: u64) -> result<bool, refusal>;
+
+  probe-local: func(url: string) -> result<local-reply, refusal>;
+
+  pools: func() -> result<pool-rows, refusal>;
+
+  save-pool: func(pool: pool-row) -> result<_, refusal>;
+
+  discard-pool: func(id: string) -> result<bool, refusal>;
+
+  settings: func() -> result<model-store-settings, refusal>;
+
+  set-setting: func(key: string, value: option<string>) -> result<_, refusal>;
+
+  set-plan: func(plan: plan-row) -> result<bool, refusal>;
+
+  plans: func() -> result<plan-rows, refusal>;
+
+  usage-table: func(since-ms: u64) -> result<model-sum-rows, refusal>;
+
+  set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<bool, refusal>;
 }
 
 interface net-types {
@@ -816,6 +1246,52 @@ interface process {
   install: func(recipe: install-recipe) -> result<install-result, refusal>;
 }
 
+interface programs-types {
+  record program {
+    path: string,
+    version: option<string>,
+  }
+
+  record pin {
+    version: string,
+    target: string,
+    sha256: string,
+  }
+}
+
+interface programs {
+  use sdk-types.{refusal};
+  use programs-types.{pin as programs-pin, program};
+
+  find: func(program: string) -> result<list<program>, refusal>;
+
+  pin: func(program: string) -> result<option<programs-pin>, refusal>;
+}
+
+interface project-policy-types {
+  record stored-policy {
+    policy: option<string>,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  }
+}
+
+interface project-policy {
+  use sdk-types.{refusal};
+  use project-policy-types.{stored-policy};
+
+  get: func(project: string) -> result<stored-policy, refusal>;
+
+  save: func(
+    project: string,
+    policy: option<string>,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  ) -> result<u64, refusal>;
+}
+
 interface project-rows-types {
   record project-row {
     id: string,
@@ -837,6 +1313,35 @@ interface project-rows {
 }
 
 interface projects-types {
+  enum project-platform {
+    website,
+    mobile-app,
+    desktop-app,
+    cli,
+    api-backend,
+    other,
+  }
+
+  enum overview-tab-id {
+    quick-info,
+    features,
+    competitors,
+    install-and-use,
+  }
+
+  enum refresh-when {
+    after-landing,
+    refresh-only,
+    off,
+  }
+
+  enum apply-when {
+    always-ask,
+    when-unedited,
+  }
+
+  type home-pick = u64;
+
   record project-view {
     id: string,
     name: string,
@@ -847,13 +1352,121 @@ interface projects-types {
     items: list<project-view>,
     more: bool,
   }
+
+  record project-card {
+    id: string,
+    name: string,
+  }
+
+  record card-page {
+    cards: list<project-card>,
+    more: bool,
+  }
+
+  record found-page {
+    folders: list<string>,
+    more: bool,
+    readable: bool,
+  }
+
+  record home-status {
+    set: bool,
+    readable: bool,
+  }
+
+  record setup-fields {
+    about: string,
+    tech-stack: list<string>,
+    platforms: list<project-platform>,
+    research: list<string>,
+    pool: option<string>,
+  }
+
+  record project-moved {
+    name: string,
+  }
+
+  record projects-home-moved {
+    folders: u32,
+  }
+
+  record refresh-settings {
+    overview: refresh-when,
+    apply: apply-when,
+    roadmap: refresh-when,
+  }
+
+  record overview-tab {
+    tab: overview-tab-id,
+    text: list<u8>,
+    version: u64,
+    edited: bool,
+    proposal: option<list<u8>>,
+    proposal-version: u64,
+  }
+
+  record overview {
+    tabs: list<overview-tab>,
+    refresh: refresh-settings,
+  }
 }
 
 interface projects {
   use sdk-types.{refusal};
-  use projects-types.{project-page};
+  use projects-types.{
+    card-page,
+    found-page,
+    home-pick,
+    home-status,
+    overview as projects-overview,
+    overview-tab-id,
+    project-moved,
+    project-page,
+    project-view,
+    projects-home-moved,
+    refresh-settings,
+    setup-fields,
+  };
 
   %list: func(after: option<string>, limit: u16) -> result<project-page, refusal>;
+
+  cards: func(after: option<string>, limit: u16) -> result<card-page, refusal>;
+
+  found: func(after: option<string>, limit: u16) -> result<found-page, refusal>;
+
+  home: func() -> result<home-status, refusal>;
+
+  setup: func(project: string) -> result<setup-fields, refusal>;
+
+  save-setup: func(project: string, setup: setup-fields) -> result<_, refusal>;
+
+  adopt: func(folder: string) -> result<project-view, refusal>;
+
+  remove: func(project: string) -> result<bool, refusal>;
+
+  move-project: func(project: string, name: string) -> result<project-moved, refusal>;
+
+  move-home: func(target: home-pick) -> result<projects-home-moved, refusal>;
+
+  overview: func(project: string) -> result<projects-overview, refusal>;
+
+  overview-save: func(
+    project: string,
+    tab: overview-tab-id,
+    text: list<u8>,
+    version: u64,
+  ) -> result<u64, refusal>;
+
+  overview-accept: func(
+    project: string,
+    tab: overview-tab-id,
+    version: u64,
+    proposal-version: u64,
+  ) -> result<u64, refusal>;
+
+  overview-reject: func(project: string, tab: overview-tab-id) -> result<_, refusal>;
+
+  save-refresh: func(project: string, settings: refresh-settings) -> result<_, refusal>;
 }
 
 interface questions-types {
@@ -1086,6 +1699,28 @@ interface settings {
   quit: func() -> result<quit-settings, refusal>;
 }
 
+interface setup-types {
+  record tool {
+    id: string,
+    path: option<string>,
+    version: option<string>,
+    installable: bool,
+  }
+
+  record setup-queued {
+    id: string,
+  }
+}
+
+interface setup {
+  use sdk-types.{refusal};
+  use setup-types.{tool};
+
+  status: func() -> result<list<tool>, refusal>;
+
+  run: func(id: string) -> result<_, refusal>;
+}
+
 interface storage-types {
   record key-page {
     keys: list<string>,
@@ -1168,6 +1803,19 @@ interface workflow-types {
     more: bool,
   }
 
+  record recovery-item {
+    run: u64,
+    project: string,
+    workflow: string,
+    block: string,
+    reason: string,
+    retry: bool,
+  }
+
+  record recovery-banner {
+    runs: list<recovery-item>,
+  }
+
   record workflow-run-started {
     run: u64,
     project: string,
@@ -1201,7 +1849,13 @@ interface workflow-types {
 
 interface workflow {
   use sdk-types.{refusal};
-  use workflow-types.{block-done as workflow-block-done, outcome, run-page, run-view};
+  use workflow-types.{
+    block-done as workflow-block-done,
+    outcome,
+    recovery-banner,
+    run-page,
+    run-view,
+  };
 
   start: func(project: string, workflow: string, input: list<u8>) -> result<u64, refusal>;
 
@@ -1221,6 +1875,12 @@ interface workflow {
   cancel: func(run: u64) -> result<_, refusal>;
 
   resume: func() -> result<u32, refusal>;
+
+  recovery: func(project: string) -> result<recovery-banner, refusal>;
+
+  retry: func(run: u64) -> result<_, refusal>;
+
+  dismiss: func(run: u64) -> result<_, refusal>;
 }
 
 interface workflow-graphs-types {
@@ -1245,13 +1905,17 @@ world plugin {
   import events;
   import exec;
   import fs;
+  import harness;
   import installer;
   import landing;
   import message-rows;
   import model;
   import model-rows;
+  import model-store;
   import net;
   import process;
+  import programs;
+  import project-policy;
   import project-rows;
   import projects;
   import questions;
@@ -1259,6 +1923,7 @@ world plugin {
   import secrets;
   import service;
   import settings;
+  import setup;
   import storage;
   import update;
   import workflow;

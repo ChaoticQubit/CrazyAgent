@@ -270,6 +270,23 @@ impl workflow::Serve for PutAndEmit {
         Err(unserved())
     }
 
+    fn recovery(
+        &self,
+        _: &dyn sdk::Host,
+        _: &'static str,
+        _: String,
+    ) -> Result<workflow::RecoveryBanner, Refusal> {
+        unreachable!("no row reads the banner")
+    }
+
+    fn retry(&self, _: &dyn sdk::Host, _: &'static str, _: u64) -> Result<(), Refusal> {
+        unreachable!("no row retries")
+    }
+
+    fn dismiss(&self, _: &dyn sdk::Host, _: &'static str, _: u64) -> Result<(), Refusal> {
+        unreachable!("no row dismisses")
+    }
+
     fn resume(&self, host: &dyn sdk::Host, _: &'static str) -> Result<u32, Refusal> {
         storage::put(host, "run/1".to_owned(), b"head".to_vec())?;
         let started = workflow::WorkflowBlockStarted {

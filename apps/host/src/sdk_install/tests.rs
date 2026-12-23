@@ -591,14 +591,15 @@ fn an_uncut_front_stays_and_a_whole_value_is_redacted() {
     assert_eq!(output.len(), exposure::OUTPUT_MAX - 1 - 18 + 10);
 }
 
-/// No bundled plugin holds the `process.install` permission.
+/// RN8: of the bundled plugins only the installers plugin holds `process.install`.
 #[test]
-fn no_bundled_plugin_holds_process_install() {
-    assert!(
-        BUNDLED_GRANTS
-            .iter()
-            .all(|grant| !grant.permissions.contains(&process::INSTALL.needs))
-    );
+fn only_the_installers_plugin_holds_process_install() {
+    let holders: Vec<&str> = BUNDLED_GRANTS
+        .iter()
+        .filter(|grant| grant.permissions.contains(&process::INSTALL.needs))
+        .map(|grant| grant.plugin)
+        .collect();
+    assert_eq!(holders, ["installers"]);
 }
 
 /// The bundled agent-quit plugin calling `process.install` is refused by the gateway and

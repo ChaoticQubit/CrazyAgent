@@ -1,0 +1,7 @@
+plugin = "questions-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = ["questions.answer", "questions.read"]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]

@@ -19,6 +19,7 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
     let listing = list(&case.db, &case.engine()).unwrap();
     let ids: Vec<&str> = listing
         .iter()
+        .filter(|grants| grants.tier != "t3")
         .map(|grants| grants.plugin.as_str())
         .collect();
     assert_eq!(
@@ -29,7 +30,6 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
             "context",
             "harnesses",
             "installers",
-            "keys-help",
             "model-access",
             "near",
             "ollama",

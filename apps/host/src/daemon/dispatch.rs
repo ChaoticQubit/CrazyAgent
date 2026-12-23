@@ -1,38 +1,72 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
-use bus_gateway::{Gateway, Grants};
+use bus_gateway::{Confirmed, Gateway, Grants};
+use kernel_security::net::Requests;
+use kernel_storage::fs_home::home;
 use kernel_storage::fs_home::ticket::Tickets;
+use kernel_storage::fs_home::watch::HomeWatch;
+use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::envelope::call_wire;
 use sdk::wire::{CALL_BYTES_MAX, refusal_to_wire};
-use sdk::{Access, CAPABILITIES};
+use sdk::{Access, CAPABILITIES, Refusal};
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 
+#[cfg(unix)]
+use crate::agents::AgentCaps;
+use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::layout::installed_layout;
+use crate::model_rows::ModelRows;
+use crate::project_policy::{self, PolicyCaps};
+use crate::sdk_emit::HostEmits;
+use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_install::InstallCaps;
+use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_questions::{QuestionsCaps, Runs};
+use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_service::{OsManager, ServiceCaps, host_service};
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::sdk_update::UpdateCaps;
-use crate::security_caps::Absent;
+use crate::security_caps::{NetCaps, SecretsCaps};
+use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
+use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
+use security::Security;
+
+mod security;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workflow_tests;
 
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
-/// The refusal of a write capability called in the act phase while no write path is served.
-pub const WRITE_UNSERVED: &str = "call_write_unserved";
+/// The namespaces and capabilities whose write calls touch programs, the credential store or the
+/// network and never the host's store, so their calls run outside its write lock.
+const OUTSIDE_THE_STORE: [&str; 6] = [
+    "agents.",
+    "exec.",
+    "model.check",
+    "model.local_models",
+    "net.",
+    "secrets.",
+];
+
+/// The capability that forgets a project, whose host-owned policy record goes with it.
+const PROJECT_REMOVE: &str = "projects.remove";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -51,34 +85,78 @@ pub enum Phase {
     Act,
 }
 
-/// The host's calls of a session's plugin through the gateway: the state root every call
-/// opens its own read connection on, the grant table the gateway checks and the owner's
-/// plugin switches as they stood when the host started.
+/// The host's calls of a session's plugin through the gateway: the state root every read
+/// call opens its own read connection on, the one write connection every write call takes
+/// in turn, the grant table the gateway checks, the owner's plugin switches as they stood
+/// when the host started and the flag its writes are fenced by.
 pub struct Dispatch {
     state_root: PathBuf,
     grants: &'static Grants,
     switches: HostSwitches,
+    writer: Mutex<Connection>,
+    serving: Arc<Serving>,
+    home_watch: Mutex<Option<Arc<HomeWatch>>>,
+    security: Security,
+    exec: Option<ExecCaps>,
+    #[cfg(unix)]
+    agents: Option<AgentCaps>,
 }
 
 impl Dispatch {
-    /// The dispatcher over a state root, a grant table and the switches. Inputs: the state
-    /// root, the grants and the switches loaded at start. Output: the dispatcher.
-    pub fn new(state_root: PathBuf, grants: &'static Grants, switches: HostSwitches) -> Self {
+    /// The dispatcher. Inputs: the state root, the grants, the switches loaded at start,
+    /// the store's write connection and the host's serving flag. Output: the dispatcher.
+    pub fn new(
+        state_root: PathBuf,
+        grants: &'static Grants,
+        switches: HostSwitches,
+        writer: Connection,
+        serving: Arc<Serving>,
+    ) -> Self {
+        let security = Security::new(&state_root);
         Self {
+            exec: None,
+            #[cfg(unix)]
+            agents: None,
+            security,
             state_root,
             grants,
             switches,
+            writer: Mutex::new(writer),
+            serving,
+            home_watch: Mutex::new(None),
         }
     }
 
-    /// Runs one capability call as a plugin and answers the wire's JSON. A write capability
-    /// is refused before the gateway: `plugin_call_in_render` in the render phase and
-    /// `call_write_unserved` in the act phase. Every other call runs on a read connection of
-    /// its own in one deferred transaction that is never committed, through the gateway
-    /// bound to the plugin, with the storage, fs and questions providers, the switches loaded at start and the
-    /// served code of the four served namespaces.
+    /// The dispatcher serving `exec` from the process's one provider, which holds the live
+    /// runs. Without it `exec` answers its absent refusal.
+    pub(super) fn with_exec(self, exec: ExecCaps) -> Self {
+        Self {
+            exec: Some(exec),
+            ..self
+        }
+    }
+
+    /// The dispatcher serving `agents` from the process's one provider, which holds the
+    /// running agents. Without it `agents` answers its absent refusal.
+    #[cfg(unix)]
+    pub(crate) fn with_agents(self, agents: AgentCaps) -> Self {
+        Self {
+            agents: Some(agents),
+            ..self
+        }
+    }
+
+    /// Runs one capability call as a plugin and answers the wire's JSON. In the render
+    /// phase a write capability is refused `plugin_call_in_render` before the gateway. In
+    /// the act phase a write capability, except one of [`OUTSIDE_THE_STORE`], runs in one transaction of
+    /// the write connection that commits only when the call succeeded and its log is
+    /// healthy. Every other call runs on a read connection of its own in a transaction that
+    /// is never committed. The gateway refuses a capability that needs the owner as
+    /// `capability_needs_owner` unless `confirmed` proves the owner's
+    /// token for it. The refusals the call queued are then logged.
     ///
-    /// Inputs: the session's plugin, the phase, the capability name and its input envelope.
+    /// Inputs: the session's plugin, the phase, the capability name, its input envelope and
+    /// the spent owner token when the call carried one.
     /// Output: `{"output":..}`, `{"refusal":..}` when the gateway or a provider refused the
     /// call, or `{"refused":".."}` with a fixed code.
     pub fn call(
@@ -87,16 +165,28 @@ impl Dispatch {
         phase: Phase,
         capability: &str,
         input: &[u8],
+        confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
         let writes = CAPABILITIES
             .iter()
             .any(|known| known.name == capability && known.access == Access::Write);
-        if writes {
-            return match phase {
-                Phase::Render => refused(CALL_IN_RENDER),
-                Phase::Act => refused(WRITE_UNSERVED),
-            };
-        }
+        let reply = match (writes, phase) {
+            (true, Phase::Render) => return refused(CALL_IN_RENDER),
+            (true, Phase::Act)
+                if !OUTSIDE_THE_STORE
+                    .iter()
+                    .any(|stem| capability.starts_with(stem)) =>
+            {
+                self.write(plugin, capability, input, confirmed)
+            }
+            _ => self.read(plugin, capability, input),
+        };
+        self.log_refusals();
+        reply
+    }
+
+    /// Runs a call that may not write. Inputs: as [`Self::call`]. Output: the reply.
+    fn read(&self, plugin: &'static str, capability: &str, input: &[u8]) -> Vec<u8> {
         let Ok(mut db) = store::reader(&self.state_root) else {
             return refused(STORE_FAILED);
         };
@@ -104,9 +194,56 @@ impl Dispatch {
             return refused(STORE_FAILED);
         };
         let log = HostLog::reading(&tx);
-        let storage = StorageCaps::new(&log, now_ms());
-        let fs = FsCaps::new(&tx, None, &TICKETS);
-        let settings = SettingsCaps::new(&log, now_ms());
+        let result = self.run(&log, plugin, capability, input, None);
+        reply(result, log.healthy().is_ok())
+    }
+
+    /// Runs a call that may write, holding the write lock of the store from its start.
+    /// Inputs: as [`Self::call`]. Output: the reply, a success only once it is committed.
+    fn write(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+    ) -> Vec<u8> {
+        let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
+            return refused(STORE_FAILED);
+        };
+        let (result, healthy) = {
+            let log = serving::writing(&tx, &self.serving);
+            let result = self.run(&log, plugin, capability, input, confirmed);
+            (result, log.healthy().is_ok())
+        };
+        if result.is_ok() && healthy && tx.commit().is_err() {
+            return refused(STORE_FAILED);
+        }
+        reply(result, healthy)
+    }
+
+    /// Runs the call through the gateway bound to the plugin, over the providers of this
+    /// one call. A log that only reads refuses every write and event. Inputs: the call's
+    /// log and as [`Self::call`]. Output: the output bytes, or the refusal.
+    fn run(
+        &self,
+        log: &HostLog<'_, '_>,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+    ) -> Result<Vec<u8>, Refusal> {
+        let at_ms = now_ms();
+        let storage = StorageCaps::new(log, at_ms);
+        let watch = self.live_watch(log.tx(), capability);
+        let fs = FsCaps::new(log.tx(), watch.as_deref(), &TICKETS);
+        let secrets = SecretsCaps(self.security.secrets());
+        let net = NetCaps(Requests::new(
+            &secrets.0,
+            self.security.egress(),
+            self.security.rules(),
+        ));
+        let settings = SettingsCaps::new(log, at_ms);
         let describe = || {
             std::env::current_exe()
                 .ok()
@@ -117,32 +254,115 @@ impl Dispatch {
         let runs = Runs {
             grants: self.grants,
             switches: &self.switches,
-            graphs: &Absent,
+            graphs: &Graphs,
         };
-        let questions = QuestionsCaps::new(&log, now_ms(), runs);
+        let questions = QuestionsCaps::new(log, at_ms, runs);
+        let models = ModelRows::new(log.tx(), at_ms);
+        let context_rows = ContextRows(&storage);
+        let policy = PolicyCaps {
+            storage: &storage,
+            state_root: &self.state_root,
+        };
+        let programs = installed_layout().map(HostPrograms::new);
+        #[cfg(unix)]
+        let agents = self
+            .agents
+            .as_ref()
+            .map_or(Providers::NONE.agents, |agents| agents);
+        #[cfg(not(unix))]
+        let agents = Providers::NONE.agents;
         let providers = Providers {
+            agents,
             questions: &questions,
+            model_rows: &models,
+            model_store: &models,
+            context_rows: &context_rows,
+            project_policy: &policy,
             storage: &storage,
             fs: &fs,
+            workflow_graphs: &Graphs,
             settings: &settings,
             sandbox: &settings,
             service: &service,
             update: &update,
+            secrets: &secrets,
+            net: &net,
+            exec: self.exec.as_ref().map_or(Providers::NONE.exec, |exec| exec),
+            process: &InstallCaps::HOST,
+            programs: match &programs {
+                Some(programs) => programs,
+                None => Providers::NONE.programs,
+            },
             ..Providers::NONE
         };
         let served = served();
-        let gateway = Gateway::new(self.grants, host_refusals(), &self.switches);
-        let host = Bound::serving(gateway.bind(plugin), &providers, &served);
-        let result = call_wire(&host, capability, input);
-        let healthy = log.healthy().is_ok();
-        drop(tx);
-        match (result, healthy) {
-            (Ok(output), true) => output_reply(&output),
-            (Ok(_), false) => refused(STORE_FAILED),
-            (Err(refusal), _) => {
-                format!(r#"{{"refusal":{}}}"#, refusal_to_wire(&refusal)).into_bytes()
-            }
+        let emits = HostEmits::bundled(log, at_ms);
+        let mut gateway =
+            Gateway::new(self.grants, host_refusals(), &self.switches).with_emits(&emits);
+        if let Some(confirmed) = confirmed {
+            gateway = gateway.confirming(confirmed);
         }
+        let host = Bound::serving(gateway.bind(plugin), &providers, &served);
+        let output = call_wire(&host, capability, input)?;
+        if capability == PROJECT_REMOVE {
+            project_policy::forget(&storage, input)?;
+        }
+        Ok(output)
+    }
+
+    /// The process's watch of the saved home for a call that may read it, started on the
+    /// first such call and again when the saved home changed or stopped being readable.
+    /// None for any other capability, for no saved home and when the OS refuses the watch;
+    /// the provider then scans.
+    fn live_watch(&self, db: &Connection, capability: &str) -> Option<Arc<HomeWatch>> {
+        if !capability.starts_with("fs.") && !capability.starts_with("projects.") {
+            return None;
+        }
+        let saved = home::home(db).ok()??;
+        if !saved.is_absolute() {
+            return None;
+        }
+        let mut held = self
+            .home_watch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let covers = held
+            .as_ref()
+            .is_some_and(|live| live.home() == saved && live.watching());
+        if !covers {
+            *held = HomeWatch::start(&saved).ok().map(Arc::new);
+        }
+        held.clone()
+    }
+
+    /// Writes the queued first refusals to the log in a transaction of their own. A busy
+    /// write connection is left to the call that holds it, so a read never waits on a
+    /// write; a refused write keeps the queue for the next call.
+    fn log_refusals(&self) {
+        let mut db = match self.writer.try_lock() {
+            Ok(db) => db,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        let writer = sdk_refusals::Writer {
+            fence: serving::fence(Arc::clone(&self.serving)),
+            body: serving::event_body,
+            at_ms: now_ms(),
+            trusted: &[],
+        };
+        if let Err(error) = drain_refusals(&mut db, writer, host_refusals()) {
+            eprintln!("host_refusal_log_failed {}", error.0);
+        }
+    }
+}
+
+/// The reply of a call that reached the gateway. Inputs: its result and whether its log is
+/// still healthy. Output: the JSON.
+fn reply(result: Result<Vec<u8>, Refusal>, healthy: bool) -> Vec<u8> {
+    match (result, healthy) {
+        (Ok(output), true) => output_reply(&output),
+        (Ok(_), false) => refused(STORE_FAILED),
+        (Err(refusal), _) => format!(r#"{{"refusal":{}}}"#, refusal_to_wire(&refusal)).into_bytes(),
     }
 }
 
