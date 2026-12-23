@@ -23,6 +23,7 @@ use sdk::generated::agents::{
 use crate::layout::{HostLayout, agent_sandbox_running};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
+mod account_home;
 mod codex;
 mod finished;
 mod git;
@@ -31,6 +32,7 @@ mod records;
 #[cfg(test)]
 mod tests;
 
+use account_home::{Credential, Handoff, sign_in_home};
 use git::Git;
 use records::{Record, Records, State};
 
@@ -100,6 +102,8 @@ struct Live {
     account: Option<u64>,
     run: RunId,
     driver: Driver,
+    /// The copy of the account's sign-in in the agent's home, removed when the run ends.
+    credential: Option<Credential>,
     leaves: Leaves,
     _installed: InstalledSandbox,
 }
@@ -235,13 +239,14 @@ impl AgentCaps {
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
         match self.spawn(record, picked, start, &leaves) {
-            Ok((run, driver, installed)) => {
+            Ok((run, driver, credential, installed)) => {
                 held.live.insert(
                     record.id.clone(),
                     Live {
                         account: Some(picked.id),
                         run,
                         driver,
+                        credential,
                         leaves,
                         _installed: installed,
                     },
@@ -261,7 +266,7 @@ impl AgentCaps {
         picked: &Picked,
         start: Vec<String>,
         leaves: &Leaves,
-    ) -> Result<(RunId, Driver, InstalledSandbox), Refusal> {
+    ) -> Result<(RunId, Driver, Option<Credential>, InstalledSandbox), Refusal> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -311,6 +316,9 @@ impl AgentCaps {
             eprintln!("agents_sandbox_refused {error}");
             failed("agents_sandbox_refused")
         })?;
+        let credential = self
+            .signed_in(record, picked, codex, &leaves.home)
+            .map_err(failed)?;
         let mut command = Command::new(program);
         command.args(words).current_dir(&worktree);
         let values = HarnessValues {
@@ -323,12 +331,52 @@ impl AgentCaps {
             .map_err(failed)?;
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
-            Ok(driver) => Ok((run, driver, installed)),
+            Ok(driver) => Ok((run, driver, credential, installed)),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);
                 Err(failed(code))
             }
         }
+    }
+
+    /// The copy of the account's sign-in a subscription run gets in its own home; a keyed
+    /// account needs none. Inputs: the record, the account, whether it is Codex and the
+    /// agent's home. Output: the copy, or the refusal of the sign-in.
+    fn signed_in(
+        &self,
+        record: &Record,
+        picked: &Picked,
+        codex: bool,
+        agent_home: &Path,
+    ) -> Result<Option<Credential>, &'static str> {
+        if picked.account != Account::Subscription {
+            return Ok(None);
+        }
+        let source = sign_in_home(self.layout.state_root(), &record.harness, picked.id);
+        Credential::hand(&Handoff {
+            source: &source,
+            agent_home,
+            agents: self.layout.agents(),
+            codex,
+        })
+        .map(Some)
+    }
+
+    /// Replaces a lapsing sign-in copy of a live agent with the account's as it stands.
+    fn renewed(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        let record = Self::record(held, id)?;
+        let Some(credential) = held
+            .live
+            .get_mut(id)
+            .and_then(|live| live.credential.as_mut())
+            .filter(|credential| credential.lapsing())
+        else {
+            return Ok(());
+        };
+        let source = sign_in_home(self.layout.state_root(), &record.harness, record.account);
+        credential
+            .replace(&source, record.harness == "codex")
+            .map_err(failed)
     }
 
     /// Gives a started harness its task. Inputs: whether it is Codex, the run and its owner,
@@ -400,6 +448,9 @@ impl AgentCaps {
             )
             .collect();
         for (id, state) in ended {
+            if let Some(live) = held.live.get_mut(&id) {
+                live.credential = None;
+            }
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);
             }
@@ -415,6 +466,7 @@ impl AgentCaps {
         self.reap(held)?;
         if let Some(live) = held.live.remove(id) {
             let _ = self.runs.stop(live.leaves.owner, live.run);
+            drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
             if let Some(account) = live.account {
                 self.accounts.release(account);
@@ -497,7 +549,11 @@ impl agents::Provide for AgentCaps {
         if text.trim().is_empty() || text.len() > TASK_BYTES_MAX || text.contains('\0') {
             return Err(rejected("agents_message_invalid"));
         }
-        let held = self.held();
+        let mut held = self.held();
+        if !held.live.contains_key(&id) {
+            return Err(rejected("agents_not_running"));
+        }
+        self.renewed(&mut held, &id)?;
         let live = held
             .live
             .get(&id)
@@ -704,6 +760,7 @@ impl Drop for AgentCaps {
         let mut held = self.held();
         for (_, live) in held.live.drain() {
             let _ = self.runs.stop(live.leaves.owner, live.run);
+            drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }
     }

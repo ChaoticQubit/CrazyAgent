@@ -17,6 +17,7 @@ path = "src/main.rs"
 test-support = []
 
 [dependencies]
+base64 = "=0.22.1"
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
 crazyagent-installers = { path = "../../crates/installers" }
 crazyagent-kernel-common = { path = "../../crates/kernel/common" }
@@ -45,6 +46,9 @@ tokio = { version = "=1.53.2", features = ["rt", "net", "time"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "=1.1.5", features = ["fs", "process"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sha2 = "=0.10.9"
 
 [target.'cfg(windows)'.dependencies]
 crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }

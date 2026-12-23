@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
 use crazyagent_plugin_harnesses::launch::Account;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
@@ -22,6 +23,7 @@ use crate::poll_support::poll_until;
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::HostLog;
 
+mod account_home;
 mod codex;
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -126,6 +128,8 @@ impl Case {
         let layout = layout_of(&env);
         layout.prepare().expect("prepared");
         state(layout.state_root());
+        signed_in(layout.state_root(), "claude-code", u64::MAX / 2);
+        signed_in(layout.state_root(), "codex", u64::MAX / 2);
         let scope = LayoutScope::enter(&layout);
         let accounts = Counted::default();
         let caps = provider(&env, &bin, &project, &accounts);
@@ -138,6 +142,18 @@ impl Case {
             _scope: scope,
             _root: root,
         }
+    }
+
+    pub(super) fn state_root(&self) -> PathBuf {
+        layout_of(&self.env).state_root().to_path_buf()
+    }
+
+    /// The private home of every run that has files.
+    pub(super) fn agent_homes(&self) -> Vec<PathBuf> {
+        fs::read_dir(layout_of(&self.env).agents())
+            .expect("the agents folder")
+            .map(|entry| entry.expect("an entry").path().join("home"))
+            .collect()
     }
 
     /// Puts a fake program of a name where the harness is found.
@@ -179,6 +195,40 @@ impl Case {
         });
         assert!(found, "the agent printed {seen:?}");
     }
+}
+
+/// Signs account 7 of a harness in with a made-up record whose access token lapses at
+/// `expires`, in seconds since the epoch. Output: the sign-in home.
+pub(super) fn signed_in(state_root: &Path, harness: &str, expires: u64) -> PathBuf {
+    let home = super::account_home::sign_in_home(state_root, harness, 7);
+    fs::create_dir_all(&home).expect("a sign-in home");
+    let (name, record) = if harness == "codex" {
+        let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(format!(r#"{{"exp":{expires}}}"#));
+        let record = serde_json::json!({
+            "OPENAI_API_KEY": "key-never-copied",
+            "tokens": {
+                "access_token": format!("head.{claims}.sig"),
+                "account_id": "acct",
+                "id_token": "head.claims.signature-never-copied",
+                "refresh_token": "refresh-never-copied",
+            },
+        });
+        ("auth.json", record)
+    } else {
+        let record = serde_json::json!({
+            "claudeAiOauth": {
+                "accessToken": "access-value",
+                "expiresAt": expires.saturating_mul(1000),
+                "refreshToken": "refresh-never-copied",
+                "scopes": ["user:inference"],
+            },
+            "mcpOAuth": { "other": "other-never-copied" },
+        });
+        (".credentials.json", record)
+    };
+    fs::write(home.join(name), record.to_string()).expect("a record");
+    home
 }
 
 /// The host's state tables, so settings can be saved and read.
