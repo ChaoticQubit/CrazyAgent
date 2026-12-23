@@ -218,3 +218,13 @@ test("each long list turns its own page", async () => {
     ]);
   }
 });
+
+test("the desktop opens a terminal of a harness session or of an agent that is not running", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_harness_unserved") }));
+  const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
+  const terminals = (page) => actions(page).filter((id) => id.startsWith("term:"));
+  assert.deepEqual(terminals(desktop.page), ["term:session:claude-code:p1", "term:session:codex:p1", "term:agent:ag-2"]);
+  assert.deepEqual(terminals(tui.page), []);
+  await plugin.act("start", { harness: "codex", "task.0": "x" });
+  assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
+});

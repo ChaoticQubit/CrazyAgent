@@ -32,9 +32,22 @@ const page = {
   unserved: new Set<string>(),
   harnesses: new Map<string, string>(),
   read: new Map<string, Transcript>(),
+  desktop: false,
 };
 
 const harnessName = (id: string): string => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
+
+/** The buttons that open a harness's own terminal session on the project, on the desktop
+ * only, where the frame draws terminals. */
+function sessions(project: string): Tree[] {
+  const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
+  if (!page.desktop || !actionable(project) || offered.length === 0) return [];
+  return [row(...offered.map((harness) => button(`Open ${harness.label} terminal`, `term:session:${harness.value}:${project}`)))];
+}
+
+function terminal(id: string): Tree[] {
+  return page.desktop ? [button("Open terminal", `term:agent:${id}`)] : [];
+}
 
 function startForm(): Tree {
   const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
@@ -58,7 +71,7 @@ function buttons(agent: Agent): Tree[] {
   const kept = page.read.has(id) ? [output] : [];
   if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
   if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
-  return [...kept, button("Start again", `restart:${id}`)];
+  return [...kept, button("Start again", `restart:${id}`), ...terminal(id)];
 }
 
 async function card(host: Host, agent: Agent): Promise<Tree> {
@@ -135,6 +148,7 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     startForm(),
+    ...sessions(project),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
     ...pager("open", all.value.more && open.length === LIST_PAGE),
@@ -149,6 +163,7 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
  * nothing owns. Inputs: the bound host and the render input.
  * Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
+  page.desktop = input.client === "desktop";
   if (input.page === "cleanup") return reply(await settingsPage(host));
   if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }));
   if (input.target.id !== page.project) {
