@@ -18,11 +18,14 @@ use serde::Deserialize;
 use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::layout::installed_layout;
 use crate::model_rows::ModelRows;
 use crate::project_policy::PolicyCaps;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_install::InstallCaps;
+use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_service::{OsManager, ServiceCaps, host_service};
@@ -240,6 +243,7 @@ impl Dispatch {
             storage: &storage,
             state_root: &self.state_root,
         };
+        let programs = installed_layout().map(HostPrograms::new);
         let providers = Providers {
             questions: &questions,
             model_rows: &models,
@@ -256,6 +260,11 @@ impl Dispatch {
             secrets: &secrets,
             net: &net,
             exec: self.exec.as_ref().map_or(Providers::NONE.exec, |exec| exec),
+            process: &InstallCaps::HOST,
+            programs: match &programs {
+                Some(programs) => programs,
+                None => Providers::NONE.programs,
+            },
             ..Providers::NONE
         };
         let served = served();

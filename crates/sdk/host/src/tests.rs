@@ -462,6 +462,7 @@ fn a_granted_call_reaches_the_provider_once() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -503,6 +504,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -550,6 +552,7 @@ fn an_unknown_plugin_is_refused() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -600,6 +603,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -640,6 +644,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -680,6 +685,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -725,6 +731,7 @@ fn each_secrets_call_needs_its_own_grant() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -770,6 +777,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -818,6 +826,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -968,6 +977,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -1021,6 +1031,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
+        programs: &crate::generated::Unprovided,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
         model_store: &crate::generated::Unprovided,
@@ -1215,6 +1226,8 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
+    seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
+    seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
     seen(
         sdk::generated::exec::Provide::start(
             none.exec,
@@ -1568,5 +1581,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 95);
+    assert_eq!(kernel, 97);
 }

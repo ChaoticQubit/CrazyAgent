@@ -1,8 +1,11 @@
-events "Follow the harness update settings as they change"
+events "Follow harness installs, updates and their settings"
 enum UpdateMode { check_and_update, check_only, off }
 enum CheckWhen { on_button, on_open }
 enum OnlineLookup { on, off }
 enum InstallFromApp { on, off }
+enum QueueVerb { install, update }
+type Pending { id: text, verb: QueueVerb }
+type Ended { id: text, ok: bool, code: option<text>, output: bytes, ended_ms: u64 }
 type UpdateSettings { mode: UpdateMode, when: CheckWhen, online: OnlineLookup, install: InstallFromApp }
 capability installer.settings() -> UpdateSettings
   tier: t2
@@ -15,3 +18,48 @@ capability installer.save_settings(settings: UpdateSettings) -> unit
   access: write
   words: "Change how the app installs and updates agent harnesses"
   emits: HarnessUpdateSettingsSaved { settings: UpdateSettings }
+capability installer.install(id: text) -> unit
+  tier: t3
+  needs: installer.write
+  access: write
+  words: "Install an agent harness"
+  emits: HarnessQueued { id: text }
+capability installer.update(id: text) -> unit
+  tier: t3
+  needs: installer.write
+  access: write
+  words: "Update an agent harness"
+  emits: HarnessQueued { id: text }
+capability installer.install_many(ids: list<text>) -> unit
+  tier: t3
+  needs: installer.write
+  access: write
+  words: "Install several agent harnesses"
+  emits: HarnessQueued { id: text }
+capability installer.queued() -> list<text>
+  tier: t2
+  needs: installer.read
+  access: read
+  words: "See which harness installs are waiting"
+capability installer.last(id: text) -> option<Ended>
+  tier: t2
+  needs: installer.read
+  access: read
+  words: "Read how a harness install last ended"
+capability installer.take() -> option<Pending>
+  tier: t2
+  needs: installer.drain
+  access: write
+  words: "Start the next waiting harness install"
+capability installer.run() -> Ended
+  tier: t2
+  needs: installer.drain
+  access: write
+  words: "Run the started harness install"
+capability installer.finish(ended: Ended) -> unit
+  tier: t2
+  needs: installer.drain
+  access: write
+  words: "Record how a harness install ended"
+  emits: HarnessInstallEnded { ended: Ended }
+  emits: HarnessUpdateEnded { ended: Ended }

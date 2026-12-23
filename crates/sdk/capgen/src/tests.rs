@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 155] = [
+const SHIPPED_ACCESS: [(&str, Access); 171] = [
     ("agents.accept", Access::Write),
     ("agents.branches", Access::Read),
     ("agents.changes", Access::Read),
@@ -1132,8 +1132,20 @@ const SHIPPED_ACCESS: [(&str, Access); 155] = [
     ("fs.move_home", Access::Write),
     ("fs.move_project", Access::Write),
     ("fs.watch_home", Access::Read),
+    ("harness.choose_path", Access::Write),
+    ("harness.find", Access::Read),
+    ("harness.list", Access::Read),
+    ("harness.versions", Access::Read),
+    ("installer.finish", Access::Write),
+    ("installer.install", Access::Write),
+    ("installer.install_many", Access::Write),
+    ("installer.last", Access::Read),
+    ("installer.queued", Access::Read),
+    ("installer.run", Access::Write),
     ("installer.save_settings", Access::Write),
     ("installer.settings", Access::Read),
+    ("installer.take", Access::Write),
+    ("installer.update", Access::Write),
     ("landing.diff", Access::Read),
     ("message_rows.delivered_into", Access::Write),
     ("message_rows.mark", Access::Write),
@@ -1190,6 +1202,8 @@ const SHIPPED_ACCESS: [(&str, Access); 155] = [
     ("model_store.usage_table", Access::Read),
     ("net.request", Access::Write),
     ("process.install", Access::Write),
+    ("programs.find", Access::Read),
+    ("programs.pin", Access::Read),
     ("project_policy.get", Access::Read),
     ("project_policy.save", Access::Write),
     ("project_rows.page", Access::Read),
@@ -1226,6 +1240,8 @@ const SHIPPED_ACCESS: [(&str, Access); 155] = [
     ("service.uninstall", Access::Write),
     ("settings.quit", Access::Read),
     ("settings.save_quit", Access::Write),
+    ("setup.run", Access::Write),
+    ("setup.status", Access::Read),
     ("storage.get", Access::Read),
     ("storage.keys", Access::Read),
     ("storage.put", Access::Write),

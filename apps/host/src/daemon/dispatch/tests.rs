@@ -34,6 +34,7 @@ fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatc
         Arc::clone(serving),
     )
 }
+use std::sync::OnceLock;
 
 /// A dispatcher over a fresh host store, its switches loaded after the seed ran. Input: the
 /// seed, run on the store's writer first. Output: the folder that holds the store, a writer
@@ -624,4 +625,32 @@ fn model_check_answers_while_another_write_holds_the_lock() {
     let reply = call_during_a_write(&dispatch, "model.check", &input);
     assert_eq!(reply["output"]["accepted"], true, "{reply}");
     serving.join().unwrap();
+}
+
+/// The installer and setup reads are served to a plugin that holds them, and the program
+/// search is absent while no host layout is recorded.
+#[test]
+fn a_client_reads_the_installer_queue_and_finds_no_programs_without_a_layout() {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new_serving(
+            &[
+                ("screen", Tier::T3, &["installer.read", "setup.read"]),
+                (
+                    "installers",
+                    Tier::T2,
+                    &["storage.read", "storage.write", "programs.find"],
+                ),
+            ],
+            &[("installer", "installers"), ("setup", "installers")],
+            &PERMISSIONS,
+        )
+        .unwrap()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let queued = call(&dispatch, "screen", Phase::Render, "installer.queued", "{}");
+    assert_eq!(queued["output"], json!([]), "{queued}");
+    let tools = call(&dispatch, "screen", Phase::Render, "setup.status", "{}");
+    assert_eq!(tools["refusal"]["code"], "cap_provider_absent", "{tools}");
 }
