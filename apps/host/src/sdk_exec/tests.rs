@@ -472,7 +472,11 @@ fn a_git_launch_sees_the_git_kind_pairs() {
     let run = case.start(A, launch).expect("the git run starts");
     let (text, code) = case.output(A, run);
     assert_eq!(code, Some(0), "{text}");
-    for pair in ["GIT_ATTR_NOSYSTEM=1", "GIT_GRAFT_FILE=/dev/null"] {
+    for pair in [
+        "GIT_ATTR_NOSYSTEM=1",
+        "GIT_GRAFT_FILE=/dev/null",
+        "GIT_ALLOW_PROTOCOL=",
+    ] {
         assert!(text.lines().any(|line| line == pair), "{pair}: {text}");
     }
     let run = case

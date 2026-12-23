@@ -218,6 +218,45 @@ interface fs {
   move-home: func(target: pick) -> result<home-moved, refusal>;
 }
 
+interface landing-types {
+  enum diff-status {
+    added,
+    deleted,
+    modified,
+    renamed,
+    copied,
+  }
+
+  record diff-file {
+    old-path: option<string>,
+    new-path: option<string>,
+    status: diff-status,
+    old-mode: option<u32>,
+    new-mode: option<u32>,
+    similarity: option<u16>,
+    binary: bool,
+    hunks: u32,
+  }
+
+  record diff {
+    files: list<diff-file>,
+    total: u32,
+    cut: bool,
+  }
+}
+
+interface landing {
+  use sdk-types.{refusal};
+  use landing-types.{diff as landing-diff};
+
+  diff: func(
+    folder: string,
+    %from: string,
+    to: string,
+    after: u32,
+  ) -> result<landing-diff, refusal>;
+}
+
 interface message-rows-types {
   enum party-kind {
     owner,
@@ -848,6 +887,7 @@ world plugin {
   import events;
   import exec;
   import fs;
+  import landing;
   import message-rows;
   import model;
   import model-rows;

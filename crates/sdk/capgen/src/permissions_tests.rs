@@ -111,6 +111,26 @@ fn the_permission_table_lists_every_capability() {
 }
 
 #[test]
+fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
+    let loaded = caps();
+    let files = permissions(&borrowed(&loaded), &repo("plugins")).expect("the tables generate");
+    let text = &files[0].1;
+    let mut marked: Vec<&str> = loaded
+        .iter()
+        .flat_map(|(_, file)| file.capabilities.iter())
+        .filter(|capability| capability.confirm)
+        .map(|capability| capability.name.as_str())
+        .collect();
+    marked.sort_unstable();
+    assert_eq!(marked, ["workflow.cancel", "workflow.start"]);
+    let flat: String = text.split_whitespace().collect();
+    assert!(flat.contains(&format!(
+        "pubconstCONFIRMED:[&str;{}]=[\"workflow.cancel\",\"workflow.start\"];",
+        marked.len()
+    )));
+}
+
+#[test]
 fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
     let root = plugins(
         "sorted",

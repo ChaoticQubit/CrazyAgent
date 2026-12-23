@@ -1,0 +1,8 @@
+enum DiffStatus { added, deleted, modified, renamed, copied }
+type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32 }
+type Diff { files: list<DiffFile>, total: u32, cut: bool }
+capability landing.diff(folder: text, from: text, to: text, after: u32) -> Diff
+  tier: kernel
+  needs: landing.read
+  access: read
+  words: "Read which files changed between two points of your project's history"

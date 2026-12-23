@@ -1,7 +1,7 @@
 use sdk::Refusal;
 use sdk::generated::{
-    context_rows, editor, events, exec, fs, message_rows, model_rows, net, process, project_rows,
-    sandbox, secrets, service, settings, storage, update, workflow_graphs,
+    context_rows, editor, events, exec, fs, landing, message_rows, model_rows, net, process,
+    project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -134,6 +134,19 @@ impl fs::Provide for Unprovided {
         _caller: &'static str,
         _target: sdk::generated::fs::Pick,
     ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
+        Err(unprovided())
+    }
+}
+
+impl landing::Provide for Unprovided {
+    fn diff(
+        &self,
+        _caller: &'static str,
+        _folder: alloc::string::String,
+        _from: alloc::string::String,
+        _to: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::landing::Diff, Refusal> {
         Err(unprovided())
     }
 }
@@ -438,6 +451,7 @@ impl Providers<'static> {
         events: &Unprovided,
         exec: &Unprovided,
         fs: &Unprovided,
+        landing: &Unprovided,
         message_rows: &Unprovided,
         model_rows: &Unprovided,
         net: &Unprovided,
