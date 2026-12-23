@@ -28,6 +28,5 @@ GEMINI.md
 !**/tests/**/*.md
 !**/fixtures/**/*.md
 docs/*
-!docs/harness-manifests.md
 research_notes/
 reports/

@@ -71,47 +71,28 @@ The service is a launchd agent on macOS, a systemd user unit on Linux and a logo
 
 - macOS
 - Rust toolchain with edition 2024 support (tested with Rust 1.99.1)
-- Node.js and npm, to build the desktop app's frontend
+- Node.js, for the JavaScript tests, and Bun for the rcli host
 - The harnesses you plan to use, installed and on your `PATH`
 
 ## Build
 
 ```sh
 cargo fetch --locked
-npm --prefix apps/desktop ci --ignore-scripts
 make build
 ```
 
-The Makefile runs Cargo and npm offline, so fetch the locked dependencies once first. `make build` builds the desktop frontend into `apps/desktop/dist` before the Rust workspace, because the desktop app embeds it. The binary is `target/debug/crazyagent`.
+The Makefile runs Cargo offline, so fetch the locked dependencies once first. `make build` builds the whole workspace: `crazyagent-host`, `crazyagent-tui` and the desktop app, `crazyagent-desktop-shell`, in `target/debug`.
 
-The macOS app icon ships as a prebuilt `apps/desktop/src-tauri/icons/Assets.car`, compiled from `icons/AppIcon.icon`, so no build runs `actool`. After changing `AppIcon.icon`, run `scripts/release/assets-car.sh` on macOS 26 with Xcode 26 or newer and commit `Assets.car` with `Assets.car.sha256`; the desktop tests fail until both match the icon.
+The macOS app icon ships as a prebuilt `apps/desktop-shell/icons/Assets.car`, compiled from `icons/AppIcon.icon`, so no build runs `actool`. After changing `AppIcon.icon`, run `scripts/release/assets-car.sh` on macOS 26 with Xcode 26 or newer and commit `Assets.car` with `Assets.car.sha256`.
 
-## Run the engine
-
-Pick a private folder for the engine, write a minimal settings file, then start the engine:
+## Run
 
 ```sh
-mkdir -m 700 -p "$HOME/.crazyagent"
-printf 'version = 1\ntimeout_ms = 5000\nallowed_destinations = []\n' > "$HOME/.crazyagent/global.toml"
-chmod 600 "$HOME/.crazyagent/global.toml"
-target/debug/crazyagent engine "$HOME/.crazyagent" "$HOME/.crazyagent/global.toml" "$HOME/.crazyagent/project.toml" engine.sock --writable-settings
+target/debug/crazyagent-host
+target/debug/crazyagent-tui
 ```
 
-The engine prints `ready` and listens on `$HOME/.crazyagent/engine.sock`. Stop it with Ctrl-C.
-
-## Run the TUI
-
-```sh
-target/debug/crazyagent tui "$HOME/.crazyagent/engine.sock"
-```
-
-## Run the desktop app
-
-```sh
-cd apps/desktop
-npm ci
-CRAZYAGENT_DESKTOP_SOCKET="$HOME/.crazyagent/engine.sock" npm run tauri dev
-```
+The host takes `--background` or `--stop-with-stdin`. The terminal app takes the host's socket as an optional argument.
 
 ## Tests
 
@@ -119,7 +100,7 @@ CRAZYAGENT_DESKTOP_SOCKET="$HOME/.crazyagent/engine.sock" npm run tauri dev
 make check
 ```
 
-This checks formatting and lint, runs the Rust and Node test suites, builds, and runs the tests again. Run `make help` for the narrower commands.
+This checks formatting and lint, runs the Rust, Node and Bun test suites and builds the workspace. Run `make help` for the narrower commands.
 
 ## Security model
 
