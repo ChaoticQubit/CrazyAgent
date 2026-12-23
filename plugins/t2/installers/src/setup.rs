@@ -60,7 +60,11 @@ pub(crate) fn skipped(keep: &mut dyn Runs) -> Result<Vec<String>, Refusal> {
     let stored = keep.get(SKIPPED_KEY)?.unwrap_or_default();
     Ok(STEPS
         .iter()
-        .filter(|step| stored.split(|byte| *byte == b'\n').any(|one| one == step.as_bytes()))
+        .filter(|step| {
+            stored
+                .split(|byte| *byte == b'\n')
+                .any(|one| one == step.as_bytes())
+        })
         .map(|step| step.to_string())
         .collect())
 }
@@ -103,18 +107,19 @@ impl Serve for Setup {
 
     /// Reads the skipped first-run steps. Inputs: the bound host and the caller. Output: the
     /// ids, or the refusal.
-    fn skipped(
-        &self,
-        host: &dyn sdk::Host,
-        _caller: &'static str,
-    ) -> Result<Vec<String>, Refusal> {
+    fn skipped(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Vec<String>, Refusal> {
         skipped(&mut Bus(host))
     }
 
     /// Records a skipped first-run step and tells watchers. Inputs: the bound host, the
     /// caller and the step id. Output: nothing, or the refusal. A refused event costs only a
     /// redraw.
-    fn skip(&self, host: &dyn sdk::Host, _caller: &'static str, step: String) -> Result<(), Refusal> {
+    fn skip(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        step: String,
+    ) -> Result<(), Refusal> {
         skip(&mut Bus(host), &step)?;
         let _ = setup::emit_setup_skipped(host, &SetupSkipped { step });
         Ok(())

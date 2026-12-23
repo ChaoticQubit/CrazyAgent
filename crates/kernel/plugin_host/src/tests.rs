@@ -1019,7 +1019,11 @@ fn a_ui_manifest_watches_only_the_events_of_a_stem_it_reads() {
         let (read, events) = (format!("{stem}.read"), format!("{stem}.events"));
         assert_eq!(ui_holding(&[&read, &events]), Ok(()), "{stem}");
         for unread in [vec![events.as_str()], vec![&events, "projects.read"]] {
-            assert_eq!(ui_holding(&unread), Err("plugin_manifest_not_allowed"), "{unread:?}");
+            assert_eq!(
+                ui_holding(&unread),
+                Err("plugin_manifest_not_allowed"),
+                "{unread:?}"
+            );
         }
     }
     assert_eq!(

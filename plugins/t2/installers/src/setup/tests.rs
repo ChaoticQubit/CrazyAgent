@@ -86,7 +86,11 @@ fn a_skipped_step_is_kept_once_and_in_the_apps_order() {
 fn a_step_the_app_does_not_have_is_not_stored() {
     let mut memory = pinned();
     for step in ["", "tool", "tools\naccounts"] {
-        assert_eq!(skip(&mut memory, step), Err(failed(STEP_UNKNOWN)), "{step:?}");
+        assert_eq!(
+            skip(&mut memory, step),
+            Err(failed(STEP_UNKNOWN)),
+            "{step:?}"
+        );
     }
     assert!(skipped(&mut memory).unwrap().is_empty());
 }

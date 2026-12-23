@@ -68,6 +68,21 @@ test("a burst of events during one draw causes one more draw, not one each", asy
   assert.equal(rendersOf(alpha), 3);
 });
 
+test("after one plugin's write, the feed draws the other plugin on the page again", async () => {
+  const wrote = { link: { state: "connected" }, kinds: ["projects.ProjectsChanged"], refused: [] };
+  const env = fed([wrote]);
+  const places = place({}, { plugin: "beta", page: "two", label: "Two" });
+  const { root, workers } = setup({ places, hash: "#/home", ...env });
+  const [acting, sibling] = workers;
+  acting.reply({ ...page("A", [GO]), kinds: ["projects.ProjectsChanged"] });
+  sibling.reply({ ...page("B"), kinds: ["projects.ProjectsChanged"] });
+  where(root, (node) => node.tag === "button" && node.own === "Go")[0].click();
+  assert.equal(actsOf(acting).length, 1);
+  assert.equal(rendersOf(sibling), 1);
+  await env.timers.fire(PULL_MS);
+  assert.equal(rendersOf(sibling), 2);
+});
+
 test("a plugin the host refuses to feed says so on its page, until a pull no longer names it", async () => {
   const refused = { link: { state: "connected" }, kinds: [], refused: [{ plugin: "alpha" }] };
   const env = fed([refused]);
