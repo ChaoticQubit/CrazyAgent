@@ -34,7 +34,7 @@ enum Want {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Folder {
     SetHome,
-    NewFolder,
+    New,
     MoveHome,
 }
 
@@ -46,7 +46,7 @@ impl Folder {
     pub(super) fn of(capability: &str) -> Option<Self> {
         match capability {
             "owner.set_projects_folder" => Some(Self::SetHome),
-            "owner.new_project_folder" => Some(Self::NewFolder),
+            "owner.new_project_folder" => Some(Self::New),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -55,7 +55,7 @@ impl Folder {
     fn words(self) -> &'static str {
         match self {
             Self::SetHome => "Choose the folder that holds your projects",
-            Self::NewFolder => "Make a new folder in your projects folder",
+            Self::New => "Make a new folder in your projects folder",
             Self::MoveHome => "Move your projects and your projects folder to a folder you pick",
         }
     }
@@ -64,7 +64,7 @@ impl Folder {
         match self {
             Self::SetHome => Some(Title::SetHome),
             Self::MoveHome => Some(Title::MoveHome),
-            Self::NewFolder => None,
+            Self::New => None,
         }
     }
 }
@@ -211,7 +211,7 @@ impl Session {
             return answered(failed("sdk_input_invalid"));
         };
         let detail = match folder {
-            Folder::NewFolder => match input["name"].as_str() {
+            Folder::New => match input["name"].as_str() {
                 Some(name) => name.to_owned(),
                 None => return answered(failed("sdk_input_invalid")),
             },
@@ -313,7 +313,7 @@ impl Session {
         }
         if let Want::Folder { folder, chosen } = &held.want {
             let value = match folder {
-                Folder::NewFolder => Some(held.input.clone()),
+                Folder::New => Some(held.input.clone()),
                 Folder::SetHome | Folder::MoveHome => chosen.clone(),
             };
             let Some(value) = value else {
@@ -366,7 +366,7 @@ impl Session {
     ) -> Value {
         let picking = match folder {
             Folder::SetHome => "set_home",
-            Folder::NewFolder => "new_folder",
+            Folder::New => "new_folder",
             Folder::MoveHome => "move_home",
         };
         let value = Value::from(value).to_string();
