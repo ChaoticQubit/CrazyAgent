@@ -21,9 +21,7 @@ use crate::layout::{self, HostLayout};
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
 use crate::sdk_exec::{self, ExecCaps};
-#[cfg(unix)]
 use crate::sdk_install::drain;
-#[cfg(unix)]
 use crate::sdk_install::programs::HostPrograms;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
@@ -208,7 +206,6 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool) -> String {
             resumed,
             Arc::clone(&running),
         ));
-        #[cfg(unix)]
         let jobs = match drain_job(layout, &running) {
             Ok(job) => jobs.with(job),
             Err(error) => {
@@ -312,7 +309,6 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
 /// The tick's job that installs what the installer queue holds, over a writer of its own.
 /// Inputs: the layout and the serving flag its writes are fenced by. Output: the job, or
 /// the error opening the store.
-#[cfg(unix)]
 fn drain_job(layout: &HostLayout, serving: &Arc<Serving>) -> Result<tick::Job, StorageError> {
     let writer = store::open(layout.state_root())?;
     let switches = HostSwitches::load(&writer);

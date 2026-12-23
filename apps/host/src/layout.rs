@@ -562,6 +562,7 @@ fn refuse_outside(
 /// retained root, confines to the worktree, on Unix adds the agent's short temp folder, and
 /// installs the profile. Inputs: the layout and the launch's folders and choices. Output:
 /// the installed sandbox, or the refusal.
+#[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox(
     layout: &HostLayout,
     project_root: &Path,
