@@ -54,6 +54,20 @@ test("the feed pulls what placed plugins watch, one pull at a time, and draws wh
   assert.equal(env.timers.waiting(PULL_MS), 1);
 });
 
+test("a burst of events during one draw causes one more draw, not one each", async () => {
+  const more = { link: { state: "connected" }, kinds: ["wf.Ran"], refused: [] };
+  const env = fed([more, more, more, more]);
+  const { workers } = setup({ places: place({}), hash: "#/home", ...env });
+  const [alpha] = workers;
+  alpha.reply({ ...page("A"), kinds: ["wf.Ran"] });
+  for (let at = 0; at < 4; at += 1) await env.timers.fire(PULL_MS);
+  assert.equal(rendersOf(alpha), 2, "one draw is running");
+  alpha.reply({ ...page("A"), kinds: ["wf.Ran"] });
+  assert.equal(rendersOf(alpha), 3, "one more draws what arrived meanwhile");
+  alpha.reply({ ...page("A"), kinds: ["wf.Ran"] });
+  assert.equal(rendersOf(alpha), 3);
+});
+
 test("a plugin the host refuses to feed says so on its page, until a pull no longer names it", async () => {
   const refused = { link: { state: "connected" }, kinds: [], refused: [{ plugin: "alpha" }] };
   const env = fed([refused]);

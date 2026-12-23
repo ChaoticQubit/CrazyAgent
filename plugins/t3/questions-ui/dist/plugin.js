@@ -978,8 +978,10 @@ const { reply, stack, text } = __m0;
 const { press } = __m6;
 const { questions } = __m5;
 
+const KINDS = ["questions.QuestionAsked", "questions.QuestionSettled"];
+
 async function render(host      , input             )                       {
-  if (input.target.kind !== "project") return reply(stack(text("Open a project to see its questions.", "muted")));
+  if (input.target.kind !== "project") return reply(stack(text("Open a project to see its questions.", "muted")), KINDS);
   return questions(host, input.target.id);
 }
 

@@ -4,6 +4,8 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
+const KINDS = ["projects.ProjectsChanged"];
+
 const CARDS_PER_PAGE = 32;
 const NAV_ROWS = 64;
 const COLUMNS = 3;
@@ -78,7 +80,7 @@ async function nav(host: Host): Promise<Tree> {
 /** Draws the sidebar's project list for the page "nav", else Home's project cards. Inputs: the
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
-  return reply(input.page === "nav" ? await nav(host) : await grid(host));
+  return reply(input.page === "nav" ? await nav(host) : await grid(host), KINDS);
 }
 
 /** Turns the pages of the cards; "retry" changes nothing and the redraw reads again. Inputs:

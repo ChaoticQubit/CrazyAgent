@@ -1704,7 +1704,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 19] = [
     BundledGrant {
         plugin: "models-ui",
         tier: Tier::T3,
-        permissions: &["model.read", "model.write"],
+        permissions: &["model.events", "model.read", "model.write"],
         essential: false,
         capabilities: &[],
         subscribes: &[],
@@ -1715,6 +1715,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 19] = [
         permissions: &[
             "project_policy.read",
             "project_policy.write",
+            "projects.events",
             "projects.read",
             "projects.remove",
             "projects.write",
@@ -1734,7 +1735,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 19] = [
     BundledGrant {
         plugin: "projects-ui",
         tier: Tier::T3,
-        permissions: &["projects.read"],
+        permissions: &["projects.events", "projects.read"],
         essential: false,
         capabilities: &[],
         subscribes: &[],
@@ -1742,7 +1743,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 19] = [
     BundledGrant {
         plugin: "questions-ui",
         tier: Tier::T3,
-        permissions: &["questions.answer", "questions.read"],
+        permissions: &["questions.answer", "questions.events", "questions.read"],
         essential: false,
         capabilities: &[],
         subscribes: &[],
@@ -1766,7 +1767,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 19] = [
     BundledGrant {
         plugin: "usage-ui",
         tier: Tier::T3,
-        permissions: &["model.read", "model.write"],
+        permissions: &["model.events", "model.read", "model.write"],
         essential: false,
         capabilities: &[],
         subscribes: &[],

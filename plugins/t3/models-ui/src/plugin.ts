@@ -4,13 +4,15 @@ import { reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { accountsAct, accountsPage } from "./accounts.ts";
 import { poolsAct, poolsPage } from "./pools.ts";
 
+const KINDS = ["model.ModelChanged"];
+
 let page = "accounts";
 
 /** Draws Settings' Pools page for the page "pools", else Accounts. Inputs: the bound host and
  * the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   page = input.page;
-  return reply(page === "pools" ? await poolsPage(host) : await accountsPage(host));
+  return reply(page === "pools" ? await poolsPage(host) : await accountsPage(host), KINDS);
 }
 
 /** Runs one press. Inputs: the bound host and the action with its input values. Output: none. */
