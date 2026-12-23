@@ -6,6 +6,8 @@ type Accepted { commit: text }
 type BranchList { items: list<text> }
 enum CleanupMode { after_days, once_landed, manual }
 type CleanupSettings { mode: CleanupMode, days: u16 }
+enum LandingMode { squash, merge }
+type Landing { branch: option<text>, mode: LandingMode }
 type LeftoverList { items: list<text>, more: bool }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 enum DiffStatus { added, deleted, modified, renamed, copied }
@@ -99,6 +101,17 @@ capability agent_desk.finished(project: text, after: u32) -> AgentList
   access: read
   words: "See your agents and what they changed"
 capability agent_desk.remove(id: text) -> unit
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
+capability agent_desk.landing(project: text) -> Landing
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.save_landing(project: text, landing: Landing) -> unit
   tier: t2
   needs: agent_desk.confirm
   access: write

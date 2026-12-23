@@ -199,6 +199,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::RemoveOutput::from),
             )
         }
+        "agent_desk.landing" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::LandingInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_landing(p0)
+                    .map(agent_desk::LandingOutput::from),
+            )
+        }
+        "agent_desk.save_landing" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::SaveLandingInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_save_landing(p0, p1)
+                    .map(agent_desk::SaveLandingOutput::from),
+            )
+        }
         "agent_desk.cleanup" => {
             crate::wire::call_input::<agent_desk::CleanupInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -308,6 +323,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "agents.remove" => {
             let (p0,) = crate::wire::call_input::<agents::RemoveInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_remove(p0).map(agents::RemoveOutput::from))
+        }
+        "agents.landing" => {
+            let (p0,) = crate::wire::call_input::<agents::LandingInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_landing(p0).map(agents::LandingOutput::from))
+        }
+        "agents.save_landing" => {
+            let (p0, p1) = crate::wire::call_input::<agents::SaveLandingInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_save_landing(p0, p1)
+                    .map(agents::SaveLandingOutput::from),
+            )
         }
         "agents.cleanup" => {
             crate::wire::call_input::<agents::CleanupInput>(input)?.into_parts();
@@ -1389,6 +1415,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.commit_owner_files" => Some(&super::agent_desk::COMMIT_OWNER_FILES),
         "agent_desk.finished" => Some(&super::agent_desk::FINISHED),
         "agent_desk.remove" => Some(&super::agent_desk::REMOVE),
+        "agent_desk.landing" => Some(&super::agent_desk::LANDING),
+        "agent_desk.save_landing" => Some(&super::agent_desk::SAVE_LANDING),
         "agent_desk.cleanup" => Some(&super::agent_desk::CLEANUP),
         "agent_desk.save_cleanup" => Some(&super::agent_desk::SAVE_CLEANUP),
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),
@@ -1411,6 +1439,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.commit_owner_files" => Some(&super::agents::COMMIT_OWNER_FILES),
         "agents.finished" => Some(&super::agents::FINISHED),
         "agents.remove" => Some(&super::agents::REMOVE),
+        "agents.landing" => Some(&super::agents::LANDING),
+        "agents.save_landing" => Some(&super::agents::SAVE_LANDING),
         "agents.cleanup" => Some(&super::agents::CLEANUP),
         "agents.save_cleanup" => Some(&super::agents::SAVE_CLEANUP),
         "agents.leftovers" => Some(&super::agents::LEFTOVERS),

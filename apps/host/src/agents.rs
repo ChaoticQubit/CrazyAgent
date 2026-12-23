@@ -17,7 +17,7 @@ use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings, Diff,
-    LeftoverList, SignIn,
+    Landing, LeftoverList, SignIn,
 };
 
 use crate::layout::{HostLayout, agent_sandbox_running};
@@ -31,6 +31,9 @@ mod finished;
 mod git;
 pub(crate) mod host;
 mod land;
+mod landing_choice;
+#[cfg(all(test, unix))]
+mod landing_choice_tests;
 mod page;
 mod records;
 mod sign_in;
@@ -836,6 +839,22 @@ impl agents::Provide for AgentCaps {
         Ok(BranchList { items })
     }
 
+    fn landing(&self, _: &'static str, project: String) -> Result<Landing, Refusal> {
+        self.project_root(&project)?;
+        Ok(Self::landing_of(&self.held(), &project))
+    }
+
+    fn save_landing(
+        &self,
+        _: &'static str,
+        project: String,
+        landing: Landing,
+    ) -> Result<(), Refusal> {
+        let root = self.project_root(&project)?;
+        let held = self.held();
+        Self::keep_landing(&held, &self.git(&root), project, landing)
+    }
+
     fn commit_owner_files(
         &self,
         _: &'static str,
@@ -963,8 +982,19 @@ impl AgentCaps {
         } = asked;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
-        let base = git.id(&Verb::Head).map_err(failed)?;
-        let target = git.current_branch().map_err(failed)?;
+        let (base, target) = match Self::landing_of(held, &project).branch {
+            Some(branch) => {
+                let tip = Verb::BranchCommit {
+                    branch: branch.clone(),
+                };
+                let gone = |_| failed("agents_landing_branch_gone");
+                (git.id(&tip).map_err(gone)?, branch)
+            }
+            None => (
+                git.id(&Verb::Head).map_err(failed)?,
+                git.current_branch().map_err(failed)?,
+            ),
+        };
         let now = now_ms();
         let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
         let mut record = Record {
@@ -981,6 +1011,7 @@ impl AgentCaps {
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
+            landed_on: None,
         };
         Self::put(held, record.clone())?;
         let launched = self

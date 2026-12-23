@@ -635,6 +635,14 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
+    fn landing(&self, _: &'static str, _: String) -> Result<agents::Landing, Refusal> {
+        Err(absent())
+    }
+
+    fn save_landing(&self, _: &'static str, _: String, _: agents::Landing) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
     fn cleanup(&self, _: &'static str) -> Result<agents::CleanupSettings, Refusal> {
         Err(absent())
     }

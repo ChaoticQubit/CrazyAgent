@@ -22,6 +22,11 @@ interface agent-desk-types {
     manual,
   }
 
+  enum landing-mode {
+    squash,
+    merge,
+  }
+
   enum diff-status {
     added,
     deleted,
@@ -70,6 +75,11 @@ interface agent-desk-types {
     days: u16,
   }
 
+  record landing {
+    branch: option<string>,
+    mode: landing-mode,
+  }
+
   record leftover-list {
     items: list<string>,
     more: bool,
@@ -115,6 +125,7 @@ interface agent-desk {
     change-list,
     cleanup-settings,
     diff as agent-desk-diff,
+    landing as agent-desk-landing,
     leftover-list,
   };
 
@@ -154,6 +165,10 @@ interface agent-desk {
 
   remove: func(id: string) -> result<_, refusal>;
 
+  landing: func(project: string) -> result<agent-desk-landing, refusal>;
+
+  save-landing: func(project: string, landing: agent-desk-landing) -> result<_, refusal>;
+
   cleanup: func() -> result<cleanup-settings, refusal>;
 
   save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
@@ -168,6 +183,11 @@ interface agents-types {
     after-days,
     once-landed,
     manual,
+  }
+
+  enum landing-mode {
+    squash,
+    merge,
   }
 
   enum diff-status {
@@ -226,6 +246,11 @@ interface agents-types {
     days: u16,
   }
 
+  record landing {
+    branch: option<string>,
+    mode: landing-mode,
+  }
+
   record leftover-list {
     items: list<string>,
     more: bool,
@@ -279,6 +304,7 @@ interface agents {
     change-list,
     cleanup-settings,
     diff as agents-diff,
+    landing as agents-landing,
     leftover-list,
     sign-in as agents-sign-in,
   };
@@ -318,6 +344,10 @@ interface agents {
   finished: func(project: string, after: u32) -> result<agent-list, refusal>;
 
   remove: func(id: string) -> result<_, refusal>;
+
+  landing: func(project: string) -> result<agents-landing, refusal>;
+
+  save-landing: func(project: string, landing: agents-landing) -> result<_, refusal>;
 
   cleanup: func() -> result<cleanup-settings, refusal>;
 

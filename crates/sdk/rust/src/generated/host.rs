@@ -104,6 +104,19 @@ pub trait Host {
     /// Calls agent_desk.remove (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.landing (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_landing(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::Landing, Refusal>;
+
+    /// Calls agent_desk.save_landing (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_save_landing(
+        &self,
+        project: alloc::string::String,
+        landing: agent_desk::Landing,
+    ) -> Result<(), Refusal>;
+
     /// Calls agent_desk.cleanup (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_cleanup(&self) -> Result<agent_desk::CleanupSettings, Refusal>;
 
@@ -214,6 +227,16 @@ pub trait Host {
 
     /// Calls agents.remove (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.landing (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_landing(&self, project: alloc::string::String) -> Result<agents::Landing, Refusal>;
+
+    /// Calls agents.save_landing (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_landing(
+        &self,
+        project: alloc::string::String,
+        landing: agents::Landing,
+    ) -> Result<(), Refusal>;
 
     /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;

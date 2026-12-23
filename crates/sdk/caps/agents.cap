@@ -6,6 +6,8 @@ type Accepted { commit: text }
 type BranchList { items: list<text> }
 enum CleanupMode { after_days, once_landed, manual }
 type CleanupSettings { mode: CleanupMode, days: u16 }
+enum LandingMode { squash, merge }
+type Landing { branch: option<text>, mode: LandingMode }
 type LeftoverList { items: list<text>, more: bool }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 enum DiffStatus { added, deleted, modified, renamed, copied }
@@ -103,6 +105,16 @@ capability agents.remove(id: text) -> unit
   needs: agents.manage
   access: write
   words: "Remove a finished agent's copy of your project"
+capability agents.landing(project: text) -> Landing
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read where accepted work lands"
+capability agents.save_landing(project: text, landing: Landing) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Choose where accepted work lands"
 capability agents.cleanup() -> CleanupSettings
   tier: kernel
   needs: agents.read

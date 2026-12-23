@@ -142,6 +142,23 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn landing(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Landing, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_landing(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _landing: sdk::generated::agents::Landing,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
     fn cleanup(
         &self,
         _caller: &'static str,
