@@ -6,21 +6,12 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bus_gateway::listener;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// How long a start waits for the host's serving line, far above any start the host makes.
 const START_WAIT: Duration = Duration::from_secs(30);
 
-/// How long one request waits to connect.
-const CONNECT_WAIT: Duration = Duration::from_secs(2);
-
-/// How long one request may take in all, connect excluded, far above any reply the host makes.
-const REQUEST_WAIT: Duration = Duration::from_secs(30);
-
-/// The most reply bytes one request reads, far above any reply the host makes.
-const REPLY_BYTES_MAX: usize = 1024 * 1024;
-
-const HELLO: &[u8] = b"{\"kind\":\"hello\"}";
+/// The probe every host answers with a frame: a close of the all-zero session.
+const PROBE: &[u8] = b"{\"op\":\"close\",\"session\":\"0000000000000000000000000000000000000000000000000000000000000000\"}";
 
 /// Why a sidecar did not come up.
 #[derive(Debug)]
@@ -247,51 +238,27 @@ impl Sidecar {
     }
 }
 
-/// Sends one framed request to the host at `endpoint` and reads the reply to the close.
-/// Input: where the host serves and the request body, at most the listener's frame bound.
-/// Output: the reply bytes, at most [`REPLY_BYTES_MAX`], all within [`REQUEST_WAIT`].
+/// Whether the host at `endpoint` answers the probe over the link.
+/// Input: where the host serves. Output: nothing when a reply frame arrives, else why not.
 ///
 /// # Errors
 ///
-/// When the body is too long, the connect or the exchange fails, the reply is longer than its
-/// bound, or the exchange outlasts its deadline.
-pub async fn request_at(endpoint: &Path, body: &[u8]) -> io::Result<Vec<u8>> {
-    request_within(endpoint, body, REQUEST_WAIT).await
-}
-
-async fn request_within(endpoint: &Path, body: &[u8], wait: Duration) -> io::Result<Vec<u8>> {
-    let length = u32::try_from(body.len())
-        .ok()
-        .filter(|length| *length as usize <= listener::FRAME_BYTES_MAX)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "request_too_long"))?;
-    let mut stream = listener::connect(endpoint, CONNECT_WAIT).await?;
-    let mut frame = length.to_be_bytes().to_vec();
-    frame.extend_from_slice(body);
-    let exchange = async {
-        stream.write_all(&frame).await?;
-        let mut reply = Vec::new();
-        (&mut stream)
-            .take(REPLY_BYTES_MAX as u64 + 1)
-            .read_to_end(&mut reply)
-            .await?;
-        if reply.len() > REPLY_BYTES_MAX {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "reply_too_long"));
-        }
-        Ok(reply)
-    };
-    tokio::time::timeout(wait, exchange)
-        .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request_timed_out"))?
-}
-
-/// Whether the host at `endpoint` answers a hello over the link.
-/// Input: where the host serves. Output: nothing when the exchange completes, else why not.
-///
-/// # Errors
-///
-/// What [`request_at`] refuses.
+/// What [`listener::exchange`] refuses.
 pub async fn reach(endpoint: &Path) -> io::Result<()> {
-    request_at(endpoint, HELLO).await.map(drop)
+    request_within(
+        endpoint,
+        PROBE,
+        Duration::from_millis(listener::EXCHANGE_MS),
+    )
+    .await
+    .map(drop)
+}
+
+/// One framed exchange with the host under a deadline. Inputs: the endpoint, the request body
+/// and the deadline, connect included. Output: the reply body, or what
+/// [`listener::exchange`] refuses.
+async fn request_within(endpoint: &Path, body: &[u8], wait: Duration) -> io::Result<Vec<u8>> {
+    listener::exchange(endpoint, body, wait).await
 }
 
 /// Stops `child` and reaps it, whether or not it already exited.
@@ -603,8 +570,13 @@ mod tests {
             "the host's single-instance lock file exists"
         );
         assert_eq!(
-            block_on(request_at(sidecar.endpoint(), b"{\"kind\":\"hello\"}")).unwrap(),
-            b""
+            block_on(listener::exchange(
+                sidecar.endpoint(),
+                PROBE,
+                Duration::from_secs(10)
+            ))
+            .unwrap(),
+            br#"{"closed":false}"#
         );
         assert!(
             block_on(reach(&endpoint)).is_ok(),
@@ -747,7 +719,8 @@ mod tests {
     #[cfg(unix)]
     mod served {
         use super::*;
-        use std::os::unix::fs::DirBuilderExt;
+        use std::io::{Read, Write};
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
         fn serve_with<F>(handler: fn(Vec<u8>) -> F, wait: Duration) -> io::Result<Vec<u8>>
         where
@@ -758,13 +731,10 @@ mod tests {
             std::fs::DirBuilder::new().mode(0o700).create(&run).unwrap();
             let endpoint = run.join("host.sock");
             block_on(async {
-                let limits = listener::ClientLimits {
-                    timeout_ms: 30_000,
-                    ..listener::ClientLimits::default()
-                };
+                let limits = listener::ClientLimits::default();
                 let bound = listener::bind(&endpoint, &limits).await.unwrap();
                 let server = tokio::spawn(listener::serve(bound, limits, handler));
-                let reply = request_within(&endpoint, HELLO, wait).await;
+                let reply = request_within(&endpoint, PROBE, wait).await;
                 server.abort();
                 reply
             })
@@ -772,10 +742,6 @@ mod tests {
 
         async fn small(_frame: Vec<u8>) -> Vec<u8> {
             b"ok".to_vec()
-        }
-
-        async fn huge(_frame: Vec<u8>) -> Vec<u8> {
-            vec![0; REPLY_BYTES_MAX + 1]
         }
 
         async fn stalled(_frame: Vec<u8>) -> Vec<u8> {
@@ -790,8 +756,22 @@ mod tests {
 
         #[test]
         fn a_reply_over_its_bound_is_an_error() {
-            let error = serve_with(huge, Duration::from_secs(20)).unwrap_err();
+            let base = tempfile::tempdir().unwrap();
+            let endpoint = base.path().join("host.sock");
+            let raw = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+            std::fs::set_permissions(&endpoint, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let host = std::thread::spawn(move || {
+                let (mut stream, _) = raw.accept().unwrap();
+                let mut request = [0u8; 4];
+                stream.read_exact(&mut request).unwrap();
+                let over = u32::try_from(listener::REPLY_BYTES_MAX + 1).unwrap();
+                stream.write_all(&over.to_be_bytes()).unwrap();
+                let _ = stream.read_to_end(&mut Vec::new());
+            });
+            let error =
+                block_on(request_within(&endpoint, PROBE, Duration::from_secs(20))).unwrap_err();
             assert_eq!(error.to_string(), "reply_too_long");
+            host.join().unwrap();
         }
 
         #[test]
