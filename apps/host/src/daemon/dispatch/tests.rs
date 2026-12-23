@@ -507,7 +507,7 @@ fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
 fn every_confirmed_capability_is_refused_without_the_owners_token() {
     assert!(!CONFIRMED.is_empty());
     let refusals = crate::gateway::HostRefusals::new();
-    let needs: Vec<&'static str> = CONFIRMED
+    let mut needs: Vec<&'static str> = CONFIRMED
         .iter()
         .map(|name| {
             capability(name)
@@ -515,6 +515,8 @@ fn every_confirmed_capability_is_refused_without_the_owners_token() {
                 .needs
         })
         .collect();
+    needs.sort_unstable();
+    needs.dedup();
     let needs: &'static [&'static str] = needs.leak();
     let grants = Grants::new(&[("keys-help", Tier::T3, needs)]).unwrap();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
