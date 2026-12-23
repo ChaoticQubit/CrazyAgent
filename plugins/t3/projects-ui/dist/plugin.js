@@ -1025,8 +1025,8 @@ return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, enc
 
 const __m4 = (() => {
 const { list } = __m1;
-const NAME_PAGE = 64;
-const NAME_PAGES = 8;
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
 
 const PLATFORMS                                                                         = [
@@ -1219,7 +1219,7 @@ const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2
 const { createAct, createPage, creating } = __m5;
 
 const CARDS_PER_PAGE = 32;
-const NAV_ROWS = 64;
+const NAV_PAGES = 2;
 const COLUMNS = 3;
 
 let after                = null;
@@ -1271,8 +1271,22 @@ async function grid(host      )                {
   return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
 }
 
+async function sidebar(host      )                        {
+  const cards         = [];
+  let from                = null;
+  for (let at = 0; at < NAV_PAGES; at += 1) {
+    const page               = await read(host, from, CARDS_PER_PAGE);
+    if (page === null) return null;
+    cards.push(...page.cards);
+    const last = page.cards.at(-1);
+    if (!page.more || last === undefined) return { cards, more: false };
+    from = last.id;
+  }
+  return { cards, more: true };
+}
+
 async function nav(host      )                {
-  const page = await read(host, null, NAV_ROWS);
+  const page = await sidebar(host);
   if (page === null) return text("Projects unavailable", "muted");
   const rows = page.cards.map((project) => el(
     { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null },

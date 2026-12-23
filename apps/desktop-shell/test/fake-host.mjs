@@ -16,6 +16,10 @@ const BASE = Object.freeze({
   keys: [], arrows: { left: "←", right: "→", up: "↑", down: "↓" }, modifier: "Cmd",
   page: "main", target: { kind: "none" },
 });
+const PAGE_LIMITS = Object.freeze({
+  "projects.list": [32, "owner_page_limit"], "projects.cards": [32, "owner_page_limit"],
+  "model.accounts": [32, "model_accounts_limit"],
+});
 let loads = 0;
 
 /** A served reply. Input: the value. Output: the wire reply. */
@@ -79,6 +83,8 @@ export async function loadPlugin(name, fixtures = {}) {
       const needs = NEEDS.get(capability);
       if (needs !== undefined && !permissions.has(needs)) fault(`${capability} needs ${needs}, not in ${name}/plugin.toml`);
       if (!Object.hasOwn(fixtures, capability)) fault(`no fixture for ${capability}`);
+      const [most, code] = PAGE_LIMITS[capability] ?? [];
+      if (most !== undefined && input.limit > most) return { refused: { kind: "rejected", code } };
       const fixture = fixtures[capability];
       return structuredClone(typeof fixture === "function" ? fixture(input) : fixture);
     },

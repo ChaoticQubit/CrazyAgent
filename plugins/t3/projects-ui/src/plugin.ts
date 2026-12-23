@@ -6,7 +6,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
 
 const CARDS_PER_PAGE = 32;
-const NAV_ROWS = 64;
+const NAV_PAGES = 2;
 const COLUMNS = 3;
 
 type Card = { readonly id: string; readonly name: string };
@@ -64,8 +64,24 @@ async function grid(host: Host): Promise<Tree> {
   return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
 }
 
+/** The sidebar's projects: the first pages of the list, each at the host's page size. Input: the
+ * host. Output: the cards and whether more follow, or null when a read fails. */
+async function sidebar(host: Host): Promise<Cards | null> {
+  const cards: Card[] = [];
+  let from: string | null = null;
+  for (let at = 0; at < NAV_PAGES; at += 1) {
+    const page: Cards | null = await read(host, from, CARDS_PER_PAGE);
+    if (page === null) return null;
+    cards.push(...page.cards);
+    const last = page.cards.at(-1);
+    if (!page.more || last === undefined) return { cards, more: false };
+    from = last.id;
+  }
+  return { cards, more: true };
+}
+
 async function nav(host: Host): Promise<Tree> {
-  const page = await read(host, null, NAV_ROWS);
+  const page = await sidebar(host);
   if (page === null) return text("Projects unavailable", "muted");
   const rows = page.cards.map((project) => el(
     { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null },
