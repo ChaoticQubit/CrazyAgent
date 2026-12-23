@@ -1304,9 +1304,357 @@ async function createAct(host      , id        , inputs                         
 return { creating, createPage, createAct };
 })();
 
+const __m8 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeRunView(value         )       {
+  return {
+    run: encodeU64(value.run),
+    project: value.project,
+    workflow: value.workflow,
+    block: value.block,
+    step: value.step,
+    state: encodeBytes(value.state),
+    paused: value.paused,
+    gaps: value.gaps,
+  };
+}
+
+function decodeRunView(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_run_view");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    project: record.project          ,
+    workflow: record.workflow          ,
+    block: record.block                 ,
+    step: record.step          ,
+    state: decodeBytes(record.state),
+    paused: record.paused                 ,
+    gaps: record.gaps          ,
+  };
+}
+
+function encodeRunItem(value         )       {
+  return {
+    run: encodeU64(value.run),
+    gaps: value.gaps,
+  };
+}
+
+function decodeRunItem(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_run_item");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    gaps: record.gaps          ,
+  };
+}
+
+function encodeRunPage(value         )       {
+  return {
+    runs: value.runs.map(encodeRunItem),
+    more: value.more,
+  };
+}
+
+function decodeRunPage(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_run_page");
+  }
+  const record = value                                    ;
+  return {
+    runs: (record.runs                   ).map(decodeRunItem),
+    more: record.more           ,
+  };
+}
+
+function encodeRecoveryItem(value              )       {
+  return {
+    run: encodeU64(value.run),
+    project: value.project,
+    workflow: value.workflow,
+    block: value.block,
+    reason: value.reason,
+    retry: value.retry,
+  };
+}
+
+function decodeRecoveryItem(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_recovery_item");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    project: record.project          ,
+    workflow: record.workflow          ,
+    block: record.block          ,
+    reason: record.reason          ,
+    retry: record.retry           ,
+  };
+}
+
+function encodeRecoveryBanner(value                )       {
+  return {
+    runs: value.runs.map(encodeRecoveryItem),
+  };
+}
+
+function decodeRecoveryBanner(value      )                 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_recovery_banner");
+  }
+  const record = value                                    ;
+  return {
+    runs: (record.runs                   ).map(decodeRecoveryItem),
+  };
+}
+
+const START             = {
+  name: "workflow.start",
+  tier: "t3",
+  needs: "workflow.start",
+};
+
+function start(
+  host      ,
+  project        ,
+  workflow        ,
+  input            ,
+)                          {
+  return call(host, START, { project, workflow, input: encodeBytes(input) }, decodeU64);
+}
+
+const STATUS             = {
+  name: "workflow.status",
+  tier: "t1",
+  needs: "workflow.read",
+};
+
+function status(host      , run        )                           {
+  return call(host, STATUS, { run: encodeU64(run) }, decodeRunView);
+}
+
+const RUNS             = {
+  name: "workflow.runs",
+  tier: "t1",
+  needs: "workflow.read",
+};
+
+function runs(host      , after               , limit        )                           {
+  return call(
+    host,
+    RUNS,
+    {
+      after: after === null ? null : encodeU64(after),
+      limit,
+    },
+    decodeRunPage,
+  );
+}
+
+const BLOCK_DONE             = {
+  name: "workflow.block_done",
+  tier: "t2",
+  needs: "workflow.block",
+};
+
+function blockDone(
+  host      ,
+  run        ,
+  step        ,
+  block        ,
+  item               ,
+  outcome         ,
+  output            ,
+)                             {
+  return call(
+    host,
+    BLOCK_DONE,
+    {
+      run: encodeU64(run),
+      step,
+      block,
+      item,
+      outcome,
+      output: encodeBytes(output),
+    },
+    (value) => value             ,
+  );
+}
+
+const CANCEL             = {
+  name: "workflow.cancel",
+  tier: "t3",
+  needs: "workflow.cancel",
+};
+
+function cancel(host      , run        )                        {
+  return call(host, CANCEL, { run: encodeU64(run) }, () => null);
+}
+
+const RESUME             = {
+  name: "workflow.resume",
+  tier: "t1",
+  needs: "workflow.resume",
+};
+
+function resume(host      )                          {
+  return call(host, RESUME, {}, (value) => value          );
+}
+
+const RECOVERY             = {
+  name: "workflow.recovery",
+  tier: "t1",
+  needs: "workflow.read",
+};
+
+function recovery(host      , project        )                                  {
+  return call(host, RECOVERY, { project }, decodeRecoveryBanner);
+}
+
+const RETRY             = {
+  name: "workflow.retry",
+  tier: "t3",
+  needs: "workflow.recover",
+};
+
+function retry(host      , run        )                        {
+  return call(host, RETRY, { run: encodeU64(run) }, () => null);
+}
+
+const DISMISS             = {
+  name: "workflow.dismiss",
+  tier: "t3",
+  needs: "workflow.recover",
+};
+
+function dismiss(host      , run        )                        {
+  return call(host, DISMISS, { run: encodeU64(run) }, () => null);
+}
+
+function decodeWorkflowRunStarted(value      )                     {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_run_started");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    project: record.project          ,
+    workflow: record.workflow          ,
+  };
+}
+
+function decodeWorkflowBlockStarted(value      )                       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_block_started");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    step: record.step          ,
+    block: record.block          ,
+    kind: record.kind          ,
+    index: record.index                 ,
+    item: record.item                 ,
+  };
+}
+
+function decodeWorkflowStepped(value      )                  {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_stepped");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    step: record.step          ,
+    block: record.block          ,
+    outcome: record.outcome           ,
+    item: record.item                 ,
+    delta: record.delta          ,
+  };
+}
+
+function decodeWorkflowRunEnded(value      )                   {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_run_ended");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    reason: record.reason          ,
+    gaps: record.gaps          ,
+  };
+}
+
+const WORKFLOW_EVENT_KINDS = [
+  "WorkflowRunStarted",
+  "WorkflowBlockStarted",
+  "WorkflowStepped",
+  "WorkflowRunEnded",
+]         ;
+
+function decodeWorkflowEvent(kind        , body      )                       {
+  switch (kind) {
+    case "WorkflowRunStarted":
+      return { kind: "WorkflowRunStarted", body: decodeWorkflowRunStarted(body) };
+    case "WorkflowBlockStarted":
+      return { kind: "WorkflowBlockStarted", body: decodeWorkflowBlockStarted(body) };
+    case "WorkflowStepped":
+      return { kind: "WorkflowStepped", body: decodeWorkflowStepped(body) };
+    case "WorkflowRunEnded":
+      return { kind: "WorkflowRunEnded", body: decodeWorkflowRunEnded(body) };
+    default:
+      return null;
+  }
+}
+return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
+})();
+
+const __m9 = (() => {
+const { recovery, runs, status } = __m8;
+const { clean, el, heading, row, stack, text } = __m2;
+const RUNS_PAGE = 64;
+const TITLES                                   = {
+  research: "Research",
+  planning: "Roadmap planning",
+  overview: "Overview",
+};
+
+const title = (workflow        )         => (Object.hasOwn(TITLES, workflow) ? TITLES[workflow]  : clean(workflow));
+
+const line = (name        , state        , tone                      )       =>
+  row(text(name), el({ kind: "status_chip", text: state, tone }));
+
+async function runsSection(host      , project        )                {
+  const listed = await runs(host, null, RUNS_PAGE);
+  const failed = await recovery(host, project);
+  const stuck = failed.ok ? failed.value.runs : [];
+  const lines         = [];
+  for (const item of listed.ok ? listed.value.runs : []) {
+    if (stuck.some((each) => each.run === item.run)) continue;
+    const view = await status(host, item.run);
+    if (!view.ok || view.value.project !== project) continue;
+    const paused = view.value.paused !== null;
+    lines.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent"));
+  }
+  for (const each of stuck) {
+    lines.push(line(title(each.workflow), "Failed", "warning"), text(clean(each.reason), "muted"));
+  }
+  if (!listed.ok || !failed.ok) lines.push(text("Couldn't read this project's research and planning.", "warning"));
+  return lines.length === 0 ? stack() : stack(heading("Research and planning"), ...lines);
+}
+return { runsSection };
+})();
+
 const { list } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
 const { createAct, createPage, creating } = __m7;
+const { runsSection } = __m9;
 
 const CARDS_PER_PAGE = 32;
 const NAV_PAGES = 2;
@@ -1391,6 +1739,7 @@ async function nav(host      )                {
 
 async function render(host      , input             )                       {
   if (input.page === "nav") return reply(await nav(host));
+  if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack());
   return reply(creating() ? await createPage(host) : await grid(host));
 }
 

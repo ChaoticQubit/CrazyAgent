@@ -4,6 +4,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
+import { runsSection } from "./runs.ts";
 
 const CARDS_PER_PAGE = 32;
 const NAV_PAGES = 2;
@@ -94,10 +95,12 @@ async function nav(host: Host): Promise<Tree> {
   );
 }
 
-/** Draws the sidebar's project list for the page "nav", else Home's project cards. Inputs: the
+/** Draws the sidebar's project list for the page "nav", a project's open runs for "runs",
+ * else Home's project cards. Inputs: the
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "nav") return reply(await nav(host));
+  if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack());
   return reply(creating() ? await createPage(host) : await grid(host));
 }
 

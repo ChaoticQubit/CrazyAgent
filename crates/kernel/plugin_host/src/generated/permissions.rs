@@ -1736,7 +1736,12 @@ pub const BUNDLED_GRANTS: [BundledGrant; 20] = [
     BundledGrant {
         plugin: "projects-ui",
         tier: Tier::T3,
-        permissions: &["model.read", "projects.read", "projects.write"],
+        permissions: &[
+            "model.read",
+            "projects.read",
+            "projects.write",
+            "workflow.read",
+        ],
         essential: false,
         capabilities: &[],
         subscribes: &[],

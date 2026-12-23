@@ -123,3 +123,37 @@ test("without a projects folder New project says to choose one", async () => {
   await plugin.act("new:folder");
   assert.deepEqual(plugin.calls.at(-1), ["owner.set_projects_folder", {}]);
 });
+
+const view = (run, project, workflow, paused = null) => ({
+  run: String(run), project, workflow, block: null, step: 0, state: "", paused, gaps: 0,
+});
+const workflows = (more = {}) => ({
+  "workflow.runs": ok({ runs: [{ run: "1", gaps: 0 }, { run: "2", gaps: 0 }, { run: "3", gaps: 0 }], more: false }),
+  "workflow.status": ({ run }) => ok(view(run, run === "2" ? "other" : "p1", run === "3" ? "planning" : "research", run === "3" ? "x" : null)),
+  "workflow.recovery": ok({ runs: [] }),
+  ...more,
+});
+const RUNS = { page: "runs", target: { kind: "project", id: "p1" } };
+
+test("a project's Overview shows its own open runs and the failed ones", async () => {
+  const plugin = await loadPlugin("projects-ui", workflows());
+  const { desktop, tui } = await plugin.renderBoth(RUNS);
+  for (const drawn of [desktop, tui]) {
+    const lines = texts(drawn.page);
+    for (const line of ["Research and planning", "Research", "Running", "Roadmap planning", "Paused"]) assert.ok(lines.includes(line), line);
+    assert.equal(lines.filter((line) => line === "Research").length, 1);
+    assert.deepEqual(actions(drawn.page), []);
+  }
+  const failed = await loadPlugin("projects-ui", workflows({
+    "workflow.recovery": ok({ runs: [{ run: "1", project: "p1", workflow: "research", block: "researcher", reason: "agent_failed", retry: true }] }),
+  }));
+  const lines = texts((await failed.render(RUNS)).page);
+  assert.ok(lines.includes("Failed") && lines.includes("agent_failed") && !lines.includes("Running"));
+});
+
+test("with no open run the section is empty, and a refused read says so", async () => {
+  const none = await loadPlugin("projects-ui", workflows({ "workflow.runs": ok({ runs: [], more: false }) }));
+  assert.equal((await none.render(RUNS)).page.nodes.length, 1);
+  const down = await loadPlugin("projects-ui", workflows({ "workflow.runs": refused() }));
+  assert.ok(texts((await down.render(RUNS)).page).includes("Couldn't read this project's research and planning."));
+});
