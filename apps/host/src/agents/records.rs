@@ -65,6 +65,9 @@ pub(crate) struct Record {
     /// The chosen branch an accept landed on, none when it went to `target`.
     #[serde(default)]
     pub(crate) landed_on: Option<String>,
+    /// The commit the agent first started from, which an update leaves as it is.
+    #[serde(default)]
+    pub(crate) started_from: Option<String>,
 }
 
 /// The records of one host, one file each, in a folder only the host's user can read.

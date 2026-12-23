@@ -266,6 +266,19 @@ pub enum Verb {
         identity: Identity,
         message: String,
     },
+    /// Packs the commits of `branch` that `base` lacks into `file`, reading the repository
+    /// the lease names, which the host writes and which only borrows objects.
+    Bundle {
+        lease: Lease,
+        file: PathBuf,
+        base: String,
+        branch: String,
+    },
+    /// Adds the objects of a packed `file` to the project's repository, each checked as it
+    /// is added; no ref moves.
+    Unbundle {
+        file: PathBuf,
+    },
 }
 
 /// One worktree of a `worktree list --porcelain -z` output.
@@ -433,6 +446,25 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
         Verb::WriteTree { lease } => {
             words.extend(scoped(lease)?);
             fixed(&["write-tree"])
+        }
+        Verb::Bundle {
+            lease,
+            file,
+            base,
+            branch,
+        } => {
+            words.extend(scoped(lease)?);
+            let mut tail = fixed(&["bundle", "create"]);
+            tail.push(text_path(file)?);
+            tail.push(format!("refs/heads/{}", branch_name(branch)?));
+            tail.push(format!("^{}", object(base)?));
+            tail
+        }
+        Verb::Unbundle { file } => {
+            words.extend(["-c".into(), "fetch.fsckObjects=true".into()]);
+            let mut tail = fixed(&["bundle", "unbundle"]);
+            tail.push(text_path(file)?);
+            tail
         }
         Verb::Commit {
             tree,
@@ -649,6 +681,16 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         Verb::IsAncestor { older, newer } => all.extend([older.as_bytes(), newer.as_bytes()]),
         Verb::IdentityFile { file, .. } => all.push(path(file)),
         Verb::IdentityGet { .. } | Verb::PrivateInfo | Verb::PrivateWrite | Verb::OwnerInfo => {}
+        Verb::Bundle {
+            lease: held,
+            file,
+            base,
+            branch,
+        } => {
+            all.extend(lease(held));
+            all.extend([path(file), base.as_bytes(), branch.as_bytes()]);
+        }
+        Verb::Unbundle { file } => all.push(path(file)),
     }
     all
 }

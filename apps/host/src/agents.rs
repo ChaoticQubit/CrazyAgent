@@ -1150,13 +1150,14 @@ impl AgentCaps {
             harness,
             task,
             state: State::Stopped,
-            base,
+            base: base.clone(),
             target,
             account: picked.id,
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
             landed_on: None,
+            started_from: Some(base),
             own_branch: access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;

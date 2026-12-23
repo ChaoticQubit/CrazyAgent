@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use landing::Verb;
+use landing::{Lease, Verb};
 use sdk::Refusal;
 use sdk::generated::agents::{Landing, LandingMode};
 use serde::{Deserialize, Serialize};
 
 use super::git::Git;
+use super::own_branch;
 use super::records::Record;
 use super::{AgentCaps, Held, failed, rejected};
 
@@ -72,6 +73,42 @@ impl AgentCaps {
             .map_err(|_| failed("agents_record_write_failed"))
     }
 
+    /// The agent's last commit, brought into the project's repository first when the agent
+    /// keeps its commits in a git folder of its own.
+    fn agent_head(git: &Git<'_>, record: &Record, started: &str) -> Result<String, &'static str> {
+        if !record.own_branch {
+            return git.id(&Verb::BranchCommit {
+                branch: record.branch.clone(),
+            });
+        }
+        let worktree = Self::worktree(record);
+        let head = own_branch::head(&worktree, &record.branch)?;
+        if head == started {
+            return Ok(head);
+        }
+        let admin = Self::lease(record).gitdir;
+        let (folder, file) = (admin.join("import.git"), admin.join("import.bundle"));
+        let brought = own_branch::staging(&folder, &record.root, &worktree, &record.branch, &head)
+            .and_then(|()| {
+                git.output(&Verb::Bundle {
+                    lease: Lease {
+                        gitdir: folder.clone(),
+                        path: worktree.clone(),
+                    },
+                    file: file.clone(),
+                    base: started.to_owned(),
+                    branch: record.branch.clone(),
+                })
+            })
+            .and_then(|_| git.output(&Verb::Unbundle { file: file.clone() }));
+        let cleared = (fs::remove_dir_all(&folder), fs::remove_file(&file));
+        brought?;
+        if cleared.0.is_err() || cleared.1.is_err() {
+            return Err("agents_own_branch_failed");
+        }
+        Ok(head)
+    }
+
     /// The commit a merge commit takes as its second parent: the agent's own last commit,
     /// or one over it holding what the agent left uncommitted. Refused unless both that
     /// commit and the target descend from where the agent started, so no history the
@@ -83,12 +120,11 @@ impl AgentCaps {
         snapshot: &str,
         tree: String,
     ) -> Result<String, &'static str> {
-        let head = git.id(&Verb::BranchCommit {
-            branch: record.branch.clone(),
-        })?;
+        let started = record.started_from.as_ref().unwrap_or(&record.base);
+        let head = Self::agent_head(git, record, started)?;
         for newer in [head.as_str(), old] {
             let ran = git.run(&Verb::IsAncestor {
-                older: record.base.clone(),
+                older: started.clone(),
                 newer: newer.to_owned(),
             })?;
             if ran.code != 0 {

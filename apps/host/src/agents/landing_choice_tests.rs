@@ -165,3 +165,50 @@ fn a_chosen_branch_another_copy_has_checked_out_is_not_moved() {
     );
     assert_eq!(tip(&case, "stage"), before);
 }
+
+/// A fake harness with a git folder of its own: two commits, then one more file.
+#[cfg(target_os = "macos")]
+const COMMITS: &str = "#!/bin/sh\n\
+    read -r task\n\
+    echo one > one.txt\n\
+    git add one.txt && git commit -qm 'step one'\n\
+    echo two > two.txt\n\
+    git add two.txt && git commit -qm 'step two'\n\
+    echo left > left.txt\n\
+    echo ready\n\
+    while read -r line; do :; done\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_own_branch_agents_commits_stay_under_a_merge_and_become_one_under_a_squash() {
+    for mode in [LandingMode::Merge, LandingMode::Squash] {
+        let (case, _) = super::tests::policy::under(crate::project_policy::new_project_policy());
+        case.fake("claude", COMMITS);
+        save(&case, None, mode).expect("saved");
+        let before = tip(&case, "main");
+        let agent = finished(&case);
+        let new = accept(&case, &agent).expect("accepted");
+        let log = git(&case.project, &["log", "--format=%s", "main"]);
+        let found = parents(&case, &new);
+        match mode {
+            LandingMode::Merge => {
+                assert_eq!(found.len(), 2);
+                assert!(
+                    log.contains("step one") && log.contains("step two"),
+                    "{log}"
+                );
+            }
+            LandingMode::Squash => {
+                assert_eq!(found, std::slice::from_ref(&before));
+                assert!(!log.contains("step one"), "{log}");
+            }
+        }
+        for name in ["one.txt", "two.txt", "left.txt"] {
+            assert!(case.project.join(name).exists(), "{name}");
+        }
+        git(&case.project, &["fsck", "--connectivity-only"]);
+        case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
+        assert_eq!(tip(&case, "main"), before);
+        assert!(!case.project.join("one.txt").exists());
+    }
+}
