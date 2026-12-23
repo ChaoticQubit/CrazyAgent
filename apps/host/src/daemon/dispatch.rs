@@ -105,6 +105,7 @@ impl Dispatch {
         let models = ModelRows::new(&tx, now_ms());
         let providers = Providers {
             model_rows: &models,
+            model_store: &models,
             storage: &storage,
             fs: &fs,
             ..Providers::NONE

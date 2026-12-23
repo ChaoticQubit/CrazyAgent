@@ -1,0 +1,28 @@
+type NewAccount { provider: text, method: text, name: text, url: option<text>, model: text, keyed: bool, signed_in: bool }
+type StoredAccount { seq: u64, provider: text, method: text, name: text, url: option<text>, model: text, keyed: bool, signed_in: bool }
+capability model_store.account(account: u64) -> option<StoredAccount>
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read how one model account is set up"
+capability model_store.insert(account: NewAccount) -> u64
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Save a new model account"
+capability model_store.rename(account: u64, name: text) -> bool
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Rename a saved model account"
+capability model_store.discard(account: u64) -> bool
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Delete a saved model account"
+type LocalReply { status: u16, body: bytes }
+capability model_store.probe_local(url: text) -> LocalReply
+  tier: kernel
+  needs: model_rows.probe
+  access: write
+  words: "Ask a model server on this computer what it offers"

@@ -6,6 +6,7 @@ use sdk::generated::model_rows::{
     Window,
 };
 
+mod store;
 #[cfg(test)]
 mod tests;
 

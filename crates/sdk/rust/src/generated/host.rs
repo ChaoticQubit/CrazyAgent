@@ -1,7 +1,7 @@
 use super::{
     context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, net, process, project_rows, projects, sandbox, secrets, service, settings, storage,
-    update, workflow, workflow_graphs,
+    model_rows, model_store, net, process, project_rows, projects, sandbox, secrets, service,
+    settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -222,6 +222,27 @@ pub trait Host {
     /// Calls model.usage (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_usage(&self, account: u64, since_ms: u64) -> Result<model::Usage, Refusal>;
 
+    /// Calls model.catalog (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_catalog(&self) -> Result<model::Catalog, Refusal>;
+
+    /// Calls model.profile (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_profile(&self, account: u64) -> Result<model::AccountProfile, Refusal>;
+
+    /// Calls model.add (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_add(&self, draft: model::AccountDraft) -> Result<u64, Refusal>;
+
+    /// Calls model.rename (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_rename(&self, account: u64, name: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.remove (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_remove(&self, account: u64) -> Result<(), Refusal>;
+
+    /// Calls model.check (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_check(&self, account: u64) -> Result<model::CheckResult, Refusal>;
+
+    /// Calls model.local_models (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_local_models(&self, url: alloc::string::String) -> Result<model::ModelNames, Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -242,6 +263,31 @@ pub trait Host {
         account: u64,
         since_ms: u64,
     ) -> Result<model_rows::UsageSums, Refusal>;
+
+    /// Calls model_store.account (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_account(
+        &self,
+        account: u64,
+    ) -> Result<core::option::Option<model_store::StoredAccount>, Refusal>;
+
+    /// Calls model_store.insert (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_insert(&self, account: model_store::NewAccount) -> Result<u64, Refusal>;
+
+    /// Calls model_store.rename (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_rename(
+        &self,
+        account: u64,
+        name: alloc::string::String,
+    ) -> Result<bool, Refusal>;
+
+    /// Calls model_store.discard (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_discard(&self, account: u64) -> Result<bool, Refusal>;
+
+    /// Calls model_store.probe_local (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_probe_local(
+        &self,
+        url: alloc::string::String,
+    ) -> Result<model_store::LocalReply, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

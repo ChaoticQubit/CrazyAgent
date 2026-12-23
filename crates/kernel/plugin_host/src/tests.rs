@@ -920,11 +920,12 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 8] = [
+const UI_SET: [&str; 9] = [
     "context.read",
     "context.settings_write",
     "model.pick",
     "model.read",
+    "model.write",
     "projects.read",
     "sandbox.settings_read",
     "service.read",

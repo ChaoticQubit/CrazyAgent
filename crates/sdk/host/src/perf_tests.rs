@@ -380,6 +380,7 @@ fn capability_calls() {
         process: &Noop,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &Noop,
+        model_store: &crate::generated::Unprovided,
         project_rows: &Noop,
         sandbox: &Noop,
         secrets: &Noop,

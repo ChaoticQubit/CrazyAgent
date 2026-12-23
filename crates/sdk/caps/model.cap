@@ -17,3 +17,45 @@ capability model.usage(account: u64, since_ms: u64) -> Usage
   needs: model.read
   access: read
   words: "See how much one model account has used"
+type MethodEntry { method: text, label: text, url: text, url_preset: option<text>, key: text, model: text }
+type ProviderEntry { provider: text, name: text, methods: list<MethodEntry> }
+type Catalog { providers: list<ProviderEntry> }
+type AccountDraft { provider: text, method: text, name: text, url: option<text>, model: option<text>, with_key: bool }
+type AccountProfile { account: u64, provider: text, provider_name: text, method: text, method_label: text, name: text, url: option<text>, model: text, keyed: bool, signed_in: bool }
+type CheckResult { reachable: bool, accepted: bool, status: u16, models: list<text> }
+type ModelNames { models: list<text> }
+capability model.catalog() -> Catalog
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See the kinds of model account you can add"
+capability model.profile(account: u64) -> AccountProfile
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See how one model account is set up"
+capability model.add(draft: AccountDraft) -> u64
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Add a model account"
+capability model.rename(account: u64, name: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Rename a model account"
+capability model.remove(account: u64) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Remove a model account and forget its key"
+capability model.check(account: u64) -> CheckResult
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Ask a model account's server whether it answers and accepts its key"
+capability model.local_models(url: text) -> ModelNames
+  tier: t1
+  needs: model.write
+  access: write
+  words: "List the models a server on this computer offers"

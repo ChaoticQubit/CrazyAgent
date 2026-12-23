@@ -1,7 +1,7 @@
 use sdk::Refusal;
 use sdk::generated::{
-    context_rows, editor, events, exec, fs, landing, message_rows, model_rows, net, process,
-    project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
+    context_rows, editor, events, exec, fs, landing, message_rows, model_rows, model_store, net,
+    process, project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -285,6 +285,45 @@ impl model_rows::Provide for Unprovided {
     }
 }
 
+impl model_store::Provide for Unprovided {
+    fn account(
+        &self,
+        _caller: &'static str,
+        _account: u64,
+    ) -> Result<core::option::Option<sdk::generated::model_store::StoredAccount>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn insert(
+        &self,
+        _caller: &'static str,
+        _account: sdk::generated::model_store::NewAccount,
+    ) -> Result<u64, Refusal> {
+        Err(unprovided())
+    }
+
+    fn rename(
+        &self,
+        _caller: &'static str,
+        _account: u64,
+        _name: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
+
+    fn discard(&self, _caller: &'static str, _account: u64) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
+
+    fn probe_local(
+        &self,
+        _caller: &'static str,
+        _url: alloc::string::String,
+    ) -> Result<sdk::generated::model_store::LocalReply, Refusal> {
+        Err(unprovided())
+    }
+}
+
 impl net::Provide for Unprovided {
     fn request(
         &self,
@@ -454,6 +493,7 @@ impl Providers<'static> {
         landing: &Unprovided,
         message_rows: &Unprovided,
         model_rows: &Unprovided,
+        model_store: &Unprovided,
         net: &Unprovided,
         process: &Unprovided,
         project_rows: &Unprovided,

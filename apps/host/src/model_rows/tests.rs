@@ -1,12 +1,21 @@
 use super::ModelRows;
 use crate::daemon::dispatch::{Dispatch, Phase};
+use crate::gateway::HostRefusals;
+use crate::generated_served::served::served;
 use crate::store;
 use crate::switches::HostSwitches;
+use bus_gateway::Gateway;
 use bus_gateway::Grants;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use sdk::Refusal;
 use sdk::Tier;
+use sdk::generated::envelope::call_wire;
 use sdk::generated::model_rows::Provide;
+use sdk::secrets::Secret;
+use sdk::wire::refusal_to_wire;
+use sdk_host::{Bound, Providers};
 use serde_json::{Value, json};
+use std::io::{Read, Write};
 
 /// Seeds one signed-in Claude account, one keyed OpenRouter account and a pool of both for
 /// the project `demo`. Input: the store's writer.
@@ -80,4 +89,149 @@ fn another_plugin_and_a_project_with_no_pool_are_refused() {
         .choice("model-access", "rcli".into(), Some("demo".into()))
         .unwrap();
     assert_eq!(choice.candidates.len(), 1);
+}
+
+/// A secrets provider that keeps names only, as the keychain cannot be used by a test.
+#[derive(Default)]
+struct Names(std::cell::RefCell<Vec<String>>, std::cell::Cell<bool>);
+
+impl sdk::secrets::Provide for Names {
+    fn put_from_owner(&self, _: &'static str, name: String) -> Result<Secret, Refusal> {
+        if self.1.get() {
+            return Err(Refusal::Rejected {
+                code: "secret_owner_entry_missing".into(),
+            });
+        }
+        self.0.borrow_mut().push(name);
+        Ok(Secret::from_kernel(1))
+    }
+
+    fn find(&self, _: &'static str, name: String) -> Result<Option<Secret>, Refusal> {
+        Ok(self
+            .0
+            .borrow()
+            .contains(&name)
+            .then(|| Secret::from_kernel(1)))
+    }
+
+    fn forget(&self, _: &'static str, _: Secret) -> Result<(), Refusal> {
+        self.0.borrow_mut().clear();
+        Ok(())
+    }
+}
+
+/// Runs the act-phase calls of `run` as a plugin holding `model.write`, over the store's
+/// rows and the given secrets. Inputs: the writer, the secrets and the calls.
+fn acting(
+    db: &rusqlite::Connection,
+    secrets: &Names,
+    run: impl FnOnce(&dyn Fn(&str, &str) -> Value),
+) {
+    let grants = Grants::new_serving(
+        &[
+            (
+                "model-access",
+                Tier::T1,
+                &[
+                    "model_rows.probe",
+                    "model_rows.read",
+                    "model_rows.write",
+                    "secrets.find",
+                    "secrets.forget",
+                    "secrets.put",
+                ],
+            ),
+            ("viewer", Tier::T3, &["model.read", "model.write"]),
+        ],
+        &[("model", "model-access")],
+        &PERMISSIONS,
+    )
+    .unwrap();
+    let rows = ModelRows::new(db, 0);
+    let providers = Providers {
+        model_rows: &rows,
+        model_store: &rows,
+        secrets,
+        ..Providers::NONE
+    };
+    let refusals = HostRefusals::new();
+    let switches = HostSwitches::load(db);
+    let gateway = Gateway::new(&grants, &refusals, &switches);
+    let served = served();
+    run(&|capability, input| {
+        let host = Bound::serving(gateway.bind("viewer"), &providers, &served);
+        match call_wire(&host, capability, input.as_bytes()) {
+            Ok(output) => json!({"output": serde_json::from_slice::<Value>(&output).unwrap()}),
+            Err(refusal) => refusal_to_wire(&refusal),
+        }
+    });
+}
+
+const KEYED: &str = r#"{"draft":{"provider":"openrouter","method":"api_key","name":" Router ","url":null,"model":"a/b","with_key":true}}"#;
+
+/// Add saves the account and its key under a secret name, rename and profile read it back
+/// with no key or key name, and remove forgets the secret.
+#[test]
+fn an_added_account_is_listed_and_remove_forgets_its_secret() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    let secrets = Names::default();
+    acting(&db, &secrets, |call| {
+        assert_eq!(call("model.add", KEYED)["output"], "1");
+        assert_eq!(*secrets.0.borrow(), ["account-1"]);
+        call("model.rename", r#"{"account":"1","name":"Mine"}"#);
+        let page = call("model.accounts", r#"{"after":null,"limit":10}"#);
+        assert_eq!(page["output"]["items"][0]["label"], "Mine", "{page}");
+        let profile = call("model.profile", r#"{"account":"1"}"#);
+        assert_eq!(profile["output"]["keyed"], true, "{profile}");
+        assert!(!profile.to_string().contains("account-1"));
+        call("model.remove", r#"{"account":"1"}"#);
+        assert!(secrets.0.borrow().is_empty());
+        let gone = call("model.profile", r#"{"account":"1"}"#);
+        assert_eq!(gone["code"], "account_not_found", "{gone}");
+    });
+}
+
+/// A key the owner did not give leaves no account, and an address away from this computer
+/// is never probed.
+#[test]
+fn a_refused_key_keeps_no_account_and_a_probe_stays_on_this_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    let secrets = Names::default();
+    secrets.1.set(true);
+    acting(&db, &secrets, |call| {
+        assert_eq!(
+            call("model.add", KEYED)["code"],
+            "secret_owner_entry_missing"
+        );
+        let page = call("model.accounts", r#"{"after":null,"limit":10}"#);
+        assert_eq!(page["output"]["items"], json!([]));
+        let far = call("model.local_models", r#"{"url":"https://example.com/v1"}"#);
+        assert_eq!(far["code"], "account_local_url_required", "{far}");
+    });
+}
+
+/// The loopback probe reads a local server's model list.
+#[test]
+fn local_models_lists_what_a_server_on_this_computer_answers() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut asked = [0u8; 512];
+        let read = stream.read(&mut asked).unwrap();
+        stream
+            .write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen:1b\"}]}")
+            .unwrap();
+        String::from_utf8_lossy(&asked[..read]).into_owned()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    acting(&db, &Names::default(), |call| {
+        let input = format!(r#"{{"url":"http://127.0.0.1:{port}/v1"}}"#);
+        let names = call("model.local_models", &input);
+        assert_eq!(names["output"]["models"], json!(["qwen:1b"]), "{names}");
+    });
+    assert!(serving.join().unwrap().starts_with("GET /api/tags "));
 }

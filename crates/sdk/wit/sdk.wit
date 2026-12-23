@@ -455,11 +455,72 @@ interface model-types {
     output-tokens: u64,
     cents: u64,
   }
+
+  record method-entry {
+    method: string,
+    label: string,
+    url: string,
+    url-preset: option<string>,
+    key: string,
+    model: string,
+  }
+
+  record provider-entry {
+    provider: string,
+    name: string,
+    methods: list<method-entry>,
+  }
+
+  record catalog {
+    providers: list<provider-entry>,
+  }
+
+  record account-draft {
+    provider: string,
+    method: string,
+    name: string,
+    url: option<string>,
+    model: option<string>,
+    with-key: bool,
+  }
+
+  record account-profile {
+    account: u64,
+    provider: string,
+    provider-name: string,
+    method: string,
+    method-label: string,
+    name: string,
+    url: option<string>,
+    model: string,
+    keyed: bool,
+    signed-in: bool,
+  }
+
+  record check-result {
+    reachable: bool,
+    accepted: bool,
+    status: u16,
+    models: list<string>,
+  }
+
+  record model-names {
+    models: list<string>,
+  }
 }
 
 interface model {
   use sdk-types.{refusal};
-  use model-types.{account-page, pick as model-pick, usage as model-usage};
+  use model-types.{
+    account-draft,
+    account-page,
+    account-profile,
+    catalog as model-catalog,
+    check-result,
+    model-names,
+    pick as model-pick,
+    usage as model-usage,
+  };
 
   accounts: func(after: option<u64>, limit: u16) -> result<account-page, refusal>;
 
@@ -471,6 +532,20 @@ interface model {
   ) -> result<model-pick, refusal>;
 
   usage: func(account: u64, since-ms: u64) -> result<model-usage, refusal>;
+
+  catalog: func() -> result<model-catalog, refusal>;
+
+  profile: func(account: u64) -> result<account-profile, refusal>;
+
+  add: func(draft: account-draft) -> result<u64, refusal>;
+
+  rename: func(account: u64, name: string) -> result<_, refusal>;
+
+  remove: func(account: u64) -> result<_, refusal>;
+
+  check: func(account: u64) -> result<check-result, refusal>;
+
+  local-models: func(url: string) -> result<model-names, refusal>;
 }
 
 interface model-rows-types {
@@ -550,6 +625,49 @@ interface model-rows {
   choice: func(harness: string, project: option<string>) -> result<choice-rows, refusal>;
 
   usage: func(account: u64, since-ms: u64) -> result<usage-sums, refusal>;
+}
+
+interface model-store-types {
+  record new-account {
+    provider: string,
+    method: string,
+    name: string,
+    url: option<string>,
+    model: string,
+    keyed: bool,
+    signed-in: bool,
+  }
+
+  record stored-account {
+    seq: u64,
+    provider: string,
+    method: string,
+    name: string,
+    url: option<string>,
+    model: string,
+    keyed: bool,
+    signed-in: bool,
+  }
+
+  record local-reply {
+    status: u16,
+    body: list<u8>,
+  }
+}
+
+interface model-store {
+  use sdk-types.{refusal};
+  use model-store-types.{local-reply, new-account, stored-account};
+
+  account: func(account: u64) -> result<option<stored-account>, refusal>;
+
+  insert: func(account: new-account) -> result<u64, refusal>;
+
+  rename: func(account: u64, name: string) -> result<bool, refusal>;
+
+  discard: func(account: u64) -> result<bool, refusal>;
+
+  probe-local: func(url: string) -> result<local-reply, refusal>;
 }
 
 interface net-types {
@@ -966,6 +1084,7 @@ world plugin {
   import message-rows;
   import model;
   import model-rows;
+  import model-store;
   import net;
   import process;
   import project-rows;

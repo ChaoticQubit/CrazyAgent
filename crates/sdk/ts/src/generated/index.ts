@@ -11,6 +11,7 @@ import * as landing from "./landing.ts";
 import * as message_rows from "./message_rows.ts";
 import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
+import * as model_store from "./model_store.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
 import * as project_rows from "./project_rows.ts";
@@ -36,6 +37,7 @@ export {
   message_rows,
   model,
   model_rows,
+  model_store,
   net,
   process,
   project_rows,
@@ -87,9 +89,21 @@ export const CAPABILITIES: readonly Capability[] = [
   model.ACCOUNTS,
   model.PICK,
   model.USAGE,
+  model.CATALOG,
+  model.PROFILE,
+  model.ADD,
+  model.RENAME,
+  model.REMOVE,
+  model.CHECK,
+  model.LOCAL_MODELS,
   model_rows.ACCOUNTS,
   model_rows.CHOICE,
   model_rows.USAGE,
+  model_store.ACCOUNT,
+  model_store.INSERT,
+  model_store.RENAME,
+  model_store.DISCARD,
+  model_store.PROBE_LOCAL,
   net.REQUEST,
   process.INSTALL,
   project_rows.PAGE,

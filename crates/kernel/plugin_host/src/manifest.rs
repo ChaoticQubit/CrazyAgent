@@ -63,14 +63,15 @@ pub const UI_KIND: &str = "ui";
 const UI_TIERS: [&str; 1] = ["t3"];
 /// Every permission a UI plugin may hold. Reads the screens need: `projects.read`,
 /// `model.read`, `model.pick`, `context.read`, `workflow.read`, plus the kernel reads
-/// `sandbox.settings_read` and `service.read`. One write: `context.settings_write`, the
-/// context screen's save. No kernel-tier write and no `workflow.start` or
+/// `sandbox.settings_read` and `service.read`. Two writes: `context.settings_write`, the
+/// context screen's save, and `model.write`, the models screens' account changes. No kernel-tier write and no `workflow.start` or
 /// `workflow.cancel` is listed; a permission not listed is refused.
-pub const UI_PERMISSIONS: [&str; 8] = [
+pub const UI_PERMISSIONS: [&str; 9] = [
     "context.read",
     "context.settings_write",
     "model.pick",
     "model.read",
+    "model.write",
     "projects.read",
     "sandbox.settings_read",
     "service.read",

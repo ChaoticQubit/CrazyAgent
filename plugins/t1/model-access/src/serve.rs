@@ -1,10 +1,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
-use sdk::generated::model::{Account, AccountPage, Pick, Serve, Usage};
+use sdk::generated::model::{
+    Account, AccountDraft, AccountPage, AccountProfile, Catalog, CheckResult, ModelNames, Pick,
+    Serve, Usage,
+};
 use sdk::generated::model_rows::{self, CandidateRow};
 
-use crate::order;
+use crate::{accounts, catalog, order};
 
 /// The page sizes `model.accounts` takes, the bound of the engine's projects page.
 pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
@@ -220,5 +223,68 @@ impl Serve for Model {
         assert!(hour <= since_ms && since_ms - hour < HOUR_MS);
         let sums = model_rows::usage(host, account, hour)?;
         Ok(usage(account, &sums))
+    }
+
+    fn catalog(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<Catalog, Refusal> {
+        Ok(Catalog {
+            providers: catalog::catalog(),
+        })
+    }
+
+    fn profile(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<AccountProfile, Refusal> {
+        accounts::profile(host, account)
+    }
+
+    fn add(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        draft: AccountDraft,
+    ) -> Result<u64, Refusal> {
+        accounts::add(host, draft)
+    }
+
+    fn rename(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+        name: String,
+    ) -> Result<(), Refusal> {
+        accounts::rename(host, account, &name)
+    }
+
+    fn remove(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        accounts::remove(host, account)
+    }
+
+    fn check(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+    ) -> Result<CheckResult, Refusal> {
+        accounts::check(host, account)
+    }
+
+    fn local_models(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        url: String,
+    ) -> Result<ModelNames, Refusal> {
+        Ok(ModelNames {
+            models: accounts::local_models(host, &url)?,
+        })
     }
 }
