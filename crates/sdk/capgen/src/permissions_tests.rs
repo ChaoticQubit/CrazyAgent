@@ -130,6 +130,10 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "questions.answer",
         "questions.dismiss",
         "questions.dismiss_many",
+        "sandbox.save_settings",
+        "service.install",
+        "service.repair",
+        "service.uninstall",
         "workflow.cancel",
         "workflow.start",
     ];
