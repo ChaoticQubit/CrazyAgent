@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 #[cfg(unix)]
 use crate::agents::AgentCaps;
 #[cfg(unix)]
+use crate::agents::desk::HostDesk;
 use crate::agents::host::{HostAccounts, HostProjects};
 use crate::gateway;
 use crate::layout::{self, HostLayout};
@@ -341,12 +342,16 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     let state_root = layout.state_root().to_path_buf();
-    AgentCaps::new(
+    let desk = HostDesk {
+        state_root: state_root.clone(),
+    };
+    let agents = AgentCaps::new(
         layout.clone(),
         places,
         Box::new(HostProjects(state_root.clone())),
         Box::new(HostAccounts(state_root)),
-    )
+    )?;
+    Ok(agents.with_desk(Arc::new(desk)))
 }
 
 /// The tick's job that installs what the installer queue holds, over a writer of its own.

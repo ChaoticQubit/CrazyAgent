@@ -25,7 +25,10 @@ use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 mod account_home;
+mod brief;
+mod briefed;
 mod codex;
+pub(crate) mod desk;
 mod diff;
 mod finished;
 mod git;
@@ -40,6 +43,8 @@ pub(crate) mod tests;
 mod usage;
 
 use account_home::{Credential, Handoff, sign_in_home};
+use briefed::Given;
+use desk::Desk;
 use git::Git;
 use page::{at_work, paged};
 use records::{Record, Records, State};
@@ -127,9 +132,20 @@ struct Live {
     usage: Option<usage::Follower>,
     /// The copy of the account's sign-in in the agent's home, removed when the run ends.
     credential: Option<Credential>,
+    /// What the harness was given, none without a desk.
+    given: Option<Given>,
     leaves: Leaves,
     _installed: InstalledSandbox,
 }
+
+/// What a spawned harness leaves to hold.
+type Spawned = (
+    RunId,
+    Driver,
+    Option<Credential>,
+    InstalledSandbox,
+    Option<Given>,
+);
 
 /// What the provider holds between calls.
 struct Held {
@@ -150,6 +166,7 @@ pub struct AgentCaps {
     runs: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Arc<dyn Accounts>,
+    desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
 }
 
@@ -169,6 +186,7 @@ impl AgentCaps {
             runs: Arc::default(),
             projects,
             accounts: accounts.into(),
+            desk: None,
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -178,6 +196,13 @@ impl AgentCaps {
                 closing: false,
             }),
         })
+    }
+
+    /// Gives every agent started from here the owner's instructions. Input: the desk that
+    /// holds them. Output: the provider.
+    pub(crate) fn with_desk(mut self, desk: Arc<dyn Desk>) -> Self {
+        self.desk = Some(desk);
+        self
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -276,7 +301,7 @@ impl AgentCaps {
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
         match self.spawn(record, picked, start, &leaves, screen) {
-            Ok((run, driver, credential, installed)) => {
+            Ok((run, driver, credential, installed, given)) => {
                 let codex = record.harness == "codex";
                 let followed = (codex || screen.is_none()).then(|| {
                     usage::Follower::start(usage::Source {
@@ -307,6 +332,7 @@ impl AgentCaps {
                         run,
                         driver,
                         credential,
+                        given,
                         usage,
                         leaves,
                         _installed: installed,
@@ -328,7 +354,7 @@ impl AgentCaps {
         start: Vec<String>,
         leaves: &Leaves,
         screen: Option<Size>,
-    ) -> Result<(RunId, Driver, Option<Credential>, InstalledSandbox), Refusal> {
+    ) -> Result<Spawned, Refusal> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -363,7 +389,19 @@ impl AgentCaps {
             .map(SandboxRemote::for_endpoint)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| rejected("agents_endpoint_refused"))?;
-        let (program, words) = built.argv.split_first().expect("a launch has a program");
+        let given = self
+            .desk
+            .as_deref()
+            .map(|desk| Given::read(desk, &record.project, &record.root, ""))
+            .transpose()?;
+        let mut argv = built.argv;
+        if let Some(given) = &given {
+            given
+                .install(codex, &leaves.home, &mut argv)
+                .and_then(|()| given.keep(self.layout.state_root(), &record.id))
+                .map_err(|_| failed("agents_given_unwritten"))?;
+        }
+        let (program, words) = argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,
@@ -409,11 +447,11 @@ impl AgentCaps {
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
                 .map_err(failed)?;
-            return Ok((run, Driver::Terminal, credential, installed));
+            return Ok((run, Driver::Terminal, credential, installed, given));
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
-            Ok(driver) => Ok((run, driver, credential, installed)),
+            Ok(driver) => Ok((run, driver, credential, installed, given)),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);
                 Err(failed(code))
@@ -729,6 +767,16 @@ impl agents::Provide for AgentCaps {
             return Err(rejected("agents_not_running"));
         }
         self.renewed(&mut held, &id)?;
+        let project = Self::record(&held, &id)?.project;
+        let text = match (
+            &self.desk,
+            held.live.get_mut(&id).and_then(|live| live.given.as_mut()),
+        ) {
+            (Some(desk), Some(given)) => {
+                given.follow_up(desk.as_ref(), &project, self.layout.state_root(), &id, text)?
+            }
+            _ => text,
+        };
         let live = held
             .live
             .get(&id)
@@ -863,7 +911,9 @@ impl agents::Provide for AgentCaps {
         if !matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_still_open"));
         }
-        self.remove_copy(&record).map_err(failed)
+        self.remove_copy(&record).map_err(failed)?;
+        let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
+        Ok(())
     }
 
     fn sign_in(
