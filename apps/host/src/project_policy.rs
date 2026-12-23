@@ -170,6 +170,20 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
     })
 }
 
+/// Removes a removed project's saved policy, read folders and hidden folders, so a project
+/// added again under the same id starts from none. The project's folder stays on disk.
+/// Inputs: the storage and the `projects.remove` input envelope. Output: nothing, or the
+/// refusal, on which the removal is not committed.
+pub(crate) fn forget(storage: &dyn storage::Provide, input: &[u8]) -> Result<(), Refusal> {
+    #[derive(Deserialize)]
+    struct Removed {
+        project: String,
+    }
+    let removed: Removed =
+        serde_json::from_slice(input).map_err(|_| failed("project_policy_forget_input"))?;
+    storage.remove(OWNER, removed.project).map(drop)
+}
+
 /// Checks an agent policy a client sent. Input: its JSON. Output: the JSON the host keeps,
 /// or the refusal.
 fn checked_policy(text: &str) -> Result<String, Refusal> {

@@ -1,4 +1,5 @@
 use super::{QUIT_KEY, SANDBOX_KEY, SettingsCaps};
+use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::HostLog;
 use bus_gateway::{AllOn, Gateway, Grants};
@@ -68,7 +69,9 @@ fn call<T>(
     let log = HostLog::writing(&tx, passing(), body);
     let caps = SettingsCaps::new(&log, AT_MS);
     let emits = HostEmits::bundled(&log, AT_MS);
-    let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&emits);
+    let gateway = Gateway::new(&grants, &Silent, &AllOn)
+        .with_emits(&emits)
+        .confirming(owner_confirmed("sandbox.save_settings"));
     let providers = Providers {
         settings: &caps,
         sandbox: &caps,

@@ -1,0 +1,775 @@
+use std::ffi::OsString;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use bus_gateway::Grants;
+use crazyagent_plugin_harnesses::launch::Account;
+use kernel_common::names::ENGINE_DATABASE;
+use kernel_processes::finding::Places;
+use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::settings::{LinuxSockets, LinuxSupervisor};
+use kernel_storage::fs_home::home;
+use rusqlite::{Connection, TransactionBehavior};
+use sdk::generated::agents::{Agent, CleanupMode, CleanupSettings, Provide};
+use sdk::generated::model_store;
+use sdk::generated::sandbox;
+use sdk::generated::storage::Provide as _;
+use sdk::{Refusal, Tier};
+
+use super::host::{HostAccounts, HostProjects};
+use super::{Accounts, AgentCaps, Picked, Projects};
+use crate::daemon::dispatch::{Dispatch, Phase};
+use crate::layout::{HostLayout, LayoutScope, agent_sandbox, host_finding_seed};
+use crate::model_rows::ModelRows;
+use crate::poll_support::poll_until;
+use crate::project_policy::LaunchPaths;
+use crate::sdk_settings::SettingsCaps;
+use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::serving::{self, Serving};
+use crate::store;
+use crate::switches::HostSwitches;
+
+const WAIT: Duration = Duration::from_secs(60);
+pub(super) const PLUGIN: &str = "agents-ui";
+
+/// A harness that keeps its task, writes a file and tries to write outside its worktree.
+const HARNESS: &str = "#!/bin/sh\n\
+    read -r task\n\
+    printf '%s\\n' \"$task\" > task.json\n\
+    printf 'changed\\n' > kept.txt\n\
+    printf 'new\\n' > added.txt\n\
+    printf 'x' > ../../../escaped.txt 2>/dev/null\n\
+    echo ready\n\
+    while read -r line; do printf 'got %s\\n' \"$line\"; done\n";
+
+struct OneProject(PathBuf);
+
+impl Projects for OneProject {
+    fn root(&self, project: &str) -> Option<PathBuf> {
+        (project == "p1").then(|| self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::default())
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Counted(pub(super) Arc<Mutex<Vec<String>>>);
+
+impl Accounts for Counted {
+    fn pick(&self, harness: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
+        self.0.lock().expect("log").push(format!("pick {harness}"));
+        Ok(Picked {
+            id: 7,
+            account: Account::Subscription,
+            model: None,
+        })
+    }
+
+    fn release(&self, account: u64) {
+        self.0
+            .lock()
+            .expect("log")
+            .push(format!("release {account}"));
+    }
+}
+
+pub(super) fn git(folder: &Path, args: &[&str]) -> String {
+    let out = Command::new("/usr/bin/git")
+        .args(args)
+        .current_dir(folder)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout)
+        .expect("utf-8")
+        .trim()
+        .to_owned()
+}
+
+/// A provider over a temp home, a temp repository and the fake harness.
+pub(super) struct Case {
+    pub(super) caps: AgentCaps,
+    pub(super) project: PathBuf,
+    pub(super) accounts: Counted,
+    bin: PathBuf,
+    env: Vec<(&'static str, OsString)>,
+    _scope: LayoutScope,
+    _root: tempfile::TempDir,
+}
+
+impl Case {
+    pub(super) fn new() -> Self {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
+        let home = base.join("home");
+        let data = base.join("data");
+        let bin = home.join(".local/bin");
+        let project = base.join("project");
+        for folder in [&home, &data, &bin, &project] {
+            fs::create_dir_all(folder).expect("a fixture folder");
+        }
+        fs::write(bin.join("claude"), HARNESS).expect("the fake harness");
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        git(&project, &["init", "-q", "-b", "main"]);
+        git(&project, &["config", "user.name", "Owner"]);
+        git(&project, &["config", "user.email", "owner@example.invalid"]);
+        fs::write(project.join("kept.txt"), "first\n").expect("a file");
+        git(&project, &["add", "-A"]);
+        git(&project, &["commit", "-qm", "first"]);
+        let env = vec![
+            ("HOME", home.into_os_string()),
+            ("LOCALAPPDATA", data.into_os_string()),
+        ];
+        let layout = layout_of(&env);
+        layout.prepare().expect("prepared");
+        state(layout.state_root());
+        let scope = LayoutScope::enter(&layout);
+        let accounts = Counted::default();
+        let caps = provider(&env, &bin, &project, &accounts);
+        Self {
+            caps,
+            project,
+            accounts,
+            bin,
+            env,
+            _scope: scope,
+            _root: root,
+        }
+    }
+
+    /// The provider a restarted host would build.
+    pub(super) fn restarted(&self) -> AgentCaps {
+        provider(&self.env, &self.bin, &self.project, &self.accounts)
+    }
+
+    pub(super) fn start(&self) -> Result<Agent, Refusal> {
+        self.caps.start(
+            PLUGIN,
+            "p1".into(),
+            "claude-code".into(),
+            "fix the thing".into(),
+        )
+    }
+
+    pub(super) fn worktree(&self, agent: &Agent) -> PathBuf {
+        self.project.join(".crazyagent/worktrees").join(&agent.id)
+    }
+
+    /// Waits until the agent has printed `text`.
+    pub(super) fn printed(&self, agent: &Agent, text: &str) {
+        let deadline = Instant::now() + WAIT;
+        let mut seen = String::new();
+        let found = poll_until(deadline, || {
+            let out = self
+                .caps
+                .output(PLUGIN, agent.id.clone(), 0)
+                .expect("output");
+            seen = String::from_utf8_lossy(&out.data).into_owned();
+            seen.contains(text)
+        });
+        assert!(found, "the agent printed {seen:?}");
+    }
+}
+
+/// The host's state tables, so settings can be saved and read.
+fn state(state_root: &Path) {
+    let db = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
+    db.execute_batch(
+        "CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+         INSERT INTO state VALUES (1, 0);
+         CREATE TABLE events (cursor INTEGER PRIMARY KEY, body TEXT NOT NULL);",
+    )
+    .expect("the tables");
+    kernel_storage::namespace::initialize(&db).expect("the namespaces");
+    kernel_storage::plugin_emits::initialize(&db).expect("the emits");
+}
+
+fn save(state_root: &Path, settings: sandbox::SandboxSettings) {
+    let mut db = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
+    let version = {
+        let tx = db.transaction().expect("a read");
+        crate::sdk_settings::sandbox_settings(&tx)
+            .expect("the settings")
+            .version
+    };
+    let tx = db.transaction().expect("a write");
+    let log = HostLog::writing(&tx, Box::new(|_| Ok(())), |revision| {
+        Ok(format!(
+            r#"{{"cursor":{revision},"request_id":"row-{revision}","client_id":"row"}}"#
+        ))
+    });
+    sandbox::Provide::save_settings(&SettingsCaps::new(&log, 1), PLUGIN, settings, version)
+        .expect("saved");
+    log.healthy().expect("healthy");
+    drop(log);
+    tx.commit().expect("committed");
+}
+
+fn layout_of(env: &[(&'static str, OsString)]) -> HostLayout {
+    HostLayout::from_env(|name| {
+        env.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.clone())
+    })
+    .expect("the fixture layout resolves")
+}
+
+fn provider(
+    env: &[(&'static str, OsString)],
+    bin: &Path,
+    project: &Path,
+    accounts: &Counted,
+) -> AgentCaps {
+    let layout = layout_of(env);
+    let home = PathBuf::from(&env[0].1);
+    let folders = vec![bin.to_path_buf(), "/usr/bin".into(), "/bin".into()];
+    let places = Places::new(folders, Some(home), host_finding_seed(&layout));
+    AgentCaps::new(
+        layout,
+        places,
+        Box::new(OneProject(project.to_path_buf())),
+        Box::new(accounts.clone()),
+    )
+    .expect("the provider")
+}
+
+#[test]
+fn start_runs_the_harness_in_its_own_worktree_and_sandbox() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    assert_eq!(agent.state, "running");
+    assert_eq!(agent.target, "main");
+    case.printed(&agent, "ready");
+    let worktree = case.worktree(&agent);
+    let task = fs::read_to_string(worktree.join("task.json")).expect("the task");
+    assert!(task.contains("fix the thing"), "{task}");
+    assert_eq!(
+        fs::read_to_string(case.project.join("kept.txt")).expect("the owner file"),
+        "first\n"
+    );
+    assert!(!case.project.join("escaped.txt").exists());
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    assert_eq!(git(&worktree, &["branch", "--show-current"]), agent.branch);
+    case.caps
+        .send(PLUGIN, agent.id.clone(), "more".into())
+        .expect("sent");
+    case.printed(&agent, "got {");
+    let listed = case.caps.list(PLUGIN, "p1".into()).expect("list");
+    assert_eq!(listed.items.len(), 1);
+}
+
+#[test]
+fn start_refuses_what_it_must_not_run() {
+    let case = Case::new();
+    let start = |project: &str, harness: &str, task: &str| {
+        case.caps
+            .start(PLUGIN, project.into(), harness.into(), task.into())
+            .expect_err("refused")
+    };
+    let rejected = |code: &str| Refusal::Rejected { code: code.into() };
+    assert_eq!(
+        start("p1", "claude-code", " "),
+        rejected("agents_task_invalid")
+    );
+    assert_eq!(
+        start("p2", "claude-code", "t"),
+        rejected("agents_project_unknown")
+    );
+    assert_eq!(
+        start("p1", "codex", "t"),
+        rejected("agents_harness_unserved")
+    );
+    assert_eq!(start("p1", "nope", "t"), rejected("harness_unknown"));
+    assert_eq!(
+        case.accounts.0.lock().expect("log").as_slice(),
+        ["pick codex", "release 7"]
+    );
+}
+
+#[test]
+fn start_refuses_a_state_folder_that_is_a_link() {
+    let case = Case::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    std::os::unix::fs::symlink(outside.path(), case.project.join(".crazyagent")).expect("a link");
+    assert_eq!(
+        case.start().expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_project_folder_unsafe".into()
+        }
+    );
+    assert_eq!(fs::read_dir(outside.path()).expect("read").count(), 0);
+}
+
+#[test]
+fn start_refuses_a_repository_that_runs_programs_over_files() {
+    let case = Case::new();
+    git(&case.project, &["config", "filter.x.smudge", "cat"]);
+    assert_eq!(
+        case.start().expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_repo_runs_programs".into()
+        }
+    );
+}
+
+#[test]
+fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    case.caps
+        .interrupt(PLUGIN, agent.id.clone())
+        .expect("interrupted");
+    case.printed(&agent, "interrupt");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    case.caps
+        .stop(PLUGIN, agent.id.clone())
+        .expect("stopped again");
+    let state = || {
+        case.caps.list(PLUGIN, "p1".into()).expect("list").items[0]
+            .state
+            .clone()
+    };
+    assert_eq!(state(), "stopped");
+    assert_eq!(
+        case.accounts.0.lock().expect("log").as_slice(),
+        ["pick claude-code", "release 7"]
+    );
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("restarted");
+    case.printed(&agent, "ready");
+    assert_eq!(state(), "running");
+    let later = case.restarted();
+    let listed = later.list(PLUGIN, "p1".into()).expect("list");
+    assert_eq!(listed.items[0].state, "stopped");
+    assert_eq!(
+        case.caps.stop(PLUGIN, "../x".into()).expect_err("unknown"),
+        Refusal::Rejected {
+            code: "agents_unknown".into()
+        }
+    );
+}
+
+#[test]
+fn the_saved_sandbox_settings_apply_to_each_launch() {
+    let case = Case::new();
+    let agent = case.start().expect("started");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let layout = layout_of(&case.env);
+    let worktree = case.worktree(&agent);
+    let launch = |name: &str| {
+        let home = layout.agents().join(name).join("home");
+        let tmp = layout.agents().join(name).join("tmp");
+        fs::create_dir_all(&home).expect("a home");
+        fs::create_dir_all(&tmp).expect("a temp folder");
+        agent_sandbox(
+            &layout,
+            &case.project,
+            &worktree,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(Vec::new()),
+            &layout.profiles().join(format!("{name}.sb")),
+            &Default::default(),
+        )
+        .expect("installed")
+    };
+    save(
+        layout.state_root(),
+        sandbox::SandboxSettings {
+            linux_sockets: sandbox::LinuxSockets::TcpOnly,
+            linux_supervisor: sandbox::LinuxSupervisor::Off,
+            linux_strict: sandbox::LinuxStrict::Off,
+        },
+    );
+    let loose = launch("loose");
+    assert_eq!(loose.linux_supervisor(), LinuxSupervisor::Off);
+    assert_eq!(loose.sandbox().linux_sockets(), LinuxSockets::TcpOnly);
+    save(
+        layout.state_root(),
+        sandbox::SandboxSettings {
+            linux_sockets: sandbox::LinuxSockets::Refuse,
+            linux_supervisor: sandbox::LinuxSupervisor::On,
+            linux_strict: sandbox::LinuxStrict::Off,
+        },
+    );
+    let strict = launch("strict");
+    assert_eq!(strict.linux_supervisor(), LinuxSupervisor::On);
+    assert_eq!(strict.sandbox().linux_sockets(), LinuxSockets::Refuse);
+}
+
+fn head(case: &Case) -> String {
+    git(&case.project, &["rev-parse", "HEAD"])
+}
+
+fn finished(case: &Case) -> Agent {
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    agent
+}
+
+fn read(path: PathBuf) -> String {
+    fs::read_to_string(path).expect("a file")
+}
+
+#[test]
+fn accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let changes = case
+        .caps
+        .changes(PLUGIN, agent.id.clone(), 0)
+        .expect("changes");
+    let mut listed: Vec<String> = changes
+        .files
+        .iter()
+        .map(|file| format!("{} {}", file.status, file.path))
+        .collect();
+    listed.sort();
+    assert_eq!(
+        listed,
+        ["added added.txt", "added task.json", "modified kept.txt"]
+    );
+    fs::write(case.project.join("mine.txt"), "mine\n").expect("an owner file");
+    let before = head(&case);
+    let accepted = case
+        .caps
+        .accept(PLUGIN, agent.id.clone())
+        .expect("accepted");
+    assert_eq!(head(&case), accepted.commit);
+    assert_eq!(read(case.project.join("kept.txt")), "changed\n");
+    assert_eq!(read(case.project.join("added.txt")), "new\n");
+    assert_eq!(
+        git(&case.project, &["status", "--porcelain"]),
+        "?? mine.txt"
+    );
+    case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
+    assert_eq!(head(&case), before);
+    assert_eq!(read(case.project.join("kept.txt")), "first\n");
+    assert!(!case.project.join("added.txt").exists());
+    assert_eq!(read(case.project.join("mine.txt")), "mine\n");
+}
+
+#[test]
+fn accept_refuses_to_overwrite_an_owner_file() {
+    let case = Case::new();
+    let agent = finished(&case);
+    fs::write(case.project.join("kept.txt"), "owner edit\n").expect("an owner edit");
+    let before = head(&case);
+    assert_eq!(
+        case.caps
+            .accept(PLUGIN, agent.id.clone())
+            .expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_your_files_in_the_way".into()
+        }
+    );
+    assert_eq!(head(&case), before);
+    assert_eq!(read(case.project.join("kept.txt")), "owner edit\n");
+}
+
+#[test]
+fn owner_commit_update_and_accept_merge_both_sides() {
+    let case = Case::new();
+    let agent = finished(&case);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    fs::write(case.project.join("mine.txt"), "mine\n").expect("an owner file");
+    let committed = case
+        .caps
+        .commit_owner_files(PLUGIN, "p1".into(), "-mine".into())
+        .expect_err("option shaped");
+    assert_eq!(
+        committed,
+        Refusal::Failed {
+            code: "landing_value_option_shaped".into()
+        }
+    );
+    case.caps
+        .commit_owner_files(PLUGIN, "p1".into(), "mine".into())
+        .expect("committed");
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    case.caps.update(PLUGIN, agent.id.clone()).expect("updated");
+    assert_eq!(read(case.worktree(&agent).join("mine.txt")), "mine\n");
+    case.caps
+        .accept(PLUGIN, agent.id.clone())
+        .expect("accepted");
+    assert_eq!(read(case.project.join("kept.txt")), "changed\n");
+    assert_eq!(read(case.project.join("mine.txt")), "mine\n");
+    let branches = case
+        .caps
+        .branches(PLUGIN, "p1".into())
+        .expect("branches")
+        .items;
+    assert!(branches.contains(&"main".to_owned()), "{branches:?}");
+}
+
+#[test]
+fn discard_removes_the_copy_and_restore_brings_the_changes_back() {
+    let case = Case::new();
+    let agent = finished(&case);
+    case.caps
+        .discard(PLUGIN, agent.id.clone())
+        .expect("discarded");
+    assert!(!case.worktree(&agent).exists());
+    assert_eq!(read(case.project.join("kept.txt")), "first\n");
+    case.caps
+        .restore(PLUGIN, agent.id.clone())
+        .expect("restored");
+    assert_eq!(read(case.worktree(&agent).join("kept.txt")), "changed\n");
+    assert_eq!(read(case.worktree(&agent).join("added.txt")), "new\n");
+}
+
+#[test]
+fn accept_waits_for_the_owners_own_git() {
+    let case = Case::new();
+    let agent = finished(&case);
+    fs::write(case.project.join(".git/index.lock"), "").expect("the owner's lock");
+    let before = head(&case);
+    assert_eq!(
+        case.caps
+            .accept(PLUGIN, agent.id.clone())
+            .expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_index_locked".into()
+        }
+    );
+    assert_eq!(head(&case), before);
+    assert!(case.project.join(".git/index.lock").exists());
+}
+
+#[test]
+fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
+    let case = Case::new();
+    let kept = finished(&case);
+    let defaults = case.caps.cleanup(PLUGIN).expect("cleanup");
+    assert_eq!((defaults.mode, defaults.days), (CleanupMode::AfterDays, 1));
+    assert!(
+        case.caps
+            .finished(PLUGIN, "p1".into())
+            .expect("list")
+            .items
+            .is_empty()
+    );
+    assert_eq!(
+        case.caps.remove(PLUGIN, kept.id.clone()).expect_err("open"),
+        Refusal::Rejected {
+            code: "agents_still_open".into()
+        }
+    );
+    case.caps
+        .save_cleanup(
+            PLUGIN,
+            CleanupSettings {
+                mode: CleanupMode::OnceLanded,
+                days: 1,
+            },
+        )
+        .expect("saved");
+    case.caps.accept(PLUGIN, kept.id.clone()).expect("accepted");
+    assert!(!case.worktree(&kept).exists());
+    let done = case.caps.finished(PLUGIN, "p1".into()).expect("list").items;
+    assert_eq!(done[0].state, "accepted");
+    case.caps.undo(PLUGIN, kept.id.clone()).expect("undone");
+    case.caps
+        .restore(PLUGIN, kept.id.clone())
+        .expect("restored");
+    assert_eq!(read(case.worktree(&kept).join("added.txt")), "new\n");
+}
+
+#[test]
+fn only_an_agent_folder_without_a_record_is_a_leftover() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let folder = case.project.join(".crazyagent/worktrees");
+    fs::create_dir(folder.join("ag-lost")).expect("a leftover");
+    fs::create_dir(folder.join("other")).expect("another tool's folder");
+    let found = case.caps.leftovers(PLUGIN, "p1".into()).expect("leftovers");
+    assert_eq!(found.items, ["ag-lost"]);
+    for name in [agent.id.clone(), "other".into(), "../..".into()] {
+        assert!(
+            case.caps
+                .remove_leftover(PLUGIN, "p1".into(), name)
+                .is_err()
+        );
+    }
+    case.caps
+        .remove_leftover(PLUGIN, "p1".into(), "ag-lost".into())
+        .expect("removed");
+    assert!(!folder.join("ag-lost").exists());
+    assert!(case.worktree(&agent).exists());
+}
+
+/// An agent started through the dispatcher by the host's own projects and accounts runs
+/// while another writer holds the store, and a hidden folder of its project is absent from
+/// its sandbox. The same launch with nothing hidden reads the folder, so the row can fail.
+#[test]
+fn the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder() {
+    for (hide, seen) in [(false, "private words"), (true, "denied")] {
+        assert_eq!(started_agent_reads(hide), seen, "hidden {hide}");
+    }
+}
+
+/// Starts one agent over a seeded host store. Input: whether the project hides its folder.
+/// Output: what the harness read from it.
+fn started_agent_reads(hide: bool) -> String {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new(&[("screen", Tier::T1, &["agents.manage", "agents.read"])]).expect("grants")
+    });
+    let root = tempfile::tempdir().expect("a temp folder");
+    let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
+    let [home, data, projects] = ["home", "data", "projects"].map(|name| base.join(name));
+    let bin = home.join(".local/bin");
+    let project = projects.join("demo");
+    let private = project.join("private");
+    for folder in [&data, &bin, &private] {
+        fs::create_dir_all(folder).expect("a fixture folder");
+    }
+    fs::write(bin.join("claude"), PROBE).expect("the fake harness");
+    fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).expect("executable");
+    git(&project, &["init", "-q", "-b", "main"]);
+    git(&project, &["config", "user.name", "Owner"]);
+    git(&project, &["config", "user.email", "owner@example.invalid"]);
+    fs::write(project.join("kept.txt"), "first\n").expect("a file");
+    git(&project, &["add", "-A"]);
+    git(&project, &["commit", "-qm", "first"]);
+    fs::write(private.join("s.txt"), "private words").expect("a private file");
+    let env = vec![
+        ("HOME", home.clone().into_os_string()),
+        ("LOCALAPPDATA", data.into_os_string()),
+    ];
+    let layout = layout_of(&env);
+    layout.prepare().expect("prepared");
+    let state_root = layout.state_root().to_path_buf();
+    let _scope = LayoutScope::enter(&layout);
+    let writer = store::open(&state_root).expect("the store");
+    seed(&state_root, &projects, hide.then_some(&private));
+    let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
+    let places = Places::new(folders, Some(home), host_finding_seed(&layout));
+    let agents = AgentCaps::new(
+        layout,
+        places,
+        Box::new(HostProjects(state_root.clone())),
+        Box::new(HostAccounts(state_root.clone())),
+    )
+    .expect("the provider");
+    let dispatch = Dispatch::new(
+        state_root.clone(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        Arc::new(Serving::new()),
+    )
+    .with_agents(agents);
+    let mut other = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
+    let held = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .expect("the write lock");
+    let input = r#"{"project":"demo-1","harness":"claude-code","task":"look"}"#;
+    let reply: serde_json::Value = serde_json::from_slice(&dispatch.call(
+        "screen",
+        Phase::Act,
+        "agents.start",
+        input.as_bytes(),
+        None,
+    ))
+    .expect("a reply");
+    drop(held);
+    let id = reply["output"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reply}"));
+    let seen = project
+        .join(".crazyagent/worktrees")
+        .join(id)
+        .join("seen.txt");
+    let mut read = String::new();
+    assert!(
+        poll_until(Instant::now() + WAIT, || {
+            read = fs::read_to_string(&seen).unwrap_or_default();
+            read.ends_with('\n')
+        }),
+        "the harness wrote {read:?}"
+    );
+    let stop = format!(r#"{{"id":"{id}"}}"#);
+    dispatch.call("screen", Phase::Act, "agents.stop", stop.as_bytes(), None);
+    read.trim_end().to_owned()
+}
+
+const PROBE: &str = "#!/bin/sh\n\
+    read -r task\n\
+    { cat ../../../private/s.txt 2>/dev/null || printf denied; echo; } > seen.txt\n\
+    while read -r line; do :; done\n";
+
+/// Records the projects folder, one project and its hidden folder, and one signed-in
+/// Claude account in a pool of that project, as the host's plugins store them.
+fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) {
+    let mut db = store::open(state_root).expect("the store");
+    let tx = db.transaction().expect("a write");
+    home::set_home(&tx, projects).expect("the projects folder");
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        let mut head = vec![1, 6];
+        head.extend_from_slice(b"demo-1");
+        head.extend_from_slice(&4u16.to_le_bytes());
+        head.extend_from_slice(b"demo");
+        head.extend_from_slice(&0u16.to_le_bytes());
+        let key = crazyagent_plugin_projects::head_key("demo-1");
+        storage.put("projects", key, head).expect("the project");
+        let policy = serde_json::json!({
+            "policy": null,
+            "read_paths": [],
+            "hidden_paths": hidden.into_iter().collect::<Vec<_>>(),
+            "version": 1,
+        });
+        storage
+            .put(
+                "host_policy",
+                "demo-1".into(),
+                policy.to_string().into_bytes(),
+            )
+            .expect("the policy");
+        let rows = ModelRows::new(&tx, 1);
+        let account = model_store::Provide::insert(
+            &rows,
+            "model-access",
+            model_store::NewAccount {
+                provider: "claude".into(),
+                method: "subscription".into(),
+                name: "Mine".into(),
+                url: None,
+                model: String::new(),
+                keyed: false,
+                signed_in: true,
+            },
+        )
+        .expect("the account");
+        let pool = model_store::PoolRow {
+            id: "main".into(),
+            name: "Main".into(),
+            members: vec![account],
+            projects: vec!["demo-1".into()],
+            strategy: None,
+            fallback_allowed: false,
+        };
+        model_store::Provide::save_pool(&rows, "model-access", pool).expect("the pool");
+    }
+    tx.commit().expect("committed");
+}

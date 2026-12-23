@@ -1,8 +1,8 @@
 use super::{
-    app_settings, context, context_rows, editor, events, exec, fs, installer, landing,
-    message_rows, model, model_rows, model_store, net, process, project_policy, project_rows,
-    projects, questions, sandbox, secrets, service, settings, storage, update, workflow,
-    workflow_graphs,
+    agents, app_settings, context, context_rows, editor, events, exec, fs, harness, installer,
+    landing, message_rows, model, model_rows, model_store, net, process, programs, project_policy,
+    project_rows, projects, questions, sandbox, secrets, service, settings, setup, storage, update,
+    workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -10,6 +10,101 @@ use crate::Refusal;
 /// Only the kernel's bus gateway implements it; each plugin gets a host bound to
 /// its own id, so a plugin never names itself or reaches a provider.
 pub trait Host {
+    /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_start(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<agents::Agent, Refusal>;
+
+    /// Calls agents.list (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_list(&self, project: alloc::string::String) -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.output (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_output(
+        &self,
+        id: alloc::string::String,
+        from: u64,
+    ) -> Result<agents::AgentOutput, Refusal>;
+
+    /// Calls agents.send (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_send(
+        &self,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls agents.stop (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_stop(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.interrupt (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_interrupt(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.restart (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restart(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.changes (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_changes(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::ChangeList, Refusal>;
+
+    /// Calls agents.accept (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_accept(&self, id: alloc::string::String) -> Result<agents::Accepted, Refusal>;
+
+    /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.undo (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_undo(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.update (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_update(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.branches (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_branches(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::BranchList, Refusal>;
+
+    /// Calls agents.commit_owner_files (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_commit_owner_files(
+        &self,
+        project: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<agents::Accepted, Refusal>;
+
+    /// Calls agents.finished (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_finished(&self, project: alloc::string::String)
+    -> Result<agents::AgentList, Refusal>;
+
+    /// Calls agents.remove (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;
+
+    /// Calls agents.save_cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_cleanup(&self, settings: agents::CleanupSettings) -> Result<(), Refusal>;
+
+    /// Calls agents.leftovers (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_leftovers(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::LeftoverList, Refusal>;
+
+    /// Calls agents.remove_leftover (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_remove_leftover(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls app_settings.save_quit (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_quit(&self, settings: app_settings::QuitChoice) -> Result<(), Refusal>;
 
@@ -154,6 +249,36 @@ pub trait Host {
     /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
 
+    /// Calls harness.list (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_list(&self) -> Result<alloc::vec::Vec<harness::HarnessRow>, Refusal>;
+
+    /// Emits a batch of harness.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn harness_emit_batch(&self, events: &[harness::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls harness.versions (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_versions(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<harness::HarnessVersions, Refusal>;
+
+    /// Calls harness.find (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_find(&self, id: alloc::string::String) -> Result<harness::HarnessFound, Refusal>;
+
+    /// Calls harness.choose_path (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn harness_choose_path(
+        &self,
+        id: alloc::string::String,
+        path: core::option::Option<alloc::string::String>,
+    ) -> Result<harness::HarnessFound, Refusal>;
+
+    /// Emits HarnessPathChosen (harness.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn harness_emit_harness_path_chosen(
+        &self,
+        body: &harness::HarnessPathChosen,
+    ) -> Result<(), Refusal>;
+
     /// Calls installer.settings (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn installer_settings(&self) -> Result<installer::UpdateSettings, Refusal>;
 
@@ -169,6 +294,55 @@ pub trait Host {
     fn installer_emit_harness_update_settings_saved(
         &self,
         body: &installer::HarnessUpdateSettingsSaved,
+    ) -> Result<(), Refusal>;
+
+    /// Calls installer.install (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_install(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Emits HarnessQueued (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_queued(&self, body: &installer::HarnessQueued)
+    -> Result<(), Refusal>;
+
+    /// Calls installer.update (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_update(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls installer.install_many (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_install_many(
+        &self,
+        ids: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls installer.queued (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_queued(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls installer.last (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_last(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<core::option::Option<installer::Ended>, Refusal>;
+
+    /// Calls installer.take (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_take(&self) -> Result<core::option::Option<installer::Pending>, Refusal>;
+
+    /// Calls installer.run (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_run(&self) -> Result<installer::Ended, Refusal>;
+
+    /// Calls installer.finish (installer.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn installer_finish(&self, ended: installer::Ended) -> Result<(), Refusal>;
+
+    /// Emits HarnessInstallEnded (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_install_ended(
+        &self,
+        body: &installer::HarnessInstallEnded,
+    ) -> Result<(), Refusal>;
+
+    /// Emits HarnessUpdateEnded (installer.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn installer_emit_harness_update_ended(
+        &self,
+        body: &installer::HarnessUpdateEnded,
     ) -> Result<(), Refusal>;
 
     /// Calls landing.diff (landing.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -444,6 +618,18 @@ pub trait Host {
         recipe: process::InstallRecipe,
     ) -> Result<process::InstallResult, Refusal>;
 
+    /// Calls programs.find (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_find(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<programs::Program>, Refusal>;
+
+    /// Calls programs.pin (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_pin(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<programs::Pin>, Refusal>;
+
     /// Calls project_policy.get (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_get(
         &self,
@@ -644,6 +830,20 @@ pub trait Host {
     /// Calls settings.quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_quit(&self) -> Result<settings::QuitSettings, Refusal>;
 
+    /// Calls setup.status (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_status(&self) -> Result<alloc::vec::Vec<setup::Tool>, Refusal>;
+
+    /// Emits a batch of setup.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn setup_emit_batch(&self, events: &[setup::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls setup.run (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_run(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Emits SetupQueued (setup.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn setup_emit_setup_queued(&self, body: &setup::SetupQueued) -> Result<(), Refusal>;
+
     /// Calls storage.get (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(
         &self,
@@ -741,6 +941,18 @@ pub trait Host {
 
     /// Calls workflow.resume (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_resume(&self) -> Result<u32, Refusal>;
+
+    /// Calls workflow.recovery (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_recovery(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<workflow::RecoveryBanner, Refusal>;
+
+    /// Calls workflow.retry (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_retry(&self, run: u64) -> Result<(), Refusal>;
+
+    /// Calls workflow.dismiss (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn workflow_dismiss(&self, run: u64) -> Result<(), Refusal>;
 
     /// Calls workflow_graphs.load (workflow_graphs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_graphs_load(

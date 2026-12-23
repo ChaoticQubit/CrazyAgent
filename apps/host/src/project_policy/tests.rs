@@ -5,7 +5,6 @@ use kernel_common::names::ENGINE_DATABASE;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_storage::namespace;
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -119,8 +118,6 @@ fn build(folders: &Folders, paths: &LaunchPaths) -> Result<InstalledSandbox, San
         &run.join("tmp"),
         SandboxNetwork::Open,
         &profile,
-        LinuxSupervisor::Off,
-        LinuxStrict::Off,
         paths,
     )
 }

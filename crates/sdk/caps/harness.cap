@@ -1,0 +1,25 @@
+events "Follow the agent harness you chose"
+type HarnessRow { id: text, name: text, path: option<text>, version: option<text>, chosen: bool }
+type HarnessFound { id: text, candidates: list<text>, path: option<text>, chosen: bool }
+type HarnessVersions { id: text, installed: option<text>, latest: option<text> }
+capability harness.list() -> list<HarnessRow>
+  tier: t2
+  needs: harness.read
+  access: read
+  words: "See which agent harnesses are installed"
+capability harness.versions(id: text) -> HarnessVersions
+  tier: t2
+  needs: harness.read
+  access: read
+  words: "Read the version of an agent harness"
+capability harness.find(id: text) -> HarnessFound
+  tier: t2
+  needs: harness.read
+  access: read
+  words: "Look for an agent harness on this computer"
+capability harness.choose_path(id: text, path: option<text>) -> HarnessFound
+  tier: t3
+  needs: harness.write
+  access: write
+  words: "Choose which file runs an agent harness"
+  emits: HarnessPathChosen { id: text }

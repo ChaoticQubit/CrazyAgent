@@ -1,6 +1,7 @@
 use super::{CALL_IN_RENDER, Dispatch, Phase};
 use crate::gateway::{bundled_grants, host_refusals};
-use crate::sdk_storage::StorageCaps;
+use crate::projects_served_tests::owner_confirmed;
+use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -18,6 +19,7 @@ use sdk::generated::storage::Provide;
 use sdk::{Refusal, Tier};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -34,6 +36,7 @@ fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatc
         Arc::clone(serving),
     )
 }
+use std::sync::OnceLock;
 
 /// A dispatcher over a fresh host store, its switches loaded after the seed ran. Input: the
 /// seed, run on the store's writer first. Output: the folder that holds the store, a writer
@@ -508,7 +511,7 @@ fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
 fn every_confirmed_capability_is_refused_without_the_owners_token() {
     assert!(!CONFIRMED.is_empty());
     let refusals = crate::gateway::HostRefusals::new();
-    let needs: Vec<&'static str> = CONFIRMED
+    let mut needs: Vec<&'static str> = CONFIRMED
         .iter()
         .map(|name| {
             capability(name)
@@ -516,6 +519,8 @@ fn every_confirmed_capability_is_refused_without_the_owners_token() {
                 .needs
         })
         .collect();
+    needs.sort_unstable();
+    needs.dedup();
     let needs: &'static [&'static str] = needs.leak();
     let grants = Grants::new(&[("keys-help", Tier::T3, needs)]).unwrap();
     let gateway = Gateway::new(&grants, &refusals, &AllOn);
@@ -541,6 +546,170 @@ fn every_confirmed_capability_is_refused_without_the_owners_token() {
         );
         assert!(!ran.get(), "{name} reached its provider");
     }
+}
+
+/// A test grant table for the model provider: its rows' owner and a viewer of accounts.
+/// Output: the table.
+fn model_grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "model-access",
+                    Tier::T1,
+                    &["model_rows.probe", "model_rows.read", "model_rows.write"],
+                ),
+                ("viewer", Tier::T3, &["model.read", "model.write"]),
+            ],
+            &[("model", "model-access")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+/// A model server on this computer that answers one request with one model. Output: its
+/// base address and the thread that served it.
+fn model_server() -> (String, std::thread::JoinHandle<()>) {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "http://127.0.0.1:{}/v1",
+        server.local_addr().unwrap().port()
+    );
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = server.accept().unwrap();
+        let mut asked = [0u8; 512];
+        assert!(stream.read(&mut asked).unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"qwen:1b\"}]}")
+            .unwrap();
+    });
+    (base, serving)
+}
+
+/// One act call made while another write holds the dispatcher's write lock and the store's
+/// own. Inputs: the dispatcher, the capability and the input. Output: the reply, which must
+/// arrive while both are held.
+fn call_during_a_write(dispatch: &Dispatch, cap: &str, input: &str) -> Value {
+    let held = dispatch.writer.lock().unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    std::thread::scope(|scope| {
+        let (answer, answered) = std::sync::mpsc::channel();
+        scope.spawn(move || answer.send(call(dispatch, "viewer", Phase::Act, cap, input)));
+        let reply = answered.recv_timeout(std::time::Duration::from_secs(10));
+        held.execute_batch("ROLLBACK").unwrap();
+        drop(held);
+        reply.expect("the call waited for the write lock")
+    })
+}
+
+#[test]
+fn model_local_models_answers_while_another_write_holds_the_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), model_grants(), &Arc::new(Serving::new()));
+    let (base, serving) = model_server();
+    let input = json!({"url": base}).to_string();
+    let reply = call_during_a_write(&dispatch, "model.local_models", &input);
+    assert_eq!(reply["output"]["models"], json!(["qwen:1b"]), "{reply}");
+    serving.join().unwrap();
+}
+
+#[test]
+fn model_check_answers_while_another_write_holds_the_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), model_grants(), &Arc::new(Serving::new()));
+    let (base, serving) = model_server();
+    let draft = json!({"draft": {"provider": "local", "method": "url", "name": "here",
+        "url": base, "model": "qwen:1b", "with_key": false}})
+    .to_string();
+    let added = call(&dispatch, "viewer", Phase::Act, "model.add", &draft);
+    let input = json!({"account": added["output"]}).to_string();
+    let reply = call_during_a_write(&dispatch, "model.check", &input);
+    assert_eq!(reply["output"]["accepted"], true, "{reply}");
+    serving.join().unwrap();
+}
+
+/// The installer and setup reads are served to a plugin that holds them, and the program
+/// search is absent while no host layout is recorded.
+#[test]
+fn a_client_reads_the_installer_queue_and_finds_no_programs_without_a_layout() {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new_serving(
+            &[
+                ("screen", Tier::T3, &["installer.read", "setup.read"]),
+                (
+                    "installers",
+                    Tier::T2,
+                    &["storage.read", "storage.write", "programs.find"],
+                ),
+            ],
+            &[("installer", "installers"), ("setup", "installers")],
+            &PERMISSIONS,
+        )
+        .unwrap()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let queued = call(&dispatch, "screen", Phase::Render, "installer.queued", "{}");
+    assert_eq!(queued["output"], json!([]), "{queued}");
+    let tools = call(&dispatch, "screen", Phase::Render, "setup.status", "{}");
+    assert_eq!(tools["refusal"]["code"], "cap_provider_absent", "{tools}");
+}
+
+/// Removing a project takes its saved policy and folder lists with it and leaves the folder
+/// on disk.
+#[test]
+fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new_serving(
+            &[
+                ("screen", Tier::T1, &["projects.remove"]),
+                ("projects", Tier::T1, &["storage.read", "storage.write"]),
+            ],
+            &[("projects", "projects")],
+            &PERMISSIONS,
+        )
+        .unwrap()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("kept-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let id = "kept-folder-1";
+    let head = crazyagent_plugin_projects::head_key(id);
+    let mut record = vec![1, id.len() as u8];
+    record.extend_from_slice(id.as_bytes());
+    record.extend_from_slice(&11u16.to_le_bytes());
+    record.extend_from_slice(b"kept-folder");
+    record.extend_from_slice(&0u16.to_le_bytes());
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let mut db = store::open(root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    {
+        let log = serving::writing(&tx, &Arc::new(Serving::new()));
+        let storage = StorageCaps::new(&log, 1);
+        storage.put("projects", head.clone(), record).unwrap();
+        storage
+            .put("host_policy", id.to_owned(), b"{}".to_vec())
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    let removed: Value = serde_json::from_slice(&dispatch.call(
+        "screen",
+        Phase::Act,
+        "projects.remove",
+        format!(r#"{{"project":"{id}"}}"#).as_bytes(),
+        Some(owner_confirmed("projects.remove")),
+    ))
+    .unwrap();
+    assert_eq!(removed["output"], json!(true), "{removed}");
+    let tx = db.transaction().unwrap();
+    let log = HostLog::reading(&tx);
+    let storage = StorageCaps::new(&log, 1);
+    assert_eq!(storage.get("host_policy", id.to_owned()).unwrap(), None);
+    assert_eq!(storage.get("projects", head).unwrap(), None);
+    assert!(folder.is_dir(), "the folder stays");
 }
 
 /// A test grant table: the app settings plugin serving its namespace and a screen holding

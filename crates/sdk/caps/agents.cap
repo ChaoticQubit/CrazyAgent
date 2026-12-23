@@ -1,0 +1,115 @@
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
+type AgentList { items: list<Agent> }
+type ChangedFile { path: text, status: text }
+type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
+type Accepted { commit: text }
+type BranchList { items: list<text> }
+enum CleanupMode { after_days, once_landed, manual }
+type CleanupSettings { mode: CleanupMode, days: u16 }
+type LeftoverList { items: list<text> }
+type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
+capability agents.start(project: text, harness: text, task: text) -> Agent
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Start an agent in its own copy of your project, inside the agent sandbox"
+capability agents.list(project: text) -> AgentList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read the list of agents on your projects"
+capability agents.output(id: text, from: u64) -> AgentOutput
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read what your agents print"
+capability agents.send(id: text, text: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Send messages to your agents"
+capability agents.stop(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Stop your agents"
+capability agents.interrupt(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Interrupt what your agents are doing"
+capability agents.restart(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Start a stopped agent again in its copy of your project"
+capability agents.changes(id: text, after: u32) -> ChangeList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read which files your agents changed"
+capability agents.accept(id: text) -> Accepted
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Put an agent's changes on your branch"
+capability agents.discard(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Set an agent's changes aside"
+capability agents.restore(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Bring back changes you set aside"
+capability agents.undo(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Take accepted changes off your branch"
+capability agents.update(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Bring your newer commits into an agent's copy"
+capability agents.branches(project: text) -> BranchList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read your project's branches"
+capability agents.commit_owner_files(project: text, message: text) -> Accepted
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Commit your own uncommitted files"
+capability agents.finished(project: text) -> AgentList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read your finished agents"
+capability agents.remove(id: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Remove a finished agent's copy of your project"
+capability agents.cleanup() -> CleanupSettings
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read when finished agents' copies are removed"
+capability agents.save_cleanup(settings: CleanupSettings) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Choose when finished agents' copies are removed"
+capability agents.leftovers(project: text) -> LeftoverList
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Find agent copies no agent owns any more"
+capability agents.remove_leftover(project: text, name: text) -> unit
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Remove an agent copy no agent owns any more"
