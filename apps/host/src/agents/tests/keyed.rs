@@ -318,3 +318,71 @@ token=$(cat "$HOME/.key-relay-token")
 echo "asked=$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "x-api-key: $token" --data hello "$ANTHROPIC_BASE_URL/v1/messages")."
 while read -r line; do :; done
 "#;
+
+#[derive(Clone)]
+struct Addressed(String);
+
+impl Accounts for Addressed {
+    fn pick(&self, _: &str, _: &str, _: &str) -> Result<Picked, &'static str> {
+        Ok(Picked {
+            id: 7,
+            account: Account::Endpoint {
+                base_url: self.0.clone(),
+                key_file: None,
+            },
+            model: None,
+            key: None,
+        })
+    }
+
+    fn release(&self, _: u64) {}
+
+    fn subscription(&self, _: &str, _: u64) -> Result<(), &'static str> {
+        Err("agents_account_harness")
+    }
+
+    fn record_sign_in(&self, _: u64, _: bool) {}
+}
+
+const DIRECT: &str = r#"#!/bin/sh
+base=$(printf %s "$*" | sed -n 's/.*base_url="\([^"]*\)".*/\1/p')
+echo "good=$(curl -s -m 20 -o /dev/null -w '%{http_code}' --noproxy '*' -X POST --data hello "$base/responses")."
+echo done-asking
+while read -r line; do :; done
+"#;
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_codex_session_reaches_a_model_address_on_this_computer_without_a_key() {
+    let (address, seen) = upstream();
+    let mut case = Case::new();
+    case.caps.accounts = Arc::new(Addressed(format!("{address}/v1")));
+    case.fake("codex", DIRECT);
+    let opened = case.caps.terminal(Action::Session {
+        project: "p1".into(),
+        harness: "codex".into(),
+        cols: 200,
+        rows: 50,
+    });
+    let Ok(Answer::Opened(id)) = opened else {
+        panic!("{opened:?}");
+    };
+    let mut printed = String::new();
+    let finished = poll_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        || {
+            let read = case.caps.terminal(Action::Read {
+                id: id.clone(),
+                from: 0,
+            });
+            let Ok(Answer::Output { data, .. }) = read else {
+                panic!("{read:?}");
+            };
+            printed = String::from_utf8_lossy(&data).into_owned();
+            printed.contains("done-asking")
+        },
+    );
+    assert!(finished, "{printed}");
+    assert!(printed.contains("good=200."), "{printed}");
+    assert!(seen.lock().expect("seen")[0].starts_with("POST /v1/responses "));
+}
