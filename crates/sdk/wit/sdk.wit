@@ -715,6 +715,30 @@ interface process {
   install: func(recipe: install-recipe) -> result<install-result, refusal>;
 }
 
+interface project-policy-types {
+  record stored-policy {
+    policy: option<string>,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  }
+}
+
+interface project-policy {
+  use sdk-types.{refusal};
+  use project-policy-types.{stored-policy};
+
+  get: func(project: string) -> result<stored-policy, refusal>;
+
+  save: func(
+    project: string,
+    policy: option<string>,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  ) -> result<u64, refusal>;
+}
+
 interface project-rows-types {
   record project-row {
     id: string,
@@ -1012,6 +1036,7 @@ world plugin {
   import model-rows;
   import net;
   import process;
+  import project-policy;
   import project-rows;
   import projects;
   import sandbox;

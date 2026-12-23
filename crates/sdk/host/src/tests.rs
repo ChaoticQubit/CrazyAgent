@@ -455,6 +455,7 @@ fn a_granted_call_reaches_the_provider_once() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -492,6 +493,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -535,6 +537,7 @@ fn an_unknown_plugin_is_refused() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -581,6 +584,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -617,6 +621,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -653,6 +658,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -694,6 +700,7 @@ fn each_secrets_call_needs_its_own_grant() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -735,6 +742,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -779,6 +787,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &secrets,
@@ -911,6 +920,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -960,6 +970,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         process: &UNUSED_PROCESS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,
+        project_policy: &crate::generated::Unprovided,
         project_rows: &UNUSED_PROJECT_ROWS,
         sandbox: &UNUSED_SANDBOX,
         secrets: &UNUSED_SECRETS,
@@ -1099,6 +1110,22 @@ fn each_none_provider_answers_provider_absent() {
             sdk::generated::editor::EditorLaunch {
                 project: String::new(),
             },
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::project_policy::Provide::get(none.project_policy, "plugin", String::new())
+            .map(drop),
+    );
+    seen(
+        sdk::generated::project_policy::Provide::save(
+            none.project_policy,
+            "plugin",
+            String::new(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            0,
         )
         .map(drop),
     );

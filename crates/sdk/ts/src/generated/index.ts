@@ -13,6 +13,7 @@ import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
+import * as project_policy from "./project_policy.ts";
 import * as project_rows from "./project_rows.ts";
 import * as projects from "./projects.ts";
 import * as sandbox from "./sandbox.ts";
@@ -38,6 +39,7 @@ export {
   model_rows,
   net,
   process,
+  project_policy,
   project_rows,
   projects,
   sandbox,
@@ -98,6 +100,8 @@ export const CAPABILITIES: readonly Capability[] = [
   model_rows.USAGE,
   net.REQUEST,
   process.INSTALL,
+  project_policy.GET,
+  project_policy.SAVE,
   project_rows.PAGE,
   projects.LIST,
   sandbox.SAVE_SETTINGS,

@@ -1,7 +1,7 @@
 use super::{
     context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, net, process, project_rows, projects, sandbox, secrets, service, settings, storage,
-    update, workflow, workflow_graphs,
+    model_rows, net, process, project_policy, project_rows, projects, sandbox, secrets, service,
+    settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -293,6 +293,22 @@ pub trait Host {
         &self,
         recipe: process::InstallRecipe,
     ) -> Result<process::InstallResult, Refusal>;
+
+    /// Calls project_policy.get (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_get(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<project_policy::StoredPolicy, Refusal>;
+
+    /// Calls project_policy.save (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_save(
+        &self,
+        project: alloc::string::String,
+        policy: core::option::Option<alloc::string::String>,
+        read_paths: alloc::vec::Vec<alloc::string::String>,
+        hidden_paths: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
 
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

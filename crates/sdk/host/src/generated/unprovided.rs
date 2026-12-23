@@ -1,7 +1,8 @@
 use sdk::Refusal;
 use sdk::generated::{
     context_rows, editor, events, exec, fs, landing, message_rows, model_rows, net, process,
-    project_rows, sandbox, secrets, service, settings, storage, update, workflow_graphs,
+    project_policy, project_rows, sandbox, secrets, service, settings, storage, update,
+    workflow_graphs,
 };
 
 use super::Providers;
@@ -305,6 +306,28 @@ impl process::Provide for Unprovided {
     }
 }
 
+impl project_policy::Provide for Unprovided {
+    fn get(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::StoredPolicy, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _policy: core::option::Option<alloc::string::String>,
+        _read_paths: alloc::vec::Vec<alloc::string::String>,
+        _hidden_paths: alloc::vec::Vec<alloc::string::String>,
+        _version: u64,
+    ) -> Result<u64, Refusal> {
+        Err(unprovided())
+    }
+}
+
 impl project_rows::Provide for Unprovided {
     fn page(
         &self,
@@ -456,6 +479,7 @@ impl Providers<'static> {
         model_rows: &Unprovided,
         net: &Unprovided,
         process: &Unprovided,
+        project_policy: &Unprovided,
         project_rows: &Unprovided,
         sandbox: &Unprovided,
         secrets: &Unprovided,
