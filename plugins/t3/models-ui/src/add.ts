@@ -1,14 +1,18 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { add, catalog, check, localModels } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { add, catalog, check, localModels, remove } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { MethodEntry, ProviderEntry } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { signInStatus } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { allAccounts, failed, field, form, hint, note, picker, why } from "./common.ts";
+import { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } from "./sign_in.ts";
+import type { Panel } from "./sign_in.ts";
 
-const HIDDEN_PROVIDERS = ["chatgpt", "claude"];
 const MODELS_MAX = 64;
 
 const TILES: { readonly [provider: string]: { readonly name: string; readonly line: string } } = {
+  chatgpt: { name: "ChatGPT", line: "Sign in with your ChatGPT subscription." },
+  claude: { name: "Claude", line: "Sign in with your Claude subscription." },
   openai_api: { name: "OpenAI", line: "Use an OpenAI API key." },
   anthropic_api: { name: "Anthropic", line: "Use an Anthropic API key." },
   gemini: { name: "Gemini", line: "Pay-as-you-go Google Gemini API key." },
@@ -34,7 +38,8 @@ type Step =
     readonly found: readonly string[];
     readonly error: string;
   }
-  | { readonly kind: "done"; readonly name: string; readonly line: string };
+  | { readonly kind: "done"; readonly name: string; readonly line: string }
+  | { readonly kind: "signin"; readonly name: string; readonly panel: Panel };
 
 let step: Step = { kind: "closed" };
 
@@ -46,9 +51,9 @@ async function offers(host: Host): Promise<readonly Offer[] | null> {
   const read = await catalog(host);
   if (!read.ok) return null;
   return read.value.providers
-    .filter((provider) => !HIDDEN_PROVIDERS.includes(provider.provider))
     .flatMap((provider) => {
-      const entry = provider.methods.find((method) => method.method !== "subscription");
+      const own = subscriptionProvider(provider.provider);
+      const entry = provider.methods.find((method) => (method.method === "subscription") === own);
       return entry === undefined ? [] : [{ provider, entry }];
     });
 }
@@ -122,6 +127,13 @@ async function entryForm(host: Host, offer: Offer, at: Extract<Step, { kind: "fo
 
 export async function addPage(host: Host): Promise<Tree> {
   const at = step;
+  if (at.kind === "signin") {
+    return stack(
+      await signInPanel(host, at.panel),
+      hint("Leaving before it's signed in removes this account."),
+      row(button("Stop signing in", "add-close")),
+    );
+  }
   if (at.kind === "done") {
     return stack(
       heading("Account added"),
@@ -198,13 +210,45 @@ async function save(host: Host, at: Extract<Step, { kind: "form" }>, inputs: Inp
     with_key: keyed,
   });
   if (!added.ok) return refuse(why(added.refusal));
+  if (entry.method === "subscription") {
+    step = { kind: "signin", name, panel: openPanel(added.value, provider.provider) };
+    return;
+  }
   step = { kind: "done", name, line: await addedLine(host, added.value, entry.method) };
 }
 
 type Inputs = { readonly [id: string]: string };
 
+/** Ends the sign-in of an account added in this flow and removes the account, unless it is
+ * signed in by now. Inputs: the bound host and the panel. Output: none. */
+async function abandon(host: Host, panel: Panel): Promise<string> {
+  const harness = harnessOf(panel.provider);
+  if (panel.started) {
+    const read = await signInStatus(host, harness, panel.account);
+    if (read.ok && read.value.state === "signed_in") return "";
+    await signInAct(host, panel, "signin-cancel", {});
+  }
+  const removed = await remove(host, panel.account);
+  return removed.ok ? "" : why(removed.refusal);
+}
+
+async function onSignIn(host: Host, at: Extract<Step, { kind: "signin" }>, id: string, inputs: Inputs): Promise<void> {
+  if (id === "signin-done") step = { kind: "closed" };
+  else if (id === "signin-cancel") {
+    await abandon(host, at.panel);
+    step = { kind: "closed" };
+  } else step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
+}
+
 export async function addAct(host: Host, id: string, inputs: Inputs): Promise<void> {
   const at = step;
+  if (at.kind === "signin") {
+    if (id === "add-close") {
+      await abandon(host, at.panel);
+      step = { kind: "closed" };
+    } else await onSignIn(host, at, id, inputs);
+    return;
+  }
   if (id === "add-open") step = { kind: "tiles" };
   else if (id === "add-close") step = { kind: "closed" };
   else if (id.startsWith("add-pick:")) {

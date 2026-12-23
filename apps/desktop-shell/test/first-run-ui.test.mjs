@@ -53,7 +53,7 @@ test("goes on to harnesses, installs the picked ones, then accounts", async () =
   await plugin.act("skip:harnesses");
   const last = await draw();
   assert.ok(texts(last).includes("Add an account"));
-  assert.ok(actions(last).includes("go:settings:accounts"));
+  assert.ok(actions(last).includes("add-open"));
   await plugin.act("skip:accounts");
   assert.deepEqual(actions(await draw()), []);
 });
@@ -83,4 +83,28 @@ test("a failed install offers Try again for that harness", async () => {
   assert.ok(actions(await draw()).includes("install:codex"));
   await plugin.act("install:codex");
   assert.deepEqual(plugin.calls.at(-1), ["installer.install", { id: "codex" }]);
+});
+
+test("the accounts step adds a subscription and signs it in on the same page", async () => {
+  const methods = [{ method: "subscription", label: "Sign in with your Claude subscription", url: "hidden", url_preset: null, key: "hidden", model: "hidden" }];
+  const { plugin, draw } = await open({
+    rows: [harness("claude-code", "Claude Code", "/bin/claude")],
+    fixtures: {
+      "model.catalog": ok({ providers: [{ provider: "claude", name: "Claude", methods }] }),
+      "model.add": ok("1"),
+      "model.remove": ok(null),
+      "harness.sign_in": ok({ state: "starting", url: "", code: "", wants_code: false, error: "" }),
+      "harness.sign_in_status": ok({ state: "starting", url: "", code: "", wants_code: false, error: "" }),
+      "harness.sign_in_cancel": ok(null),
+    },
+  });
+  await plugin.act("skip:tools");
+  await plugin.act("add-open");
+  await plugin.act("add-pick:claude");
+  await plugin.act("add-save", { "account-name": "Mine" });
+  assert.ok(actions(await draw()).includes("signin-start"));
+  await plugin.act("signin-start");
+  assert.ok(texts(await draw()).includes("Starting sign-in..."));
+  await plugin.act("skip:accounts");
+  assert.ok(plugin.calls.some(([name]) => name === "model.remove"), "a skipped unsigned account is removed");
 });

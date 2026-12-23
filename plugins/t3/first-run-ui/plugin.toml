@@ -2,6 +2,6 @@ plugin = "first-run-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["harness.read", "installer.read", "installer.write", "model.read", "setup.read", "setup.write"]
+permissions = ["harness.read", "harness.write", "installer.read", "installer.write", "model.read", "model.write", "setup.read", "setup.write"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

@@ -23,6 +23,15 @@ const WORDS: { readonly [code: string]: string } = {
   account_plan_invalid: "That rank or reserve isn't valid.",
   pool_members_invalid: "A pool can hold up to 15 accounts. Remove one to add another.",
   pool_not_found: "This pool is gone.",
+  agents_sign_ins_full: "Too many sign-ins are open. Finish or cancel one first.",
+  agents_sign_in_failed: "Sign-in didn't finish.",
+  agents_sign_in_keychain: "Couldn't prepare the keychain this account signs in to.",
+  agents_sign_in_code_invalid: "Paste the code exactly as Claude shows it.",
+  agents_sign_in_not_waiting: "This sign-in isn't waiting for a code.",
+  agents_sign_out_unconfirmed: "Signed out here, but the program didn't confirm it.",
+  agents_no_account: "This account is gone.",
+  exec_program_missing: "Its program isn't installed. Install it in Settings, Harnesses.",
+  capability_needs_owner: "Not confirmed, so nothing changed.",
 };
 
 /** Words for a refused call. Input: the refusal. Output: the sentence. */

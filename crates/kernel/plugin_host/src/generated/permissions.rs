@@ -1720,9 +1720,11 @@ pub const BUNDLED_GRANTS: [BundledGrant; 20] = [
         tier: Tier::T3,
         permissions: &[
             "harness.read",
+            "harness.write",
             "installer.read",
             "installer.write",
             "model.read",
+            "model.write",
             "setup.read",
             "setup.write",
         ],
@@ -1799,7 +1801,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 20] = [
     BundledGrant {
         plugin: "models-ui",
         tier: Tier::T3,
-        permissions: &["model.read", "model.write"],
+        permissions: &["harness.read", "harness.write", "model.read", "model.write"],
         essential: false,
         capabilities: &[],
         subscribes: &[],

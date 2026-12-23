@@ -6,6 +6,7 @@ import { button, clean, heading, reply, row, stack, text } from "../../../../cra
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
+import { addAct, adding, addPage } from "../../models-ui/src/add.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
 
 const ACCOUNTS_PAGE = 64;
@@ -52,7 +53,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
     ? [await toolSection(host)]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
-      : [button("Add account", "go:settings:accounts")];
+      : [adding() ? await addPage(host) : button("Add account", "add-open")];
   return reply(stack(
     row(...shown.map((step) => text(
       `${step.label}${done[step.id] === true ? ": done" : ""}`,
@@ -70,7 +71,10 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
  * Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: { readonly [name: string]: string } }): Promise<void> {
   note = "";
-  if (action.id.startsWith("skip:")) {
+  if (action.id.startsWith("add-") || action.id.startsWith("signin-")) {
+    await addAct(host, action.id, action.inputs ?? {});
+  } else if (action.id.startsWith("skip:")) {
+    if (adding()) await addAct(host, "add-close", {});
     const step = STEPS.find((each) => `skip:${each.id}` === action.id);
     if (step !== undefined) skipped.add(step.id);
   } else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));

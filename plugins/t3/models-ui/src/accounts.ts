@@ -1,9 +1,12 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import { signOut } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { check, pools, profile, remove, rename } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, AccountProfile, Pool } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { adding, addAct, addPage } from "./add.ts";
+import { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } from "./sign_in.ts";
+import type { Panel } from "./sign_in.ts";
 import { allAccounts, andList, failed, field, form, hint, note, picker, why } from "./common.ts";
 
 type Entry = { readonly account: Account; readonly profile: AccountProfile | null };
@@ -16,6 +19,7 @@ let provider = "";
 let message = "";
 let problem = "";
 let checkLine = "";
+let panel: Panel | null = null;
 
 function status({ account, profile: held }: Entry): string {
   if (account.limited) return "At a limit";
@@ -65,7 +69,20 @@ function confirmDelete(held: Entry, list: readonly Pool[]): Tree {
   );
 }
 
-function details(held: Entry, list: readonly Pool[]): Tree {
+const subscribed = (held: Entry): boolean =>
+  held.profile?.method === "subscription" && subscriptionProvider(held.account.provider);
+
+/** The sign-in part of the drawer: the open panel, else the buttons that fit the account. */
+async function signInPart(host: Host, held: Entry): Promise<readonly Tree[]> {
+  if (!subscribed(held)) return [];
+  if (panel?.account === held.account.id) return [await signInPanel(host, panel)];
+  return [row(
+    button(held.account.signed_in ? "Sign in again" : "Sign in", "signin-open"),
+    ...(held.account.signed_in ? [button("Sign out", "signin-out")] : []),
+  )];
+}
+
+function details(held: Entry, list: readonly Pool[], signing: readonly Tree[]): Tree {
   const { account, profile: set } = held;
   const id = `rename-${account.id}`;
   const facts = [{ key: "Status", value: status(held), tone: "normal" as const }];
@@ -85,6 +102,7 @@ function details(held: Entry, list: readonly Pool[]): Tree {
       hint(clean(`${providerName(held)}. ${set?.method_label ?? ""}`)),
       form(`form-${id}`, "Rename account", "rename", [id], field(id, "Name", account.label)),
       el({ kind: "kv", rows: facts }),
+      ...signing,
       ...checks,
       row(button("Delete account", "delete"), button("Close", "close")),
       ...note(poolEffect(list, account.id)),
@@ -166,13 +184,63 @@ export async function accountsPage(host: Host): Promise<Tree> {
   const poolRead = await pools(host);
   const list = poolRead.ok ? poolRead.value.pools : null;
   const current = held.find((each) => each.account.id === opened);
-  const panel = current === undefined ? []
-    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [])];
-  return stack(...head, button("Add account", "add-open"), ...panel, ...listed(held, read.value.more, list));
+  const drawer = current === undefined ? []
+    : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], await signInPart(host, current))];
+  return stack(...head, button("Add account", "add-open"), ...drawer, ...listed(held, read.value.more, list));
+}
+
+/** Ends the drawer's sign-in panel, stopping a sign-in it left open. */
+async function leavePanel(host: Host): Promise<void> {
+  if (panel?.started === true) await signInAct(host, panel, "signin-cancel", {});
+  panel = null;
+}
+
+/** Signs an account out through its maker's program. Inputs: the bound host and the account.
+ * Output: whether nothing of its sign-in is left to keep. */
+async function signedOut(host: Host, account: Account): Promise<boolean> {
+  const out = await signOut(host, harnessOf(account.provider), account.id);
+  if (out.ok) return true;
+  problem = why(out.refusal);
+  const code = "code" in out.refusal ? out.refusal.code : "";
+  return code === "agents_sign_out_unconfirmed" || code === "exec_program_missing";
+}
+
+async function onSignIn(host: Host, held: Account, id: string, inputs: { readonly [id: string]: string }): Promise<void> {
+  if (id === "signin-open") panel = openPanel(held.id, held.provider);
+  else if (id === "signin-out") {
+    if (await signedOut(host, held) && problem === "") message = "Signed out.";
+  } else if (panel === null) return;
+  else if (id === "signin-done") panel = null;
+  else {
+    const stop = id === "signin-cancel";
+    panel = await signInAct(host, panel, id, inputs);
+    if (stop && panel.problem === "") panel = null;
+  }
+}
+
+async function onDelete(host: Host, held: Account): Promise<void> {
+  confirming = false;
+  await leavePanel(host);
+  if (held.signed_in && subscriptionProvider(held.provider) && !await signedOut(host, held)) return;
+  const removed = await remove(host, held.id);
+  if (removed.ok) {
+    opened = null;
+    message = "Account deleted.";
+  } else problem = `Couldn't delete the account. ${why(removed.refusal)}`;
+}
+
+async function accountOf(host: Host, account: bigint): Promise<Account | undefined> {
+  const read = await allAccounts(host, after);
+  return read.ok ? read.value.items.find((each) => each.id === account) : undefined;
 }
 
 async function onOpened(host: Host, account: bigint, id: string, inputs: { readonly [id: string]: string }): Promise<void> {
-  if (id === "rename") {
+  if (id.startsWith("signin-") || (id === "delete-yes" && confirming)) {
+    const held = await accountOf(host, account);
+    if (held === undefined) return;
+    if (id === "delete-yes") await onDelete(host, held);
+    else await onSignIn(host, held, id, inputs);
+  } else if (id === "rename") {
     const name = (inputs[`rename-${account}`] ?? "").trim();
     const renamed = await rename(host, account, name);
     if (renamed.ok) message = "Account renamed.";
@@ -186,27 +254,25 @@ async function onOpened(host: Host, account: bigint, id: string, inputs: { reado
       const count = checked.value.models.length;
       checkLine = `Connected. ${count} ${count === 1 ? "model" : "models"} found.`;
     }
-  } else if (id === "delete-yes" && confirming) {
-    const removed = await remove(host, account);
-    confirming = false;
-    if (removed.ok) {
-      opened = null;
-      message = "Account deleted.";
-    } else problem = `Couldn't delete the account. ${why(removed.refusal)}`;
   }
 }
 
 export async function accountsAct(host: Host, id: string, inputs: { readonly [id: string]: string }): Promise<void> {
   message = "";
   problem = "";
-  if (id.startsWith("add-")) {
+  if (id.startsWith("add-") || (adding() && id.startsWith("signin-"))) {
+    await leavePanel(host);
     opened = null;
     await addAct(host, id, inputs);
   } else if (id.startsWith("open:")) {
+    await leavePanel(host);
     opened = BigInt(id.slice("open:".length));
     confirming = false;
     checkLine = "";
-  } else if (id === "close") opened = null;
+  } else if (id === "close") {
+    await leavePanel(host);
+    opened = null;
+  }
   else if (id === "delete") confirming = true;
   else if (id === "delete-no") confirming = false;
   else if (id === "filter") {
