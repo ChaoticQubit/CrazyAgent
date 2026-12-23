@@ -15,7 +15,7 @@ const OWNER = userInfo().homedir;
 const STEP_MS = 30_000;
 export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8" });
 run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell"]);
-const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
+export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
 
 export const home = mkdtempSync("/private/tmp/ca-live-");
 const library = join(home, "drive.dylib");
@@ -39,6 +39,8 @@ function keychain() {
   mkdirSync(join(home, "Library", "Preferences"), { recursive: true });
   const security = (...args) => execFileSync("/usr/bin/security", args, { env: { PATH: "/usr/bin:/bin", HOME: home }, encoding: "utf8" });
   security("create-keychain", "-p", "", file);
+  security("set-keychain-settings", file);
+  security("unlock-keychain", "-p", "", file);
   security("list-keychains", "-d", "user", "-s", file);
   security("default-keychain", "-d", "user", "-s", file);
   assert.equal(security("default-keychain", "-d", "user").trim(), `"${file}"`, "the throwaway home has its own keychain");
@@ -54,6 +56,18 @@ const runningHosts = () => run("ps", ["-axo", "pid=,command="]).split("\n")
   .filter((line) => line.includes(`${built}/crazyagent-host `))
   .map((line) => Number(line.trim().split(" ", 1)[0]))
   .filter((pid) => homeOf(pid) === home);
+
+/** What still runs on the throwaway home, such as a process its parent left behind. */
+const strays = () => run("ps", ["-axo", "pid=,uid="]).split("\n").map((line) => line.trim().split(/\s+/u).map(Number))
+  .filter(([pid, uid]) => uid === userInfo().uid && pid !== process.pid)
+  .map(([pid]) => pid)
+  .filter((pid) => {
+    try {
+      return homeOf(pid) === home;
+    } catch {
+      return false;
+    }
+  });
 
 /** A process and everything started under it. */
 function tree(root) {
@@ -172,5 +186,6 @@ export async function dispose(app) {
     for (const pid of started) if (alive(pid)) process.kill(pid);
     await until("the host and what it started to end", () => !started.some(alive));
   }
+  for (const pid of strays()) process.kill(pid);
   rmSync(home, { recursive: true, force: true });
 }
