@@ -458,8 +458,7 @@ async function readNames(host      )                                            
 async function foundSection(host      , names                                    )                  {
   folders.shown = [];
   const saved = await home(host);
-  if (!saved.ok) return [];
-  if (!saved.value.set) return [stack(heading("Choose your projects folder"), button("Open settings", "go:settings:home"))];
+  if (!saved.ok || !saved.value.set) return [];
   const note = folders.note === "" ? [] : [text(folders.note, "accent")];
   const read = await found(host, folders.after, FOUND_PAGE);
   if (!read.ok || !read.value.readable || names === null) {

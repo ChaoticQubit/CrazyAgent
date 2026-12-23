@@ -5,6 +5,7 @@ import type { SetupFields } from "../../../../crates/sdk/ts/src/generated/projec
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
+import { chooseFolder } from "../../settings-ui/src/home.ts";
 
 const RESEARCH: readonly { readonly value: string; readonly label: string }[] = [
   { value: "market_research", label: "Market research" },
@@ -81,7 +82,12 @@ export async function createPage(host: Host): Promise<Tree> {
   const cancel = button("Cancel", "new:cancel");
   if (!status.ok) return stack(el({ kind: "load_error", text: "Couldn't read your projects folder." }), button("Try again", "retry"), cancel);
   if (!status.value.set) {
-    return stack(heading("New project"), text("Choose your projects folder first."), row(button("Open settings", "go:settings:home"), cancel));
+    return stack(
+      heading("New project"),
+      text("Choose your projects folder first."),
+      ...(flow.step === "form" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : []),
+      row(button("Choose folder", "new:folder"), cancel),
+    );
   }
   if (flow.step !== "form") return stack(cancel);
   const { draft, note } = flow;
@@ -151,5 +157,6 @@ async function create(host: Host, draft: Draft, made: string | null): Promise<Fl
 export async function createAct(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
   if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
   else if (id === "new:cancel") flow = { step: "closed" };
+  else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
   else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
 }

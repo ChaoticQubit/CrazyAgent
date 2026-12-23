@@ -1081,10 +1081,94 @@ return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
 const __m5 = (() => {
+const { button, clean, el, heading, stack, text } = __m2;
+function codeOf(refusal         )         {
+  return "code" in refusal ? refusal.code : refusal.kind;
+}
+
+function failed(what        , refusal         , sentences                                   = {})       {
+  const code = codeOf(refusal);
+  return { tone: "danger", text: Object.hasOwn(sentences, code) ? sentences[code]  : clean(`${what} (${code})`) };
+}
+
+const top = (title        , line        )       => stack(heading(title), text(line, "muted"));
+
+const noted = (note      )         => (note === null ? [] : [el({ kind: "notice", text: note.text, tone: note.tone })]);
+
+const unread = (sentence        )       =>
+  stack(el({ kind: "load_error", text: sentence }), button("Try again", "retry"));
+return { codeOf, failed, top, noted, unread };
+})();
+
+const __m6 = (() => {
+const { home } = __m1;
+const { button, stack, text } = __m2;
+const { codeOf, failed, noted, top, unread } = __m5;
+const SENTENCES                                   = {
+  projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
+  projects_home_unset: "Choose your projects folder first.",
+  projects_home_missing: "That folder doesn't exist. Choose another one.",
+  projects_home_not_folder: "Choose a folder, not a file or a link.",
+  projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
+  home_move_same: "This is already your projects folder.",
+  home_move_nested: "Choose a projects folder that isn't inside the current one.",
+  home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
+  home_move_unreadable: "Your projects folder can't be read. Check its permissions.",
+  home_move_too_many: "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved.",
+  home_move_in_progress: "An earlier move stopped part way. Quit CrazyAgent and open it again to finish it, then try again.",
+  move_project_in_progress: "A project is being moved. Try again when it is done.",
+  home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
+  home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
+};
+
+let note       = null;
+
+async function chooseFolder(host      )                {
+  const answer = await host.call("owner.set_projects_folder", {});
+  return "ok" in answer ? null : problem("Couldn't set your projects folder.", answer.refused);
+}
+
+function problem(what        , refusal         )       {
+  return codeOf(refusal) === "owner_declined" ? null : failed(what, refusal, SENTENCES);
+}
+
+async function draw(host      )                {
+  const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
+  const status = await home(host);
+  if (!status.ok) return unread("Couldn't read your projects folder.");
+  const { set, readable } = status.value;
+  return stack(
+    head,
+    ...noted(note),
+    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+      : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+  );
+}
+
+async function change(host      , move         )                {
+  if (!move) {
+    note = await chooseFolder(host);
+    return;
+  }
+  const answer = await host.call("projects.move_home", {});
+  note = "ok" in answer
+    ? { tone: "success", text: "Your projects moved to the new folder." }
+    : problem("Couldn't move your projects folder.", answer.refused);
+}
+
+function forget()       {
+  note = null;
+}
+return { chooseFolder, draw, change, forget };
+})();
+
+const __m7 = (() => {
 const { pools } = __m3;
 const { adopt, home, saveSetup } = __m1;
 const { actionable, button, clean, el, heading, row, stack, text } = __m2;
 const { PLATFORMS, codeOf, prose } = __m4;
+const { chooseFolder } = __m6;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
   { value: "competitor_research", label: "Competitor research" },
@@ -1143,7 +1227,12 @@ async function createPage(host      )                {
   const cancel = button("Cancel", "new:cancel");
   if (!status.ok) return stack(el({ kind: "load_error", text: "Couldn't read your projects folder." }), button("Try again", "retry"), cancel);
   if (!status.value.set) {
-    return stack(heading("New project"), text("Choose your projects folder first."), row(button("Open settings", "go:settings:home"), cancel));
+    return stack(
+      heading("New project"),
+      text("Choose your projects folder first."),
+      ...(flow.step === "form" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : []),
+      row(button("Choose folder", "new:folder"), cancel),
+    );
   }
   if (flow.step !== "form") return stack(cancel);
   const { draft, note } = flow;
@@ -1209,6 +1298,7 @@ async function create(host      , draft       , made               )            
 async function createAct(host      , id        , inputs                                  )                {
   if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
   else if (id === "new:cancel") flow = { step: "closed" };
+  else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
   else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
 }
 return { creating, createPage, createAct };
@@ -1216,7 +1306,7 @@ return { creating, createPage, createAct };
 
 const { list } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { createAct, createPage, creating } = __m5;
+const { createAct, createPage, creating } = __m7;
 
 const CARDS_PER_PAGE = 32;
 const NAV_PAGES = 2;

@@ -59,6 +59,7 @@ test("the sidebar pages through 64 projects within the host's page limit", async
 const creation = (more = {}) => ({
   ...served([]),
   "projects.home": ok({ set: true, readable: true }),
+  "owner.set_projects_folder": ok({}),
   "model.pools": ok({ pools: [{ id: "pool-1", name: "Work", members: [], projects: [], strategy: null, fallback_allowed: true }] }),
   "owner.new_project_folder": ok({}),
   "projects.adopt": ({ folder }) => ok({ id: "site-1", name: folder, repository_count: 0 }),
@@ -118,5 +119,7 @@ test("without a projects folder New project says to choose one", async () => {
   const plugin = await loadPlugin("projects-ui", creation({ "projects.home": ok({ set: false, readable: false }) }));
   await plugin.act("new:open");
   const { page } = await plugin.render({ page: "projects" });
-  assert.deepEqual(actions(page), ["go:settings:home", "new:cancel"]);
+  assert.deepEqual(actions(page), ["new:folder", "new:cancel"]);
+  await plugin.act("new:folder");
+  assert.deepEqual(plugin.calls.at(-1), ["owner.set_projects_folder", {}]);
 });

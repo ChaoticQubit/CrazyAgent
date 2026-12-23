@@ -10,15 +10,11 @@ import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
 
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
 
-type StepId = "folder" | "tools" | "harnesses" | "accounts";
+type StepId = "tools" | "harnesses" | "accounts";
 
 const STEPS: readonly { id: StepId; label: string; title: string; intro: string }[] = [
-  {
-    id: "folder", label: "Folder", title: "Choose your projects folder",
-    intro: "Start here. CrazyAgent keeps each project in its own folder inside the one you choose.",
-  },
   {
     id: "tools", label: "Tools", title: "Set up tools",
     intro: "CrazyAgent installs uv and Node.js when they're missing, at pinned versions it checks before running.",
@@ -40,16 +36,22 @@ let note = "";
  * in, or every step is done or skipped. A skip lasts while Home stays open. Inputs: the bound
  * host and the render input. Output: the reply, empty when nothing is left. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
+  const folder = await home(host);
+  if (folder.ok && !folder.value.set) {
+    return reply(stack(
+      heading("Choose your projects folder"),
+      text("Start here. CrazyAgent keeps each project in its own folder inside the one you choose.", "muted"),
+      ...(note === "" ? [] : [text(clean(note), "warning")]),
+      button("Choose folder", "folder"),
+    ));
+  }
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
-  const folder = await home(host);
-  const homeSet = folder.ok ? folder.value.set : null;
   if (!listed.ok) return reply(stack());
   const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (homeSet !== false && signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
+  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
   const done: Record<StepId, boolean | null> = {
-    folder: homeSet,
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
     harnesses: listed.value.every((one) => one.path !== null),
     accounts: signedIn,
@@ -57,9 +59,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
   if (current === undefined) return reply(stack());
-  const body: Tree[] = current.id === "folder"
-    ? [button("Choose folder", "folder")]
-    : current.id === "tools"
+  const body: Tree[] = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)

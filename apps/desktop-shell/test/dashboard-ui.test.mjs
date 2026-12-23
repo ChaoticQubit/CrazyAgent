@@ -90,7 +90,7 @@ test("a long folder list pages from the last name read", async () => {
 
 test("no saved folder, refused reads and a refused adopt each say so or hide", async () => {
   const unset = await loadPlugin("dashboard-ui", reads({ "projects.home": ok({ set: false, readable: false }) }));
-  assert.ok(texts(await drawn(unset)).includes("Choose your projects folder"));
+  assert.ok(!texts(await drawn(unset)).includes("In your projects folder"), "first-run asks for the folder");
   const down = await loadPlugin("dashboard-ui", reads({
     "model.accounts": refused(), "model.pools": refused(), "questions.counts": refused(), "projects.home": refused(),
   }));

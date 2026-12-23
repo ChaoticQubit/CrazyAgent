@@ -1536,13 +1536,9 @@ const { installTool, toolSection } = __m8;
 const { chooseFolder } = __m10;
 const { harnessStep, installHarnesses } = __m11;
 
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
 
 const STEPS                                                                         = [
-  {
-    id: "folder", label: "Folder", title: "Choose your projects folder",
-    intro: "Start here. CrazyAgent keeps each project in its own folder inside the one you choose.",
-  },
   {
     id: "tools", label: "Tools", title: "Set up tools",
     intro: "CrazyAgent installs uv and Node.js when they're missing, at pinned versions it checks before running.",
@@ -1561,16 +1557,22 @@ const skipped = new Set        ();
 let note = "";
 
 async function render(host      , _input             )                       {
+  const folder = await home(host);
+  if (folder.ok && !folder.value.set) {
+    return reply(stack(
+      heading("Choose your projects folder"),
+      text("Start here. CrazyAgent keeps each project in its own folder inside the one you choose.", "muted"),
+      ...(note === "" ? [] : [text(clean(note), "warning")]),
+      button("Choose folder", "folder"),
+    ));
+  }
   const listed = await list(host);
   const owned = await accounts(host, null, ACCOUNTS_PAGE);
   const tools = await status(host);
-  const folder = await home(host);
-  const homeSet = folder.ok ? folder.value.set : null;
   if (!listed.ok) return reply(stack());
   const signedIn = owned.ok ? owned.value.items.some((account) => account.signed_in) : null;
-  if (homeSet !== false && signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
+  if (signedIn !== false && listed.value.some((one) => one.path !== null)) return reply(stack());
   const done                                 = {
-    folder: homeSet,
     tools: tools.ok ? !tools.value.some((one) => one.installable && one.path === null) : null,
     harnesses: listed.value.every((one) => one.path !== null),
     accounts: signedIn,
@@ -1578,9 +1580,7 @@ async function render(host      , _input             )                       {
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => done[step.id] === false && !skipped.has(step.id));
   if (current === undefined) return reply(stack());
-  const body         = current.id === "folder"
-    ? [button("Choose folder", "folder")]
-    : current.id === "tools"
+  const body         = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
