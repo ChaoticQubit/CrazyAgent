@@ -4,7 +4,7 @@ use crate::Refused;
 use crate::generated::permissions::PERMISSIONS;
 use crate::manifest::{
     self, Bounded, CAPABILITIES_MAX, CODE_PERMISSIONS, Code, FILES_MAX, MANIFEST_BYTES_MAX,
-    Manifest, NAME_BYTES_MAX, PATH_BYTES_MAX, PLUGIN_ID_MAX, read_bounded,
+    Manifest, NAME_BYTES_MAX, PATH_BYTES_MAX, PLUGIN_ID_MAX, UI_PERMISSIONS, read_bounded,
 };
 use crate::permission::{Permission, Tier};
 
@@ -898,7 +898,7 @@ fn a_ui_manifest_reads_its_js_module_and_files_and_no_code_part() {
 }
 
 #[test]
-fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_any_permission() {
+fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_set() {
     let files = "[\"keys-help.js\", \"bin/x.wasm\"]";
     let refused = |text: &str| {
         manifest::parse(text)
@@ -911,13 +911,103 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_any_permission() {
     }
     let wasm = ui_text("\"t3\"", "[]", "\"bin/x.wasm\"", files);
     assert_eq!(refused(&wasm), Err("plugin_manifest_invalid"));
-    let held = ui_text("\"t3\"", "[\"projects.read\"]", "\"keys-help.js\"", files);
+    let held = ui_text("\"t3\"", "[\"net.request\"]", "\"keys-help.js\"", files);
     assert_eq!(refused(&held), Err("plugin_manifest_not_allowed"));
     let net = format!(
         "{}[net]\nhosts = []\n",
         ui_text("\"t3\"", "[]", "\"keys-help.js\"", files)
     );
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
+}
+
+const UI_SET: [&str; 8] = [
+    "context.read",
+    "context.settings_write",
+    "model.pick",
+    "model.read",
+    "projects.read",
+    "sandbox.settings_read",
+    "service.read",
+    "workflow.read",
+];
+
+fn ui_held(word: &str) -> Result<(), &'static str> {
+    let text = ui_text(
+        "\"t3\"",
+        &format!("[\"{word}\"]"),
+        "\"keys-help.js\"",
+        "[\"keys-help.js\"]",
+    );
+    manifest::parse(&text).map(|_| ()).map_err(|no| no.code)
+}
+
+#[test]
+fn the_ui_permission_set_is_exactly_the_designed_list() {
+    assert_eq!(UI_PERMISSIONS, UI_SET);
+}
+
+#[test]
+fn a_ui_manifest_holding_a_listed_permission_is_accepted() {
+    for allowed in UI_PERMISSIONS {
+        assert_eq!(ui_held(allowed), Ok(()), "{allowed}");
+    }
+    let every = format!("[\"{}\"]", UI_PERMISSIONS.join("\", \""));
+    let text = ui_text("\"t3\"", &every, "\"keys-help.js\"", "[\"keys-help.js\"]");
+    assert!(manifest::parse(&text).is_ok());
+}
+
+#[test]
+fn a_ui_manifest_holding_any_other_capability_permission_is_refused_with_its_code() {
+    let mut seen = 0;
+    for row in PERMISSIONS
+        .iter()
+        .filter(|row| !UI_PERMISSIONS.contains(&row.needs))
+    {
+        assert_eq!(
+            ui_held(row.needs),
+            Err("plugin_manifest_not_allowed"),
+            "{}",
+            row.needs
+        );
+        seen += 1;
+    }
+    assert!(seen > 0);
+    for word in [
+        "workflow.cancel",
+        "workflow.start",
+        "secrets.put",
+        "settings.write",
+    ] {
+        assert!(!UI_PERMISSIONS.contains(&word), "{word}");
+    }
+    assert_eq!(
+        ui_held("projects.write_all"),
+        Err("plugin_manifest_invalid")
+    );
+}
+
+#[test]
+fn no_ui_permission_reaches_a_kernel_tier_write() {
+    for allowed in UI_PERMISSIONS {
+        let mut needing = PERMISSIONS
+            .iter()
+            .filter(|row| row.needs == allowed)
+            .peekable();
+        assert!(
+            needing.peek().is_some(),
+            "{allowed} is no capability's permission"
+        );
+        for row in needing {
+            if row.tier == Tier::Kernel {
+                assert!(
+                    allowed.ends_with("_read") || allowed.ends_with(".read"),
+                    "{allowed} lets a ui plugin call the kernel write {}",
+                    row.name
+                );
+                assert!(row.emits.is_empty(), "{} emits", row.name);
+            }
+        }
+    }
 }
 
 #[test]
