@@ -90,6 +90,10 @@ fn two_kinds() -> Vec<u8> {
 /// have finished.
 #[test]
 fn research_runs_to_its_end_through_the_host() {
+    assert_eq!(
+        two_kinds(),
+        b"\x01\0\0\0\0\x03\x02\0\0\0\x0f\0\0\0market_research\x0f\0\0\0design_research"
+    );
     let (_root, mut db, serving) = rig();
     let run = start(&mut db, &serving, "research", two_kinds());
     let started = announced(&db);
