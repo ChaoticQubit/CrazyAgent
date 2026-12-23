@@ -1,0 +1,7 @@
+plugin = "settings-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = ["app_settings.write", "settings.read"]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]
