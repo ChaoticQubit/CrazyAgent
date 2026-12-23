@@ -64,6 +64,6 @@ test("the frame reads navigation, then tabs, then settings areas, then the page"
 test("the frame takes the height the link bar leaves, and the bar leaves none when connected", () => {
   assert.match(css, /#root \{[^}]*display: flex; flex-direction: column;/u);
   assert.match(css, /#frame \{ flex: 1; min-height: 0; \}/u);
-  assert.match(css, /#link:has\(> #host-link:empty\) \{ display: none; \}/u);
+  assert.match(css, /#link:empty \{ display: none; \}/u);
   assert.doesNotMatch(css, /#frame \{[^}]*height: 100%/u);
 });

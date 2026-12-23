@@ -1,10 +1,12 @@
+import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, start } from "./harness.mjs";
+import { close, dispose, home, start, until } from "./harness.mjs";
 
 /** Walks every screen of the real app on a throwaway home and keeps a picture of each, dark and
- * light, plus a narrow and a wide window, and prints the frame's measured boxes. A step that
- * finds nothing is printed and skipped. macOS only:
+ * light, plus a narrow and a wide window, prints the frame's measured boxes and fails when the
+ * sidebar lists no project or the frame does not end at the window. Another step that finds
+ * nothing is printed and skipped. macOS only:
  * `node apps/desktop-shell/test/live/tour.mjs <folder>`. */
 const shots = resolve(process.argv[2]);
 const LONG = "an-unusually-long-project-folder-name-that-keeps-going-past-the-sidebar";
@@ -52,8 +54,13 @@ const press = async (label, within) => {
   await pause(900);
 };
 
-const firstProject = () => app.page(`
-  return [...document.querySelectorAll(".frame-nav-pages button")].length`);
+const sidebarRows = () => app.page(`return document.querySelectorAll(".frame-nav-pages button").length`);
+
+const fits = async (what) => {
+  const [bottom, height] = await app.page(`
+    return [document.querySelector(".frame").getBoundingClientRect().bottom, innerHeight]`);
+  assert.equal(Math.round(bottom), height, `the frame ends at the window ${what}`);
+};
 
 try {
   app = await start(shots);
@@ -72,7 +79,15 @@ try {
   });
   await go("#/metrics");
   await go("#/home");
-  console.log("sidebar rows", await firstProject());
+  await until("a project in the sidebar", sidebarRows);
+  await fits("with a connected host");
+  await app.page(`
+    const line = document.createElement("p");
+    line.textContent = "a host line";
+    document.getElementById("link").append(line);
+    return null`);
+  await fits("under the host line");
+  await app.page(`document.getElementById("link").textContent = ""; return null`);
   await shot("home");
   await measure("home");
   await app.size(640, 480);
@@ -84,10 +99,11 @@ try {
   await shot("home-wide", ["dark"]);
   await app.size(900, 640);
   await pause(800);
-  await step("opening a project", () => press("demo", ".frame-nav"));
+  await press("demo", ".frame-nav");
   await shot("project-first");
   const id = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
-  if (id !== null) {
+  assert.notEqual(id, null, "a project opened");
+  {
     for (const tab of ["overview", "questions", "context", "process", "settings"]) {
       await go(`#/project/${id}/${tab}`);
       await shot(`project-${tab}`);
@@ -95,6 +111,11 @@ try {
     await measure("project-settings");
     await app.page(`const main = document.querySelector(".frame-main"); main.scrollTop = main.scrollHeight; return null`);
     await pause(300);
+    const cut = await app.page(`
+      const main = document.querySelector(".frame-main");
+      const controls = main.querySelectorAll("button, input, textarea, select");
+      return Math.round(controls[controls.length - 1].getBoundingClientRect().bottom - main.getBoundingClientRect().bottom)`);
+    assert.ok(cut <= 0, `the last control of a long page is ${cut} px under it`);
     await shot("project-settings-end", ["dark"]);
     await app.size(640, 480);
     await pause(800);

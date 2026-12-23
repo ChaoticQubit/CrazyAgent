@@ -53,7 +53,6 @@ export function createLinkBar(doc, root, check) {
   again.textContent = "Check again";
   again.setAttribute("type", "button");
   line.setAttribute("role", "status");
-  root.append(line);
   let checking = false;
   const place = (node, wanted) => {
     if (wanted && node.parentNode !== root) root.append(node);
@@ -62,6 +61,8 @@ export function createLinkBar(doc, root, check) {
   const update = (link) => {
     const text = LINES[link.state];
     if (line.textContent !== text) line.textContent = text;
+    if (text !== "" && line.parentNode !== root) root.insertBefore(line, root.childNodes[0] ?? null);
+    if (text === "" && line.parentNode === root) root.removeChild(line);
     failure.textContent = link.failure ?? "";
     place(failure, (link.failure ?? null) !== null);
     place(again, link.state === "host_silent");
