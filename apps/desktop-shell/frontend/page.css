@@ -374,7 +374,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-nav-pages button.ui-list-row:hover { background: var(--surface-2); color: var(--text); }
 .frame-nav-pages .ui-list-row[aria-current] { background: var(--surface-3); color: var(--text); }
 .frame-tabs:empty { display: none; }
-.frame-main { flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
+.frame-main { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
 .frame-main > * { min-width: 0; }
 .frame-main :is(.ui-card, .ui-list, .empty-state, .notice, .ui-text, .frame-notice) { max-width: 760px; }
 .frame-main .ui-grid .ui-card { max-width: none; }

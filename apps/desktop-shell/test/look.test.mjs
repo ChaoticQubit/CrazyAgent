@@ -61,3 +61,8 @@ test("a button in a column, a card or a dialog keeps its own width, and forms st
   assert.match(css, /\.frame-main :is\(\.ui-card,[^{]*\{ max-width: 760px; \}/u);
   assert.doesNotMatch(css, /\.frame-main > \* \{[^}]*max-width/u, "tables, charts and diffs keep the page width");
 });
+
+test("hidden words stay inside the scrolling page, so they cannot make the window itself scroll", () => {
+  assert.match(css, /\.visually-hidden \{[^}]*position: absolute/u);
+  assert.match(css, /\.frame-main \{[^}]*position: relative/u, "the page holds what is placed inside it");
+});
