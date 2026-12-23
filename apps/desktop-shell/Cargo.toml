@@ -14,11 +14,18 @@ tauri-build = { version = "=2.7.3", features = [] }
 
 [dependencies]
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway" }
+crazyagent-kernel-processes = { path = "../../crates/kernel/processes" }
 serde_json = "=1.0.154"
 tauri = { version = "=2.12.4", features = ["custom-protocol"] }
+tauri-plugin-updater = "=2.14.0"
 tokio = { version = "=1.53.2", features = ["rt", "net", "time", "io-util", "sync"] }
 zeroize = "=1.9.1"
 
 [dev-dependencies]
+base64 = "=0.22.1"
+flate2 = "=1.1.10"
+minisign = "=0.10.0"
+tar = "=0.4.46"
+tauri = { version = "=2.12.4", features = ["test"] }
 tempfile = "=3.27.0"
 tokio = { version = "=1.53.2", features = ["rt", "macros"] }

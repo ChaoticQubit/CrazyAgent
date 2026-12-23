@@ -11,5 +11,12 @@
       "capabilities": ["main-window"]
     }
   },
-  "bundle": { "active": false }
+  "bundle": { "active": false },
+  "plugins": {
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  }
 }

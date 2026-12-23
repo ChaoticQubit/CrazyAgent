@@ -1,6 +1,8 @@
 mod feed;
 mod link;
 mod session;
+#[allow(dead_code)]
+mod updates;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
