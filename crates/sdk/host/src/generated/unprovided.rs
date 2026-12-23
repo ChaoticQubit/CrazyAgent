@@ -322,6 +322,60 @@ impl model_store::Provide for Unprovided {
     ) -> Result<sdk::generated::model_store::LocalReply, Refusal> {
         Err(unprovided())
     }
+
+    fn pools(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model_store::PoolRows, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_pool(
+        &self,
+        _caller: &'static str,
+        _pool: sdk::generated::model_store::PoolRow,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn discard_pool(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
+
+    fn settings(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model_store::Settings, Refusal> {
+        Err(unprovided())
+    }
+
+    fn set_setting(
+        &self,
+        _caller: &'static str,
+        _key: alloc::string::String,
+        _value: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn set_plan(
+        &self,
+        _caller: &'static str,
+        _plan: sdk::generated::model_store::PlanRow,
+    ) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
+
+    fn plans(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model_store::PlanRows, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl net::Provide for Unprovided {

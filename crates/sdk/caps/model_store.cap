@@ -26,3 +26,44 @@ capability model_store.probe_local(url: text) -> LocalReply
   needs: model_rows.probe
   access: write
   words: "Ask a model server on this computer what it offers"
+type PoolRow { id: text, name: text, members: list<u64>, projects: list<text>, strategy: option<text>, fallback_allowed: bool }
+type PoolRows { pools: list<PoolRow> }
+type Setting { key: text, value: text }
+type Settings { items: list<Setting> }
+type PlanRow { account: u64, rank: option<u16>, reserve_percent: u16, pin: option<text> }
+capability model_store.pools() -> PoolRows
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read your account pools"
+capability model_store.save_pool(pool: PoolRow) -> unit
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Save an account pool"
+capability model_store.discard_pool(id: text) -> bool
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Delete an account pool"
+capability model_store.settings() -> Settings
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read your model account settings"
+capability model_store.set_setting(key: text, value: option<text>) -> unit
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Save a model account setting"
+capability model_store.set_plan(plan: PlanRow) -> bool
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Save how one account is scheduled"
+type PlanRows { plans: list<PlanRow> }
+capability model_store.plans() -> PlanRows
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read how your accounts are ranked"

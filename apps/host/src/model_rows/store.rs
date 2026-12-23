@@ -1,7 +1,10 @@
 use super::{ModelRows, failed, rejected, signed, unsigned};
 use rusqlite::{OptionalExtension, params};
 use sdk::Refusal;
-use sdk::generated::model_store::{self, LocalReply, NewAccount, StoredAccount};
+use sdk::generated::model_store::{
+    self, LocalReply, NewAccount, PlanRow, PlanRows, PoolRow, PoolRows, Setting, Settings,
+    StoredAccount,
+};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -98,6 +101,69 @@ impl model_store::Provide for ModelRows<'_> {
         Self::admit(caller)?;
         probe(&url)
     }
+
+    fn pools(&self, caller: &'static str) -> Result<PoolRows, Refusal> {
+        Self::admit(caller)?;
+        Ok(PoolRows {
+            pools: self.pool_rows()?,
+        })
+    }
+
+    fn save_pool(&self, caller: &'static str, pool: PoolRow) -> Result<(), Refusal> {
+        Self::admit(caller)?;
+        self.replace_pool(&pool)
+    }
+
+    fn discard_pool(&self, caller: &'static str, id: String) -> Result<bool, Refusal> {
+        Self::admit(caller)?;
+        self.drop_pool(&id)
+    }
+
+    fn settings(&self, caller: &'static str) -> Result<Settings, Refusal> {
+        Self::admit(caller)?;
+        Ok(Settings {
+            items: self.all_settings()?,
+        })
+    }
+
+    fn set_setting(
+        &self,
+        caller: &'static str,
+        key: String,
+        value: Option<String>,
+    ) -> Result<(), Refusal> {
+        Self::admit(caller)?;
+        self.store_setting(&key, value.as_deref())
+    }
+
+    fn plans(&self, caller: &'static str) -> Result<PlanRows, Refusal> {
+        Self::admit(caller)?;
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT seq, rank, reserve_percent, pin FROM model_accounts
+                 ORDER BY seq LIMIT 64",
+            )
+            .map_err(failed)?;
+        let plans = statement
+            .query_map([], |row| {
+                Ok(PlanRow {
+                    account: unsigned(row.get(0)?),
+                    rank: row.get(1)?,
+                    reserve_percent: row.get(2)?,
+                    pin: row.get(3)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
+        Ok(PlanRows { plans })
+    }
+
+    fn set_plan(&self, caller: &'static str, plan: PlanRow) -> Result<bool, Refusal> {
+        Self::admit(caller)?;
+        self.store_plan(&plan)
+    }
 }
 
 /// Sends one bounded GET for a model list to a server on this computer and reads the
@@ -170,4 +236,190 @@ fn probe(url: &str) -> Result<LocalReply, Refusal> {
         status,
         body: reply.split_off(split + 4),
     })
+}
+
+/// The most pools and the most projects of one pool the store answers.
+const POOLS_MAX: usize = 64;
+
+/// The most settings rows one read answers.
+const SETTINGS_MAX: i64 = 64;
+
+impl ModelRows<'_> {
+    /// One text column of the rows a query finds for a key. Inputs: the query and the
+    /// key. Output: the values.
+    fn column<T: rusqlite::types::FromSql>(&self, sql: &str, key: &str) -> Result<Vec<T>, Refusal> {
+        let mut statement = self.db.prepare(sql).map_err(failed)?;
+        statement
+            .query_map([key], |row| row.get(0))
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<T>>>()
+            .map_err(failed)
+    }
+
+    /// Every pool in id order with its ordered members and projects. Output: the pools.
+    pub(super) fn pool_rows(&self) -> Result<Vec<PoolRow>, Refusal> {
+        let mut statement = self
+            .db
+            .prepare("SELECT id, name, strategy, fallback FROM model_pools ORDER BY id LIMIT ?1")
+            .map_err(failed)?;
+        let mut pools = statement
+            .query_map([POOLS_MAX as i64], |row| {
+                Ok(PoolRow {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    strategy: row.get(2)?,
+                    fallback_allowed: row.get(3)?,
+                    members: Vec::new(),
+                    projects: Vec::new(),
+                })
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
+        for pool in &mut pools {
+            let members: Vec<i64> = self.column(
+                "SELECT account FROM model_pool_members WHERE pool=?1 ORDER BY position",
+                &pool.id,
+            )?;
+            pool.members = members.into_iter().map(unsigned).collect();
+            pool.projects = self.column(
+                "SELECT project FROM model_pool_projects WHERE pool=?1 ORDER BY project",
+                &pool.id,
+            )?;
+        }
+        Ok(pools)
+    }
+
+    /// Creates a pool or replaces it whole, its members in the given order. A member that
+    /// is no saved account is refused `account_not_found`, and one more pool than
+    /// [`POOLS_MAX`] is refused `pool_limit`. Input: the pool. Output: nothing.
+    pub(super) fn replace_pool(&self, pool: &PoolRow) -> Result<(), Refusal> {
+        let others: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM model_pools WHERE id<>?1",
+                [&pool.id],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
+        if others >= POOLS_MAX as i64 {
+            return Err(rejected("pool_limit"));
+        }
+        for member in &pool.members {
+            self.db
+                .query_row(
+                    "SELECT 1 FROM model_accounts WHERE seq=?1",
+                    [signed(*member)?],
+                    |_| Ok(()),
+                )
+                .optional()
+                .map_err(failed)?
+                .ok_or_else(|| rejected("account_not_found"))?;
+        }
+        self.drop_pool(&pool.id)?;
+        self.db
+            .execute(
+                "INSERT INTO model_pools(id,name,strategy,fallback) VALUES (?1,?2,?3,?4)",
+                params![pool.id, pool.name, pool.strategy, pool.fallback_allowed],
+            )
+            .map_err(failed)?;
+        for (position, member) in pool.members.iter().enumerate() {
+            self.db
+                .execute(
+                    "INSERT INTO model_pool_members(pool,position,account) VALUES (?1,?2,?3)",
+                    params![pool.id, position as i64, signed(*member)?],
+                )
+                .map_err(failed)?;
+        }
+        for project in &pool.projects {
+            self.db
+                .execute(
+                    "INSERT INTO model_pool_projects(pool,project) VALUES (?1,?2)",
+                    params![pool.id, project],
+                )
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes a pool with its members and projects. Input: its id. Output: whether it
+    /// was there.
+    pub(super) fn drop_pool(&self, id: &str) -> Result<bool, Refusal> {
+        for sql in [
+            "DELETE FROM model_pool_members WHERE pool=?1",
+            "DELETE FROM model_pool_projects WHERE pool=?1",
+        ] {
+            self.db.execute(sql, [id]).map_err(failed)?;
+        }
+        self.db
+            .execute("DELETE FROM model_pools WHERE id=?1", [id])
+            .map(|changed| changed == 1)
+            .map_err(failed)
+    }
+
+    /// Every stored setting in key order, at most [`SETTINGS_MAX`]. Output: them.
+    pub(super) fn all_settings(&self) -> Result<Vec<Setting>, Refusal> {
+        let mut statement = self
+            .db
+            .prepare("SELECT key, value FROM model_settings ORDER BY key LIMIT ?1")
+            .map_err(failed)?;
+        statement
+            .query_map([SETTINGS_MAX], |row| {
+                Ok(Setting {
+                    key: row.get(0)?,
+                    value: row.get(1)?,
+                })
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)
+    }
+
+    /// Stores a setting, or removes it for no value; a new key past [`SETTINGS_MAX`] is
+    /// refused `model_settings_full`. Inputs: the key and the value. Output: nothing.
+    pub(super) fn store_setting(&self, key: &str, value: Option<&str>) -> Result<(), Refusal> {
+        let Some(value) = value else {
+            return self
+                .db
+                .execute("DELETE FROM model_settings WHERE key=?1", [key])
+                .map(drop)
+                .map_err(failed);
+        };
+        let others: i64 = self
+            .db
+            .query_row(
+                "SELECT COUNT(*) FROM model_settings WHERE key<>?1",
+                [key],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
+        if others >= SETTINGS_MAX {
+            return Err(rejected("model_settings_full"));
+        }
+        self.db
+            .execute(
+                "INSERT INTO model_settings(key,value) VALUES (?1,?2)
+                 ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                [key, value],
+            )
+            .map(drop)
+            .map_err(failed)
+    }
+
+    /// Stores one account's rank, reserve and pin. Input: the plan. Output: whether the
+    /// account is there.
+    pub(super) fn store_plan(&self, plan: &PlanRow) -> Result<bool, Refusal> {
+        self.db
+            .execute(
+                "UPDATE model_accounts SET rank=?2, reserve_percent=?3, pin=?4 WHERE seq=?1",
+                params![
+                    signed(plan.account)?,
+                    plan.rank,
+                    plan.reserve_percent,
+                    plan.pin
+                ],
+            )
+            .map(|changed| changed == 1)
+            .map_err(failed)
+    }
 }

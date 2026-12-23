@@ -507,6 +507,55 @@ interface model-types {
   record model-names {
     models: list<string>,
   }
+
+  record pool {
+    id: string,
+    name: string,
+    members: list<u64>,
+    projects: list<string>,
+    strategy: option<string>,
+    fallback-allowed: bool,
+  }
+
+  record pool-list {
+    pools: list<pool>,
+  }
+
+  record account-plan {
+    account: u64,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<string>,
+  }
+
+  record project-strategy {
+    project: string,
+    strategy: string,
+  }
+
+  record schedule-view {
+    strategy: string,
+    live-master: string,
+    projects: list<project-strategy>,
+    accounts: list<account-plan>,
+  }
+
+  record held {
+    account: u64,
+    reason: string,
+    resets-at-ms: option<u64>,
+  }
+
+  record pool-ranking {
+    pool: string,
+    strategy: string,
+    ready: list<u64>,
+    held: list<held>,
+  }
+
+  record rankings {
+    pools: list<pool-ranking>,
+  }
 }
 
 interface model {
@@ -514,11 +563,16 @@ interface model {
   use model-types.{
     account-draft,
     account-page,
+    account-plan,
     account-profile,
     catalog as model-catalog,
     check-result,
     model-names,
     pick as model-pick,
+    pool,
+    pool-list,
+    rankings,
+    schedule-view,
     usage as model-usage,
   };
 
@@ -546,6 +600,26 @@ interface model {
   check: func(account: u64) -> result<check-result, refusal>;
 
   local-models: func(url: string) -> result<model-names, refusal>;
+
+  pools: func() -> result<pool-list, refusal>;
+
+  save-pool: func(pool: pool) -> result<_, refusal>;
+
+  remove-pool: func(id: string) -> result<_, refusal>;
+
+  schedule: func() -> result<schedule-view, refusal>;
+
+  set-strategy: func(project: option<string>, strategy: option<string>) -> result<_, refusal>;
+
+  set-live-master: func(choice: string) -> result<_, refusal>;
+
+  set-plan: func(plan: account-plan) -> result<_, refusal>;
+
+  ranking: func() -> result<rankings, refusal>;
+
+  provider-retry: func() -> result<string, refusal>;
+
+  set-provider-retry: func(choice: string) -> result<_, refusal>;
 }
 
 interface model-rows-types {
@@ -653,11 +727,53 @@ interface model-store-types {
     status: u16,
     body: list<u8>,
   }
+
+  record pool-row {
+    id: string,
+    name: string,
+    members: list<u64>,
+    projects: list<string>,
+    strategy: option<string>,
+    fallback-allowed: bool,
+  }
+
+  record pool-rows {
+    pools: list<pool-row>,
+  }
+
+  record setting {
+    key: string,
+    value: string,
+  }
+
+  record settings {
+    items: list<setting>,
+  }
+
+  record plan-row {
+    account: u64,
+    rank: option<u16>,
+    reserve-percent: u16,
+    pin: option<string>,
+  }
+
+  record plan-rows {
+    plans: list<plan-row>,
+  }
 }
 
 interface model-store {
   use sdk-types.{refusal};
-  use model-store-types.{local-reply, new-account, stored-account};
+  use model-store-types.{
+    local-reply,
+    new-account,
+    plan-row,
+    plan-rows,
+    pool-row,
+    pool-rows,
+    settings as model-store-settings,
+    stored-account,
+  };
 
   account: func(account: u64) -> result<option<stored-account>, refusal>;
 
@@ -668,6 +784,20 @@ interface model-store {
   discard: func(account: u64) -> result<bool, refusal>;
 
   probe-local: func(url: string) -> result<local-reply, refusal>;
+
+  pools: func() -> result<pool-rows, refusal>;
+
+  save-pool: func(pool: pool-row) -> result<_, refusal>;
+
+  discard-pool: func(id: string) -> result<bool, refusal>;
+
+  settings: func() -> result<model-store-settings, refusal>;
+
+  set-setting: func(key: string, value: option<string>) -> result<_, refusal>;
+
+  set-plan: func(plan: plan-row) -> result<bool, refusal>;
+
+  plans: func() -> result<plan-rows, refusal>;
 }
 
 interface net-types {

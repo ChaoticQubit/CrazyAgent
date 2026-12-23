@@ -12,6 +12,7 @@ pub mod pools;
 pub mod request;
 pub mod retry;
 pub mod routing;
+mod schedule;
 pub mod serve;
 
 pub use crate::serve::MODEL;

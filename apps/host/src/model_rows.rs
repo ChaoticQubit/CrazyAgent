@@ -52,9 +52,6 @@ CREATE TABLE IF NOT EXISTS model_pool_members (
 CREATE TABLE IF NOT EXISTS model_pool_projects (
     pool TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(pool, project)
 );
-CREATE TABLE IF NOT EXISTS model_project_strategy (
-    project TEXT PRIMARY KEY, strategy TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS model_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS model_usage (
     account INTEGER NOT NULL, hour_ms INTEGER NOT NULL, project TEXT NOT NULL, model TEXT NOT NULL,
@@ -262,15 +259,7 @@ impl model_rows::Provide for ModelRows<'_> {
             .optional()
             .map_err(failed)?;
         let pool_strategy = pooled.ok_or_else(|| rejected("model_rows_pool"))?;
-        let own: Option<String> = self
-            .db
-            .query_row(
-                "SELECT strategy FROM model_project_strategy WHERE project=?1",
-                [&project],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(failed)?;
+        let own = self.setting(&format!("project_strategy:{project}"))?;
         let chosen = match own.or(pool_strategy) {
             Some(word) => Some(word),
             None => self.setting("app_strategy")?,

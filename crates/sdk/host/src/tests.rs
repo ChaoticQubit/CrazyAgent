@@ -1282,6 +1282,54 @@ fn each_none_provider_answers_provider_absent() {
             .map(drop),
     );
     seen(sdk::generated::model_store::Provide::discard(none.model_store, "plugin", 0).map(drop));
+    seen(sdk::generated::model_store::Provide::pools(none.model_store, "plugin").map(drop));
+    seen(
+        sdk::generated::model_store::Provide::discard_pool(
+            none.model_store,
+            "plugin",
+            String::new(),
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::model_store::Provide::settings(none.model_store, "plugin").map(drop));
+    seen(
+        sdk::generated::model_store::Provide::set_setting(
+            none.model_store,
+            "plugin",
+            String::new(),
+            None,
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::model_store::Provide::plans(none.model_store, "plugin").map(drop));
+    seen(
+        sdk::generated::model_store::Provide::save_pool(
+            none.model_store,
+            "plugin",
+            sdk::generated::model_store::PoolRow {
+                id: String::new(),
+                name: String::new(),
+                members: Vec::new(),
+                projects: Vec::new(),
+                strategy: None,
+                fallback_allowed: false,
+            },
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::model_store::Provide::set_plan(
+            none.model_store,
+            "plugin",
+            sdk::generated::model_store::PlanRow {
+                account: 0,
+                rank: None,
+                reserve_percent: 0,
+                pin: None,
+            },
+        )
+        .map(drop),
+    );
     seen(
         sdk::generated::model_store::Provide::probe_local(
             none.model_store,
@@ -1403,5 +1451,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 53);
+    assert_eq!(kernel, 60);
 }

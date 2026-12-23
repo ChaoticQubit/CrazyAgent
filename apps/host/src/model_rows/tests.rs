@@ -235,3 +235,46 @@ fn local_models_lists_what_a_server_on_this_computer_answers() {
     });
     assert!(serving.join().unwrap().starts_with("GET /api/tags "));
 }
+
+/// A pool saved with two accounts reads back in order, a replace reorders it, and the
+/// ranking and retry choice answer from what was saved.
+#[test]
+fn a_replaced_pool_keeps_its_new_order() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed(&db);
+    acting(&db, &Names::default(), |call| {
+        let pool = |members: &str| {
+            format!(
+                r#"{{"pool":{{"id":"p","name":"P","members":{members},"projects":["demo"],"strategy":"manual_rank","fallback_allowed":false}}}}"#
+            )
+        };
+        call("model.save_pool", &pool(r#"["2","1"]"#));
+        let read = call("model.pools", "{}");
+        assert_eq!(
+            read["output"]["pools"][0]["members"],
+            json!(["2", "1"]),
+            "{read}"
+        );
+        call(
+            "model.set_plan",
+            r#"{"plan":{"account":"2","rank":1,"reserve_percent":0,"pin":"never_use"}}"#,
+        );
+        let ranked = call("model.ranking", "{}");
+        assert_eq!(
+            ranked["output"]["pools"][0]["ready"],
+            json!(["1"]),
+            "{ranked}"
+        );
+        assert_eq!(
+            ranked["output"]["pools"][0]["held"][0]["reason"],
+            "never_use"
+        );
+        let schedule = call("model.schedule", "{}");
+        assert_eq!(schedule["output"]["accounts"][1]["rank"], 1, "{schedule}");
+        let bad = call("model.save_pool", &pool(r#"["9"]"#));
+        assert_eq!(bad["code"], "account_not_found", "{bad}");
+        call("model.set_provider_retry", r#"{"choice":"stop_at_once"}"#);
+        assert_eq!(call("model.provider_retry", "{}")["output"], "stop_at_once");
+    });
+}

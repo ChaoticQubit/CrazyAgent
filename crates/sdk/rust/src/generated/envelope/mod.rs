@@ -316,6 +316,62 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model::LocalModelsOutput::from),
             )
         }
+        "model.pools" => {
+            crate::wire::call_input::<model::PoolsInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_pools().map(model::PoolsOutput::from))
+        }
+        "model.save_pool" => {
+            let (p0,) = crate::wire::call_input::<model::SavePoolInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_save_pool(p0).map(model::SavePoolOutput::from))
+        }
+        "model.remove_pool" => {
+            let (p0,) = crate::wire::call_input::<model::RemovePoolInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_remove_pool(p0)
+                    .map(model::RemovePoolOutput::from),
+            )
+        }
+        "model.schedule" => {
+            crate::wire::call_input::<model::ScheduleInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_schedule().map(model::ScheduleOutput::from))
+        }
+        "model.set_strategy" => {
+            let (p0, p1) = crate::wire::call_input::<model::SetStrategyInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_set_strategy(p0, p1)
+                    .map(model::SetStrategyOutput::from),
+            )
+        }
+        "model.set_live_master" => {
+            let (p0,) = crate::wire::call_input::<model::SetLiveMasterInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_set_live_master(p0)
+                    .map(model::SetLiveMasterOutput::from),
+            )
+        }
+        "model.set_plan" => {
+            let (p0,) = crate::wire::call_input::<model::SetPlanInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_set_plan(p0).map(model::SetPlanOutput::from))
+        }
+        "model.ranking" => {
+            crate::wire::call_input::<model::RankingInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_ranking().map(model::RankingOutput::from))
+        }
+        "model.provider_retry" => {
+            crate::wire::call_input::<model::ProviderRetryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_provider_retry()
+                    .map(model::ProviderRetryOutput::from),
+            )
+        }
+        "model.set_provider_retry" => {
+            let (p0,) =
+                crate::wire::call_input::<model::SetProviderRetryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_set_provider_retry(p0)
+                    .map(model::SetProviderRetryOutput::from),
+            )
+        }
         "model_rows.accounts" => {
             let (p0, p1) =
                 crate::wire::call_input::<model_rows::AccountsInput>(input)?.into_parts();
@@ -373,6 +429,51 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                 host.model_store_probe_local(p0)
                     .map(model_store::ProbeLocalOutput::from),
             )
+        }
+        "model_store.pools" => {
+            crate::wire::call_input::<model_store::PoolsInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_store_pools().map(model_store::PoolsOutput::from))
+        }
+        "model_store.save_pool" => {
+            let (p0,) = crate::wire::call_input::<model_store::SavePoolInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_save_pool(p0)
+                    .map(model_store::SavePoolOutput::from),
+            )
+        }
+        "model_store.discard_pool" => {
+            let (p0,) =
+                crate::wire::call_input::<model_store::DiscardPoolInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_discard_pool(p0)
+                    .map(model_store::DiscardPoolOutput::from),
+            )
+        }
+        "model_store.settings" => {
+            crate::wire::call_input::<model_store::SettingsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_settings()
+                    .map(model_store::SettingsOutput::from),
+            )
+        }
+        "model_store.set_setting" => {
+            let (p0, p1) =
+                crate::wire::call_input::<model_store::SetSettingInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_set_setting(p0, p1)
+                    .map(model_store::SetSettingOutput::from),
+            )
+        }
+        "model_store.set_plan" => {
+            let (p0,) = crate::wire::call_input::<model_store::SetPlanInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_set_plan(p0)
+                    .map(model_store::SetPlanOutput::from),
+            )
+        }
+        "model_store.plans" => {
+            crate::wire::call_input::<model_store::PlansInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_store_plans().map(model_store::PlansOutput::from))
         }
         "net.request" => {
             let (p0,) = crate::wire::call_input::<net::RequestInput>(input)?.into_parts();
@@ -554,6 +655,16 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.remove" => Some(&super::model::REMOVE),
         "model.check" => Some(&super::model::CHECK),
         "model.local_models" => Some(&super::model::LOCAL_MODELS),
+        "model.pools" => Some(&super::model::POOLS),
+        "model.save_pool" => Some(&super::model::SAVE_POOL),
+        "model.remove_pool" => Some(&super::model::REMOVE_POOL),
+        "model.schedule" => Some(&super::model::SCHEDULE),
+        "model.set_strategy" => Some(&super::model::SET_STRATEGY),
+        "model.set_live_master" => Some(&super::model::SET_LIVE_MASTER),
+        "model.set_plan" => Some(&super::model::SET_PLAN),
+        "model.ranking" => Some(&super::model::RANKING),
+        "model.provider_retry" => Some(&super::model::PROVIDER_RETRY),
+        "model.set_provider_retry" => Some(&super::model::SET_PROVIDER_RETRY),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),
         "model_rows.usage" => Some(&super::model_rows::USAGE),
@@ -562,6 +673,13 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.rename" => Some(&super::model_store::RENAME),
         "model_store.discard" => Some(&super::model_store::DISCARD),
         "model_store.probe_local" => Some(&super::model_store::PROBE_LOCAL),
+        "model_store.pools" => Some(&super::model_store::POOLS),
+        "model_store.save_pool" => Some(&super::model_store::SAVE_POOL),
+        "model_store.discard_pool" => Some(&super::model_store::DISCARD_POOL),
+        "model_store.settings" => Some(&super::model_store::SETTINGS),
+        "model_store.set_setting" => Some(&super::model_store::SET_SETTING),
+        "model_store.set_plan" => Some(&super::model_store::SET_PLAN),
+        "model_store.plans" => Some(&super::model_store::PLANS),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
         "project_rows.page" => Some(&super::project_rows::PAGE),

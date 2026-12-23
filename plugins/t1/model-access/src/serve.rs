@@ -2,12 +2,12 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::model::{
-    Account, AccountDraft, AccountPage, AccountProfile, Catalog, CheckResult, ModelNames, Pick,
-    Serve, Usage,
+    Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
+    ModelNames, Pick, Pool, PoolList, Rankings, ScheduleView, Serve, Usage,
 };
 use sdk::generated::model_rows::{self, CandidateRow};
 
-use crate::{accounts, catalog, order};
+use crate::{accounts, catalog, order, schedule};
 
 /// The page sizes `model.accounts` takes, the bound of the engine's projects page.
 pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
@@ -36,7 +36,7 @@ fn window(row: model_rows::Window) -> order::Window {
 }
 
 /// One account's limits as the order reads them. Input: the row limits. Output: them.
-fn limits(row: &model_rows::Limits) -> order::Limits {
+pub(crate) fn limits(row: &model_rows::Limits) -> order::Limits {
     order::Limits {
         five_hour: row.five_hour.map(window),
         weekly: row.weekly.map(window),
@@ -49,7 +49,11 @@ fn limits(row: &model_rows::Limits) -> order::Limits {
 
 /// The owner's plan for one account as the order reads it. Inputs: the rank, the weekly
 /// percent kept back, 0 to 100, and the pin. Output: the plan.
-fn plan(rank: Option<u16>, reserve_percent: u16, pin: Option<model_rows::Pin>) -> order::Plan {
+pub(crate) fn plan(
+    rank: Option<u16>,
+    reserve_percent: u16,
+    pin: Option<model_rows::Pin>,
+) -> order::Plan {
     assert!(reserve_percent <= 100);
     order::Plan {
         rank,
@@ -67,6 +71,16 @@ fn strategy(strategy: model_rows::Strategy) -> order::Strategy {
         model_rows::Strategy::UseItOrLoseIt => order::Strategy::UseItOrLoseIt,
         model_rows::Strategy::ManualRank => order::Strategy::ManualRank,
         model_rows::Strategy::Balanced => order::Strategy::Balanced,
+    }
+}
+
+/// The order's strategy for a stored word, use-it-or-lose-it for any other. Input: the
+/// word. Output: the strategy.
+pub(crate) fn named(word: &str) -> order::Strategy {
+    match word {
+        "manual_rank" => order::Strategy::ManualRank,
+        "balanced" => order::Strategy::Balanced,
+        _ => order::Strategy::UseItOrLoseIt,
     }
 }
 
@@ -286,5 +300,84 @@ impl Serve for Model {
         Ok(ModelNames {
             models: accounts::local_models(host, &url)?,
         })
+    }
+
+    fn pools(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<PoolList, Refusal> {
+        schedule::pools(host)
+    }
+
+    fn save_pool(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        pool: Pool,
+    ) -> Result<(), Refusal> {
+        schedule::save_pool(host, pool)
+    }
+
+    fn remove_pool(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<(), Refusal> {
+        schedule::remove_pool(host, id)
+    }
+
+    fn schedule(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<ScheduleView, Refusal> {
+        schedule::schedule(host)
+    }
+
+    fn set_strategy(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: Option<String>,
+        strategy: Option<String>,
+    ) -> Result<(), Refusal> {
+        schedule::set_strategy(host, project, strategy)
+    }
+
+    fn set_live_master(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        choice: String,
+    ) -> Result<(), Refusal> {
+        schedule::set_live_master(host, choice)
+    }
+
+    fn set_plan(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        plan: AccountPlan,
+    ) -> Result<(), Refusal> {
+        schedule::set_plan(host, plan)
+    }
+
+    fn ranking(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<Rankings, Refusal> {
+        schedule::ranking(host)
+    }
+
+    fn provider_retry(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<String, Refusal> {
+        schedule::provider_retry(host)
+    }
+
+    fn set_provider_retry(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        choice: String,
+    ) -> Result<(), Refusal> {
+        schedule::set_provider_retry(host, choice)
     }
 }

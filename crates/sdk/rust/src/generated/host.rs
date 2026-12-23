@@ -243,6 +243,40 @@ pub trait Host {
     /// Calls model.local_models (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_local_models(&self, url: alloc::string::String) -> Result<model::ModelNames, Refusal>;
 
+    /// Calls model.pools (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_pools(&self) -> Result<model::PoolList, Refusal>;
+
+    /// Calls model.save_pool (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_save_pool(&self, pool: model::Pool) -> Result<(), Refusal>;
+
+    /// Calls model.remove_pool (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_remove_pool(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.schedule (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_schedule(&self) -> Result<model::ScheduleView, Refusal>;
+
+    /// Calls model.set_strategy (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_strategy(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        strategy: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls model.set_live_master (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_live_master(&self, choice: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls model.set_plan (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_plan(&self, plan: model::AccountPlan) -> Result<(), Refusal>;
+
+    /// Calls model.ranking (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_ranking(&self) -> Result<model::Rankings, Refusal>;
+
+    /// Calls model.provider_retry (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_provider_retry(&self) -> Result<alloc::string::String, Refusal>;
+
+    /// Calls model.set_provider_retry (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_provider_retry(&self, choice: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -288,6 +322,31 @@ pub trait Host {
         &self,
         url: alloc::string::String,
     ) -> Result<model_store::LocalReply, Refusal>;
+
+    /// Calls model_store.pools (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_pools(&self) -> Result<model_store::PoolRows, Refusal>;
+
+    /// Calls model_store.save_pool (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_save_pool(&self, pool: model_store::PoolRow) -> Result<(), Refusal>;
+
+    /// Calls model_store.discard_pool (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_discard_pool(&self, id: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls model_store.settings (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_settings(&self) -> Result<model_store::Settings, Refusal>;
+
+    /// Calls model_store.set_setting (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_setting(
+        &self,
+        key: alloc::string::String,
+        value: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls model_store.set_plan (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_plan(&self, plan: model_store::PlanRow) -> Result<bool, Refusal>;
+
+    /// Calls model_store.plans (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_plans(&self) -> Result<model_store::PlanRows, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

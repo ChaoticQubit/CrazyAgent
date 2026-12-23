@@ -234,6 +234,113 @@ impl model::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn pools(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::PoolList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_pool(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _pool: sdk::generated::model::Pool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn remove_pool(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn schedule(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::ScheduleView, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn set_strategy(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+        _strategy: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn set_live_master(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _choice: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn set_plan(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _plan: sdk::generated::model::AccountPlan,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn ranking(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::Rankings, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn provider_retry(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<alloc::string::String, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn set_provider_retry(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _choice: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -1275,6 +1382,214 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model.pools (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_pools(&self) -> Result<sdk::generated::model::PoolList, Refusal> {
+        self.caller.serve(
+            &model::POOLS,
+            (),
+            |_| model::check_pools_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.pools(&host, self.caller.plugin())
+            },
+            model::check_pools_output,
+        )
+    }
+
+    /// Calls model.save_pool (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_save_pool(&self, pool: sdk::generated::model::Pool) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SAVE_POOL,
+            pool,
+            model::check_save_pool_input,
+            |provider, pool| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .save_pool(&host, self.caller.plugin(), pool)
+            },
+            model::check_save_pool_output,
+        )
+    }
+
+    /// Calls model.remove_pool (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_remove_pool(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::REMOVE_POOL,
+            id,
+            |id| model::check_remove_pool_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .remove_pool(&host, self.caller.plugin(), id)
+            },
+            model::check_remove_pool_output,
+        )
+    }
+
+    /// Calls model.schedule (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_schedule(&self) -> Result<sdk::generated::model::ScheduleView, Refusal> {
+        self.caller.serve(
+            &model::SCHEDULE,
+            (),
+            |_| model::check_schedule_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.schedule(&host, self.caller.plugin())
+            },
+            model::check_schedule_output,
+        )
+    }
+
+    /// Calls model.set_strategy (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_strategy(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        strategy: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SET_STRATEGY,
+            (project, strategy),
+            |(project, strategy)| model::check_set_strategy_input(project, strategy),
+            |provider, (project, strategy)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .set_strategy(&host, self.caller.plugin(), project, strategy)
+            },
+            model::check_set_strategy_output,
+        )
+    }
+
+    /// Calls model.set_live_master (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_live_master(&self, choice: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SET_LIVE_MASTER,
+            choice,
+            |choice| model::check_set_live_master_input(choice),
+            |provider, choice| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .set_live_master(&host, self.caller.plugin(), choice)
+            },
+            model::check_set_live_master_output,
+        )
+    }
+
+    /// Calls model.set_plan (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_plan(&self, plan: sdk::generated::model::AccountPlan) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SET_PLAN,
+            plan,
+            model::check_set_plan_input,
+            |provider, plan| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .set_plan(&host, self.caller.plugin(), plan)
+            },
+            model::check_set_plan_output,
+        )
+    }
+
+    /// Calls model.ranking (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_ranking(&self) -> Result<sdk::generated::model::Rankings, Refusal> {
+        self.caller.serve(
+            &model::RANKING,
+            (),
+            |_| model::check_ranking_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.ranking(&host, self.caller.plugin())
+            },
+            model::check_ranking_output,
+        )
+    }
+
+    /// Calls model.provider_retry (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_provider_retry(&self) -> Result<alloc::string::String, Refusal> {
+        self.caller.serve(
+            &model::PROVIDER_RETRY,
+            (),
+            |_| model::check_provider_retry_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .provider_retry(&host, self.caller.plugin())
+            },
+            |output| model::check_provider_retry_output(output),
+        )
+    }
+
+    /// Calls model.set_provider_retry (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_provider_retry(&self, choice: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SET_PROVIDER_RETRY,
+            choice,
+            |choice| model::check_set_provider_retry_input(choice),
+            |provider, choice| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .set_provider_retry(&host, self.caller.plugin(), choice)
+            },
+            model::check_set_provider_retry_output,
+        )
+    }
+
     /// Calls model_rows.accounts (model_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
@@ -1425,6 +1740,116 @@ impl sdk::Host for Bound<'_, '_> {
                     .probe_local(self.caller.plugin(), url)
             },
             model_store::check_probe_local_output,
+        )
+    }
+
+    /// Calls model_store.pools (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_pools(&self) -> Result<sdk::generated::model_store::PoolRows, Refusal> {
+        self.caller.call(
+            &model_store::POOLS,
+            (),
+            |_| model_store::check_pools_input(),
+            |_| self.providers.model_store.pools(self.caller.plugin()),
+            model_store::check_pools_output,
+        )
+    }
+
+    /// Calls model_store.save_pool (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_save_pool(
+        &self,
+        pool: sdk::generated::model_store::PoolRow,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &model_store::SAVE_POOL,
+            pool,
+            model_store::check_save_pool_input,
+            |pool| {
+                self.providers
+                    .model_store
+                    .save_pool(self.caller.plugin(), pool)
+            },
+            model_store::check_save_pool_output,
+        )
+    }
+
+    /// Calls model_store.discard_pool (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_discard_pool(&self, id: alloc::string::String) -> Result<bool, Refusal> {
+        self.caller.call(
+            &model_store::DISCARD_POOL,
+            id,
+            |id| model_store::check_discard_pool_input(id),
+            |id| {
+                self.providers
+                    .model_store
+                    .discard_pool(self.caller.plugin(), id)
+            },
+            model_store::check_discard_pool_output,
+        )
+    }
+
+    /// Calls model_store.settings (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_settings(&self) -> Result<sdk::generated::model_store::Settings, Refusal> {
+        self.caller.call(
+            &model_store::SETTINGS,
+            (),
+            |_| model_store::check_settings_input(),
+            |_| self.providers.model_store.settings(self.caller.plugin()),
+            model_store::check_settings_output,
+        )
+    }
+
+    /// Calls model_store.set_setting (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_setting(
+        &self,
+        key: alloc::string::String,
+        value: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &model_store::SET_SETTING,
+            (key, value),
+            |(key, value)| model_store::check_set_setting_input(key, value),
+            |(key, value)| {
+                self.providers
+                    .model_store
+                    .set_setting(self.caller.plugin(), key, value)
+            },
+            model_store::check_set_setting_output,
+        )
+    }
+
+    /// Calls model_store.set_plan (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_plan(
+        &self,
+        plan: sdk::generated::model_store::PlanRow,
+    ) -> Result<bool, Refusal> {
+        self.caller.call(
+            &model_store::SET_PLAN,
+            plan,
+            model_store::check_set_plan_input,
+            |plan| {
+                self.providers
+                    .model_store
+                    .set_plan(self.caller.plugin(), plan)
+            },
+            model_store::check_set_plan_output,
+        )
+    }
+
+    /// Calls model_store.plans (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_plans(&self) -> Result<sdk::generated::model_store::PlanRows, Refusal> {
+        self.caller.call(
+            &model_store::PLANS,
+            (),
+            |_| model_store::check_plans_input(),
+            |_| self.providers.model_store.plans(self.caller.plugin()),
+            model_store::check_plans_output,
         )
     }
 

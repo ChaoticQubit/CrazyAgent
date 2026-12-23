@@ -59,3 +59,61 @@ capability model.local_models(url: text) -> ModelNames
   needs: model.write
   access: write
   words: "List the models a server on this computer offers"
+type Pool { id: text, name: text, members: list<u64>, projects: list<text>, strategy: option<text>, fallback_allowed: bool }
+type PoolList { pools: list<Pool> }
+type AccountPlan { account: u64, rank: option<u16>, reserve_percent: u16, pin: option<text> }
+type ProjectStrategy { project: text, strategy: text }
+type ScheduleView { strategy: text, live_master: text, projects: list<ProjectStrategy>, accounts: list<AccountPlan> }
+type Held { account: u64, reason: text, resets_at_ms: option<u64> }
+type PoolRanking { pool: text, strategy: text, ready: list<u64>, held: list<Held> }
+type Rankings { pools: list<PoolRanking> }
+capability model.pools() -> PoolList
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See your account pools"
+capability model.save_pool(pool: Pool) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Create or change an account pool and its order"
+capability model.remove_pool(id: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Remove an account pool"
+capability model.schedule() -> ScheduleView
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See how pools choose between accounts"
+capability model.set_strategy(project: option<text>, strategy: option<text>) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Change how accounts are chosen, everywhere or for one project"
+capability model.set_live_master(choice: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Choose whether a running master agent moves to a better account"
+capability model.set_plan(plan: AccountPlan) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Rank an account, keep part of it back or stop using it"
+capability model.ranking() -> Rankings
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See the order each pool would try its accounts"
+capability model.provider_retry() -> text
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See what agents do when a model provider can't be reached"
+capability model.set_provider_retry(choice: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Change what agents do when a model provider can't be reached"
