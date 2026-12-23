@@ -1,6 +1,4 @@
-mod feed;
 mod link;
-mod session;
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,8 +8,8 @@ use tauri::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use tauri::http::{HeaderValue, Request, Response};
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
-use feed::Feed;
-use session::{Phase, Session, Timing};
+use host_client::feed::Feed;
+use host_client::session::{Phase, Session, Timing};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
 /// nothing else, so the worker reaches no network (the IPC endpoint included), starts no

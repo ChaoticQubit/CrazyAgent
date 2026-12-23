@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 
 use super::{Feed, PAGES_MAX};
-use crate::link::tests::block_on;
+use crate::block_on;
 use crate::session::State;
 use crate::session::tests::{ID, Reply, Stub};
 
