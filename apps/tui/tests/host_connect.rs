@@ -24,6 +24,15 @@ fn tui(base: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn the_host_helper_builds_apart_from_the_binaries_under_test() {
+    let shared = Path::new(env!("CARGO_BIN_EXE_crazyagent-tui"))
+        .parent()
+        .unwrap();
+    let host = common::host_binary();
+    assert!(!host.starts_with(shared), "{}", host.display());
+}
+
+#[test]
 fn the_tui_connects_to_the_real_host_that_refuses_the_close_probe() {
     let (_folder, base) = fixture_base();
     let mut host = Host::start(&base);

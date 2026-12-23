@@ -71,7 +71,8 @@ test("a stale sandbox save says to check again, and a refused read offers Try ag
   assert.deepEqual(actions((await down.render({ page: "sandbox" })).page), ["retry"]);
 });
 
-const followed = { "update.settings": ok({ current_version: "2.5.0", channel: "stable" }) };
+const stage = (name, more = {}) => ok({ stage: name, version: null, downloaded: "0", total: null, failure: null, ...more });
+const followed = { "update.settings": ok({ current_version: "2.5.0", channel: "stable" }), "update.progress": stage("unavailable") };
 
 test("picking the dev channel calls the served verb, and the followed channel calls nothing", async () => {
   const plugin = await loadPlugin("settings-ui", { ...followed, "app_settings.set_channel": ok(null) });
@@ -88,12 +89,122 @@ test("Check now shows a found version with no install action", async () => {
     ...followed,
     "app_settings.check_update": ok({ version: "2.6.0", current_version: "2.5.0", notes: "a\u202eb" }),
   });
-  assert.deepEqual(actions((await plugin.render({ page: "updates" })).page), ["updates:channel", "updates:check"]);
+  const bare = ["updates:channel", "updates:check", "updates:cli"];
+  assert.deepEqual(actions((await plugin.render({ page: "updates" })).page), bare);
   await plugin.act("updates:check");
   const { page } = await plugin.render({ page: "updates" });
   assert.ok(texts(page).includes("CrazyAgent 2.6.0 is available. You have 2.5.0."));
   assert.ok(texts(page).includes("a b"));
-  assert.deepEqual(actions(page), ["updates:channel", "updates:check"]);
+  assert.deepEqual(actions(page), bare);
+});
+
+const release = ok({ version: "2.6.0", current_version: "2.5.0", notes: null });
+const app = (name, more = {}, fixtures = {}) =>
+  loadPlugin("settings-ui", { ...followed, "update.progress": stage(name, more), "app_settings.check_update": release, ...fixtures });
+const drawn = async (plugin) => (await plugin.render({ page: "updates" })).page;
+
+test("a found version installs after a check, and only the version the check named", async () => {
+  const plugin = await app("idle", {}, { "update.install": ok(null) });
+  assert.ok(!actions(await drawn(plugin)).includes("updates:install"));
+  await plugin.act("updates:check");
+  assert.ok(actions(await drawn(plugin)).includes("updates:install"));
+  await plugin.act("updates:install", { version: "9.9.9" });
+  assert.deepEqual(plugin.calls.at(-1), ["update.install", { version: "2.6.0" }]);
+});
+
+test("the Updates page redraws on progress and no other page asks to", async () => {
+  const plugin = await app("idle");
+  assert.deepEqual((await plugin.render({ page: "updates" })).kinds, ["update.progress"]);
+  const quit = await loadPlugin("settings-ui", quitRead());
+  assert.deepEqual((await quit.render({ page: "quit" })).kinds, []);
+});
+
+test("a running install shows how far it is and offers no update action", async () => {
+  const mega = 1024 * 1024;
+  const plugin = await app("downloading", { version: "2.6.0", downloaded: String(10 * mega), total: String(40 * mega) });
+  const page = await drawn(plugin);
+  assert.ok(texts(page).includes("Downloading 10.0 MB of 40.0 MB (25%)"));
+  assert.ok(texts(page).includes("Channel: Stable"));
+  assert.deepEqual(actions(page), ["updates:cli"]);
+  const unsized = await app("downloading", { version: "2.6.0", downloaded: String(mega) });
+  assert.ok(texts(await drawn(unsized)).includes("Downloading 1.0 MB"));
+  const installing = await drawn(await app("installing", { version: "2.6.0" }));
+  assert.ok(texts(installing).includes("Installing CrazyAgent 2.6.0."));
+  assert.deepEqual(actions(installing), ["updates:cli"]);
+});
+
+test("an installed update offers Restart, which calls update.restart", async () => {
+  const plugin = await app("installed", { version: "2.6.0" }, { "update.restart": ok(null) });
+  const page = await drawn(plugin);
+  assert.ok(texts(page).includes("CrazyAgent 2.6.0 is installed. Restart to finish."));
+  assert.deepEqual(actions(page), ["updates:restart", "updates:cli"]);
+  await plugin.act("updates:restart");
+  assert.deepEqual(plugin.calls.at(-1), ["update.restart", {}]);
+});
+
+test("each failure says why, and Try again installs that version again", async () => {
+  const reasons = {
+    update_download_failed: "The download didn't finish.", update_too_large: "larger than any CrazyAgent release",
+    update_signature_invalid: "release signature", update_signed_version_mismatch: "signed for a different version",
+    update_signature_unversioned: "names no version", update_install_failed: "couldn't be installed",
+    update_check_failed: "Couldn't reach the update server", update_key_missing: "no release signing key",
+    update_no_data_root: "can't find its data folder", update_channel_invalid: "channel isn't valid",
+    update_dev_not_published: "No dev release", update_stable_not_published: "No stable release",
+    something_new: "(something_new)",
+  };
+  for (const [failure, reason] of Object.entries(reasons)) {
+    const plugin = await app("failed", { version: "2.6.0", failure }, { "update.install": ok(null) });
+    const page = await drawn(plugin);
+    assert.ok(texts(page).join("\n").includes(reason), failure);
+    assert.ok(actions(page).includes("updates:install"), failure);
+    await plugin.act("updates:install");
+    assert.deepEqual(plugin.calls.at(-1), ["update.install", { version: "2.6.0" }]);
+  }
+});
+
+test("after a stale version Try again checks, then offers the newer one", async () => {
+  for (const failure of ["update_version_changed", "update_not_newer"]) {
+    let latest = "2.6.0";
+    const plugin = await app("failed", { version: "2.6.0", failure }, {
+      "app_settings.check_update": () => ok({ version: latest, current_version: "2.5.0", notes: null }),
+      "update.install": ok(null),
+    });
+    assert.deepEqual(actions(await drawn(plugin)), ["updates:channel", "updates:check", "updates:cli"]);
+    latest = "2.7.0";
+    await plugin.act("updates:check");
+    assert.ok(actions(await drawn(plugin)).includes("updates:install"));
+    await plugin.act("updates:install");
+    assert.deepEqual(plugin.calls.at(-1), ["update.install", { version: "2.7.0" }]);
+  }
+});
+
+test("a declined or refused confirmation leaves the page as it was", async () => {
+  for (const code of ["owner_declined", "confirm_refused"]) {
+    for (const [stageName, verb, id] of [
+      ["idle", "update.install", "updates:install"], ["installed", "update.restart", "updates:restart"],
+      ["idle", "update.link_cli", "updates:cli"], ["idle", "app_settings.set_channel", "updates:channel"],
+    ]) {
+      const plugin = await app(stageName, { version: "2.6.0" }, { [verb]: refused(code) });
+      await plugin.act("updates:check");
+      const before = await drawn(plugin);
+      await plugin.act(id, { channel: "dev" });
+      assert.equal(plugin.calls.at(-1)[0], verb);
+      assert.deepEqual(await drawn(plugin), before, `${verb} ${code}`);
+    }
+  }
+});
+
+test("a refused install and the terminal link say what happened", async () => {
+  const plugin = await app("idle", {}, { "update.install": refused("busy"), "update.link_cli": ok("/h/.local/bin/crazyagent") });
+  await plugin.act("updates:check");
+  await plugin.act("updates:install");
+  await plugin.act("updates:cli");
+  const said = texts(await drawn(plugin)).join("\n");
+  assert.ok(said.includes("Another update step is still running."));
+  assert.ok(said.includes("The command line tool is installed."));
+  const unserved = await app("unavailable", {}, { "update.link_cli": refused("update_link_cli_unserved") });
+  await unserved.act("updates:cli");
+  assert.ok(texts(await drawn(unserved)).join("\n").includes("can't be installed from this copy"));
 });
 
 test("a check with no newer version or no feed says so", async () => {
@@ -147,4 +258,14 @@ test("Projects folder says an unreadable folder, a refused move and a refused re
     .includes("Choose a projects folder that isn't inside the current one."));
   const down = await loadPlugin("settings-ui", { "projects.home": refused() });
   assert.deepEqual(actions((await down.render({ page: "home" })).page), ["retry"]);
+});
+
+test("after a stale failure a later check offers even the same version again", async () => {
+  const failed = await app("failed", { version: "2.6.0", failure: "update_version_changed" }, { "update.install": ok(null) });
+  await failed.act("updates:check");
+  assert.ok(actions(await drawn(failed)).includes("updates:install"));
+  await failed.act("updates:install");
+  assert.ok(!actions(await drawn(failed)).includes("updates:install"), "the accepted order drops the old check");
+  await failed.act("updates:check");
+  assert.ok(actions(await drawn(failed)).includes("updates:install"));
 });

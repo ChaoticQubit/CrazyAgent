@@ -118,8 +118,11 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         | Component::Loading { text }
         | Component::LoadError { text }
         | Component::Dialog { title: text }
-        | Component::Drawer { title: text }
-        | Component::DesktopOnly { title: text, .. } => check_text(text, at),
+        | Component::Drawer { title: text } => check_text(text, at),
+        Component::DesktopOnly { title, handle, .. } => {
+            check_text(title, at)?;
+            handle.as_deref().map_or(Ok(()), |run| check_id(run, at))
+        }
         Component::Markdown { text } => check_text_within(text, at, MARKDOWN_BYTES_MAX),
         Component::Diff { path, lines } => check_diff(path, lines, at),
         Component::Icon { name } => check_id(name, at),

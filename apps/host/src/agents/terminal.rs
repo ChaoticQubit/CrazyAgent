@@ -406,6 +406,9 @@ impl AgentCaps {
         let root = self.project_root(project)?;
         let paths = self.projects.launch_paths(project)?;
         let mut held = self.held();
+        if held.closing {
+            return Err(failed("agents_host_stopping"));
+        }
         if held.shells.len() >= SHELLS_MAX {
             return Err(rejected("terminal_shells_full"));
         }

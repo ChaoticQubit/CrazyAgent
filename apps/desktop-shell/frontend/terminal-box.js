@@ -1,0 +1,144 @@
+import { TERMINAL_PLUGINS, createTerminals } from "./terminals.js";
+
+const BOX = TERMINAL_PLUGINS.map((name) => `[data-plugin="${name}"] section.terminal-box`).join(", ");
+const MODAL = "dialog[open], [aria-modal='true'], [role='alertdialog']";
+const FLOATING = "[role='dialog'], [role='menu']";
+const SAMPLES = Object.freeze([0.02, 0.25, 0.5, 0.75, 0.98]);
+const POLL_MS = 250;
+const SCREEN_MIN_PX = 160;
+const SCREEN_GAP_PX = 16;
+
+/** Whether anything of the page is over the box: a modal sheet open anywhere, a dialog or
+ * menu that overlaps it, or any other element at one of 25 points of it, which also covers a
+ * box scrolled partly out of sight. A native view draws over the whole page, so a covered one must hide.
+ * Inputs: the document and the element the view is placed over. */
+export function isCovered(document, screen) {
+  if (document.querySelector(MODAL) !== null) return true;
+  const { left, top, width, height } = screen.getBoundingClientRect();
+  for (const node of document.querySelectorAll(FLOATING)) {
+    const at = node.getBoundingClientRect();
+    const beside = at.left >= left + width || at.left + at.width <= left
+      || at.top >= top + height || at.top + at.height <= top;
+    if (!beside && at.width > 0 && at.height > 0) return true;
+  }
+  return SAMPLES.some((down) => SAMPLES.some((across) => {
+    const seen = document.elementFromPoint(left + width * across, top + height * down);
+    return seen === null || (seen !== screen && !screen.contains(seen));
+  }));
+}
+
+function chrome(document, box, terminals) {
+  const make = (tag, className, text) => {
+    const node = document.createElement(tag);
+    node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const press = (label, run) => {
+    const button = make("button", "btn", label);
+    button.setAttribute("type", "button");
+    button.addEventListener("click", (event) => {
+      if (event.isTrusted === true) run();
+    });
+    return button;
+  };
+  const tabs = make("div", "terminal-tabs");
+  tabs.setAttribute("role", "group");
+  tabs.setAttribute("aria-label", "Open terminals");
+  const tools = make("div", "terminal-tools");
+  tools.append(
+    press("Copy", () => terminals.ask("copy")),
+    press("Jump to latest", () => terminals.ask("jump")),
+    press("Close terminal", () => terminals.close()),
+  );
+  const status = make("p", "terminal-status muted");
+  status.setAttribute("role", "status");
+  const screen = make("div", "terminal-screen");
+  screen.setAttribute("role", "group");
+  screen.setAttribute("aria-label", "Terminal");
+  box.append(tabs, tools, status, screen);
+  return { box, tabs, tools, status, screen, press };
+}
+
+function fill(parts, state) {
+  parts.tabs.textContent = "";
+  for (const item of state.items) {
+    const tab = parts.press(item.title, () => parts.show(item.terminal));
+    tab.setAttribute("aria-pressed", String(item.terminal === state.selected));
+    parts.tabs.append(tab);
+  }
+  parts.tools.hidden = state.selected === null;
+  parts.status.textContent = state.message || (state.items.length === 0 ? "No terminal is open." : "");
+}
+
+/** Keeps a live terminal in the terminal box of the screen that shows one. It follows the page
+ * through every change, scroll and resize, so the native view stays over its box and hides
+ * under anything else. Inputs: the window, its document and the shell's `invoke` and
+ * `Channel`. Output: the terminals. */
+export function createTerminalBox({ window, document, invoke, Channel }) {
+  let parts = null;
+  let queued = false;
+
+  function measure() {
+    if (parts === null || !parts.box.isConnected) return null;
+    const { left, top, width, height } = parts.screen.getBoundingClientRect();
+    return {
+      rect: [left, top, width, height],
+      viewport: window.innerHeight,
+      covered: document.hidden === true || isCovered(document, parts.screen),
+    };
+  }
+
+  const terminals = createTerminals({
+    invoke,
+    channel: () => new Channel(),
+    measure,
+    draw: (state) => {
+      if (parts !== null) fill(parts, state);
+    },
+  });
+
+  /** A node that names a run shows that run's terminal, or a button that opens it. */
+  function named(box) {
+    const run = box.getAttribute("data-run");
+    if (!run || parts?.box !== box) return;
+    if (terminals.state().items.some((item) => item.terminal === run)) terminals.name(run);
+    else parts.tabs.append(parts.press("Open terminal", () => terminals.open(`term:agent:${run}`)));
+  }
+
+  /** Sizes the box to the rest of the window, so the whole native view stays in sight; a
+   * view cannot be cut to the part of its box that shows. */
+  function fit() {
+    if (parts === null || !parts.box.isConnected) return;
+    const scrolled = document.querySelector(".frame-main")?.scrollTop ?? 0;
+    const top = parts.screen.getBoundingClientRect().top + scrolled;
+    const height = `${Math.max(SCREEN_MIN_PX, Math.floor(window.innerHeight - top - SCREEN_GAP_PX))}px`;
+    if (parts.screen.style.height !== height) parts.screen.style.height = height;
+  }
+
+  function sync() {
+    queued = false;
+    const box = document.querySelector(BOX);
+    if (box !== null && (parts === null || parts.box !== box)) {
+      parts = chrome(document, box, terminals);
+      parts.show = terminals.show;
+      fill(parts, terminals.state());
+      terminals.list().then(() => named(box)).catch(() => {});
+    }
+    fit();
+    terminals.moved();
+  }
+
+  function soon() {
+    if (queued) return;
+    queued = true;
+    window.requestAnimationFrame(sync);
+  }
+
+  new window.MutationObserver(soon).observe(document.body, { subtree: true, childList: true, attributes: true });
+  for (const name of ["resize", "hashchange", "transitionend", "toggle"]) window.addEventListener(name, soon, true);
+  window.addEventListener("scroll", soon, true);
+  window.setInterval(soon, POLL_MS);
+  soon();
+  return terminals;
+}

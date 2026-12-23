@@ -258,6 +258,9 @@ pub mod drain;
 mod native;
 mod pinned;
 pub mod programs;
+mod running;
+
+pub use running::{Counted, Installs};
 
 #[cfg(test)]
 mod tests;

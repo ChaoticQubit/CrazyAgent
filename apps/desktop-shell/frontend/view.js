@@ -174,6 +174,11 @@ function drawComponent(component, key, kids, scope, budget) {
     case "chart": return chart(key, component);
     case "kv": return kv(key, component);
     case "desktop_only":
+      if (component.feature === "terminal") {
+        return h("section", key, "terminal-box", {
+          attrs: { "aria-label": component.title, "data-run": component.handle ?? "" },
+        });
+      }
       return h("section", key, "empty-state not-ready compact", {
         attrs: { "aria-label": "Not ready yet" },
         kids: [

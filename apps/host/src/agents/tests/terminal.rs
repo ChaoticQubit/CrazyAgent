@@ -301,3 +301,24 @@ fn a_terminal_request_that_is_not_one_is_refused_with_a_code() {
         words(&["-x"])
     );
 }
+
+#[test]
+fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
+    let case = Case::new();
+    let shell = || Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, shell());
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    case.caps.close(false).expect_err("a shell runs");
+    assert_eq!(case.caps.running().expect("untouched"), 1);
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    refused(
+        case.caps.terminal(Action::Read { id, from: 0 }),
+        "terminal_unknown",
+    );
+    refused(case.caps.terminal(shell()), "agents_host_stopping");
+}

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
-import { TARGETS, cliArchiveName, collectDesktop, needsLoader, packageCli, sidecars, signFile, stageSidecars, verifySignature } from "./assets.mjs";
+import { TARGETS, cliArchiveName, collectDesktop, needsLoader, packageCli, bundled, sidecars, signFile, stageSidecars, verifySignature } from "./assets.mjs";
 
 const REPO = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const TAURI = join(REPO, "apps/desktop-shell/node_modules/@tauri-apps/cli/tauri.js");
@@ -91,15 +91,15 @@ test("staging names sidecars with the target triple and writes the release confi
     const tauri = join(root, "src-tauri");
     await mkdir(cargo);
     await mkdir(tauri);
-    for (const name of ["crazyagent-host.exe", "crazyagent-tui.exe", "crazyagent-win-boundary.exe"]) await executable(join(cargo, name), name);
+    for (const name of ["crazyagent-cli.exe", "crazyagent-host.exe", "crazyagent-tui.exe", "crazyagent-win-boundary.exe"]) await executable(join(cargo, name), name);
     await executable(join(root, "crazyagent-rcli.exe"), "rcli");
     const target = "x86_64-pc-windows-msvc";
     const { staged, config } = await stageSidecars({ target, cargoDir: cargo, rcli: join(root, "crazyagent-rcli.exe"), tauriDir: tauri });
-    assert.deepEqual(staged.map((path) => path.slice(tauri.length + 1)), sidecars(target).map((name) => `binaries/${name}-${target}.exe`));
+    assert.deepEqual(staged.map((path) => path.slice(tauri.length + 1)), bundled(target).map((name) => `binaries/${name}-${target}.exe`));
     assert.equal(await readFile(join(tauri, `binaries/crazyagent-rcli-${target}.exe`), "utf8"), "#!/bin/sh\necho rcli\n");
     for (const path of staged) assert.equal((await stat(path)).mode & 0o777, 0o755);
     assert.equal(config, join(tauri, "binaries/release.conf.json"));
-    assert.deepEqual(JSON.parse(await readFile(config, "utf8")), { bundle: { externalBin: sidecars(target).map((name) => `binaries/${name}`) } });
+    assert.deepEqual(JSON.parse(await readFile(config, "utf8")), { bundle: { externalBin: bundled(target).map((name) => `binaries/${name}`) } });
     await rm(join(cargo, "crazyagent-win-boundary.exe"));
     await assert.rejects(stageSidecars({ target, cargoDir: cargo, rcli: join(root, "crazyagent-rcli.exe"), tauriDir: tauri }), /release_sidecar_missing:crazyagent-win-boundary/);
   } finally {
@@ -114,13 +114,13 @@ test("staging takes the bundled tmux from its own build, never from Cargo, and r
     const tauri = join(root, "src-tauri");
     await mkdir(cargo);
     await mkdir(tauri);
-    for (const name of ["crazyagent-host", "crazyagent-tui", "crazyagent-tmux"]) await executable(join(cargo, name), `cargo-${name}`);
+    for (const name of ["crazyagent-cli", "crazyagent-host", "crazyagent-tui", "crazyagent-tmux"]) await executable(join(cargo, name), `cargo-${name}`);
     await executable(join(root, "crazyagent-rcli"), "rcli");
     await executable(join(root, "built-tmux"), "tmux");
     const target = "aarch64-apple-darwin";
     const given = { target, cargoDir: cargo, rcli: join(root, "crazyagent-rcli"), tmux: join(root, "built-tmux"), tauriDir: tauri };
     const { staged, config } = await stageSidecars(given);
-    assert.deepEqual(staged.map((path) => path.slice(tauri.length + 1)), sidecars(target).map((name) => `binaries/${name}-${target}`));
+    assert.deepEqual(staged.map((path) => path.slice(tauri.length + 1)), bundled(target).map((name) => `binaries/${name}-${target}`));
     assert.equal(await readFile(join(tauri, `binaries/crazyagent-tmux-${target}`), "utf8"), "#!/bin/sh\necho tmux\n");
     assert.deepEqual(JSON.parse(await readFile(config, "utf8")).bundle.externalBin.filter((name) => name.includes("tmux")), ["binaries/crazyagent-tmux"]);
     await assert.rejects(stageSidecars({ ...given, tmux: undefined }), /release_sidecar_missing:crazyagent-tmux/);
@@ -172,7 +172,7 @@ test("staging refuses a Linux helper that needs the dynamic loader, so no shippe
     const tauri = join(root, "src-tauri");
     await mkdir(cargo);
     await mkdir(tauri);
-    for (const name of ["crazyagent-host", "crazyagent-tui"]) await executable(join(cargo, name), name);
+    for (const name of ["crazyagent-cli", "crazyagent-host", "crazyagent-tui"]) await executable(join(cargo, name), name);
     await executable(join(root, "crazyagent-rcli"), "rcli");
     await executable(join(root, "built-tmux"), "tmux");
     const target = "x86_64-unknown-linux-gnu";
