@@ -1,4 +1,4 @@
-use super::{check, copy_in};
+use super::{check, copy_in, keep, place, places};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -142,4 +142,35 @@ fn a_linked_checkout_is_not_copied() {
     let refusal = copy_in(&case.home, &checked).unwrap_err();
     assert_eq!(refusal.0, "home_copy_linked_checkout");
     assert!(!case.home.join("Tree").exists());
+}
+
+#[test]
+fn a_folder_kept_where_it_is_stands_only_while_it_is_that_folder() {
+    let case = case();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::fs_home::home::initialize(&db).unwrap();
+    let source = case.folder("elsewhere/Ledger");
+    let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+    keep(&db, &checked).unwrap();
+    assert_eq!(place(&db, "Ledger").unwrap(), Some(source.clone()));
+    assert_eq!(place(&db, "ledger").unwrap(), None);
+    assert_eq!(places(&db).unwrap(), ["Ledger"]);
+    assert_eq!(
+        keep(&db, &checked).unwrap_err().0,
+        "home_destination_exists"
+    );
+    let inner = check(&case.home, &case.data, source.join("src").to_str().unwrap()).unwrap();
+    assert_eq!(keep(&db, &inner).unwrap_err().0, "home_source_added");
+    let moved = case.base.join("elsewhere/Moved");
+    fs::rename(&source, &moved).unwrap();
+    assert_eq!(place(&db, "Ledger").unwrap_err().0, "home_source_missing");
+    assert!(places(&db).unwrap().is_empty());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &source).unwrap();
+        assert_eq!(
+            place(&db, "Ledger").unwrap_err().0,
+            "home_source_not_folder"
+        );
+    }
 }

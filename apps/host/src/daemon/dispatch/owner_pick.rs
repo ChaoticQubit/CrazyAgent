@@ -28,7 +28,7 @@ const END_MOVE: &str = "projects.end_move";
 
 /// What the owner picked, by the request that carries it: the first projects folder, a new
 /// folder in it, a place to move it to, the end of a move that will not run, or a folder to
-/// copy in.
+/// copy in or to keep where it is.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Picking {
@@ -37,13 +37,14 @@ pub enum Picking {
     MoveHome,
     DropMove,
     CopyIn,
+    KeepPlace,
 }
 
 impl Picking {
     /// The permission the session's plugin must hold for this pick.
     pub fn needs(self) -> &'static str {
         match self {
-            Self::SetHome | Self::NewFolder | Self::CopyIn => "projects.write",
+            Self::SetHome | Self::NewFolder | Self::CopyIn | Self::KeepPlace => "projects.write",
             Self::MoveHome | Self::DropMove => "projects.move",
         }
     }
@@ -105,6 +106,10 @@ fn set_home(db: &mut Connection, state_root: &Path, path: &str) -> Result<(), &'
 fn new_folder(db: &Connection, name: &str) -> Result<(), &'static str> {
     if !folder_name(name) {
         return Err("home_folder_name");
+    }
+    let kept = add::places(db).map_err(|_| crate::session::STORE_FAILED)?;
+    if kept.iter().any(|held| held.eq_ignore_ascii_case(name)) {
+        return Err("home_folder_exists");
     }
     let saved = home::home(db)
         .map_err(|_| crate::session::STORE_FAILED)?
@@ -181,6 +186,7 @@ impl Dispatch {
                 .and_then(|saved| saved.ok_or_else(|| "projects_home_unset".to_owned()))
                 .and_then(|saved| {
                     add::check(&saved, &self.state_root, value)
+                        .and_then(|source| add::free(&db, &source).map(|()| source))
                         .map(|source| (saved, source))
                         .map_err(|refusal| refusal.0)
                 })
@@ -209,16 +215,39 @@ impl Dispatch {
             .into_bytes()
     }
 
+    /// Keeps a picked folder where it is. Input: the picked path. Output:
+    /// `{"done":true,"folder":".."}`, or the refusal.
+    fn keep_place(&self, value: &str) -> Vec<u8> {
+        let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = home::home(&db)
+            .map_err(|_| crate::session::STORE_FAILED.to_owned())
+            .and_then(|saved| saved.ok_or_else(|| "projects_home_unset".to_owned()))
+            .and_then(|saved| {
+                add::check(&saved, &self.state_root, value)
+                    .and_then(|source| add::keep(&db, &source).map(|()| source.name))
+                    .map_err(|refusal| refusal.0)
+            });
+        match kept {
+            Ok(folder) => serde_json::json!({ "done": true, "folder": folder })
+                .to_string()
+                .into_bytes(),
+            Err(code) => refused(&code),
+        }
+    }
+
     /// Serves one owner pick. Inputs: what was picked and its path or name, empty for a drop.
     /// Output: `{"done":true}`, `{"pick":"<id>"}` for a planned move, or `{"refused":".."}`.
     pub fn pick(&self, picking: Picking, value: &str) -> Vec<u8> {
         if picking == Picking::CopyIn {
             return self.copy_in(value);
         }
+        if picking == Picking::KeepPlace {
+            return self.keep_place(value);
+        }
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         let done = match picking {
-            Picking::CopyIn => unreachable!("answered above"),
+            Picking::CopyIn | Picking::KeepPlace => unreachable!("answered above"),
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),
             Picking::NewFolder => new_folder(&db, value).map(|()| None),
             Picking::DropMove => {

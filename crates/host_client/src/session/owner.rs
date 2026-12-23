@@ -37,6 +37,7 @@ pub(super) enum Folder {
     New,
     MoveHome,
     CopyIn,
+    KeepPlace,
 }
 
 /// The move capability, whose target only the owner's dialog fills in.
@@ -49,6 +50,7 @@ impl Folder {
             "owner.set_projects_folder" => Some(Self::SetHome),
             "owner.new_project_folder" => Some(Self::New),
             "owner.copy_folder_in" => Some(Self::CopyIn),
+            "owner.add_folder_in_place" => Some(Self::KeepPlace),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -60,6 +62,7 @@ impl Folder {
             Self::New => "Make a new folder in your projects folder",
             Self::MoveHome => "Move your projects and your projects folder to a folder you pick",
             Self::CopyIn => "Copy a folder you pick into your projects folder",
+            Self::KeepPlace => "Add a folder you pick as a project where it is",
         }
     }
 
@@ -68,6 +71,7 @@ impl Folder {
             Self::SetHome => Some(Title::SetHome),
             Self::MoveHome => Some(Title::MoveHome),
             Self::CopyIn => Some(Title::CopyIn),
+            Self::KeepPlace => Some(Title::KeepPlace),
             Self::New => None,
         }
     }
@@ -219,7 +223,9 @@ impl Session {
                 Some(name) => name.to_owned(),
                 None => return answered(failed("sdk_input_invalid")),
             },
-            Folder::SetHome | Folder::MoveHome | Folder::CopyIn => String::new(),
+            Folder::SetHome | Folder::MoveHome | Folder::CopyIn | Folder::KeepPlace => {
+                String::new()
+            }
         };
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
@@ -339,7 +345,9 @@ impl Session {
             Want::Folder { folder, chosen } => {
                 let value = match folder {
                     Folder::New => Some(held.input),
-                    Folder::SetHome | Folder::MoveHome | Folder::CopyIn => chosen,
+                    Folder::SetHome | Folder::MoveHome | Folder::CopyIn | Folder::KeepPlace => {
+                        chosen
+                    }
                 };
                 match value {
                     Some(value) => {
@@ -367,6 +375,7 @@ impl Session {
             Folder::New => "new_folder",
             Folder::MoveHome => "move_home",
             Folder::CopyIn => "copy_in",
+            Folder::KeepPlace => "keep_place",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));

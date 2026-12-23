@@ -10,6 +10,7 @@ use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use kernel_sandbox::{extra_paths, hidden_paths, paths};
+use kernel_storage::fs_home::add;
 use kernel_storage::fs_home::{home, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -305,6 +306,9 @@ pub(crate) fn project_folder(
     let name = project_name(storage, project)?;
     if !watch::plain_name(&name) {
         return Err(failed(RECORD_INVALID));
+    }
+    if let Some(folder) = add::place(state, &name).map_err(|_| rejected(FOLDER_MISSING))? {
+        return Ok(folder);
     }
     let folder = home::home(state)
         .map_err(|_| failed("fs_home_unreadable"))?

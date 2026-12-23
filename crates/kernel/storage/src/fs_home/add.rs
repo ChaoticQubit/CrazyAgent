@@ -4,11 +4,15 @@ use super::platform::Tree;
 use super::refused;
 use super::walk::{self, Copying, Spot};
 use crate::StorageError;
+use rusqlite::{Connection, OptionalExtension};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// The most bytes of an added folder's name.
 const NAME_BYTES_MAX: usize = 255;
+
+/// The most folders kept where they are.
+pub const PLACES_MAX: usize = 256;
 
 /// The most bytes of a picked path.
 const PATH_BYTES_MAX: usize = 1_024;
@@ -240,6 +244,118 @@ pub fn copy_in(home: &Path, source: &Source) -> Result<(), StorageError> {
         &left,
     )?;
     Ok(())
+}
+
+fn unread(_: rusqlite::Error) -> StorageError {
+    refused("home_places_unreadable")
+}
+
+/// Every folder kept where it is, as saved, by name.
+fn saved(db: &Connection) -> Result<Vec<(String, PathBuf)>, StorageError> {
+    let mut read = db
+        .prepare("SELECT name, path FROM fs_home_places ORDER BY name LIMIT 256")
+        .map_err(unread)?;
+    let rows = read
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                PathBuf::from(row.get::<_, String>(1)?),
+            ))
+        })
+        .map_err(unread)?;
+    rows.collect::<Result<_, _>>().map_err(unread)
+}
+
+/// Whether a saved folder is still the same real folder of this user, reached through no
+/// link.
+fn stands(path: &Path) -> Result<(), StorageError> {
+    if std::fs::canonicalize(path).map_err(|_| refused("home_source_missing"))? != path {
+        return Err(refused("home_source_not_folder"));
+    }
+    owned(path).map(|_| ())
+}
+
+/// Refuses a checked folder whose name is taken by a folder kept where it is, or that
+/// holds or lies in one.
+///
+/// # Errors
+///
+/// `home_destination_exists`, `home_source_added`, `home_places_full` or
+/// `home_places_unreadable`.
+pub fn free(db: &Connection, source: &Source) -> Result<(), StorageError> {
+    let held = saved(db)?;
+    if held.len() >= PLACES_MAX {
+        return Err(refused("home_places_full"));
+    }
+    if held
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(&source.name))
+    {
+        return Err(refused("home_destination_exists"));
+    }
+    if held
+        .iter()
+        .any(|(_, path)| path.starts_with(&source.path) || source.path.starts_with(path))
+    {
+        return Err(refused("home_source_added"));
+    }
+    Ok(())
+}
+
+/// Keeps a checked folder where it is, under its own name. Nothing on disk changes.
+///
+/// # Errors
+///
+/// As [`free`], or `home_places_unreadable`.
+pub fn keep(db: &Connection, source: &Source) -> Result<(), StorageError> {
+    free(db, source)?;
+    let path = source
+        .path
+        .to_str()
+        .ok_or_else(|| refused("home_source_name"))?;
+    db.execute(
+        "INSERT INTO fs_home_places (name, path) VALUES (?1, ?2)",
+        [source.name.as_str(), path],
+    )
+    .map_err(unread)?;
+    Ok(())
+}
+
+/// The folder kept under a name, checked again as it stands now; none when the name is not
+/// one kept where it is.
+///
+/// # Errors
+///
+/// `home_source_missing`, `home_source_not_folder`, `home_source_owner` or
+/// `home_places_unreadable`.
+pub fn place(db: &Connection, name: &str) -> Result<Option<PathBuf>, StorageError> {
+    let found = db
+        .query_row(
+            "SELECT path FROM fs_home_places WHERE name = ?1 COLLATE BINARY",
+            [name],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(unread)?;
+    found
+        .map(|path| {
+            let path = PathBuf::from(path);
+            stands(&path).map(|()| path)
+        })
+        .transpose()
+}
+
+/// The names of the folders kept where they are that still stand.
+///
+/// # Errors
+///
+/// `home_places_unreadable`.
+pub fn places(db: &Connection) -> Result<Vec<String>, StorageError> {
+    Ok(saved(db)?
+        .into_iter()
+        .filter(|(_, path)| stands(path).is_ok())
+        .map(|(name, _)| name)
+        .collect())
 }
 
 #[cfg(test)]

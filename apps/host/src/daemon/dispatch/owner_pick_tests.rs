@@ -329,3 +329,27 @@ fn a_picked_folder_is_copied_into_the_projects_folder_and_kept_where_it_was() {
     );
     assert_eq!(std::fs::read(source.join("notes")).unwrap(), b"mine\n");
 }
+
+#[test]
+fn a_picked_folder_is_kept_where_it_is_and_its_name_is_then_taken() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    let source = rig.base.join("Ledger");
+    std::fs::create_dir(&source).unwrap();
+    let picked = source.to_str().unwrap().to_owned();
+    assert_eq!(
+        rig.pick(Picking::KeepPlace, &picked),
+        json!({"done": true, "folder": "Ledger"})
+    );
+    assert!(!rig.base.join("home/Ledger").exists());
+    for picking in [Picking::KeepPlace, Picking::CopyIn] {
+        assert_eq!(
+            rig.pick(picking, &picked),
+            json!({"refused": "home_destination_exists"})
+        );
+    }
+    assert_eq!(
+        rig.pick(Picking::NewFolder, "Ledger"),
+        json!({"refused": "home_folder_exists"})
+    );
+}
