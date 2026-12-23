@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { close, dispose, home, settled, start, until } from "./harness.mjs";
 
@@ -63,9 +63,16 @@ const fits = async (what) => {
 };
 
 try {
-  app = await start(shots);
+  const answer = join(home, "answer");
+  writeFileSync(answer, join(home, "CrazyAgent"));
+  app = await start(shots, { CRAZYAGENT_TEST_FOLDER_ANSWER: answer });
   await go("#/home");
   await shot("home-empty");
+  await step("choosing the projects folder", async () => {
+    await press("Choose folder", ".frame-main");
+    await press("Choose folder", ".ask-panel");
+    await press("Confirm", ".ask-panel");
+  });
   await step("leaving the first run", () => press("Skip for now", ".frame-main"));
   await shot("home-after-skip");
   await step("adding projects", async () => {

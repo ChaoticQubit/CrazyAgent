@@ -74,3 +74,7 @@ test("a narrow window wraps the tab bar and the settings areas instead of cuttin
   assert.match(narrow, /\.settings-nav \{[^}]*flex-wrap: wrap;/u);
   assert.match(narrow, /\.settings-nav > div \{[^}]*flex-wrap: wrap;/u);
 });
+
+test("a long project name is cut with an ellipsis instead of widening the sidebar", () => {
+  assert.match(css, /\.frame-nav-pages \.ui-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/u);
+});

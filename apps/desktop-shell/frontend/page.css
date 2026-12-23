@@ -369,7 +369,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-tabs .tab:focus-visible, .frame-nav-pages button:focus-visible { outline-offset: -2px; }
 .frame-nav-pages .ui-stack { gap: 2px; }
 .frame-nav-pages .ui-text { padding: var(--space-1) 10px; font-family: var(--mono); font-size: var(--font-secondary); line-height: var(--leading-secondary); color: var(--text-3); }
-.frame-nav-pages .ui-list { gap: 2px; }
+.frame-nav-pages .ui-list { gap: 2px; grid-template-columns: minmax(0, 1fr); }
 .frame-nav-pages .ui-list-row { display: block; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-weight: var(--weight-ui); text-align: left; }
 .frame-nav-pages .ui-list-row .ui-text { padding: 0; font: inherit; color: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .frame-nav-pages button.ui-list-row:hover { background: var(--surface-2); color: var(--text); }
