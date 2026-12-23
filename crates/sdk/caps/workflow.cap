@@ -63,5 +63,6 @@ capability workflow.dismiss(run: u64) -> unit
   tier: t3
   needs: workflow.recover
   access: write
+  confirm: owner
   words: "Close a failed workflow run"
   emits: WorkflowRunEnded { run: u64, reason: text, gaps: u32 }

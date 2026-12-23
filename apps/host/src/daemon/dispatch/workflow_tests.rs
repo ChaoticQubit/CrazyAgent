@@ -3,7 +3,7 @@ use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
 use bus_gateway::{Confirms, Grants};
-use crazyagent_plugin_workflow::{Delta, encode_delta};
+use crazyagent_plugin_workflow::{Delta, Value as State, encode_delta};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::Tier;
 use serde_json::{Value, json};
@@ -29,7 +29,12 @@ fn grants() -> &'static Grants {
                 (
                     "screen",
                     Tier::T3,
-                    &["workflow.read", "workflow.recover", "workflow.start"],
+                    &[
+                        "questions.answer",
+                        "workflow.read",
+                        "workflow.recover",
+                        "workflow.start",
+                    ],
                 ),
                 ("blocks", Tier::T2, &["workflow.block"]),
             ],
@@ -143,9 +148,72 @@ fn a_failed_run_is_started_retried_and_dismissed_through_calls() {
     fail_planner(&dispatch, &run);
     assert_eq!(banner(&dispatch), 1);
     let input = format!(r#"{{"run":"{run}"}}"#);
-    let gone = call(&dispatch, "screen", Phase::Act, "workflow.dismiss", &input);
+    let refused = call(&dispatch, "screen", Phase::Act, "workflow.dismiss", &input);
+    assert_eq!(
+        refused["refusal"]["code"], "capability_needs_owner",
+        "{refused}"
+    );
+    assert_eq!(banner(&dispatch), 1);
+    let gone = confirmed(&dispatch, "workflow.dismiss", &input);
     assert!(gone.get("output").is_some(), "{gone}");
     assert_eq!(banner(&dispatch), 0);
     drop(dispatch);
     assert_eq!(banner(&over(root.path())), 0);
+}
+
+/// Answering the question a team run waits on, as a screen's call, moves the run to its
+/// landing block.
+#[test]
+fn an_answer_through_a_call_lets_the_waiting_run_continue() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path());
+    let delta = |field: u8| {
+        sdk::wire::encode_bytes(&encode_delta(&Delta {
+            sets: vec![(field, State::Bool(true))],
+        }))
+    };
+    let start = json!({"project": "p1", "workflow": "team", "input": delta(1)}).to_string();
+    let started = confirmed(&dispatch, "workflow.start", &start);
+    let run = started["output"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"))
+        .to_owned();
+    let status = || {
+        let input = format!(r#"{{"run":"{run}"}}"#);
+        call(
+            &dispatch,
+            "screen",
+            Phase::Render,
+            "workflow.status",
+            &input,
+        )["output"]
+            .clone()
+    };
+    let done = json!({
+        "run": run, "step": status()["step"], "block": "master", "item": null,
+        "outcome": "done", "output": delta(3),
+    })
+    .to_string();
+    let reply = call(
+        &dispatch,
+        "blocks",
+        Phase::Act,
+        "workflow.block_done",
+        &done,
+    );
+    assert_eq!(reply["output"], "accepted", "{reply}");
+    assert_eq!(status()["block"], "approve");
+    let (id, version): (i64, i64) = store::reader(root.path())
+        .unwrap()
+        .query_row("SELECT id, version FROM questions", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("one question is asked");
+    let answer = json!({
+        "id": id.to_string(), "version": version.to_string(), "picks": [0], "comment": null,
+    })
+    .to_string();
+    let reply = confirmed(&dispatch, "questions.answer", &answer);
+    assert_eq!(reply["output"], "settled", "{reply}");
+    assert_eq!(status()["block"], "land");
 }

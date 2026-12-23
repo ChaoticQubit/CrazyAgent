@@ -130,6 +130,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "questions.dismiss",
         "questions.dismiss_many",
         "workflow.cancel",
+        "workflow.dismiss",
         "workflow.retry",
         "workflow.start",
     ];
