@@ -1293,11 +1293,33 @@ interface project-policy-types {
     hidden-paths: list<string>,
     version: u64,
   }
+
+  record toolchain-row {
+    id: string,
+    label: string,
+    used: bool,
+    installed: bool,
+    allowed: bool,
+  }
+
+  record level-row {
+    id: string,
+    unavailable: string,
+  }
+
+  record policy-choices {
+    access: string,
+    network: string,
+    levels: list<level-row>,
+    toolchains: list<toolchain-row>,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{stored-policy};
+  use project-policy-types.{policy-choices, stored-policy};
+
+  choices: func(project: string) -> result<policy-choices, refusal>;
 
   get: func(project: string) -> result<stored-policy, refusal>;
 

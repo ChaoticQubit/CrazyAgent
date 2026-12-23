@@ -6,6 +6,7 @@ use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_sandbox::toolchains::ToolHomes;
 use kernel_storage::namespace;
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -101,6 +102,7 @@ fn with_policies<T>(
         &PolicyCaps {
             storage: &storage,
             state_root,
+            home: None,
         },
         &storage,
     )
@@ -300,4 +302,37 @@ fn a_launch_takes_the_saved_choices_and_refuses_what_it_cannot_hold() {
         let code = expected.into();
         assert_eq!(launched(), Err(Refusal::Failed { code }));
     });
+}
+
+#[test]
+fn the_choices_of_a_project_never_saved_are_a_new_projects_and_full_is_not_offered() {
+    let folders = tempfile::tempdir().unwrap();
+    fs::write(folders.path().join("Cargo.toml"), "[package]\n").unwrap();
+    let homes = ToolHomes::at(folders.path());
+    let seen = super::choices::choices(None, folders.path(), &homes).unwrap();
+    let new = super::new_project_policy();
+    assert_eq!(seen.access, new.access.id());
+    assert_eq!(seen.network, "open");
+    let full = seen.levels.iter().find(|level| level.id == "full").unwrap();
+    assert!(!full.unavailable.is_empty());
+    let allowed: Vec<(&str, bool, bool)> = seen
+        .toolchains
+        .iter()
+        .map(|row| (row.id.as_str(), row.used, row.allowed))
+        .collect();
+    assert_eq!(
+        allowed,
+        [
+            ("rust", true, true),
+            ("node", false, false),
+            ("python", false, false)
+        ]
+    );
+    let saved = r#"{"access":"sandboxed","network":"none","toolchains":[{"toolchain":"rust","allowed":false}]}"#;
+    let seen = super::choices::choices(Some(saved), folders.path(), &homes).unwrap();
+    assert_eq!(
+        (seen.access.as_str(), seen.network.as_str()),
+        ("sandboxed", "none")
+    );
+    assert!(seen.toolchains.iter().all(|row| !row.allowed));
 }

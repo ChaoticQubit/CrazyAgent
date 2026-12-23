@@ -1,0 +1,57 @@
+use std::path::Path;
+
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
+use kernel_sandbox::toolchains::{ToolHomes, Toolchain};
+use sdk::Refusal;
+use sdk::generated::project_policy::{LevelRow, PolicyChoices, ToolchainRow};
+
+use super::{POLICY_INVALID, new_project_policy, rejected};
+
+/// The saved access level, network and toolchains of a project as a launch reads them,
+/// with what this computer cannot run. Inputs: the saved policy, none when never saved,
+/// the project's folder and the owner's tool homes. Output: the choices, or the refusal
+/// of a saved policy that does not read.
+pub(super) fn choices(
+    saved: Option<&str>,
+    root: &Path,
+    homes: &ToolHomes,
+) -> Result<PolicyChoices, Refusal> {
+    let policy = match saved {
+        None => new_project_policy(),
+        Some(text) => {
+            serde_json::from_str::<AgentPolicy>(text).map_err(|_| rejected(POLICY_INVALID))?
+        }
+    };
+    let allowed = policy.allowed(root);
+    let levels = AgentAccess::ALL
+        .into_iter()
+        .map(|level| LevelRow {
+            id: level.id().to_owned(),
+            unavailable: match level {
+                AgentAccess::Full => "Full access isn't available in this version.".to_owned(),
+                _ => level.unavailable().unwrap_or_default().to_owned(),
+            },
+        })
+        .collect();
+    let toolchains = Toolchain::ALL
+        .into_iter()
+        .map(|toolchain| ToolchainRow {
+            id: match toolchain {
+                Toolchain::Rust => "rust",
+                Toolchain::Node => "node",
+                Toolchain::Python => "python",
+            }
+            .to_owned(),
+            label: toolchain.label().to_owned(),
+            used: toolchain.used_by(root),
+            installed: toolchain.installed(homes),
+            allowed: allowed.contains(&toolchain),
+        })
+        .collect();
+    Ok(PolicyChoices {
+        access: policy.access.id().to_owned(),
+        network: policy.network.id().to_owned(),
+        levels,
+        toolchains,
+    })
+}

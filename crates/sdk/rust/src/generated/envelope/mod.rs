@@ -792,6 +792,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<programs::PinInput>(input)?.into_parts();
             crate::wire::call_output(host.programs_pin(p0).map(programs::PinOutput::from))
         }
+        "project_policy.choices" => {
+            let (p0,) =
+                crate::wire::call_input::<project_policy::ChoicesInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.project_policy_choices(p0)
+                    .map(project_policy::ChoicesOutput::from),
+            )
+        }
         "project_policy.get" => {
             let (p0,) = crate::wire::call_input::<project_policy::GetInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1249,6 +1257,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),
         "programs.pin" => Some(&super::programs::PIN),
+        "project_policy.choices" => Some(&super::project_policy::CHOICES),
         "project_policy.get" => Some(&super::project_policy::GET),
         "project_policy.save" => Some(&super::project_policy::SAVE),
         "project_rows.page" => Some(&super::project_rows::PAGE),

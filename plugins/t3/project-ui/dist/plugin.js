@@ -748,6 +748,16 @@ function decodeStoredPolicy(value      )               {
   };
 }
 
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
+}
+
 const GET             = {
   name: "project_policy.get",
   tier: "kernel",
@@ -785,12 +795,110 @@ function save(
     decodeU64,
   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save };
+return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save };
 })();
 
 const __m6 = (() => {
+const { choices, save } = __m5;
+const { button, clean, el, heading, stack, text } = __m0;
+const { codeOf } = __m3;
+const LEVELS                   = [
+  { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
+  { value: "own_branch", label: "Own branch", means: "Own branch: full git on its own branch in its own git folder; its work reaches your branch only when you Accept." },
+  { value: "full", label: "Full access", means: "" },
+];
+const NETWORKS                   = [
+  { value: "open", label: "Open", means: "Open: public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
+  { value: "https", label: "Port 443 only", means: "Port 443 only: public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
+  { value: "none", label: "None", means: "None: only the model the agent runs on." },
+];
+
+let shown                       = null;
+let note = "";
+
+function forgetChoices()       {
+  shown = null;
+  note = "";
+}
+
+const offered = (read               )                   =>
+  LEVELS.filter((level) => read.levels.some((each) => each.id === level.value && each.unavailable === ""));
+
+const usage = (row              )         => {
+  if (row.used) return row.installed ? "used by this project" : "used by this project, not found in your home folder";
+  return row.installed ? "installed, not used by this project" : "not found";
+};
+
+function segmented(id        , label        , list                  , value        )       {
+  return el({
+    kind: "segmented", id, label, choices: list.map((each) => ({ value: each.value, label: each.label })),
+    selected: Math.max(0, list.findIndex((each) => each.value === value)),
+  });
+}
+
+async function choicesSection(host      , project        )                {
+  const read = await choices(host, project);
+  if (!read.ok) {
+    shown = null;
+    return stack(
+      heading("Access level and network"),
+      el({ kind: "load_error", text: `Couldn't load the access level. (${clean(codeOf(read.refusal))})` }),
+      button("Try again", "retry"),
+    );
+  }
+  shown = read.value;
+  const levels = offered(read.value);
+  const unoffered = read.value.levels.filter((each) => each.unavailable !== "");
+  const stale = levels.every((each) => each.value !== read.value.access);
+  return stack(
+    heading("Access level and network"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
+    segmented("access", "Access", levels, read.value.access),
+    ...levels.map((each) => text(each.means, "muted")),
+    ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
+    segmented("network", "Network", NETWORKS, read.value.network),
+    ...NETWORKS.map((each) => text(each.means, "muted")),
+    text("Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
+    text("Toolchains agents may use", "muted"),
+    ...read.value.toolchains.map((row) =>
+      el({ kind: "switch", id: `toolchain-${row.id}`, label: `${clean(row.label)} (${usage(row)})`, on: row.allowed })),
+    text("A change reaches each agent and shell when it next starts.", "muted"),
+    button("Save access", "access-save", ["access", "network", ...read.value.toolchains.map((row) => `toolchain-${row.id}`)]),
+  );
+}
+
+function composed(held              , read               , inputs                                    )         {
+  const before = (held.policy === null ? {} : JSON.parse(held.policy))          ;
+  const changed = read.toolchains
+    .filter((row) => inputs[`toolchain-${row.id}`] !== undefined && (inputs[`toolchain-${row.id}`] === "true") !== row.allowed)
+    .map((row) => ({ toolchain: row.id, allowed: !row.allowed }));
+  const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
+  return JSON.stringify({
+    ...before,
+    access: inputs.access ?? read.access,
+    network: inputs.network ?? read.network,
+    toolchains: [...kept, ...changed],
+  });
+}
+
+async function saveChoices(host      , project        , held              , inputs                                    )                {
+  if (shown === null) return;
+  note = "";
+  const saved = await save(host, project, composed(held, shown, inputs), held.read_paths, held.hidden_paths, held.version);
+  if (saved.ok) return;
+  const code = codeOf(saved.refusal);
+  note = code === "stale_revision"
+    ? "Agent access changed since you opened it. The page now shows the saved access; make your change again."
+    : `The access wasn't saved (${clean(code)}).`;
+}
+return { forgetChoices, choicesSection, saveChoices };
+})();
+
+const __m7 = (() => {
 const { get, save } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
+const { choicesSection, forgetChoices, saveChoices } = __m6;
 const { codeOf } = __m3;
 const LISTS
 
@@ -821,6 +929,7 @@ function forgetAccess()       {
   shown = null;
   drafts = {};
   note = "";
+  forgetChoices();
 }
 
 const stored = (held              , kind      )                    =>
@@ -865,6 +974,7 @@ async function accessSection(host      , project        , mac         )         
   }
   return stack(
     heading("Agent access"),
+    await choicesSection(host, project),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0] ),
     folders(read.value, LISTS[1] ),
@@ -899,6 +1009,7 @@ async function commit(host      , project        , held              , kind     
 }
 
 async function accessAct(host      , project        , id        , inputs                                    )                {
+  if (id === "access-save" && shown !== null) await saveChoices(host, project, shown, inputs);
   const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
   note = "";
@@ -921,7 +1032,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { forgetAccess, accessSection, accessAct };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { remove } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
@@ -958,12 +1069,12 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m6;
+const { accessAct, accessSection, forgetAccess } = __m7;
 const { PLATFORMS, codeOf, projectName, prose } = __m3;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m7;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -1085,7 +1196,7 @@ return { settingsPage, settingsAct };
 
 const { el, reply } = __m0;
 const { overviewAct, overviewPage } = __m4;
-const { settingsAct, settingsPage } = __m8;
+const { settingsAct, settingsPage } = __m9;
 
 let page = "overview";
 

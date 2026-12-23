@@ -13,6 +13,7 @@ use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
 use serde::{Deserialize, Serialize};
 
+mod choices;
 #[cfg(test)]
 mod tests;
 
@@ -292,9 +293,31 @@ pub struct PolicyCaps<'r> {
     pub storage: &'r dyn storage::Provide,
     /// The host's state root, which no read folder may hold or sit in.
     pub state_root: &'r Path,
+    /// The folder the owner's projects sit in, when one is chosen.
+    pub home: Option<PathBuf>,
 }
 
 impl project_policy::Provide for PolicyCaps<'_> {
+    fn choices(
+        &self,
+        _: &'static str,
+        project: String,
+    ) -> Result<project_policy::PolicyChoices, Refusal> {
+        let saved = record(self.storage, &project)?.policy;
+        let name = self
+            .storage
+            .get("projects", crazyagent_plugin_projects::head_key(&project))?
+            .and_then(|bytes| crazyagent_plugin_projects::head_name(&project, &bytes).ok())
+            .ok_or_else(|| rejected("project_unknown"))?;
+        let root = self
+            .home
+            .as_ref()
+            .ok_or_else(|| rejected("project_unknown"))?
+            .join(name);
+        let homes = ToolHomes::owner().map_err(|_| failed("tool_homes_unknown"))?;
+        choices::choices(saved.as_deref(), &root, &homes)
+    }
+
     fn get(
         &self,
         _: &'static str,

@@ -1,4 +1,12 @@
 type StoredPolicy { policy: option<text>, read_paths: list<text>, hidden_paths: list<text>, version: u64 }
+type ToolchainRow { id: text, label: text, used: bool, installed: bool, allowed: bool }
+type LevelRow { id: text, unavailable: text }
+type PolicyChoices { access: text, network: text, levels: list<LevelRow>, toolchains: list<ToolchainRow> }
+capability project_policy.choices(project: text) -> PolicyChoices
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "Read your project's access level, network and toolchain choices"
 capability project_policy.get(project: text) -> StoredPolicy
   tier: kernel
   needs: project_policy.read

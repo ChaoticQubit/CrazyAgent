@@ -646,6 +646,14 @@ impl programs::Provide for Unprovided {
 }
 
 impl project_policy::Provide for Unprovided {
+    fn choices(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::PolicyChoices, Refusal> {
+        Err(unprovided())
+    }
+
     fn get(
         &self,
         _caller: &'static str,

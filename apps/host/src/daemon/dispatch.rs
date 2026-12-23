@@ -273,6 +273,7 @@ impl Dispatch {
         let policy = PolicyCaps {
             storage: &storage,
             state_root: &self.state_root,
+            home: kernel_storage::fs_home::home::home(log.tx()).ok().flatten(),
         };
         let programs = installed_layout().map(HostPrograms::new);
         #[cfg(unix)]

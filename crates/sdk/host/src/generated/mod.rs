@@ -3535,6 +3535,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.choices (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_choices(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::PolicyChoices, Refusal> {
+        self.caller.call(
+            &project_policy::CHOICES,
+            project,
+            |project| project_policy::check_choices_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .choices(self.caller.plugin(), project)
+            },
+            project_policy::check_choices_output,
+        )
+    }
+
     /// Calls project_policy.get (project_policy.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_get(

@@ -666,6 +666,12 @@ pub trait Host {
         program: alloc::string::String,
     ) -> Result<core::option::Option<programs::Pin>, Refusal>;
 
+    /// Calls project_policy.choices (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_choices(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<project_policy::PolicyChoices, Refusal>;
+
     /// Calls project_policy.get (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_get(
         &self,
