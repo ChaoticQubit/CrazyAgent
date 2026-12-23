@@ -920,7 +920,8 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 21] = [
+const UI_SET: [&str; 22] = [
+    "app_settings.write",
     "context.edit",
     "context.read",
     "context.settings_write",
