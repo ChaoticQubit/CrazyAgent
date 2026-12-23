@@ -1,0 +1,249 @@
+//! Draws the client: the links, the tabs or areas, the pages placed on the route and the
+//! overlay over them. Every word that did not come from this crate is stripped of control
+//! characters before it reaches the terminal.
+
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+
+use super::places::{LATER_AREA, LATER_TITLE};
+use super::route::Route;
+use super::view::FOCUS_MARK;
+use super::{App, Instance, Item};
+use crate::glyphs::Glyphs;
+use crate::modal::draw_lines;
+use crate::render;
+use crate::text::{join, styled, wrap};
+use crate::theme::{Role, Theme};
+
+const NAV_CELLS: u16 = 30;
+const NAV_BESIDE_CELLS_MIN: u16 = 100;
+const PAGE_CELLS_MIN: u16 = 20;
+const FROZEN: &str = "This page will not update by itself.";
+const UNCERTAIN: &str =
+    "We couldn't confirm that change. The page shows what the app has now. Esc dismisses this.";
+
+/// A text from outside this crate as the terminal may draw it: no control and no bidi
+/// character, a line break as a space. Input: the text. Output: the plain text.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c == '\n' { ' ' } else { c })
+        .filter(|&c| !::ui::is_refused_control(c) && !::ui::is_bidi_control(c) && c != FOCUS_MARK)
+        .collect()
+}
+
+fn link_line(state: &str) -> Option<&'static str> {
+    Some(match state {
+        "connected" => return None,
+        "starting" => "Connecting to the app's background service.",
+        "host_failed" => "The app's background service did not start.",
+        "host_stopped" => {
+            "The app's background service stopped. Quit CrazyAgent and open it again."
+        }
+        "refused" => "The background service did not let this terminal in. Quit and open it again.",
+        "wire_mismatch" => "This terminal and its background service are from different builds.",
+        _ => "The app's background service is not answering.",
+    })
+}
+
+fn paragraphs(text: &str, role: Role, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    wrap(text, usize::from(width.max(1)))
+        .into_iter()
+        .map(|part| styled(part, role, theme))
+        .collect()
+}
+
+/// The labels of a row of links, wrapped to the width. The focused one carries the mark.
+fn strip(
+    entries: &[(Item, String, bool)],
+    app: &App,
+    width: u16,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let focused = app.focused();
+    let mut lines = Vec::new();
+    let mut parts: Vec<Line<'static>> = Vec::new();
+    let mut used = 0;
+    for (item, label, current) in entries {
+        let mark = if focused.as_ref() == Some(item) {
+            FOCUS_MARK.to_string()
+        } else {
+            String::new()
+        };
+        let text = format!("{mark}{}", plain(label));
+        let cells = crate::text::width(&text) + 3;
+        if used + cells > usize::from(width) && !parts.is_empty() {
+            lines.push(join(std::mem::take(&mut parts)));
+            used = 0;
+        }
+        let role = if *current { Role::Accent } else { Role::Muted };
+        parts.push(styled(text, role, theme));
+        parts.push(Line::raw("   "));
+        used += cells;
+    }
+    if !parts.is_empty() {
+        lines.push(join(parts));
+    }
+    lines
+}
+
+fn page_lines(
+    page: &Instance,
+    app: &App,
+    width: u16,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Vec<Line<'static>> {
+    let focus = match app.focused() {
+        Some(Item::Page { page: serial, stop }) if serial == page.serial => Some(stop),
+        _ => None,
+    };
+    let shown = page.values.shown(page.shown.page(), focus);
+    let mut lines = render::page(&shown, usize::from(width), theme, glyphs);
+    if page.frozen {
+        lines.extend(paragraphs(FROZEN, Role::Warning, width, theme));
+    }
+    if page.uncertain {
+        lines.extend(paragraphs(UNCERTAIN, Role::Warning, width, theme));
+    }
+    lines
+}
+
+fn slot_lines(
+    app: &App,
+    slot: &str,
+    width: u16,
+    theme: &Theme,
+    glyphs: &Glyphs,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    for page in app.pages.iter().filter(|page| page.slot == slot) {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        lines.extend(page_lines(page, app, width, theme, glyphs));
+    }
+    lines
+}
+
+/// The line the focus is on, with every mark drawn as the cursor.
+fn marked(lines: &mut [Line<'static>], theme: &Theme, glyphs: &Glyphs) -> Option<usize> {
+    let mut found = None;
+    for (at, line) in lines.iter_mut().enumerate() {
+        if !line
+            .spans
+            .iter()
+            .any(|span| span.content.contains(FOCUS_MARK))
+        {
+            continue;
+        }
+        found.get_or_insert(at);
+        let mut spans = Vec::with_capacity(line.spans.len() + 2);
+        for span in line.spans.drain(..) {
+            let mut rest: &str = &span.content;
+            while let Some(cut) = rest.find(FOCUS_MARK) {
+                spans.push(Span::styled(rest[..cut].to_owned(), span.style));
+                let cursor = if glyphs.ascii { ">" } else { "\u{25b8}" };
+                let style = theme.style(Role::Accent).add_modifier(Modifier::REVERSED);
+                spans.push(Span::styled(cursor, style));
+                rest = &rest[cut + FOCUS_MARK.len_utf8()..];
+            }
+            spans.push(Span::styled(rest.to_owned(), span.style));
+        }
+        line.spans = spans;
+    }
+    found
+}
+
+/// The head of the screen: the app links, the sections of the route and the link state.
+fn head(app: &App, width: u16, theme: &Theme) -> Vec<Line<'static>> {
+    let links = [
+        (Item::Home, "Home".to_owned(), app.route == Route::Home),
+        (
+            Item::Settings,
+            "Settings".to_owned(),
+            matches!(app.route, Route::Settings { .. }),
+        ),
+    ];
+    let mut lines = strip(&links, app, width, theme);
+    let sections = app.sections();
+    if !sections.is_empty() {
+        lines.extend(strip(&sections, app, width, theme));
+    }
+    if let Some(line) = link_line(&app.link.state) {
+        lines.extend(paragraphs(line, Role::Warning, width, theme));
+        if let Some(failure) = &app.link.failure {
+            lines.extend(paragraphs(&plain(failure), Role::Muted, width, theme));
+        }
+    }
+    lines.push(Line::default());
+    lines
+}
+
+/// The body of the route: the placed pages, the nav pages beside them on a wide terminal
+/// and under them on a narrow one.
+fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'static>> {
+    let beside = width >= NAV_BESIDE_CELLS_MIN && app.pages.iter().any(|page| page.slot == "nav");
+    let main_cells = if beside { width - NAV_CELLS - 2 } else { width };
+    let mut main = slot_lines(app, "main", main_cells, theme, glyphs);
+    if matches!(&app.route, Route::Settings { area } if area == LATER_AREA) {
+        main.push(styled(LATER_TITLE, Role::Heading, theme));
+        let names = app.places.later.iter();
+        main.extend(names.map(|name| Line::raw(plain(name))));
+    } else if main.is_empty() {
+        main.push(styled(
+            "This page comes in a later build.",
+            Role::Muted,
+            theme,
+        ));
+    }
+    let nav_cells = if beside { NAV_CELLS } else { width };
+    let nav = slot_lines(app, "nav", nav_cells, theme, glyphs);
+    if !beside {
+        main.push(Line::default());
+        main.extend(nav);
+        return main;
+    }
+    let widths = [usize::from(NAV_CELLS), usize::from(main_cells)];
+    (0..nav.len().max(main.len()))
+        .map(|at| {
+            let parts = vec![
+                nav.get(at).cloned().unwrap_or_default(),
+                main.get(at).cloned().unwrap_or_default(),
+            ];
+            crate::text::cells(&widths, parts, 2, glyphs)
+        })
+        .collect()
+}
+
+/// Draws the whole client. Inputs: the client, the buffer, its area, the theme and the
+/// glyphs. The client keeps the scroll that shows its focus.
+pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
+    let width = area.width.max(PAGE_CELLS_MIN);
+    let mut head = head(app, width, theme);
+    let head_focus = marked(&mut head, theme, glyphs);
+    let mut body = body(app, width, theme, glyphs);
+    let focus = marked(&mut body, theme, glyphs);
+    let room = usize::from(area.height).saturating_sub(head.len()).max(1);
+    if app.follow {
+        match focus {
+            Some(line) if line < app.scroll => app.scroll = line.saturating_sub(1),
+            Some(line) if line >= app.scroll + room => app.scroll = line + 2 - room.min(line + 2),
+            None if head_focus.is_some() => app.scroll = 0,
+            _ => {}
+        }
+    }
+    app.scroll = app.scroll.min(body.len().saturating_sub(room));
+    let mut lines = head;
+    lines.extend(body.into_iter().skip(app.scroll).take(room));
+    draw_lines(buffer, area, &lines);
+    if !app.overlay {
+        return;
+    }
+    for page in app.pages.iter().filter(|page| page.slot == "overlay") {
+        if let Some(modal) = render::modal(&page.shown, theme, glyphs, area.width) {
+            modal.draw(buffer, area, theme, glyphs);
+        }
+    }
+}
