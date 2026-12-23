@@ -108,6 +108,15 @@ impl Records {
         self.held.get(id)
     }
 
+    /// Forgets a record. Input: the id of one held. Output: nothing, or the disk error.
+    pub(crate) fn remove(&mut self, id: &str) -> io::Result<()> {
+        if self.held.contains_key(id) {
+            fs::remove_file(self.folder.join(format!("{id}.json")))?;
+            self.held.remove(id);
+        }
+        Ok(())
+    }
+
     /// Every record, in id order. Output: the records.
     pub(crate) fn all(&self) -> impl Iterator<Item = &Record> {
         self.held.values()

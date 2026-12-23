@@ -72,6 +72,7 @@ impl agent_desk::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agent_desk::AgentList, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -147,11 +148,24 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn diff(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agent_desk::Diff, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn accept(
         &self,
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _id: alloc::string::String,
+        _tree: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -230,6 +244,7 @@ impl agent_desk::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agent_desk::AgentList, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -273,6 +288,7 @@ impl agent_desk::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _project: alloc::string::String,
+        _after: u32,
     ) -> Result<sdk::generated::agent_desk::LeftoverList, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -1264,12 +1280,13 @@ impl sdk::Host for Bound<'_, '_> {
     fn agent_desk_list(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<sdk::generated::agent_desk::AgentList, Refusal> {
         self.caller.serve(
             &agent_desk::LIST,
-            project,
-            |project| agent_desk::check_list_input(project),
-            |provider, project| {
+            (project, after),
+            |(project, after)| agent_desk::check_list_input(project, after),
+            |provider, (project, after)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -1277,7 +1294,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .list(&host, self.caller.plugin(), project)
+                    .list(&host, self.caller.plugin(), project, after)
             },
             agent_desk::check_list_output,
         )
@@ -1419,17 +1436,18 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
-    /// Calls agent_desk.accept (agent_desk.cap) through the gateway.
+    /// Calls agent_desk.diff (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_accept(
+    fn agent_desk_diff(
         &self,
         id: alloc::string::String,
-    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        after: u32,
+    ) -> Result<sdk::generated::agent_desk::Diff, Refusal> {
         self.caller.serve(
-            &agent_desk::ACCEPT,
-            id,
-            |id| agent_desk::check_accept_input(id),
-            |provider, id| {
+            &agent_desk::DIFF,
+            (id, after),
+            |(id, after)| agent_desk::check_diff_input(id, after),
+            |provider, (id, after)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -1437,7 +1455,32 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .accept(&host, self.caller.plugin(), id)
+                    .diff(&host, self.caller.plugin(), id, after)
+            },
+            agent_desk::check_diff_output,
+        )
+    }
+
+    /// Calls agent_desk.accept (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_accept(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        self.caller.serve(
+            &agent_desk::ACCEPT,
+            (id, tree),
+            |(id, tree)| agent_desk::check_accept_input(id, tree),
+            |provider, (id, tree)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .accept(&host, self.caller.plugin(), id, tree)
             },
             agent_desk::check_accept_output,
         )
@@ -1582,12 +1625,13 @@ impl sdk::Host for Bound<'_, '_> {
     fn agent_desk_finished(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<sdk::generated::agent_desk::AgentList, Refusal> {
         self.caller.serve(
             &agent_desk::FINISHED,
-            project,
-            |project| agent_desk::check_finished_input(project),
-            |provider, project| {
+            (project, after),
+            |(project, after)| agent_desk::check_finished_input(project, after),
+            |provider, (project, after)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -1595,7 +1639,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .finished(&host, self.caller.plugin(), project)
+                    .finished(&host, self.caller.plugin(), project, after)
             },
             agent_desk::check_finished_output,
         )
@@ -1670,12 +1714,13 @@ impl sdk::Host for Bound<'_, '_> {
     fn agent_desk_leftovers(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<sdk::generated::agent_desk::LeftoverList, Refusal> {
         self.caller.serve(
             &agent_desk::LEFTOVERS,
-            project,
-            |project| agent_desk::check_leftovers_input(project),
-            |provider, project| {
+            (project, after),
+            |(project, after)| agent_desk::check_leftovers_input(project, after),
+            |provider, (project, after)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -1683,7 +1728,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .leftovers(&host, self.caller.plugin(), project)
+                    .leftovers(&host, self.caller.plugin(), project, after)
             },
             agent_desk::check_leftovers_output,
         )
@@ -1740,12 +1785,17 @@ impl sdk::Host for Bound<'_, '_> {
     fn agents_list(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<sdk::generated::agents::AgentList, Refusal> {
         self.caller.call(
             &agents::LIST,
-            project,
-            |project| agents::check_list_input(project),
-            |project| self.providers.agents.list(self.caller.plugin(), project),
+            (project, after),
+            |(project, after)| agents::check_list_input(project, after),
+            |(project, after)| {
+                self.providers
+                    .agents
+                    .list(self.caller.plugin(), project, after)
+            },
             agents::check_list_output,
         )
     }
@@ -1838,17 +1888,34 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.diff (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_diff(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agents::Diff, Refusal> {
+        self.caller.call(
+            &agents::DIFF,
+            (id, after),
+            |(id, after)| agents::check_diff_input(id, after),
+            |(id, after)| self.providers.agents.diff(self.caller.plugin(), id, after),
+            agents::check_diff_output,
+        )
+    }
+
     /// Calls agents.accept (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_accept(
         &self,
         id: alloc::string::String,
+        tree: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         self.caller.call(
             &agents::ACCEPT,
-            id,
-            |id| agents::check_accept_input(id),
-            |id| self.providers.agents.accept(self.caller.plugin(), id),
+            (id, tree),
+            |(id, tree)| agents::check_accept_input(id, tree),
+            |(id, tree)| self.providers.agents.accept(self.caller.plugin(), id, tree),
             agents::check_accept_output,
         )
     }
@@ -1945,15 +2012,16 @@ impl sdk::Host for Bound<'_, '_> {
     fn agents_finished(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<sdk::generated::agents::AgentList, Refusal> {
         self.caller.call(
             &agents::FINISHED,
-            project,
-            |project| agents::check_finished_input(project),
-            |project| {
+            (project, after),
+            |(project, after)| agents::check_finished_input(project, after),
+            |(project, after)| {
                 self.providers
                     .agents
-                    .finished(self.caller.plugin(), project)
+                    .finished(self.caller.plugin(), project, after)
             },
             agents::check_finished_output,
         )
@@ -2007,15 +2075,16 @@ impl sdk::Host for Bound<'_, '_> {
     fn agents_leftovers(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<sdk::generated::agents::LeftoverList, Refusal> {
         self.caller.call(
             &agents::LEFTOVERS,
-            project,
-            |project| agents::check_leftovers_input(project),
-            |project| {
+            (project, after),
+            |(project, after)| agents::check_leftovers_input(project, after),
+            |(project, after)| {
                 self.providers
                     .agents
-                    .leftovers(self.caller.plugin(), project)
+                    .leftovers(self.caller.plugin(), project, after)
             },
             agents::check_leftovers_output,
         )

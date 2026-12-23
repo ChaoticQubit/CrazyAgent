@@ -1,0 +1,59 @@
+//! What one answer of a list holds, and taking back a start that never ran.
+
+use sdk::generated::agents::AgentList;
+
+use super::records::{Record, State};
+use super::{AgentCaps, Held};
+
+/// Whether an agent is running or waiting to be started again.
+pub(super) fn at_work(record: &Record) -> bool {
+    matches!(record.state, State::Running | State::Stopped)
+}
+
+/// The items from `after` that fit one list of the bus, and whether more follow.
+pub(super) fn paged<T>(items: Vec<T>, after: u32) -> (Vec<T>, bool) {
+    let start = usize::try_from(after).unwrap_or(usize::MAX);
+    let more = items.len() > start.saturating_add(sdk::LIST_ITEMS_MAX);
+    let page = items
+        .into_iter()
+        .skip(start)
+        .take(sdk::LIST_ITEMS_MAX)
+        .collect();
+    (page, more)
+}
+
+impl AgentCaps {
+    /// One page of a project's agents, those at work first and the newest first within each.
+    /// Inputs: what is held, the project, how many to skip and which to keep. Output: the page.
+    pub(super) fn listed(
+        held: &Held,
+        project: &str,
+        after: u32,
+        keep: fn(&Record) -> bool,
+    ) -> AgentList {
+        let mut all: Vec<&Record> = held
+            .records
+            .all()
+            .filter(|record| record.project == project && keep(record))
+            .collect();
+        all.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
+        let (page, more) = paged(all, after);
+        AgentList {
+            items: page.into_iter().map(Self::view).collect(),
+            more,
+        }
+    }
+
+    /// Takes back a start that never ran: its copy, its branch and its record. A copy that
+    /// will not go keeps its record, so the owner still sees it.
+    pub(super) fn abandon(&self, held: &mut Held, record: &Record) {
+        let gone = self.remove_copy(record).and_then(|()| {
+            held.records
+                .remove(&record.id)
+                .map_err(|_| "agents_record_write_failed")
+        });
+        if let Err(code) = gone {
+            eprintln!("agents_abandon_failed id={} code={code}", record.id);
+        }
+    }
+}

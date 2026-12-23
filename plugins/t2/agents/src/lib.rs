@@ -7,7 +7,7 @@ use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, ChangedFile, CleanupMode,
-    CleanupSettings, LeftoverList, Serve,
+    CleanupSettings, Diff, DiffFile, DiffStatus, LeftoverList, Serve,
 };
 use sdk::generated::agents;
 
@@ -29,12 +29,32 @@ fn agent(from: agents::Agent) -> Agent {
 fn list(from: agents::AgentList) -> AgentList {
     AgentList {
         items: from.items.into_iter().map(agent).collect(),
+        more: from.more,
     }
 }
 
 fn accepted(from: agents::Accepted) -> Accepted {
     Accepted {
         commit: from.commit,
+    }
+}
+
+fn diff_file(from: agents::DiffFile) -> DiffFile {
+    DiffFile {
+        old_path: from.old_path,
+        new_path: from.new_path,
+        status: match from.status {
+            agents::DiffStatus::Added => DiffStatus::Added,
+            agents::DiffStatus::Deleted => DiffStatus::Deleted,
+            agents::DiffStatus::Modified => DiffStatus::Modified,
+            agents::DiffStatus::Renamed => DiffStatus::Renamed,
+            agents::DiffStatus::Copied => DiffStatus::Copied,
+        },
+        old_mode: from.old_mode,
+        new_mode: from.new_mode,
+        similarity: from.similarity,
+        binary: from.binary,
+        hunks: from.hunks,
     }
 }
 
@@ -81,9 +101,10 @@ impl Serve for AgentDesk {
         host: &dyn sdk::Host,
         _: &'static str,
         project: String,
+        after: u32,
     ) -> Result<AgentList, Refusal> {
         check::project(&project)?;
-        agents::list(host, project).map(list)
+        agents::list(host, project, after).map(list)
     }
 
     fn output(
@@ -153,14 +174,36 @@ impl Serve for AgentDesk {
         })
     }
 
+    fn diff(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        after: u32,
+    ) -> Result<Diff, Refusal> {
+        check::agent(&id)?;
+        let page = agents::diff(host, id, after)?;
+        Ok(Diff {
+            files: page.files.into_iter().map(diff_file).collect(),
+            total: page.total,
+            cut: page.cut,
+            tree: page.tree,
+            pages: page.pages,
+            continued: page.continued,
+            lines: page.lines,
+        })
+    }
+
     fn accept(
         &self,
         host: &dyn sdk::Host,
         _: &'static str,
         id: String,
+        tree: String,
     ) -> Result<Accepted, Refusal> {
         check::agent(&id)?;
-        agents::accept(host, id).map(accepted)
+        check::tree(&tree)?;
+        agents::accept(host, id, tree).map(accepted)
     }
 
     fn discard(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -211,9 +254,10 @@ impl Serve for AgentDesk {
         host: &dyn sdk::Host,
         _: &'static str,
         project: String,
+        after: u32,
     ) -> Result<AgentList, Refusal> {
         check::project(&project)?;
-        agents::finished(host, project).map(list)
+        agents::finished(host, project, after).map(list)
     }
 
     fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -250,10 +294,14 @@ impl Serve for AgentDesk {
         host: &dyn sdk::Host,
         _: &'static str,
         project: String,
+        after: u32,
     ) -> Result<LeftoverList, Refusal> {
         check::project(&project)?;
-        let found = agents::leftovers(host, project)?;
-        Ok(LeftoverList { items: found.items })
+        let found = agents::leftovers(host, project, after)?;
+        Ok(LeftoverList {
+            items: found.items,
+            more: found.more,
+        })
     }
 
     fn remove_leftover(

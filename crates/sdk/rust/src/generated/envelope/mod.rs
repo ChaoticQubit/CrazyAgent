@@ -85,8 +85,11 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "agent_desk.list" => {
-            let (p0,) = crate::wire::call_input::<agent_desk::ListInput>(input)?.into_parts();
-            crate::wire::call_output(host.agent_desk_list(p0).map(agent_desk::ListOutput::from))
+            let (p0, p1) = crate::wire::call_input::<agent_desk::ListInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_list(p0, p1)
+                    .map(agent_desk::ListOutput::from),
+            )
         }
         "agent_desk.output" => {
             let (p0, p1) = crate::wire::call_input::<agent_desk::OutputInput>(input)?.into_parts();
@@ -127,10 +130,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::ChangesOutput::from),
             )
         }
-        "agent_desk.accept" => {
-            let (p0,) = crate::wire::call_input::<agent_desk::AcceptInput>(input)?.into_parts();
+        "agent_desk.diff" => {
+            let (p0, p1) = crate::wire::call_input::<agent_desk::DiffInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.agent_desk_accept(p0)
+                host.agent_desk_diff(p0, p1)
+                    .map(agent_desk::DiffOutput::from),
+            )
+        }
+        "agent_desk.accept" => {
+            let (p0, p1) = crate::wire::call_input::<agent_desk::AcceptInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_accept(p0, p1)
                     .map(agent_desk::AcceptOutput::from),
             )
         }
@@ -175,9 +185,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "agent_desk.finished" => {
-            let (p0,) = crate::wire::call_input::<agent_desk::FinishedInput>(input)?.into_parts();
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::FinishedInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.agent_desk_finished(p0)
+                host.agent_desk_finished(p0, p1)
                     .map(agent_desk::FinishedOutput::from),
             )
         }
@@ -204,9 +215,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "agent_desk.leftovers" => {
-            let (p0,) = crate::wire::call_input::<agent_desk::LeftoversInput>(input)?.into_parts();
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::LeftoversInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.agent_desk_leftovers(p0)
+                host.agent_desk_leftovers(p0, p1)
                     .map(agent_desk::LeftoversOutput::from),
             )
         }
@@ -223,8 +235,8 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.agents_start(p0, p1, p2).map(agents::StartOutput::from))
         }
         "agents.list" => {
-            let (p0,) = crate::wire::call_input::<agents::ListInput>(input)?.into_parts();
-            crate::wire::call_output(host.agents_list(p0).map(agents::ListOutput::from))
+            let (p0, p1) = crate::wire::call_input::<agents::ListInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_list(p0, p1).map(agents::ListOutput::from))
         }
         "agents.output" => {
             let (p0, p1) = crate::wire::call_input::<agents::OutputInput>(input)?.into_parts();
@@ -250,9 +262,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0, p1) = crate::wire::call_input::<agents::ChangesInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_changes(p0, p1).map(agents::ChangesOutput::from))
         }
+        "agents.diff" => {
+            let (p0, p1) = crate::wire::call_input::<agents::DiffInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_diff(p0, p1).map(agents::DiffOutput::from))
+        }
         "agents.accept" => {
-            let (p0,) = crate::wire::call_input::<agents::AcceptInput>(input)?.into_parts();
-            crate::wire::call_output(host.agents_accept(p0).map(agents::AcceptOutput::from))
+            let (p0, p1) = crate::wire::call_input::<agents::AcceptInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_accept(p0, p1).map(agents::AcceptOutput::from))
         }
         "agents.discard" => {
             let (p0,) = crate::wire::call_input::<agents::DiscardInput>(input)?.into_parts();
@@ -283,8 +299,11 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "agents.finished" => {
-            let (p0,) = crate::wire::call_input::<agents::FinishedInput>(input)?.into_parts();
-            crate::wire::call_output(host.agents_finished(p0).map(agents::FinishedOutput::from))
+            let (p0, p1) = crate::wire::call_input::<agents::FinishedInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_finished(p0, p1)
+                    .map(agents::FinishedOutput::from),
+            )
         }
         "agents.remove" => {
             let (p0,) = crate::wire::call_input::<agents::RemoveInput>(input)?.into_parts();
@@ -302,8 +321,11 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "agents.leftovers" => {
-            let (p0,) = crate::wire::call_input::<agents::LeftoversInput>(input)?.into_parts();
-            crate::wire::call_output(host.agents_leftovers(p0).map(agents::LeftoversOutput::from))
+            let (p0, p1) = crate::wire::call_input::<agents::LeftoversInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_leftovers(p0, p1)
+                    .map(agents::LeftoversOutput::from),
+            )
         }
         "agents.remove_leftover" => {
             let (p0, p1) =
@@ -1229,6 +1251,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.interrupt" => Some(&super::agent_desk::INTERRUPT),
         "agent_desk.restart" => Some(&super::agent_desk::RESTART),
         "agent_desk.changes" => Some(&super::agent_desk::CHANGES),
+        "agent_desk.diff" => Some(&super::agent_desk::DIFF),
         "agent_desk.accept" => Some(&super::agent_desk::ACCEPT),
         "agent_desk.discard" => Some(&super::agent_desk::DISCARD),
         "agent_desk.restore" => Some(&super::agent_desk::RESTORE),
@@ -1250,6 +1273,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.interrupt" => Some(&super::agents::INTERRUPT),
         "agents.restart" => Some(&super::agents::RESTART),
         "agents.changes" => Some(&super::agents::CHANGES),
+        "agents.diff" => Some(&super::agents::DIFF),
         "agents.accept" => Some(&super::agents::ACCEPT),
         "agents.discard" => Some(&super::agents::DISCARD),
         "agents.restore" => Some(&super::agents::RESTORE),

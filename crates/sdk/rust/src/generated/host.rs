@@ -22,6 +22,7 @@ pub trait Host {
     fn agent_desk_list(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<agent_desk::AgentList, Refusal>;
 
     /// Calls agent_desk.output (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -54,9 +55,19 @@ pub trait Host {
         after: u32,
     ) -> Result<agent_desk::ChangeList, Refusal>;
 
+    /// Calls agent_desk.diff (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_diff(
+        &self,
+        id: alloc::string::String,
+        after: u32,
+    ) -> Result<agent_desk::Diff, Refusal>;
+
     /// Calls agent_desk.accept (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_accept(&self, id: alloc::string::String)
-    -> Result<agent_desk::Accepted, Refusal>;
+    fn agent_desk_accept(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<agent_desk::Accepted, Refusal>;
 
     /// Calls agent_desk.discard (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
@@ -87,6 +98,7 @@ pub trait Host {
     fn agent_desk_finished(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<agent_desk::AgentList, Refusal>;
 
     /// Calls agent_desk.remove (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -103,6 +115,7 @@ pub trait Host {
     fn agent_desk_leftovers(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<agent_desk::LeftoverList, Refusal>;
 
     /// Calls agent_desk.remove_leftover (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -121,7 +134,11 @@ pub trait Host {
     ) -> Result<agents::Agent, Refusal>;
 
     /// Calls agents.list (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_list(&self, project: alloc::string::String) -> Result<agents::AgentList, Refusal>;
+    fn agents_list(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::AgentList, Refusal>;
 
     /// Calls agents.output (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_output(
@@ -153,8 +170,15 @@ pub trait Host {
         after: u32,
     ) -> Result<agents::ChangeList, Refusal>;
 
+    /// Calls agents.diff (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_diff(&self, id: alloc::string::String, after: u32) -> Result<agents::Diff, Refusal>;
+
     /// Calls agents.accept (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_accept(&self, id: alloc::string::String) -> Result<agents::Accepted, Refusal>;
+    fn agents_accept(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<agents::Accepted, Refusal>;
 
     /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
@@ -182,8 +206,11 @@ pub trait Host {
     ) -> Result<agents::Accepted, Refusal>;
 
     /// Calls agents.finished (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_finished(&self, project: alloc::string::String)
-    -> Result<agents::AgentList, Refusal>;
+    fn agents_finished(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::AgentList, Refusal>;
 
     /// Calls agents.remove (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
@@ -198,6 +225,7 @@ pub trait Host {
     fn agents_leftovers(
         &self,
         project: alloc::string::String,
+        after: u32,
     ) -> Result<agents::LeftoverList, Refusal>;
 
     /// Calls agents.remove_leftover (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.

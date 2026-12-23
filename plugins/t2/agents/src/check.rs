@@ -96,3 +96,15 @@ pub fn commit_message(text: &str) -> Result<(), Refusal> {
 pub fn days(days: u16) -> Result<(), Refusal> {
     refuse((1..=365).contains(&days), "agents_cleanup_days_invalid")
 }
+
+/// The tree a diff was read at: the object id the diff gave.
+///
+/// # Errors
+///
+/// `agents_changes_moved` otherwise.
+pub fn tree(id: &str) -> Result<(), Refusal> {
+    refuse(
+        (40..=ID_BYTES_MAX).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "agents_changes_moved",
+    )
+}

@@ -1,19 +1,22 @@
 type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
-type AgentList { items: list<Agent> }
+type AgentList { items: list<Agent>, more: bool }
 type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }
 enum CleanupMode { after_days, once_landed, manual }
 type CleanupSettings { mode: CleanupMode, days: u16 }
-type LeftoverList { items: list<text> }
+type LeftoverList { items: list<text>, more: bool }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
+enum DiffStatus { added, deleted, modified, renamed, copied }
+type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32 }
+type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes }
 capability agent_desk.start(project: text, harness: text, task: text) -> Agent
   tier: t2
   needs: agent_desk.write
   access: write
   words: "Start, steer and land your agents"
-capability agent_desk.list(project: text) -> AgentList
+capability agent_desk.list(project: text, after: u32) -> AgentList
   tier: t2
   needs: agent_desk.read
   access: read
@@ -48,7 +51,12 @@ capability agent_desk.changes(id: text, after: u32) -> ChangeList
   needs: agent_desk.read
   access: read
   words: "See your agents and what they changed"
-capability agent_desk.accept(id: text) -> Accepted
+capability agent_desk.diff(id: text, after: u32) -> Diff
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.accept(id: text, tree: text) -> Accepted
   tier: t2
   needs: agent_desk.write
   access: write
@@ -85,7 +93,7 @@ capability agent_desk.commit_owner_files(project: text, message: text) -> Accept
   access: write
   confirm: owner
   words: "Remove agent work and commit your own files"
-capability agent_desk.finished(project: text) -> AgentList
+capability agent_desk.finished(project: text, after: u32) -> AgentList
   tier: t2
   needs: agent_desk.read
   access: read
@@ -106,7 +114,7 @@ capability agent_desk.save_cleanup(settings: CleanupSettings) -> unit
   needs: agent_desk.write
   access: write
   words: "Start, steer and land your agents"
-capability agent_desk.leftovers(project: text) -> LeftoverList
+capability agent_desk.leftovers(project: text, after: u32) -> LeftoverList
   tier: t2
   needs: agent_desk.read
   access: read

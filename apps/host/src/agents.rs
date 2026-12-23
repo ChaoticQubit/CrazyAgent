@@ -16,7 +16,7 @@ use kernel_sandbox::profile::installed::InstalledSandbox;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings,
+    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings, Diff,
     LeftoverList,
 };
 
@@ -24,15 +24,18 @@ use crate::layout::{HostLayout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
+mod diff;
 mod finished;
 mod git;
 pub(crate) mod host;
 mod land;
+mod page;
 mod records;
 #[cfg(test)]
 mod tests;
 
 use git::Git;
+use page::{at_work, paged};
 use records::{Record, Records, State};
 
 /// The most bytes of a task.
@@ -40,9 +43,6 @@ pub const TASK_BYTES_MAX: usize = 32 * 1024;
 
 /// The most agents running at once.
 pub const RUNNING_MAX: usize = 8;
-
-/// The most agents one list answers.
-const LIST_MAX: usize = 256;
 
 /// The folder of the agent records under the host's state folder.
 const RECORDS_FOLDER: &str = "agent-records";
@@ -446,18 +446,11 @@ impl agents::Provide for AgentCaps {
         started
     }
 
-    fn list(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
+    fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
         self.expire(&held);
-        let items = held
-            .records
-            .all()
-            .filter(|record| record.project == project)
-            .take(LIST_MAX)
-            .map(Self::view)
-            .collect();
-        Ok(AgentList { items })
+        Ok(Self::listed(&held, &project, after, |_| true))
     }
 
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
@@ -538,8 +531,12 @@ impl agents::Provide for AgentCaps {
         self.changed(&self.held(), &id, after)
     }
 
-    fn accept(&self, _: &'static str, id: String) -> Result<Accepted, Refusal> {
-        self.accepted(&mut self.held(), &id)
+    fn diff(&self, _: &'static str, id: String, after: u32) -> Result<Diff, Refusal> {
+        self.diffed(&self.held(), &id, after)
+    }
+
+    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
+        self.accepted(&mut self.held(), &id, &tree)
     }
 
     fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -565,7 +562,7 @@ impl agents::Provide for AgentCaps {
         let items = String::from_utf8_lossy(&out)
             .lines()
             .filter_map(|line| line.strip_prefix("refs/heads/"))
-            .take(LIST_MAX)
+            .take(sdk::LIST_ITEMS_MAX)
             .map(str::to_owned)
             .collect();
         Ok(BranchList { items })
@@ -583,19 +580,13 @@ impl agents::Provide for AgentCaps {
         self.owner_committed(&root, message)
     }
 
-    fn finished(&self, _: &'static str, project: String) -> Result<AgentList, Refusal> {
+    fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
         self.expire(&held);
-        let items = held
-            .records
-            .all()
-            .filter(|record| record.project == project)
-            .filter(|record| !matches!(record.state, State::Running | State::Stopped))
-            .take(LIST_MAX)
-            .map(Self::view)
-            .collect();
-        Ok(AgentList { items })
+        Ok(Self::listed(&held, &project, after, |record| {
+            !at_work(record)
+        }))
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -615,10 +606,15 @@ impl agents::Provide for AgentCaps {
         Self::save_cleanup_settings(&self.held(), settings)
     }
 
-    fn leftovers(&self, _: &'static str, project: String) -> Result<LeftoverList, Refusal> {
+    fn leftovers(
+        &self,
+        _: &'static str,
+        project: String,
+        after: u32,
+    ) -> Result<LeftoverList, Refusal> {
         let root = self.project_root(&project)?;
-        let items = Self::orphans(&self.held(), &root);
-        Ok(LeftoverList { items })
+        let (items, more) = paged(Self::orphans(&self.held(), &root), after);
+        Ok(LeftoverList { items, more })
     }
 
     fn remove_leftover(
@@ -665,9 +661,14 @@ impl AgentCaps {
             accepted_at_ms: 0,
         };
         Self::put(held, record.clone())?;
-        self.checkout(&record, &Self::worktree(&record))
-            .map_err(failed)?;
-        self.launch(held, &record, picked)?;
+        let launched = self
+            .checkout(&record, &Self::worktree(&record))
+            .map_err(failed)
+            .and_then(|()| self.launch(held, &record, picked));
+        if let Err(refusal) = launched {
+            self.abandon(held, &record);
+            return Err(refusal);
+        }
         record.state = State::Running;
         Self::put(held, record.clone())?;
         Ok(Self::view(&record))

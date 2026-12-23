@@ -5,7 +5,7 @@ use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupMode,
-    CleanupSettings, LeftoverList,
+    CleanupSettings, Diff, DiffFile, DiffStatus, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -41,7 +41,10 @@ impl Seen {
 
     fn list_of(&self, call: String) -> Result<AgentList, Refusal> {
         self.note(call);
-        Ok(AgentList { items: Vec::new() })
+        Ok(AgentList {
+            items: Vec::new(),
+            more: false,
+        })
     }
 
     fn commit(&self, call: String) -> Result<Accepted, Refusal> {
@@ -62,8 +65,8 @@ impl agents::Provide for Seen {
     fn start(&self, _: &'static str, p: String, h: String, t: String) -> Result<Agent, Refusal> {
         self.agent(format!("start {p} {h} {t}"))
     }
-    fn list(&self, _: &'static str, p: String) -> Result<AgentList, Refusal> {
-        self.list_of(format!("list {p}"))
+    fn list(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
+        self.list_of(format!("list {p} {after}"))
     }
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
         self.note(format!("output {id} {from}"));
@@ -85,8 +88,29 @@ impl agents::Provide for Seen {
         self.note(format!("changes {id} {after}"));
         Err(absent())
     }
-    fn accept(&self, _: &'static str, id: String) -> Result<Accepted, Refusal> {
-        self.commit(format!("accept {id}"))
+    fn diff(&self, _: &'static str, id: String, after: u32) -> Result<Diff, Refusal> {
+        self.note(format!("diff {id} {after}"));
+        Ok(Diff {
+            files: vec![DiffFile {
+                old_path: Some("p".repeat(4096)),
+                new_path: Some("p".repeat(4096)),
+                status: DiffStatus::Modified,
+                old_mode: Some(0o100644),
+                new_mode: Some(0o100755),
+                similarity: Some(100),
+                binary: false,
+                hunks: u32::MAX,
+            }],
+            total: u32::MAX,
+            cut: false,
+            tree: "a".repeat(64),
+            pages: u32::MAX,
+            continued: true,
+            lines: vec![b'x'; landing::diff::PAGE_BUDGET + 4 * landing::diff::PAGE_LINES_MAX * 2],
+        })
+    }
+    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
+        self.commit(format!("accept {id} {}", tree.len()))
     }
     fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("discard {id}"))
@@ -112,8 +136,8 @@ impl agents::Provide for Seen {
     ) -> Result<Accepted, Refusal> {
         self.commit(format!("commit_owner_files {p} {message}"))
     }
-    fn finished(&self, _: &'static str, p: String) -> Result<AgentList, Refusal> {
-        self.list_of(format!("finished {p}"))
+    fn finished(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
+        self.list_of(format!("finished {p} {after}"))
     }
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("remove {id}"))
@@ -128,9 +152,12 @@ impl agents::Provide for Seen {
     fn save_cleanup(&self, _: &'static str, s: CleanupSettings) -> Result<(), Refusal> {
         self.unit(format!("save_cleanup {:?} {}", s.mode, s.days))
     }
-    fn leftovers(&self, _: &'static str, p: String) -> Result<LeftoverList, Refusal> {
-        self.note(format!("leftovers {p}"));
-        Ok(LeftoverList { items: Vec::new() })
+    fn leftovers(&self, _: &'static str, p: String, after: u32) -> Result<LeftoverList, Refusal> {
+        self.note(format!("leftovers {p} {after}"));
+        Ok(LeftoverList {
+            items: Vec::new(),
+            more: false,
+        })
     }
     fn remove_leftover(&self, _: &'static str, p: String, name: String) -> Result<(), Refusal> {
         self.unit(format!("remove_leftover {p} {name}"))
@@ -188,44 +215,49 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         let id = || text("ag-1");
         let p = || text("p1");
         let _ = agent_desk::start(h, p(), text("claude-code"), text("do"));
-        let _ = agent_desk::list(h, p());
+        let _ = agent_desk::list(h, p(), 1);
         let _ = agent_desk::output(h, id(), 4);
         let _ = agent_desk::send(h, id(), text("go"));
         let _ = agent_desk::stop(h, id());
         let _ = agent_desk::interrupt(h, id());
         let _ = agent_desk::restart(h, id());
         let _ = agent_desk::changes(h, id(), 2);
-        let _ = agent_desk::accept(h, id());
+        assert!(
+            agent_desk::diff(h, id(), 3).is_ok(),
+            "a full page passes the bus"
+        );
+        let _ = agent_desk::accept(h, id(), "a".repeat(40));
         let _ = agent_desk::restore(h, id());
         let _ = agent_desk::undo(h, id());
         let _ = agent_desk::update(h, id());
         let _ = agent_desk::branches(h, p());
-        let _ = agent_desk::finished(h, p());
+        let _ = agent_desk::finished(h, p(), 2);
         let saved = agent_desk::cleanup(h).expect("reads");
         assert_eq!(saved.days, 3);
         let _ = agent_desk::save_cleanup(h, saved);
-        let _ = agent_desk::leftovers(h, p());
+        let _ = agent_desk::leftovers(h, p(), 5);
     });
     assert_eq!(
         seen.taken(),
         [
             "start p1 claude-code do",
-            "list p1",
+            "list p1 1",
             "output ag-1 4",
             "send ag-1 go",
             "stop ag-1",
             "interrupt ag-1",
             "restart ag-1",
             "changes ag-1 2",
-            "accept ag-1",
+            "diff ag-1 3",
+            "accept ag-1 40",
             "restore ag-1",
             "undo ag-1",
             "update ag-1",
             "branches p1",
-            "finished p1",
+            "finished p1 2",
             "cleanup",
             "save_cleanup Manual 3",
-            "leftovers p1",
+            "leftovers p1 5",
         ]
     );
 }

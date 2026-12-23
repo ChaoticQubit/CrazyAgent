@@ -58,3 +58,12 @@ fn cleanup_days_run_from_one_to_a_year() {
         assert_eq!(code(check::days(bad)), "agents_cleanup_days_invalid");
     }
 }
+
+#[test]
+fn a_tree_is_an_object_id() {
+    assert!(check::tree(&"a1".repeat(20)).is_ok());
+    assert!(check::tree(&"0".repeat(64)).is_ok());
+    for bad in ["", "abc", &"g".repeat(40), &"a".repeat(65)] {
+        assert_eq!(code(check::tree(bad)), "agents_changes_moved", "{bad}");
+    }
+}

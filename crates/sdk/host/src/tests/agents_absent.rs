@@ -2,7 +2,16 @@ use sdk::Refusal;
 
 /// Calls every `agents` capability of a provider set, each answer handed to `seen`.
 pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result<(), Refusal>)) {
-    seen(sdk::generated::agents::Provide::accept(none.agents, "plugin", String::new()).map(drop));
+    seen(sdk::generated::agents::Provide::diff(none.agents, "plugin", String::new(), 0).map(drop));
+    seen(
+        sdk::generated::agents::Provide::accept(
+            none.agents,
+            "plugin",
+            String::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
     seen(sdk::generated::agents::Provide::discard(
         none.agents,
         "plugin",
@@ -33,7 +42,10 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         )
         .map(drop),
     );
-    seen(sdk::generated::agents::Provide::finished(none.agents, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::agents::Provide::finished(none.agents, "plugin", String::new(), 0)
+            .map(drop),
+    );
     seen(sdk::generated::agents::Provide::remove(
         none.agents,
         "plugin",
@@ -49,7 +61,8 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         },
     ));
     seen(
-        sdk::generated::agents::Provide::leftovers(none.agents, "plugin", String::new()).map(drop),
+        sdk::generated::agents::Provide::leftovers(none.agents, "plugin", String::new(), 0)
+            .map(drop),
     );
     seen(sdk::generated::agents::Provide::remove_leftover(
         none.agents,
@@ -72,7 +85,7 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         "plugin",
         String::new(),
     ));
-    seen(sdk::generated::agents::Provide::list(none.agents, "plugin", String::new()).map(drop));
+    seen(sdk::generated::agents::Provide::list(none.agents, "plugin", String::new(), 0).map(drop));
     seen(
         sdk::generated::agents::Provide::output(none.agents, "plugin", String::new(), 0).map(drop),
     );
