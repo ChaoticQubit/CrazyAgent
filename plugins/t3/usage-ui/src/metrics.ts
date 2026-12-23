@@ -9,7 +9,7 @@ import type { Option } from "./money.ts";
 const ACCOUNTS_PER_READ = 32;
 const ACCOUNT_READS = 4;
 const BARS_MAX = 64;
-const ROWS_MAX = 128;
+const ROWS_MAX = 64;
 const VALUE_MAX = 4_294_967_295n;
 const DAY_MS = 86_400_000;
 

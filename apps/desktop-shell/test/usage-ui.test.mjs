@@ -89,3 +89,51 @@ test("the free resets page saves only the pressed setting and says when a save i
   const down = await loadPlugin("usage-ui", { "model.money": refused() });
   assert.ok(texts((await down.render({ page: "spend" })).page).includes("Couldn't load your free resets settings."));
 });
+
+test("prices off drops the cost column and the main number choice", async () => {
+  let held = settings();
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "model.money": () => ok(held),
+    "model.set_money": ({ field, value }) => {
+      held = { ...held, [field]: value };
+      return ok(null);
+    },
+  }));
+  const columns = (page) => page.nodes.map((node) => node.component).find((part) => part.kind === "table")
+    .columns.map((column) => column.label);
+  const before = (await plugin.render({ page: "metrics" })).page;
+  assert.ok(columns(before).includes("Cost") && actions(before).includes("money:main_number:tokens"));
+  await plugin.act("money:prices:off");
+  assert.deepEqual(calls(plugin, "model.set_money"), [{ field: "prices", value: "off" }]);
+  const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
+  for (const drawn of [desktop, tui]) {
+    assert.ok(!columns(drawn.page).includes("Cost"));
+    assert.ok(!actions(drawn.page).some((id) => id.startsWith("money:main_number:")));
+    assert.ok(!texts(drawn.page).includes("Couldn't save that choice."));
+  }
+});
+
+test("Cancel closes the reset editor and a refused save keeps it open", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures({ "model.set_reset": refused() }));
+  await plugin.act("edit:1:five_hour");
+  await plugin.act("save:1:five_hour", { "at-1-five_hour": "2999-01-02 03:04" });
+  const open = (await plugin.render({ page: "metrics" })).page;
+  assert.ok(texts(open).includes("Couldn't save the reset time.") && actions(open).includes("cancel"));
+  await plugin.act("cancel");
+  const closed = (await plugin.render({ page: "metrics" })).page;
+  assert.ok(!actions(closed).includes("cancel") && actions(closed).includes("edit:1:five_hour"));
+});
+
+test("a page at every bound still passes the reply check", async () => {
+  const long = "m".repeat(128);
+  const all = Array.from({ length: 128 }, (_, at) => account(at + 1, "a".repeat(384), { limited: true, signed_in: false }));
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "model.accounts": ({ after }) => {
+      const from = after === null ? 0 : Number(after);
+      return ok({ items: all.slice(from, from + 32), more: from + 32 < all.length });
+    },
+    "model.usage_table": ok({ rows: all.map((row) => used(row.id, long, 5, 5, 5)), more: true }),
+  }));
+  const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
+  for (const drawn of [desktop, tui]) assert.equal(chartOf(drawn.page).bars.length, 64);
+});
