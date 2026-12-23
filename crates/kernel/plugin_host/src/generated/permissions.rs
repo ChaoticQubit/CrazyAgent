@@ -1488,12 +1488,12 @@ pub const WORDS: [(&str, &str); 178] = [
     ),
     (
         "update.install",
-        "Download and install this version of the app; restarting then ends the agents running now",
+        "Download and install this version of the app",
     ),
     ("update.progress", "See how far the app's update is"),
     (
         "update.restart",
-        "Restart the app into the installed update, which ends the agents running now",
+        "Restart the app into the installed update",
     ),
     (
         "update.set_channel",

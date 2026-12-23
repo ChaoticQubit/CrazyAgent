@@ -310,6 +310,24 @@ impl sdk::generated::update::Provide for NoUpdate {
     ) -> Result<(), Refusal> {
         unreachable!("the overhead row calls only settings.save_quit")
     }
+
+    fn progress(&self, _: &'static str) -> Result<sdk::generated::update::UpdateProgress, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn install(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 /// A refusal sink the row never reaches: the bound plugin holds its grant.
@@ -544,6 +562,24 @@ impl sdk::generated::update::Provide for Saved {
     ) -> Result<(), Refusal> {
         black_box((caller, channel));
         Ok(())
+    }
+
+    fn progress(&self, _: &'static str) -> Result<sdk::generated::update::UpdateProgress, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn install(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
     }
 }
 
