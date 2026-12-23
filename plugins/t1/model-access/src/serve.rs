@@ -3,11 +3,12 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::model::{
     Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
-    ModelNames, Pick, Pool, PoolList, Rankings, ScheduleView, Serve, Usage,
+    ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings, ScheduleView, Serve, Usage,
+    UsageTable,
 };
 use sdk::generated::model_rows::{self, CandidateRow};
 
-use crate::{accounts, catalog, order, schedule};
+use crate::{accounts, catalog, money, order, schedule};
 
 /// The page sizes `model.accounts` takes, the bound of the engine's projects page.
 pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
@@ -379,5 +380,39 @@ impl Serve for Model {
         choice: String,
     ) -> Result<(), Refusal> {
         schedule::set_provider_retry(host, choice)
+    }
+
+    fn money(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<MoneySettings, Refusal> {
+        money::money(host)
+    }
+
+    fn set_money(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        field: String,
+        value: String,
+    ) -> Result<(), Refusal> {
+        money::set_money(host, field, value)
+    }
+
+    fn usage_table(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        since_ms: u64,
+    ) -> Result<UsageTable, Refusal> {
+        money::usage_table(host, since_ms)
+    }
+
+    fn set_reset(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        account: u64,
+        window: String,
+        at_ms: Option<u64>,
+    ) -> Result<(), Refusal> {
+        money::set_reset(host, account, window, at_ms)
     }
 }

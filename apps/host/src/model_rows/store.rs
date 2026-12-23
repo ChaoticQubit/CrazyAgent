@@ -2,8 +2,8 @@ use super::{ModelRows, failed, rejected, signed, unsigned};
 use rusqlite::{OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::model_store::{
-    self, LocalReply, NewAccount, PlanRow, PlanRows, PoolRow, PoolRows, Setting, Settings,
-    StoredAccount,
+    self, LocalReply, ModelSumRows, ModelSums, NewAccount, PlanRow, PlanRows, PoolRow, PoolRows,
+    Setting, Settings, StoredAccount,
 };
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -158,6 +158,57 @@ impl model_store::Provide for ModelRows<'_> {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(failed)?;
         Ok(PlanRows { plans })
+    }
+
+    fn usage_table(&self, caller: &'static str, since_ms: u64) -> Result<ModelSumRows, Refusal> {
+        Self::admit(caller)?;
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT account, model, SUM(input), SUM(output), SUM(cache_read),
+                        SUM(cache_write), SUM(cost_nanos)
+                 FROM model_usage WHERE hour_ms>=?1
+                 GROUP BY account, model ORDER BY account, model LIMIT 65",
+            )
+            .map_err(failed)?;
+        let mut rows = statement
+            .query_map([signed(since_ms)?], |row| {
+                Ok(ModelSums {
+                    account: unsigned(row.get(0)?),
+                    model: row.get(1)?,
+                    input: unsigned(row.get(2)?),
+                    output: unsigned(row.get(3)?),
+                    cache_read: unsigned(row.get(4)?),
+                    cache_write: unsigned(row.get(5)?),
+                    cost_nanos: unsigned(row.get(6)?),
+                })
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
+        let more = rows.len() > 64;
+        rows.truncate(64);
+        Ok(ModelSumRows { rows, more })
+    }
+
+    fn set_reset(
+        &self,
+        caller: &'static str,
+        account: u64,
+        window: String,
+        at_ms: Option<u64>,
+    ) -> Result<bool, Refusal> {
+        Self::admit(caller)?;
+        let sql = match window.as_str() {
+            "five_hour" => "UPDATE model_accounts SET five_reset_override=?2 WHERE seq=?1",
+            "weekly" => "UPDATE model_accounts SET week_reset_override=?2 WHERE seq=?1",
+            _ => return Err(rejected("model_rows_reading")),
+        };
+        let at = at_ms.map(signed).transpose()?;
+        self.db
+            .execute(sql, params![signed(account)?, at])
+            .map(|changed| changed == 1)
+            .map_err(failed)
     }
 
     fn set_plan(&self, caller: &'static str, plan: PlanRow) -> Result<bool, Refusal> {

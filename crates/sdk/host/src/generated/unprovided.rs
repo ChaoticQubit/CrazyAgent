@@ -376,6 +376,24 @@ impl model_store::Provide for Unprovided {
     ) -> Result<sdk::generated::model_store::PlanRows, Refusal> {
         Err(unprovided())
     }
+
+    fn usage_table(
+        &self,
+        _caller: &'static str,
+        _since_ms: u64,
+    ) -> Result<sdk::generated::model_store::ModelSumRows, Refusal> {
+        Err(unprovided())
+    }
+
+    fn set_reset(
+        &self,
+        _caller: &'static str,
+        _account: u64,
+        _window: alloc::string::String,
+        _at_ms: core::option::Option<u64>,
+    ) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl net::Provide for Unprovided {

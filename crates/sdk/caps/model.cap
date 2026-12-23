@@ -117,3 +117,26 @@ capability model.set_provider_retry(choice: text) -> unit
   needs: model.write
   access: write
   words: "Change what agents do when a model provider can't be reached"
+type MoneySettings { main_number: text, prices: text, project_limits: text, spend_confirm: text, all_limited: text, resets_source: text }
+type ModelUsage { account: u64, model: text, input_tokens: u64, output_tokens: u64, cents: u64 }
+type UsageTable { rows: list<ModelUsage>, more: bool }
+capability model.money() -> MoneySettings
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See your dollar and spending choices"
+capability model.set_money(field: text, value: text) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Change a dollar or spending choice"
+capability model.usage_table(since_ms: u64) -> UsageTable
+  tier: t1
+  needs: model.read
+  access: read
+  words: "See how much each account and model has used"
+capability model.set_reset(account: u64, window: text, at_ms: option<u64>) -> unit
+  tier: t1
+  needs: model.write
+  access: write
+  words: "Say when one account's limit resets"

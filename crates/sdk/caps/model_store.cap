@@ -67,3 +67,15 @@ capability model_store.plans() -> PlanRows
   needs: model_rows.read
   access: read
   words: "Read how your accounts are ranked"
+type ModelSums { account: u64, model: text, input: u64, output: u64, cache_read: u64, cache_write: u64, cost_nanos: u64 }
+type ModelSumRows { rows: list<ModelSums>, more: bool }
+capability model_store.usage_table(since_ms: u64) -> ModelSumRows
+  tier: kernel
+  needs: model_rows.read
+  access: read
+  words: "Read the token and cost totals of your model accounts"
+capability model_store.set_reset(account: u64, window: text, at_ms: option<u64>) -> bool
+  tier: kernel
+  needs: model_rows.write
+  access: write
+  words: "Save when one account's limit resets"

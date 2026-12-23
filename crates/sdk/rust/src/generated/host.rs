@@ -277,6 +277,27 @@ pub trait Host {
     /// Calls model.set_provider_retry (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_set_provider_retry(&self, choice: alloc::string::String) -> Result<(), Refusal>;
 
+    /// Calls model.money (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_money(&self) -> Result<model::MoneySettings, Refusal>;
+
+    /// Calls model.set_money (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_money(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls model.usage_table (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_usage_table(&self, since_ms: u64) -> Result<model::UsageTable, Refusal>;
+
+    /// Calls model.set_reset (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_reset(
+        &self,
+        account: u64,
+        window: alloc::string::String,
+        at_ms: core::option::Option<u64>,
+    ) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -347,6 +368,17 @@ pub trait Host {
 
     /// Calls model_store.plans (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_plans(&self) -> Result<model_store::PlanRows, Refusal>;
+
+    /// Calls model_store.usage_table (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_usage_table(&self, since_ms: u64) -> Result<model_store::ModelSumRows, Refusal>;
+
+    /// Calls model_store.set_reset (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_reset(
+        &self,
+        account: u64,
+        window: alloc::string::String,
+        at_ms: core::option::Option<u64>,
+    ) -> Result<bool, Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;

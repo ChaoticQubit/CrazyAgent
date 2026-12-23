@@ -6,6 +6,7 @@ extern crate alloc;
 mod accounts;
 pub mod catalog;
 pub mod gateway;
+mod money;
 pub mod number;
 pub mod order;
 pub mod pools;

@@ -278,3 +278,40 @@ fn a_replaced_pool_keeps_its_new_order() {
         assert_eq!(call("model.provider_retry", "{}")["output"], "stop_at_once");
     });
 }
+
+/// A spending choice saved reads back, usage sums draw per account and model, and prices
+/// off leaves no cost.
+#[test]
+fn a_spending_choice_round_trips_and_usage_reads_per_model() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed(&db);
+    acting(&db, &Names::default(), |call| {
+        call(
+            "model.set_money",
+            r#"{"field":"project_limits","value":"shown"}"#,
+        );
+        let money = call("model.money", "{}");
+        assert_eq!(money["output"]["project_limits"], "shown", "{money}");
+        assert_eq!(money["output"]["spend_confirm"], "confirm_each");
+        let table = call("model.usage_table", r#"{"since_ms":"0"}"#);
+        assert_eq!(table["output"]["rows"][0]["cents"], "3", "{table}");
+        call("model.set_money", r#"{"field":"prices","value":"off"}"#);
+        let table = call("model.usage_table", r#"{"since_ms":"0"}"#);
+        assert_eq!(table["output"]["rows"][0]["cents"], "0", "{table}");
+        call(
+            "model.set_reset",
+            r#"{"account":"1","window":"weekly","at_ms":"5"}"#,
+        );
+        let bad = call("model.set_money", r#"{"field":"prices","value":"x"}"#);
+        assert_eq!(bad["code"], "money_choice_invalid", "{bad}");
+    });
+    let at: i64 = db
+        .query_row(
+            "SELECT week_reset_override FROM model_accounts WHERE seq=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(at, 5);
+}

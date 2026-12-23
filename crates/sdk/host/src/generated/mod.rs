@@ -341,6 +341,52 @@ impl model::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn money(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::MoneySettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn set_money(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _field: alloc::string::String,
+        _value: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn usage_table(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _since_ms: u64,
+    ) -> Result<sdk::generated::model::UsageTable, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn set_reset(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _account: u64,
+        _window: alloc::string::String,
+        _at_ms: core::option::Option<u64>,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -1590,6 +1636,100 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model.money (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_money(&self) -> Result<sdk::generated::model::MoneySettings, Refusal> {
+        self.caller.serve(
+            &model::MONEY,
+            (),
+            |_| model::check_money_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.money(&host, self.caller.plugin())
+            },
+            model::check_money_output,
+        )
+    }
+
+    /// Calls model.set_money (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_money(
+        &self,
+        field: alloc::string::String,
+        value: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SET_MONEY,
+            (field, value),
+            |(field, value)| model::check_set_money_input(field, value),
+            |provider, (field, value)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .set_money(&host, self.caller.plugin(), field, value)
+            },
+            model::check_set_money_output,
+        )
+    }
+
+    /// Calls model.usage_table (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_usage_table(
+        &self,
+        since_ms: u64,
+    ) -> Result<sdk::generated::model::UsageTable, Refusal> {
+        self.caller.serve(
+            &model::USAGE_TABLE,
+            since_ms,
+            model::check_usage_table_input,
+            |provider, since_ms| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .usage_table(&host, self.caller.plugin(), since_ms)
+            },
+            model::check_usage_table_output,
+        )
+    }
+
+    /// Calls model.set_reset (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_set_reset(
+        &self,
+        account: u64,
+        window: alloc::string::String,
+        at_ms: core::option::Option<u64>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SET_RESET,
+            (account, window, at_ms),
+            |(account, window, at_ms)| model::check_set_reset_input(account, window, at_ms),
+            |provider, (account, window, at_ms)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .set_reset(&host, self.caller.plugin(), account, window, at_ms)
+            },
+            model::check_set_reset_output,
+        )
+    }
+
     /// Calls model_rows.accounts (model_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
@@ -1850,6 +1990,46 @@ impl sdk::Host for Bound<'_, '_> {
             |_| model_store::check_plans_input(),
             |_| self.providers.model_store.plans(self.caller.plugin()),
             model_store::check_plans_output,
+        )
+    }
+
+    /// Calls model_store.usage_table (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_usage_table(
+        &self,
+        since_ms: u64,
+    ) -> Result<sdk::generated::model_store::ModelSumRows, Refusal> {
+        self.caller.call(
+            &model_store::USAGE_TABLE,
+            since_ms,
+            model_store::check_usage_table_input,
+            |since_ms| {
+                self.providers
+                    .model_store
+                    .usage_table(self.caller.plugin(), since_ms)
+            },
+            model_store::check_usage_table_output,
+        )
+    }
+
+    /// Calls model_store.set_reset (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_set_reset(
+        &self,
+        account: u64,
+        window: alloc::string::String,
+        at_ms: core::option::Option<u64>,
+    ) -> Result<bool, Refusal> {
+        self.caller.call(
+            &model_store::SET_RESET,
+            (account, window, at_ms),
+            |(account, window, at_ms)| model_store::check_set_reset_input(account, window, at_ms),
+            |(account, window, at_ms)| {
+                self.providers
+                    .model_store
+                    .set_reset(self.caller.plugin(), account, window, at_ms)
+            },
+            model_store::check_set_reset_output,
         )
     }
 

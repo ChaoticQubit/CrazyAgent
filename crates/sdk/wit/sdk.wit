@@ -556,6 +556,28 @@ interface model-types {
   record rankings {
     pools: list<pool-ranking>,
   }
+
+  record money-settings {
+    main-number: string,
+    prices: string,
+    project-limits: string,
+    spend-confirm: string,
+    all-limited: string,
+    resets-source: string,
+  }
+
+  record model-usage {
+    account: u64,
+    model: string,
+    input-tokens: u64,
+    output-tokens: u64,
+    cents: u64,
+  }
+
+  record usage-table {
+    rows: list<model-usage>,
+    more: bool,
+  }
 }
 
 interface model {
@@ -568,12 +590,14 @@ interface model {
     catalog as model-catalog,
     check-result,
     model-names,
+    money-settings,
     pick as model-pick,
     pool,
     pool-list,
     rankings,
     schedule-view,
     usage as model-usage,
+    usage-table as model-usage-table,
   };
 
   accounts: func(after: option<u64>, limit: u16) -> result<account-page, refusal>;
@@ -620,6 +644,14 @@ interface model {
   provider-retry: func() -> result<string, refusal>;
 
   set-provider-retry: func(choice: string) -> result<_, refusal>;
+
+  money: func() -> result<money-settings, refusal>;
+
+  set-money: func(field: string, value: string) -> result<_, refusal>;
+
+  usage-table: func(since-ms: u64) -> result<model-usage-table, refusal>;
+
+  set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<_, refusal>;
 }
 
 interface model-rows-types {
@@ -760,12 +792,28 @@ interface model-store-types {
   record plan-rows {
     plans: list<plan-row>,
   }
+
+  record model-sums {
+    account: u64,
+    model: string,
+    input: u64,
+    output: u64,
+    cache-read: u64,
+    cache-write: u64,
+    cost-nanos: u64,
+  }
+
+  record model-sum-rows {
+    rows: list<model-sums>,
+    more: bool,
+  }
 }
 
 interface model-store {
   use sdk-types.{refusal};
   use model-store-types.{
     local-reply,
+    model-sum-rows,
     new-account,
     plan-row,
     plan-rows,
@@ -798,6 +846,10 @@ interface model-store {
   set-plan: func(plan: plan-row) -> result<bool, refusal>;
 
   plans: func() -> result<plan-rows, refusal>;
+
+  usage-table: func(since-ms: u64) -> result<model-sum-rows, refusal>;
+
+  set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<bool, refusal>;
 }
 
 interface net-types {

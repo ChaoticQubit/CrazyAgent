@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 91] = [
+const SHIPPED_ACCESS: [(&str, Access); 97] = [
     ("context.bundle", Access::Read),
     ("context.register_source", Access::Write),
     ("context.save_settings", Access::Write),
@@ -1123,6 +1123,7 @@ const SHIPPED_ACCESS: [(&str, Access); 91] = [
     ("model.catalog", Access::Read),
     ("model.check", Access::Write),
     ("model.local_models", Access::Write),
+    ("model.money", Access::Read),
     ("model.pick", Access::Read),
     ("model.pools", Access::Read),
     ("model.profile", Access::Read),
@@ -1134,10 +1135,13 @@ const SHIPPED_ACCESS: [(&str, Access); 91] = [
     ("model.save_pool", Access::Write),
     ("model.schedule", Access::Read),
     ("model.set_live_master", Access::Write),
+    ("model.set_money", Access::Write),
     ("model.set_plan", Access::Write),
     ("model.set_provider_retry", Access::Write),
+    ("model.set_reset", Access::Write),
     ("model.set_strategy", Access::Write),
     ("model.usage", Access::Read),
+    ("model.usage_table", Access::Read),
     ("model_rows.accounts", Access::Read),
     ("model_rows.choice", Access::Read),
     ("model_rows.usage", Access::Read),
@@ -1151,8 +1155,10 @@ const SHIPPED_ACCESS: [(&str, Access); 91] = [
     ("model_store.rename", Access::Write),
     ("model_store.save_pool", Access::Write),
     ("model_store.set_plan", Access::Write),
+    ("model_store.set_reset", Access::Write),
     ("model_store.set_setting", Access::Write),
     ("model_store.settings", Access::Read),
+    ("model_store.usage_table", Access::Read),
     ("net.request", Access::Write),
     ("process.install", Access::Write),
     ("project_rows.page", Access::Read),

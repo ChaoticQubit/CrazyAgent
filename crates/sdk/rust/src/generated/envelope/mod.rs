@@ -372,6 +372,31 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model::SetProviderRetryOutput::from),
             )
         }
+        "model.money" => {
+            crate::wire::call_input::<model::MoneyInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_money().map(model::MoneyOutput::from))
+        }
+        "model.set_money" => {
+            let (p0, p1) = crate::wire::call_input::<model::SetMoneyInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_set_money(p0, p1)
+                    .map(model::SetMoneyOutput::from),
+            )
+        }
+        "model.usage_table" => {
+            let (p0,) = crate::wire::call_input::<model::UsageTableInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_usage_table(p0)
+                    .map(model::UsageTableOutput::from),
+            )
+        }
+        "model.set_reset" => {
+            let (p0, p1, p2) = crate::wire::call_input::<model::SetResetInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_set_reset(p0, p1, p2)
+                    .map(model::SetResetOutput::from),
+            )
+        }
         "model_rows.accounts" => {
             let (p0, p1) =
                 crate::wire::call_input::<model_rows::AccountsInput>(input)?.into_parts();
@@ -474,6 +499,22 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "model_store.plans" => {
             crate::wire::call_input::<model_store::PlansInput>(input)?.into_parts();
             crate::wire::call_output(host.model_store_plans().map(model_store::PlansOutput::from))
+        }
+        "model_store.usage_table" => {
+            let (p0,) =
+                crate::wire::call_input::<model_store::UsageTableInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_usage_table(p0)
+                    .map(model_store::UsageTableOutput::from),
+            )
+        }
+        "model_store.set_reset" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<model_store::SetResetInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_set_reset(p0, p1, p2)
+                    .map(model_store::SetResetOutput::from),
+            )
         }
         "net.request" => {
             let (p0,) = crate::wire::call_input::<net::RequestInput>(input)?.into_parts();
@@ -665,6 +706,10 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.ranking" => Some(&super::model::RANKING),
         "model.provider_retry" => Some(&super::model::PROVIDER_RETRY),
         "model.set_provider_retry" => Some(&super::model::SET_PROVIDER_RETRY),
+        "model.money" => Some(&super::model::MONEY),
+        "model.set_money" => Some(&super::model::SET_MONEY),
+        "model.usage_table" => Some(&super::model::USAGE_TABLE),
+        "model.set_reset" => Some(&super::model::SET_RESET),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),
         "model_rows.usage" => Some(&super::model_rows::USAGE),
@@ -680,6 +725,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.set_setting" => Some(&super::model_store::SET_SETTING),
         "model_store.set_plan" => Some(&super::model_store::SET_PLAN),
         "model_store.plans" => Some(&super::model_store::PLANS),
+        "model_store.usage_table" => Some(&super::model_store::USAGE_TABLE),
+        "model_store.set_reset" => Some(&super::model_store::SET_RESET),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
         "project_rows.page" => Some(&super::project_rows::PAGE),
