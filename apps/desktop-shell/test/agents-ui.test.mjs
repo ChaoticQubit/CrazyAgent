@@ -225,6 +225,8 @@ test("the desktop opens a terminal of a harness session or of an agent that is n
   const terminals = (page) => actions(page).filter((id) => id.startsWith("term:"));
   assert.deepEqual(terminals(desktop.page), ["term:session:claude-code:p1", "term:session:codex:p1", "term:agent:ag-2"]);
   assert.deepEqual(terminals(tui.page), []);
+  const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").length;
+  assert.deepEqual([boxes(desktop.page), boxes(tui.page)], [1, 0]);
   await plugin.act("start", { harness: "codex", "task.0": "x" });
   assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
 });
