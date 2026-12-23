@@ -41,18 +41,20 @@ test("a bundle has no import, keeps same-named helpers apart and runs", async ()
   }
 });
 
-test("a bundle refuses a package import, a missing export and a cycle", () => {
+test("a bundle refuses a package import, a missing export, a cycle and an exported let", () => {
   const root = folder({
     "pack.ts": 'import { x } from "react";\nexport const a = x;\n',
     "a.ts": "export const a = 1;\n",
     "miss.ts": 'import { b } from "./a.ts";\nexport const c = b;\n',
     "one.ts": 'import { two } from "./two.ts";\nexport const one = two;\n',
     "two.ts": 'import { one } from "./one.ts";\nexport const two = one;\n',
+    "moving.ts": "export let at = 0;\n",
   });
   try {
     assert.throws(() => bundle(join(root, "pack.ts")), /only relative files bundle/u);
     assert.throws(() => bundle(join(root, "miss.ts")), /does not export/u);
     assert.throws(() => bundle(join(root, "one.ts")), /cycle/u);
+    assert.throws(() => bundle(join(root, "moving.ts")), /exports a let/u);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

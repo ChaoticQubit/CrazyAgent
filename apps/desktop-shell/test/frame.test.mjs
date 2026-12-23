@@ -538,3 +538,15 @@ test("a placed Settings area is a current link with its page beside it", () => {
   const [current] = where(root, (node) => node.attrs.get("aria-current") === "page" && node.className === "settings-nav-item");
   assert.equal(current.own, "Quitting");
 });
+
+test("after a go action swaps the page, focus moves to the main column", () => {
+  const places = place({}, { route: "project/overview", plugin: "beta", page: "over", target: "id" });
+  const { doc, root, workers, location, target } = setup({ places, hash: "#/home" });
+  workers[0].reply(page("Cards", [{ kind: "button", label: "Open", action: { id: "go:project:overview:p1" } }]));
+  const [open] = where(root, (node) => node.own === "Open");
+  open.focus();
+  open.click();
+  target.emit("hashchange", {});
+  assert.equal(location.hash, "#/project/p1/overview");
+  assert.equal(doc.activeElement, where(root, (node) => node.tag === "main")[0]);
+});

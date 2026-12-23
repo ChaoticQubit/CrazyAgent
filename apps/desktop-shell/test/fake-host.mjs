@@ -7,9 +7,11 @@ import { view } from "../frontend/view.js";
 
 const CAPS = new URL("../../../crates/sdk/caps/", import.meta.url);
 const CAPABILITY = /^capability\s+([a-z_]+\.[a-z_]+)\(.*\n(?:[ \t]+.*\n)*?[ \t]+needs:\s*(\S+)/gmu;
-const NEEDS = new Map(readdirSync(CAPS).filter((file) => file.endsWith(".cap"))
-  .flatMap((file) => [...readFileSync(new URL(file, CAPS), "utf8").matchAll(CAPABILITY)])
-  .map((match) => [match[1], match[2]]));
+const WRITES = /^capability\s+([a-z_]+\.[a-z_]+)\(.*\n(?:[ \t]+.*\n)*?[ \t]+access:\s*write/gmu;
+const SOURCES = readdirSync(CAPS).filter((file) => file.endsWith(".cap"))
+  .map((file) => readFileSync(new URL(file, CAPS), "utf8"));
+const NEEDS = new Map(SOURCES.flatMap((source) => [...source.matchAll(CAPABILITY)]).map((match) => [match[1], match[2]]));
+const WRITING = new Set(SOURCES.flatMap((source) => [...source.matchAll(WRITES)]).map((match) => match[1]));
 const BASE = Object.freeze({
   keys: [], arrows: { left: "←", right: "→", up: "↑", down: "↓" }, modifier: "Cmd",
   page: "main", target: { kind: "none" },
@@ -65,6 +67,7 @@ export async function loadPlugin(name, fixtures = {}) {
   const permissions = granted(name);
   const calls = [];
   const faults = [];
+  let rendering = false;
   const fault = (message) => {
     faults.push(message);
     throw new Error(message);
@@ -72,6 +75,7 @@ export async function loadPlugin(name, fixtures = {}) {
   const host = {
     async call(capability, input) {
       calls.push([capability, structuredClone(input)]);
+      if (rendering && WRITING.has(capability)) fault(`${capability} writes, so only act may call it`);
       const needs = NEEDS.get(capability);
       if (needs !== undefined && !permissions.has(needs)) fault(`${capability} needs ${needs}, not in ${name}/plugin.toml`);
       if (!Object.hasOwn(fixtures, capability)) fault(`no fixture for ${capability}`);
@@ -84,7 +88,9 @@ export async function loadPlugin(name, fixtures = {}) {
   async function render(overrides = {}) {
     const input = { ...BASE, client: "desktop", ...overrides };
     assert.equal(checkInput(input), null);
+    rendering = true;
     const reply = await plugin.render(host, input);
+    rendering = false;
     assert.deepEqual(faults, []);
     const verdict = checkReply(reply);
     assert.ok(verdict.ok, `${name} ${input.client}: ${JSON.stringify(verdict)}`);

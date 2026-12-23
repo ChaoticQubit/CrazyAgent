@@ -9,7 +9,7 @@ const LABELS_MAX = 8;
 const BAR_MAX = 28;
 const PARTS = ["s0", "s1", "s2"];
 
-const svg = (tag, key, attrs, extra = {}) => h(tag, key, "", { ns: SVG_NS, attrs, ...extra });
+const svg = (tag, key, cls, attrs, extra = {}) => h(tag, key, cls, { ns: SVG_NS, attrs, ...extra });
 const tenth = (value) => Math.round(value * 10) / 10;
 
 /** The bar's numbers as one line: its label, then each series with its text. */
@@ -28,14 +28,14 @@ function column(chart, bar, at, slot, top) {
     base += bar.values[part];
     const y = tenth(FLOOR - (base / top) * (FLOOR - TOP));
     const height = tenth(((base - from) / top) * (FLOOR - TOP));
-    return svg("rect", `r${part}`, {
-      class: PARTS[part], x: String(x), y: String(y), width: String(tenth(width)), height: String(height), rx: "2",
-    }, { kids: [svg("title", "t", {}, { text: `${bar.label}: ${bar.texts[part]} ${name}` })] });
+    return svg("rect", `r${part}`, PARTS[part], {
+      x: String(x), y: String(y), width: String(tenth(width)), height: String(height), rx: "2",
+    }, { kids: [svg("title", "t", "", {}, { text: `${bar.label}: ${bar.texts[part]} ${name}` })] });
   });
   const label = at % every === 0
-    ? [svg("text", "x", { class: "ax", x: String(tenth(x + width / 2)), y: String(HEIGHT - 6), "text-anchor": "middle" }, { text: bar.label })]
+    ? [svg("text", "x", "ax", { x: String(tenth(x + width / 2)), y: String(HEIGHT - 6), "text-anchor": "middle" }, { text: bar.label })]
     : [];
-  return svg("g", `b${at}`, {}, { kids: [...rects, ...label] });
+  return svg("g", `b${at}`, "", {}, { kids: [...rects, ...label] });
 }
 
 /** A chart of stacked bars, with a legend when it has more than one series. Its accessible
@@ -46,12 +46,12 @@ export function chart(key, component) {
   const sums = bars.map((bar) => bar.values.reduce((sum, value) => sum + value, 0));
   const top = Math.max(1, ...sums) * 1.1;
   const slot = WIDTH / Math.max(1, bars.length);
-  const drawing = svg("svg", "plot", {
-    class: "chart-plot", viewBox: `0 0 ${WIDTH} ${HEIGHT}`, role: "img",
+  const drawing = svg("svg", "plot", "chart-plot", {
+    viewBox: `0 0 ${WIDTH} ${HEIGHT}`, role: "img",
     "aria-label": [title, ...bars.map((bar) => words(series, bar))].join(". "),
   }, {
     kids: [
-      svg("line", "floor", { class: "gl", x1: "0", x2: String(WIDTH), y1: String(FLOOR), y2: String(FLOOR) }),
+      svg("line", "floor", "gl", { x1: "0", x2: String(WIDTH), y1: String(FLOOR), y2: String(FLOOR) }),
       ...bars.map((bar, at) => column(component, bar, at, slot, top)),
     ],
   });

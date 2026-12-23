@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createMount } from "../frontend/mount.js";
 import { checkReply } from "../frontend/sdk/ui.js";
 import { view } from "../frontend/view.js";
 
@@ -38,4 +39,42 @@ test("a chart is refused without a series, past the bounds or with a bar of anot
     [{ series: ["a"], bars: [{ ...bar, values: [2 ** 32] }] }, "ui_malformed"],
   ];
   for (const [extra, code] of cases) assert.equal(verdict(chart(extra)).code, code, JSON.stringify(extra).slice(0, 80));
+});
+
+/** The little of a DOM element that mounting a chart touches. */
+class Element {
+  childNodes = [];
+  attrs = new Map();
+  style = { setProperty() {}, removeProperty() {} };
+  parentNode = null;
+  own = "";
+  constructor(tag) { this.tag = tag; }
+  set textContent(value) { this.own = value; }
+  set className(value) { this.attrs.set("class", value); }
+  setAttribute(name, value) { this.attrs.set(name, value); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  addEventListener() {}
+  insertBefore(node, ref) {
+    const at = ref === null ? this.childNodes.length : this.childNodes.indexOf(ref);
+    this.childNodes.splice(at, 0, node);
+    node.parentNode = this;
+  }
+  append(...nodes) { nodes.forEach((node) => this.insertBefore(node, null)); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  get nextSibling() { return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null; }
+}
+
+test("a chart mounts as SVG with its classes, bar titles and labels", () => {
+  const doc = { activeElement: null, createElement: (tag) => new Element(tag), createElementNS: (_ns, tag) => new Element(tag) };
+  const container = new Element("main");
+  const checked = verdict(chart());
+  createMount(doc, container, { retry() {}, act() {} }).update(view(checked.reply.page, "t"));
+  const nodes = [];
+  const collect = (node) => { nodes.push(node); node.childNodes.forEach(collect); };
+  collect(container);
+  const of = (tag) => nodes.filter((node) => node.tag === tag);
+  assert.equal(of("svg")[0].attrs.get("class"), "chart-plot");
+  assert.equal(of("rect")[0].attrs.get("class"), "s0");
+  assert.equal(of("title")[0].own, "06:00: 30 input");
+  assert.equal(of("text")[0].own, "06:00");
 });

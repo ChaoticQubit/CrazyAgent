@@ -39,6 +39,7 @@ function read(file) {
     imports.push({ from: resolve(dirname(file), from), names: names(list) });
     return "";
   });
+  if (/^export\s+let\b/mu.test(body)) throw new Error(`${file} exports a let, which importers would hold as a copy`);
   body = body.replace(DECLARED, (_, name) => {
     exports.push([name, name]);
     return "";

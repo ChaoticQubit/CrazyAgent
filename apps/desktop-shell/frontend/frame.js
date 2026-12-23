@@ -279,7 +279,9 @@ export function createFrame(env) {
   }
 
   function go(hash) {
-    const lost = [links, tabs, areas].some((region) => within(doc.activeElement, region));
+    const held = doc.activeElement;
+    const inside = within(held, shell);
+    const redrawn = [links, tabs, areas].some((region) => within(held, region));
     route = parseRoute(hash);
     if (route.name === "settings") route = { name: "settings", area: openArea(places, route.area) };
     const canonical = formatRoute(route);
@@ -292,7 +294,7 @@ export function createFrame(env) {
     if (later.parentNode === main) main.removeChild(later);
     syncRegion("main", main);
     drawLater();
-    if (lost) main.focus();
+    if (redrawn || (inside && !within(held, shell))) main.focus();
   }
 
   function refreshInert() {
