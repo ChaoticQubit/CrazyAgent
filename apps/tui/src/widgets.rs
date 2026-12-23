@@ -116,6 +116,11 @@ impl TextField {
         self
     }
 
+    /// The text cursor. Output: the number of characters before it.
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
     /// The typed text of a plain field.
     /// Input: none. Output: the text; a masked field returns nothing here.
     pub fn value(&self) -> &str {

@@ -78,6 +78,20 @@ pub fn modal(
     Some(drawn)
 }
 
+/// The lines of a whole page drawn in the body of the screen, not in a box: a dialog at the
+/// root shows its title as a heading. Inputs: the page, the width in cells, the theme and
+/// the glyphs. Output: the lines.
+pub fn page(page: &Page, budget: usize, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'static>> {
+    assert!(usize::from(page.root) < page.nodes.len());
+    let budget = budget.min(usize::from(WIDTH_CELLS_MAX));
+    let mut out = Vec::new();
+    if let Component::Dialog { title } = &page.nodes[usize::from(page.root)].component {
+        out.push(styled(one_line(title), Role::Heading, theme));
+    }
+    out.extend(lines(page, page.root, 0, budget, theme, glyphs));
+    out
+}
+
 /// The lines of one node and its children. Inputs: the page, the node index, its depth from
 /// the root (the root is 1), the body budget in cells, the theme and the glyph set. Output:
 /// the node's lines; splits, grids, tables and key-value lists stay within the budget.

@@ -41,6 +41,14 @@ fn components(source: &str) -> Vec<Component> {
     for _ in 0..PUMPS_MAX {
         match plugin.pump(Instant::now()) {
             Pump::Pending => std::thread::yield_now(),
+            Pump::Calls(calls) => {
+                for call in calls {
+                    plugin.answer(
+                        call.id,
+                        &serde_json::json!({ "refused": { "kind": "failed", "code": "sdk_transport_failed" } }),
+                    );
+                }
+            }
             Pump::Drawn(reply) => {
                 return reply
                     .page
@@ -77,7 +85,7 @@ fn the_shared_questions_page_draws_a_waiting_question_in_the_terminal_engine() {
 }
 
 #[test]
-fn the_shared_questions_page_says_so_while_the_terminal_serves_no_calls() {
+fn the_shared_questions_page_says_so_when_its_call_is_refused() {
     let drawn = components(QUESTIONS);
     assert!(says(&drawn, "Couldn't load questions."));
 }

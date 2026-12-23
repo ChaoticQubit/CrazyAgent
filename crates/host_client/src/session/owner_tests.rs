@@ -1,0 +1,260 @@
+use super::{ASKS_MAX, KEY_BYTES_MAX, Phase, Session};
+use crate::block_on;
+use crate::session::tests::{Reply, Stub};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use zeroize::Zeroizing;
+
+const NEEDS: &str = r#"{"refusal":{"kind":"rejected","code":"capability_needs_owner"}}"#;
+
+fn confirming(request: &Value) -> Reply {
+    match request["op"].as_str() {
+        Some("call") if request.get("confirm").is_none() => Reply::Say(NEEDS),
+        Some("confirm") => Reply::Text(format!(r#"{{"confirm":"{}"}}"#, "7".repeat(64))),
+        _ => Reply::Usual,
+    }
+}
+
+async fn remove(session: &Session) -> Value {
+    let input = json!({ "project": "one" });
+    session
+        .call("projects-ui", Phase::Act, "projects.remove", &input)
+        .await
+}
+
+#[test]
+fn a_call_that_needs_the_owner_raises_an_ask_and_sends_no_mint() {
+    block_on(async {
+        let stub = Stub::start(confirming).await;
+        let session = stub.session();
+        let answer = remove(&session).await;
+        assert_eq!(answer["reply"]["refused"]["code"], "capability_needs_owner");
+        assert_eq!(answer["ask"]["plugin"], "projects-ui");
+        assert_eq!(answer["ask"]["capability"], "projects.remove");
+        assert_eq!(answer["ask"]["words"], "Remove a project from CrazyAgent");
+        assert_eq!(answer["ask"]["detail"], "{\n  \"project\": \"one\"\n}");
+        assert_eq!(stub.count("confirm"), 0);
+    });
+}
+
+#[test]
+fn an_approved_ask_mints_for_the_held_input_and_spends_once() {
+    block_on(async {
+        let stub = Stub::start(confirming).await;
+        let session = stub.session();
+        let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
+        let done = session.settle(ticket, true, None).await;
+        assert_eq!(done["reply"]["ok"], 1, "{done}");
+        assert!(
+            !done.to_string().contains(&"7".repeat(64)),
+            "the token stays in the shell"
+        );
+        let seen = stub.seen.lock().unwrap().clone();
+        let calls: Vec<_> = seen
+            .iter()
+            .filter(|request| request["op"] == "call")
+            .collect();
+        let mint = seen
+            .iter()
+            .find(|request| request["op"] == "confirm")
+            .unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1]["confirm"], "7".repeat(64));
+        assert_eq!(calls[1]["input"], calls[0]["input"]);
+        assert_eq!(mint["input"], calls[0]["input"]);
+        assert_eq!(mint["session"], calls[0]["session"]);
+        drop(seen);
+        let again = session.settle(ticket, true, None).await;
+        assert_eq!(again["reply"]["refused"]["code"], "owner_ask_gone");
+        assert_eq!(stub.count("confirm"), 1);
+    });
+}
+
+#[test]
+fn a_declined_ask_and_a_released_plugin_send_nothing() {
+    block_on(async {
+        let stub = Stub::start(confirming).await;
+        let session = stub.session();
+        let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
+        let declined = session.settle(ticket, false, None).await;
+        assert_eq!(declined["reply"]["refused"]["code"], "owner_declined");
+        let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
+        session.close("projects-ui", true).await;
+        let released = session.settle(ticket, true, None).await;
+        assert_eq!(released["reply"]["refused"]["code"], "owner_ask_gone");
+        assert_eq!(stub.count("confirm"), 0);
+        assert_eq!(stub.count("call"), 2);
+    });
+}
+
+#[test]
+fn a_render_never_asks_and_the_held_asks_are_bounded() {
+    block_on(async {
+        let stub = Stub::start(confirming).await;
+        let session = stub.session();
+        let input = json!({ "project": "one" });
+        let rendered = session
+            .call("projects-ui", Phase::Render, "projects.remove", &input)
+            .await;
+        assert!(rendered.get("ask").is_none());
+        let unguarded = session
+            .call("projects-ui", Phase::Act, "projects.adopt", &input)
+            .await;
+        assert!(unguarded.get("ask").is_none());
+        for _ in 0..ASKS_MAX {
+            assert!(remove(&session).await.get("ask").is_some());
+        }
+        assert!(remove(&session).await.get("ask").is_none());
+    });
+}
+
+const WANTS_KEY: &str = r#"{"refusal":{"kind":"rejected","code":"secret_owner_entry_missing"},"ask":{"plugin":"model-access","hosts":["openrouter.ai"]}}"#;
+
+#[test]
+fn a_typed_key_goes_once_on_its_own_request_and_comes_back_nowhere() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("call") => Reply::Say(WANTS_KEY),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        let input = json!({ "draft": {} });
+        let answer = session
+            .call("models-ui", Phase::Act, "model.add", &input)
+            .await;
+        assert_eq!(answer["ask"]["kind"], "secret");
+        assert_eq!(answer["ask"]["asker"], "model-access");
+        assert_eq!(answer["ask"]["hosts"], json!(["openrouter.ai"]));
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        let key = Zeroizing::new("sk\"canary".to_owned());
+        let done = session.settle(ticket, true, Some(key)).await;
+        assert!(!done.to_string().contains("canary"), "{done}");
+        let seen = stub.seen.lock().unwrap().clone();
+        let paste = seen
+            .iter()
+            .find(|request| request["op"] == "paste")
+            .unwrap();
+        assert_eq!(paste["secret"], "736b2263616e617279");
+        assert_eq!(paste["plugin"], "model-access");
+        assert_eq!(paste["hosts"], json!(["openrouter.ai"]));
+        assert_eq!(paste["input"], seen[2]["input"]);
+        let carried = seen
+            .iter()
+            .filter(|request| request.get("secret").is_some());
+        assert_eq!(carried.count(), 1);
+    });
+}
+
+#[test]
+fn an_empty_or_long_key_sends_nothing() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("call") => Reply::Say(WANTS_KEY),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        for key in [String::new(), "k".repeat(KEY_BYTES_MAX + 1)] {
+            let answer = session
+                .call("models-ui", Phase::Act, "model.add", &json!({}))
+                .await;
+            let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+            let done = session
+                .settle(ticket, true, Some(Zeroizing::new(key)))
+                .await;
+            assert_eq!(done["reply"]["refused"]["code"], "owner_key_invalid");
+        }
+        assert_eq!(stub.count("paste"), 0);
+    });
+}
+
+fn folders(request: &Value) -> Reply {
+    match request["op"].as_str() {
+        Some("pick") if request["picking"] == "move_home" => Reply::Say(r#"{"pick":"981"}"#),
+        Some("pick") => Reply::Say(r#"{"done":true}"#),
+        Some("confirm") => Reply::Text(format!(r#"{{"confirm":"{}"}}"#, "7".repeat(64))),
+        _ => Reply::Usual,
+    }
+}
+
+fn picking(stub: &Stub) -> Session {
+    stub.session()
+        .with_picker(Arc::new(|_| Ok(Some("/picked".to_owned()))))
+}
+
+async fn ask_of(session: &Session, capability: &str, input: Value) -> Value {
+    session
+        .call("projects-ui", Phase::Act, capability, &input)
+        .await
+}
+
+#[test]
+fn a_home_move_sends_only_the_owners_folder_and_the_pick_it_was_given() {
+    block_on(async {
+        let stub = Stub::start(folders).await;
+        let session = picking(&stub);
+        let input = json!({ "target": "1" });
+        let answer = ask_of(&session, "projects.move_home", input).await;
+        assert_eq!(answer["ask"]["kind"], "folder");
+        assert!(
+            stub.seen.lock().unwrap().is_empty(),
+            "nothing is sent before the owner"
+        );
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        assert_eq!(session.choose(ticket).await, json!({ "path": "/picked" }));
+        let done = session.settle(ticket, true, None).await;
+        assert!(!done["reply"]["ok"].is_null(), "{done}");
+        let seen = stub.seen.lock().unwrap().clone();
+        let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
+        assert_eq!(pick["value"], "/picked");
+        let call = seen.iter().find(|request| request["op"] == "call").unwrap();
+        assert_eq!(call["input"], r#"{"target":"981"}"#);
+        assert_eq!(call["confirm"], "7".repeat(64));
+    });
+}
+
+#[test]
+fn a_folder_call_without_a_pick_sends_nothing() {
+    block_on(async {
+        let stub = Stub::start(folders).await;
+        let session = picking(&stub);
+        let answer = ask_of(&session, "owner.set_projects_folder", json!({})).await;
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        let done = session.settle(ticket, true, None).await;
+        assert_eq!(done["reply"]["refused"]["code"], "owner_declined");
+        assert!(stub.seen.lock().unwrap().is_empty());
+        let named = json!({ "name": "app" });
+        let answer = ask_of(&session, "owner.new_project_folder", named).await;
+        assert_eq!(answer["ask"]["kind"], "confirm");
+        assert_eq!(answer["ask"]["detail"], "app");
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        let done = session.settle(ticket, true, None).await;
+        assert_eq!(done["reply"]["ok"], json!({}));
+        assert_eq!(stub.count("pick"), 1);
+    });
+}
+
+#[test]
+fn a_release_that_arrives_late_leaves_the_new_pages_session_alone() {
+    block_on(async {
+        let stub = Stub::start(|_| Reply::Usual).await;
+        let session = stub.session();
+        let input = json!({});
+        let read = || session.call("usage", Phase::Render, "usage.read", &input);
+        assert!(session.admit("usage", 0).await);
+        read().await;
+        assert!(session.admit("usage", 1).await, "the new page calls first");
+        read().await;
+        session.release("usage", 0).await;
+        read().await;
+        assert_eq!(stub.count("close"), 1, "only the old page's session closed");
+        assert_eq!(stub.count("open"), 2);
+        assert!(
+            !session.admit("usage", 0).await,
+            "the old page stays closed"
+        );
+        session.release("usage", 1).await;
+        assert_eq!(stub.count("close"), 2);
+    });
+}

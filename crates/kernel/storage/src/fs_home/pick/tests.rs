@@ -139,20 +139,17 @@ fn the_table_holds_sixteen_picks_and_never_gives_an_id_twice() {
     );
     assert_eq!(picks.held(), PICKS_MAX);
     let ids: Vec<u64> = held.iter().map(|held| held.id()).collect();
-    assert_eq!(ids, (1..=PICKS_MAX as u64).collect::<Vec<_>>());
-    held.remove(0);
+    let distinct: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
+    assert_eq!(distinct.len(), PICKS_MAX);
+    let dropped = held.remove(0).id();
     let next = picks
         .mint(PROJECTS, PickKind::HomeTarget, EXCHANGE, target())
         .unwrap();
-    assert_eq!(
-        next.id(),
-        PICKS_MAX as u64 + 1,
-        "a dropped id is never reused"
-    );
+    assert!(!ids.contains(&next.id()), "{dropped} is never reused");
 }
 
 #[test]
-fn each_plugin_counts_its_own_ids_from_one() {
+fn each_pick_id_is_drawn_and_not_counted() {
     let picks = Picks::new();
     let first = picks
         .mint(PROJECTS, PickKind::HomeTarget, EXCHANGE, target())
@@ -160,7 +157,8 @@ fn each_plugin_counts_its_own_ids_from_one() {
     let second = picks
         .mint(OTHER, PickKind::HomeTarget, EXCHANGE, target())
         .unwrap();
-    assert_eq!((first.id(), second.id()), (1, 1));
+    assert_ne!(first.id(), second.id());
+    assert!(first.id() > u64::from(u16::MAX), "an id is no small counter");
     assert_eq!(
         picks.take(OTHER, second.id(), PickKind::HomeTarget, EXCHANGE),
         Ok(target())

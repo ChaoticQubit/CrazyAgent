@@ -25,7 +25,7 @@ use std::sync::Mutex;
 
 /// A dispatcher over the host store of a state root. Inputs: the root, the grants and the
 /// flag its writes are fenced by. Output: the dispatcher.
-fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
+pub(super) fn over(root: &Path, grants: &'static Grants, serving: &Arc<Serving>) -> Dispatch {
     let writer = store::open(root).unwrap();
     Dispatch::new(
         root.to_path_buf(),
@@ -424,7 +424,7 @@ fn a_saved_home_is_served_from_the_live_watch() {
 const VALUE: &str = "s3cr3t-value";
 
 #[derive(Default)]
-struct MemoryStore(Mutex<BTreeMap<SecretRef, Vec<u8>>>);
+pub(super) struct MemoryStore(pub(super) Mutex<BTreeMap<SecretRef, Vec<u8>>>);
 
 impl Store for MemoryStore {
     fn put(
@@ -471,7 +471,7 @@ fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
         .use_store(Arc::new(MemoryStore::default()));
     dispatch
         .security
-        .secrets()
+        .secrets(None)
         .keep(
             "keys-help",
             "token",
