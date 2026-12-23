@@ -2,6 +2,6 @@ plugin = "projects-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["model.read", "projects.events", "projects.read", "projects.write", "workflow.events", "workflow.read"]
+permissions = ["model.read", "projects.events", "projects.read", "projects.write", "workflow.cancel", "workflow.events", "workflow.read", "workflow.recover", "workflow.start"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

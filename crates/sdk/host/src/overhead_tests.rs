@@ -139,6 +139,10 @@ impl sdk::generated::fs::Provide for NoFs {
     ) -> Result<sdk::generated::fs::HomeMoved, Refusal> {
         unreachable!("the overhead rows call no fs capability")
     }
+
+    fn end_home_move(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        unreachable!("the overhead rows call no fs capability")
+    }
 }
 
 /// The model rows provider of the overhead rows, which never call it.

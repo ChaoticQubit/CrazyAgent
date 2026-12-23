@@ -16,9 +16,11 @@ const SENTENCES: Readonly<Record<string, string>> = {
   home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
   home_move_unreadable: "Your projects folder can't be read. Check its permissions.",
   home_move_too_many: "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved.",
-  home_move_in_progress: "An earlier move stopped part way. Quit CrazyAgent and open it again to finish it, then try again.",
+  home_move_in_progress: "An earlier move stopped part way. Finish or undo it in Settings, under Projects folder.",
   move_project_in_progress: "A project is being moved. Try again when it is done.",
-  home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
+  home_move_partial: "Some projects were moved and couldn't be moved back. Finish or undo the move in Settings, under Projects folder.",
+  home_move_folder_missing: "A project folder is in neither place. Put it back into one of the two folders, then try again.",
+  home_copy_unverified: "Two copies of a project differ. Keep the one you want, then try again. Nothing was removed.",
   home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
 };
 
@@ -41,7 +43,16 @@ export async function draw(host: Host): Promise<Tree> {
   const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
   const status = await home(host);
   if (!status.ok) return unread("Couldn't read your projects folder.");
-  const { set, readable } = status.value;
+  const { set, readable, unfinished } = status.value;
+  if (unfinished) {
+    return stack(
+      head,
+      ...noted(note),
+      text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
+      button("Finish moving", "home:finish"),
+      button("Undo the move", "home:undo"),
+    );
+  }
   return stack(
     head,
     ...noted(note),
@@ -62,6 +73,15 @@ export async function change(host: Host, move: boolean): Promise<void> {
   note = "ok" in answer
     ? { tone: "success", text: "Your projects moved to the new folder." }
     : problem("Couldn't move your projects folder.", answer.refused);
+}
+
+/** Finishes or undoes a move that stopped part way, the frame asking the owner first.
+ * Inputs: the bound host and whether to finish it. Output: none. */
+export async function end(host: Host, finish: boolean): Promise<void> {
+  const answer = await host.call("projects.end_move", { finish });
+  note = "ok" in answer
+    ? { tone: "success", text: finish ? "Your projects moved to the new folder." : "The move was undone." }
+    : problem(finish ? "Couldn't finish the move." : "Couldn't undo the move.", answer.refused);
 }
 
 /** Forgets what the last change left to say. */

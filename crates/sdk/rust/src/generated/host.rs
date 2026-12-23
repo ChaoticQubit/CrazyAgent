@@ -87,6 +87,21 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<agent_desk::BranchList, Refusal>;
 
+    /// Calls agent_desk.repository (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::Repository, Refusal>;
+
+    /// Calls agent_desk.create_repository (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<agent_desk::Accepted, Refusal>;
+
     /// Calls agent_desk.commit_owner_files (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_commit_owner_files(
         &self,
@@ -197,6 +212,21 @@ pub trait Host {
         &self,
         project: alloc::string::String,
     ) -> Result<agents::BranchList, Refusal>;
+
+    /// Calls agents.repository (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agents::Repository, Refusal>;
+
+    /// Calls agents.create_repository (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<agents::Accepted, Refusal>;
 
     /// Calls agents.commit_owner_files (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_commit_owner_files(
@@ -411,6 +441,9 @@ pub trait Host {
 
     /// Calls fs.move_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_move_home(&self, target: fs::Pick) -> Result<fs::HomeMoved, Refusal>;
+
+    /// Calls fs.end_home_move (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal>;
 
     /// Calls harness.list (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_list(&self) -> Result<alloc::vec::Vec<harness::HarnessRow>, Refusal>;
@@ -835,6 +868,12 @@ pub trait Host {
         program: alloc::string::String,
     ) -> Result<core::option::Option<programs::Pin>, Refusal>;
 
+    /// Calls project_policy.choices (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_choices(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<project_policy::PolicyChoices, Refusal>;
+
     /// Calls project_policy.get (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_get(
         &self,
@@ -928,6 +967,9 @@ pub trait Host {
         project: alloc::string::String,
         name: alloc::string::String,
     ) -> Result<projects::ProjectMoved, Refusal>;
+
+    /// Calls projects.end_move (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_end_move(&self, finish: bool) -> Result<(), Refusal>;
 
     /// Calls projects.move_home (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_move_home(

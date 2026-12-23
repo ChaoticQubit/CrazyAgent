@@ -23,9 +23,10 @@ const CHANGED_BYTES_MAX: usize = 32 * 1024;
 
 /// The app's own instruction set for one agent working alone: the project header, how its
 /// work lands, the shared project folders and, when the agent can ask the owner, how it asks.
-/// Inputs: the project folder and the asking rule, empty without the tool. Output: at most
+/// Inputs: the project folder, the project's access level and the asking rule, empty without
+/// the tool. Output: at most
 /// [`SET_BYTES_MAX`] bytes of markdown.
-pub(super) fn instruction_set(root: &Path, ask_rule: &str) -> String {
+pub(super) fn instruction_set(root: &Path, access: AgentAccess, ask_rule: &str) -> String {
     let folder = root.to_string_lossy();
     let name = root
         .file_name()
@@ -42,7 +43,7 @@ pub(super) fn instruction_set(root: &Path, ask_rule: &str) -> String {
     set.push_str(LANDING_RULES);
     set.push_str(&context_section(
         Some(root),
-        AgentAccess::Sandboxed,
+        access,
         &SharedFolders::default(),
     ));
     set.push_str(ask_rule);

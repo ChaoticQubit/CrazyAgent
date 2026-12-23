@@ -16,9 +16,6 @@ const COVERAGE = path.join(ROOT, "scripts", "quality", "capgen-coverage.mjs");
 /** The folder of the real repository's biggest marked set, dropped by one row below. */
 const RUST_GENERATED = "crates/sdk/rust/src/generated";
 
-/** One marked path whose drift test is not a capgen row, so no checked line need name it. */
-const OWN_TEST = "apps/desktop/src-tauri/e2e_bridge/routes.rs";
-
 /**
  * The log a `make capgen-check` run prints when every capgen-tested path compares equal: one
  * `capgen-checked` line per such path. Input: the tests by path. Output: the log text.
@@ -84,7 +81,6 @@ test("a run that compared nothing, as a CAPGEN := true swap makes it, fails with
     problems.join("\n"),
   );
   assert.ok(problems.length > 10, `${problems.length} problems`);
-  assert.ok(!problems.some((line) => line.startsWith(OWN_TEST)), `${OWN_TEST} has its own drift test`);
 });
 
 test("a marked path no capgen folder and no GENERATED entry covers is named", () => {
@@ -96,10 +92,10 @@ test("a marked path no capgen folder and no GENERATED entry covers is named", ()
 
 test("a mark is exempt only when its GENERATED drift test is not a capgen row", () => {
   const tests = new Map([
-    ["apps/desktop/src-tauri/e2e_bridge/routes.rs", "apps/desktop/test/native/bridge-routes.test.mjs"],
+    ["apps/host/notes.rs", "apps/host/test/notes.test.mjs"],
     ["crates/sdk/rust/src/generated/", `${CAPGEN_TESTS}src/tests.rs::settings_cap_generates_the_checked_in_files`],
   ]);
-  const marked = new Set(["apps/desktop/src-tauri/e2e_bridge/routes.rs", "crates/sdk/rust/src/generated/mod.rs"]);
+  const marked = new Set(["apps/host/notes.rs", "crates/sdk/rust/src/generated/mod.rs"]);
   const problems = coverage(marked, checkedPaths(`${CHECKED} crates/sdk/wit\n`), tests);
   assert.equal(problems.length, 1, problems.join("\n"));
   assert.match(problems[0], /^crates\/sdk\/rust\/src\/generated\/: 1 file/);

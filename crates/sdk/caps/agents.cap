@@ -88,6 +88,17 @@ capability agents.branches(project: text) -> BranchList
   needs: agents.read
   access: read
   words: "Read your project's branches"
+type Repository { state: text, files: u32, commit: list<text>, left_out: list<text>, digest: text }
+capability agents.repository(project: text) -> Repository
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "See whether agents can start in your project and what a first commit would hold"
+capability agents.create_repository(project: text, commit: list<text>, left_out: list<text>, digest: text) -> Accepted
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Make your project a git repository; commit what is listed, keep out what is left out"
 capability agents.commit_owner_files(project: text, message: text) -> Accepted
   tier: kernel
   needs: agents.manage

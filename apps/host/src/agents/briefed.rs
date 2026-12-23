@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use kernel_sandbox::policy::AgentAccess;
 use sdk::Refusal;
 use sdk::generated::context_rows::Edits;
 
@@ -29,10 +30,11 @@ impl Given {
         desk: &dyn Desk,
         project: &str,
         root: &Path,
+        access: AgentAccess,
         ask_rule: &str,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            set: brief::instruction_set(root, ask_rule),
+            set: brief::instruction_set(root, access, ask_rule),
             owner: desk.briefing(project)?.owner,
         })
     }

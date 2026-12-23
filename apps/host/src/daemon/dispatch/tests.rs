@@ -853,3 +853,32 @@ fn a_write_by_one_screen_is_polled_by_the_others_on_the_page() {
         assert_eq!(page.events.len(), 1, "{sibling}");
     }
 }
+
+#[test]
+fn a_saved_account_key_is_read_only_for_the_host_the_owner_approved() {
+    use crate::agents::Keys as _;
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let saver = super::security::Security::new(root.path());
+    saver.use_store(Arc::clone(&store) as _);
+    saver
+        .secrets(None)
+        .keep(
+            "model-access",
+            "account-3",
+            &SecretString::new(VALUE.as_bytes().to_vec()).unwrap(),
+            &["api.anthropic.com".to_owned()],
+        )
+        .unwrap();
+    let keys = super::SavedKeys::holding(root.path(), store);
+    let read = keys.key(3, "api.anthropic.com").expect("approved");
+    assert_eq!(read.expose(), VALUE);
+    assert_eq!(
+        keys.key(3, "evil.example").err(),
+        Some("agents_account_key_refused")
+    );
+    assert_eq!(
+        keys.key(4, "api.anthropic.com").err(),
+        Some("agents_account_key_missing")
+    );
+}

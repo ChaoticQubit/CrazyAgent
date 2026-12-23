@@ -355,6 +355,16 @@ function moveProject(
   return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
 }
 
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
 const MOVE_HOME             = {
   name: "projects.move_home",
   tier: "t1",
@@ -519,7 +529,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -580,9 +590,88 @@ return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
 const __m4 = (() => {
+const { roadmap, roadmapAccept, roadmapReject } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf, fromUtf8, prose } = __m3;
+const FAILURES                                      = {
+  overview_tab_changed: "Someone changed the roadmap since you opened it. Look it over and choose again.",
+  overview_no_proposal: "There is no proposed roadmap any more.",
+  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
+};
+
+let shown                                                                 = null;
+let reviewing = false;
+let note = "";
+
+const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
+
+function proposed(read         , proposal            )       {
+  if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
+  return stack(
+    heading("Proposed roadmap"),
+    ...(read.edited
+      ? [el({ kind: "notice", text: "You edited the roadmap. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
+      : []),
+    text("The roadmap now", "muted"),
+    read.text.length > 0 ? body(read.text) : text("Not written yet.", "muted"),
+    text("Proposed", "muted"),
+    body(proposal),
+    row(button("Accept", "roadmap:accept"), button("Reject", "roadmap:reject"), button("Close", "roadmap:close")),
+  );
+}
+
+async function roadmapSection(host      , project        )                                                              {
+  if (shown !== null && shown.project !== project) {
+    reviewing = false;
+    note = "";
+  }
+  const read = await roadmap(host, project);
+  if (!read.ok) {
+    shown = null;
+    const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
+    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
+  }
+  shown = { project, roadmap: read.value };
+  const { proposal } = read.value;
+  if (proposal === null) reviewing = false;
+  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
+  return {
+    tree: stack(
+      heading("Roadmap"),
+      ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+      ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
+    ),
+    waiting: proposal !== null,
+  };
+}
+
+async function settle(result                          )                {
+  const done = await result;
+  if (done.ok) {
+    reviewing = false;
+    return;
+  }
+  const code = codeOf(done.refusal);
+  note = FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
+}
+
+async function roadmapAct(host      , id        )                {
+  note = "";
+  if (id === "roadmap:review") reviewing = true;
+  if (id === "roadmap:close") reviewing = false;
+  if (shown === null || shown.roadmap.proposal === null) return;
+  const { project, roadmap: held } = shown;
+  if (id === "roadmap:accept") await settle(roadmapAccept(host, project, held.version, held.proposal_version));
+  if (id === "roadmap:reject") await settle(roadmapReject(host, project));
+}
+return { roadmapSection, roadmapAct };
+})();
+
+const __m5 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } = __m3;
+const { roadmapAct, roadmapSection } = __m4;
 const TABS                                                                    = [
   { id: "quick_info", label: "Quick info" },
   { id: "features", label: "Features" },
@@ -668,6 +757,15 @@ function panel(read          , about        )       {
   );
 }
 
+function queue(read          , roadmapWaits         )         {
+  const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
+  const buttons = [
+    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
+    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
+  ];
+  return buttons.length === 0 ? [] : [heading("Proposals waiting for you"), row(...buttons)];
+}
+
 function refused(what        , result                 )       {
   const code = result.ok ? "" : ` (${clean(codeOf(result.refusal))})`;
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
@@ -684,14 +782,17 @@ async function overviewPage(host      , id        )                {
   const name = await projectName(host, id);
   const read = await overview(host, id);
   const fields = await setup(host, id);
+  const plan = await roadmapSection(host, id);
   const tabs = TABS.map((each) => button(each.label, `tab:${each.id}`));
   const current = TABS.find((each) => each.id === selected)?.label ?? "Overview";
   return stack(
     heading(name === null ? "Project" : clean(name)),
+    ...(read.ok ? queue(read.value, plan.waiting) : []),
     row(...tabs),
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
+    plan.tree,
     fields.ok ? facts(fields.value) : refused("project details", fields),
     ...(read.ok && fields.ok ? [] : [button("Try again", "retry")]),
   );
@@ -706,7 +807,15 @@ async function settle(result                          )                         
 }
 
 async function overviewAct(host      , id        , inputs                                    )                {
+  if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
+  if (id.startsWith("roadmap:")) return roadmapAct(host, id);
   note = "";
+  if (id.startsWith("waiting:")) {
+    selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;
+    editing = null;
+    reviewing = true;
+    return;
+  }
   if (id.startsWith("tab:")) {
     selected = TABS.find((each) => each.id === id.slice("tab:".length))?.id ?? selected;
     editing = null;
@@ -735,7 +844,7 @@ async function overviewAct(host      , id        , inputs                       
 return { overviewPage, overviewAct };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeStoredPolicy(value              )       {
   return {
@@ -757,6 +866,16 @@ function decodeStoredPolicy(value      )               {
     hidden_paths: record.hidden_paths                     ,
     version: decodeU64(record.version),
   };
+}
+
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
 }
 
 const GET             = {
@@ -810,12 +929,111 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
+return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, INSTRUCTION_FILE, instructionFile };
 })();
 
-const __m6 = (() => {
-const { get, save } = __m5;
+const __m7 = (() => {
+const { choices, save } = __m6;
+const { button, clean, el, heading, stack, text } = __m0;
+const { codeOf } = __m3;
+const LEVELS                   = [
+  { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
+  { value: "own_branch", label: "Own branch", means: "Own branch: full git on its own branch in its own git folder; its work reaches your branch only when you Accept." },
+  { value: "full", label: "Full access", means: "" },
+];
+const NETWORKS                   = [
+  { value: "open", label: "Open", means: "Open: public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
+  { value: "https", label: "Port 443 only", means: "Port 443 only: public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
+  { value: "none", label: "None", means: "None: only the model the agent runs on." },
+];
+
+let shown                       = null;
+let note = "";
+
+function forgetChoices()       {
+  shown = null;
+  note = "";
+}
+
+const offered = (read               )                   =>
+  LEVELS.filter((level) => read.levels.some((each) => each.id === level.value && each.unavailable === ""));
+
+const usage = (row              )         => {
+  if (row.used) return row.installed ? "used by this project" : "used by this project, not found in your home folder";
+  return row.installed ? "installed, not used by this project" : "not found";
+};
+
+function segmented(id        , label        , list                  , value        )       {
+  return el({
+    kind: "segmented", id, label, choices: list.map((each) => ({ value: each.value, label: each.label })),
+    selected: Math.max(0, list.findIndex((each) => each.value === value)),
+  });
+}
+
+async function choicesSection(host      , project        )                {
+  const read = await choices(host, project);
+  if (!read.ok) {
+    shown = null;
+    return stack(
+      heading("Access level and network"),
+      el({ kind: "load_error", text: `Couldn't load the access level. (${clean(codeOf(read.refusal))})` }),
+      button("Try again", "retry"),
+    );
+  }
+  shown = read.value;
+  const levels = offered(read.value);
+  const unoffered = read.value.levels.filter((each) => each.unavailable !== "");
+  const stale = levels.every((each) => each.value !== read.value.access);
+  return stack(
+    heading("Access level and network"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
+    segmented("access", "Access", levels, read.value.access),
+    ...levels.map((each) => text(each.means, "muted")),
+    ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
+    segmented("network", "Network", NETWORKS, read.value.network),
+    ...NETWORKS.map((each) => text(each.means, "muted")),
+    text("Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
+    text("Lowering the level stops the agents and shells running above it. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
+    text("Toolchains agents may use", "muted"),
+    ...read.value.toolchains.map((row) =>
+      el({ kind: "switch", id: `toolchain-${row.id}`, label: `${clean(row.label)} (${usage(row)})`, on: row.allowed })),
+    text("A change reaches each agent and shell when it next starts.", "muted"),
+    button("Save access", "access-save", ["access", "network", ...read.value.toolchains.map((row) => `toolchain-${row.id}`)]),
+  );
+}
+
+function composed(held              , read               , inputs                                    )         {
+  const before = (held.policy === null ? {} : JSON.parse(held.policy))          ;
+  const changed = read.toolchains
+    .filter((row) => inputs[`toolchain-${row.id}`] !== undefined && (inputs[`toolchain-${row.id}`] === "true") !== row.allowed)
+    .map((row) => ({ toolchain: row.id, allowed: !row.allowed }));
+  const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
+  return JSON.stringify({
+    ...before,
+    access: inputs.access ?? read.access,
+    network: inputs.network ?? read.network,
+    toolchains: [...kept, ...changed],
+  });
+}
+
+async function saveChoices(host      , project        , held              , inputs                                    )                {
+  if (shown === null) return;
+  note = "";
+  const saved = await save(host, project, composed(held, shown, inputs), held.read_paths, held.hidden_paths, held.version);
+  if (saved.ok) return;
+  const code = codeOf(saved.refusal);
+  note = code === "stale_revision"
+    ? "Agent access changed since you opened it. The page now shows the saved access; make your change again."
+    : `The access wasn't saved (${clean(code)}).`;
+}
+return { forgetChoices, choicesSection, saveChoices };
+})();
+
+const __m8 = (() => {
+const { get, save } = __m6;
 const { button, clean, el, heading, row, stack, text } = __m0;
+const { choicesSection, forgetChoices, saveChoices } = __m7;
 const { codeOf } = __m3;
 const LISTS
 
@@ -846,6 +1064,7 @@ function forgetAccess()       {
   shown = null;
   drafts = {};
   note = "";
+  forgetChoices();
 }
 
 const stored = (held              , kind      )                    =>
@@ -890,6 +1109,7 @@ async function accessSection(host      , project        , mac         )         
   }
   return stack(
     heading("Agent access"),
+    await choicesSection(host, project),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0] ),
     folders(read.value, LISTS[1] ),
@@ -924,6 +1144,7 @@ async function commit(host      , project        , held              , kind     
 }
 
 async function accessAct(host      , project        , id        , inputs                                    )                {
+  if (id === "access-save" && shown !== null) await saveChoices(host, project, shown, inputs);
   const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
   note = "";
@@ -946,7 +1167,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { forgetAccess, accessSection, accessAct };
 })();
 
-const __m7 = (() => {
+const __m9 = (() => {
 const { remove } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
@@ -983,12 +1204,12 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m8 = (() => {
+const __m10 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m6;
+const { accessAct, accessSection, forgetAccess } = __m8;
 const { PLATFORMS, codeOf, projectName, prose } = __m3;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m7;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m9;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -1109,8 +1330,8 @@ return { settingsPage, settingsAct };
 })();
 
 const { el, reply } = __m0;
-const { overviewAct, overviewPage } = __m4;
-const { settingsAct, settingsPage } = __m8;
+const { overviewAct, overviewPage } = __m5;
+const { settingsAct, settingsPage } = __m10;
 
 const KINDS = ["projects.ProjectsChanged"];
 

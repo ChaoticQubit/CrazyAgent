@@ -316,6 +316,16 @@ function moveProject(
   return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
 }
 
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
 const MOVE_HOME             = {
   name: "projects.move_home",
   tier: "t1",
@@ -480,7 +490,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m2 = (() => {
@@ -1215,9 +1225,11 @@ const SENTENCES                                   = {
   home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
   home_move_unreadable: "Your projects folder can't be read. Check its permissions.",
   home_move_too_many: "Your projects folder holds more than 512 folders, more than CrazyAgent moves at once. Move some out, then try again. Nothing was moved.",
-  home_move_in_progress: "An earlier move stopped part way. Quit CrazyAgent and open it again to finish it, then try again.",
+  home_move_in_progress: "An earlier move stopped part way. Finish or undo it in Settings, under Projects folder.",
   move_project_in_progress: "A project is being moved. Try again when it is done.",
-  home_move_partial: "Some projects were moved and couldn't be moved back. Check both folders.",
+  home_move_partial: "Some projects were moved and couldn't be moved back. Finish or undo the move in Settings, under Projects folder.",
+  home_move_folder_missing: "A project folder is in neither place. Put it back into one of the two folders, then try again.",
+  home_copy_unverified: "Two copies of a project differ. Keep the one you want, then try again. Nothing was removed.",
   home_move_failed: "Couldn't move the folder. Nothing was removed. Try again.",
 };
 
@@ -1236,7 +1248,16 @@ async function draw(host      )                {
   const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
   const status = await home(host);
   if (!status.ok) return unread("Couldn't read your projects folder.");
-  const { set, readable } = status.value;
+  const { set, readable, unfinished } = status.value;
+  if (unfinished) {
+    return stack(
+      head,
+      ...noted(note),
+      text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
+      button("Finish moving", "home:finish"),
+      button("Undo the move", "home:undo"),
+    );
+  }
   return stack(
     head,
     ...noted(note),
@@ -1257,154 +1278,20 @@ async function change(host      , move         )                {
     : problem("Couldn't move your projects folder.", answer.refused);
 }
 
+async function end(host      , finish         )                {
+  const answer = await host.call("projects.end_move", { finish });
+  note = "ok" in answer
+    ? { tone: "success", text: finish ? "Your projects moved to the new folder." : "The move was undone." }
+    : problem(finish ? "Couldn't finish the move." : "Couldn't undo the move.", answer.refused);
+}
+
 function forget()       {
   note = null;
 }
-return { chooseFolder, draw, change, forget };
+return { chooseFolder, draw, change, end, forget };
 })();
 
 const __m7 = (() => {
-const { pools } = __m3;
-const { adopt, home, saveSetup } = __m1;
-const { actionable, button, clean, el, heading, row, stack, text } = __m2;
-const { PLATFORMS, codeOf, prose } = __m4;
-const { chooseFolder } = __m6;
-const RESEARCH                                                                = [
-  { value: "market_research", label: "Market research" },
-  { value: "competitor_research", label: "Competitor research" },
-  { value: "design_research", label: "Design research" },
-  { value: "front_end_design", label: "Front-end design" },
-  { value: "tech_stack_research", label: "Tech stack research" },
-];
-const NO_POOL = ":default";
-const INPUTS                    = [
-  "name", "about", "tech",
-  ...PLATFORMS.map((each) => `platform-${each.value}`),
-  ...RESEARCH.map((each) => `research-${each.value}`),
-];
-const SENTENCES                                   = {
-  home_folder_name: "Give the project a name without slashes or colons that doesn't start or end with a dot.",
-  home_folder_exists: "Your projects folder already has a folder with this name. Choose another project name, or add that folder from Home.",
-  home_folder_failed: "Couldn't make the project's folder. Check your projects folder.",
-  projects_home_unset: "Choose your projects folder first.",
-  projects_folder_unknown: "Your projects folder can't be read. Check its permissions.",
-  project_about_invalid: "The description is too long or has characters that can't be saved.",
-  tech_stack_too_long: "Pick at most 32 tech stack items.",
-  tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
-};
-
-const EMPTY        = { name: "", about: "", tech: "", platforms: [], research: [], pool: "" };
-
-let flow       = { step: "closed" };
-
-const creating = ()          => flow.step !== "closed";
-
-async function poolChoice(host      , chosen        )                  {
-  const listed = await pools(host);
-  if (!listed.ok || listed.value.pools.length === 0) return [];
-  const choices = [
-    { value: NO_POOL, label: "Default" },
-    ...listed.value.pools.filter((pool) => actionable(pool.id)).map((pool) => ({ value: pool.id, label: clean(pool.name) })),
-  ];
-  const selected = Math.max(0, choices.findIndex((each) => each.value === chosen));
-  return [
-    heading("Which accounts should this project use?"),
-    el({ kind: "select", id: "pool", label: "Account pool", choices, selected }),
-  ];
-}
-
-async function createPage(host      )                {
-  if (flow.step === "created") {
-    return stack(
-      heading(clean(`Created ${flow.name}`)),
-      row(
-        ...(actionable(flow.id) ? [button("Open project", `go:project:overview:${flow.id}`)] : []),
-        button("Back to projects", "new:cancel"),
-      ),
-    );
-  }
-  const status = await home(host);
-  const cancel = button("Cancel", "new:cancel");
-  if (!status.ok) return stack(el({ kind: "load_error", text: "Couldn't read your projects folder." }), button("Try again", "retry"), cancel);
-  if (!status.value.set) {
-    return stack(
-      heading("New project"),
-      text("Choose your projects folder first."),
-      ...(flow.step === "form" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : []),
-      row(button("Choose folder", "new:folder"), cancel),
-    );
-  }
-  if (flow.step !== "form") return stack(cancel);
-  const { draft, note } = flow;
-  const pool = await poolChoice(host, draft.pool);
-  return stack(
-    heading("New project"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    el({ kind: "field", id: "name", label: "Name", value: clean(draft.name), multiline: false }),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(draft.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(draft.tech), multiline: true }),
-    text("Platforms", "muted"),
-    ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
-    heading("What should agents start on?"),
-    text("Your picks are saved with the project. Starting research from here isn't in this build.", "muted"),
-    ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
-    ...pool,
-    row(button("Create project", "new:create", pool.length > 0 ? [...INPUTS, "pool"] : INPUTS), cancel),
-  );
-}
-
-function drafted(inputs                                  )        {
-  const on = (prefix        , each                            ) => inputs[`${prefix}-${each.value}`] === "true";
-  return {
-    name: (inputs.name ?? "").trim(),
-    about: inputs.about ?? "",
-    tech: inputs.tech ?? "",
-    platforms: PLATFORMS.filter((each) => on("platform", each)).map((each) => each.value),
-    research: RESEARCH.filter((each) => on("research", each)).map((each) => each.value),
-    pool: inputs.pool === undefined || inputs.pool === NO_POOL ? "" : inputs.pool,
-  };
-}
-
-function fields(draft       )              {
-  return {
-    about: draft.about,
-    tech_stack: draft.tech.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
-    platforms: PLATFORMS.filter((each) => draft.platforms.includes(each.value)).map((each) => each.value),
-    research: [...draft.research],
-    pool: draft.pool === "" ? null : draft.pool,
-  };
-}
-
-function problem(what        , refusal         )         {
-  const code = codeOf(refusal);
-  if (code === "owner_declined") return "";
-  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : clean(`${what} (${code})`);
-}
-
-async function create(host      , draft       , made               )                {
-  const back = (note        , folder               )       => ({ step: "form", draft, made: folder, note });
-  if (draft.name === "") return back("Give the project a name.", made);
-  if (made !== draft.name) {
-    const folder = await host.call("owner.new_project_folder", { name: draft.name });
-    if (!("ok" in folder)) return back(problem("Couldn't make the project's folder.", folder.refused), made);
-  }
-  const added = await adopt(host, draft.name);
-  if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
-  const saved = await saveSetup(host, added.value.id, fields(draft));
-  if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
-  return { step: "created", id: added.value.id, name: added.value.name };
-}
-
-async function createAct(host      , id        , inputs                                  )                {
-  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
-  else if (id === "new:cancel") flow = { step: "closed" };
-  else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
-  else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
-}
-return { creating, createPage, createAct };
-})();
-
-const __m8 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeRunView(value         )       {
   return {
@@ -1715,46 +1602,270 @@ function decodeWorkflowEvent(kind        , body      )                       {
 return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
 })();
 
-const __m9 = (() => {
-const { recovery, runs, status } = __m8;
-const { clean, el, heading, row, stack, text } = __m2;
+const __m8 = (() => {
+const { setup } = __m1;
+const { cancel, dismiss, recovery, retry, runs, start, status } = __m7;
+const { actionable, button, clean, el, heading, row, stack, text } = __m2;
+const { codeOf, utf8 } = __m4;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
   research: "Research",
   planning: "Roadmap planning",
   overview: "Overview",
 };
+const SENTENCES                                   = {
+  workflow_runs_full: "Too many runs are open. Cancel or dismiss one, then try again.",
+  workflow_run_unknown: "That run has already ended.",
+  workflow_recovery_not_retryable: "That run can't be tried again. Dismiss it instead.",
+  workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
+};
+const RESEARCH_FIELD = 0;
+const LIST_VALUE = 3;
+const ACT = /^run:(research|planning|cancel|retry|dismiss):(.+)$/u;
+
+let problem                                                             = null;
+let shown = "";
+
+function startInput(kinds                          )             {
+  const out           = [];
+  const length = (value        ) => out.push(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255);
+  length(kinds === null ? 0 : 1);
+  if (kinds !== null) {
+    out.push(RESEARCH_FIELD, LIST_VALUE);
+    length(kinds.length);
+    for (const kind of kinds) {
+      const bytes = utf8(kind);
+      length(bytes.length);
+      out.push(...bytes);
+    }
+  }
+  return Uint8Array.from(out);
+}
 
 const title = (workflow        )         => (Object.hasOwn(TITLES, workflow) ? TITLES[workflow]  : clean(workflow));
 
-const line = (name        , state        , tone                      )       =>
-  row(text(name), el({ kind: "status_chip", text: state, tone }));
+const line = (name        , state        , tone                      , ...buttons        )       =>
+  row(text(name), el({ kind: "status_chip", text: state, tone }), ...buttons);
 
 async function runsSection(host      , project        )                {
+  shown = project;
   const listed = await runs(host, null, RUNS_PAGE);
   const failed = await recovery(host, project);
+  const picked = await setup(host, project);
   const stuck = failed.ok ? failed.value.runs : [];
   const lines         = [];
+  const open = new Set(stuck.map((each) => each.workflow));
   for (const item of listed.ok ? listed.value.runs : []) {
     if (stuck.some((each) => each.run === item.run)) continue;
     const view = await status(host, item.run);
     if (!view.ok || view.value.project !== project) continue;
     const paused = view.value.paused !== null;
-    lines.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent"));
+    open.add(view.value.workflow);
+    lines.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent",
+      button("Cancel", `run:cancel:${item.run}`)));
   }
   for (const each of stuck) {
-    lines.push(line(title(each.workflow), "Failed", "warning"), text(clean(each.reason), "muted"));
+    lines.push(
+      line(title(each.workflow), "Failed", "warning",
+        ...(each.retry ? [button("Retry", `run:retry:${each.run}`)] : []), button("Dismiss", `run:dismiss:${each.run}`)),
+      text(clean(each.reason), "muted"),
+    );
   }
-  if (!listed.ok || !failed.ok) lines.push(text("Couldn't read this project's research and planning.", "warning"));
-  return lines.length === 0 ? stack() : stack(heading("Research and planning"), ...lines);
+  const known = listed.ok && failed.ok;
+  if (!known) lines.push(text("Couldn't read this project's research and planning.", "warning"));
+  const starts         = [];
+  if (known && actionable(project)) {
+    if (!open.has("research") && picked.ok && picked.value.research.length > 0) {
+      starts.push(button("Start research", `run:research:${project}`));
+    }
+    if (!open.has("planning")) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  }
+  if (starts.length > 0) lines.push(row(...starts));
+  const note = problem !== null && problem.project === project
+    ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
+    : [];
+  return lines.length === 0 && note.length === 0 ? stack() : stack(heading("Research and planning"), ...note, ...lines);
 }
-return { runsSection };
+
+function said(what        , refusal         )         {
+  const code = codeOf(refusal);
+  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : clean(`${what} (${code})`);
+}
+
+async function started(host      , project        , workflow                         ) {
+  if (workflow === "planning") return start(host, project, workflow, startInput(null));
+  const picked = await setup(host, project);
+  return picked.ok ? start(host, project, workflow, startInput(picked.value.research)) : picked;
+}
+
+async function runAct(host      , id        )                {
+  const [, verb, rest] = ACT.exec(id) ?? [];
+  if (verb === undefined || rest === undefined) return;
+  let done;
+  let what = "Couldn't start it.";
+  if (verb === "research" || verb === "planning") {
+    done = await started(host, rest, verb);
+  } else if (/^[0-9]{1,19}$/u.test(rest)) {
+    const run = BigInt(rest);
+    what = verb === "cancel" ? "Couldn't cancel it." : verb === "retry" ? "Couldn't try it again." : "Couldn't dismiss it.";
+    done = await (verb === "cancel" ? cancel : verb === "retry" ? retry : dismiss)(host, run);
+  } else {
+    return;
+  }
+  problem = done.ok || codeOf(done.refusal) === "owner_declined"
+    ? null
+    : { project: verb === "research" || verb === "planning" ? rest : shown, text: said(what, done.refusal) };
+}
+return { startInput, runsSection, runAct };
+})();
+
+const __m9 = (() => {
+const { pools } = __m3;
+const { adopt, home, saveSetup } = __m1;
+const { actionable, button, clean, el, heading, row, stack, text } = __m2;
+const { PLATFORMS, codeOf, prose } = __m4;
+const { chooseFolder } = __m6;
+const { runsSection } = __m8;
+const RESEARCH                                                                = [
+  { value: "market_research", label: "Market research" },
+  { value: "competitor_research", label: "Competitor research" },
+  { value: "design_research", label: "Design research" },
+  { value: "front_end_design", label: "Front-end design" },
+  { value: "tech_stack_research", label: "Tech stack research" },
+];
+const NO_POOL = ":default";
+const INPUTS                    = [
+  "name", "about", "tech",
+  ...PLATFORMS.map((each) => `platform-${each.value}`),
+  ...RESEARCH.map((each) => `research-${each.value}`),
+];
+const SENTENCES                                   = {
+  home_folder_name: "Give the project a name without slashes or colons that doesn't start or end with a dot.",
+  home_folder_exists: "Your projects folder already has a folder with this name. Choose another project name, or add that folder from Home.",
+  home_folder_failed: "Couldn't make the project's folder. Check your projects folder.",
+  projects_home_unset: "Choose your projects folder first.",
+  projects_folder_unknown: "Your projects folder can't be read. Check its permissions.",
+  project_about_invalid: "The description is too long or has characters that can't be saved.",
+  tech_stack_too_long: "Pick at most 32 tech stack items.",
+  tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
+};
+
+const EMPTY        = { name: "", about: "", tech: "", platforms: [], research: [], pool: "" };
+
+let flow       = { step: "closed" };
+
+const creating = ()          => flow.step !== "closed";
+
+async function poolChoice(host      , chosen        )                  {
+  const listed = await pools(host);
+  if (!listed.ok || listed.value.pools.length === 0) return [];
+  const choices = [
+    { value: NO_POOL, label: "Default" },
+    ...listed.value.pools.filter((pool) => actionable(pool.id)).map((pool) => ({ value: pool.id, label: clean(pool.name) })),
+  ];
+  const selected = Math.max(0, choices.findIndex((each) => each.value === chosen));
+  return [
+    heading("Which accounts should this project use?"),
+    el({ kind: "select", id: "pool", label: "Account pool", choices, selected }),
+  ];
+}
+
+async function createPage(host      )                {
+  if (flow.step === "created") {
+    return stack(
+      heading(clean(`Created ${flow.name}`)),
+      await runsSection(host, flow.id),
+      row(
+        ...(actionable(flow.id) ? [button("Open project", `go:project:overview:${flow.id}`)] : []),
+        button("Back to projects", "new:cancel"),
+      ),
+    );
+  }
+  const status = await home(host);
+  const cancel = button("Cancel", "new:cancel");
+  if (!status.ok) return stack(el({ kind: "load_error", text: "Couldn't read your projects folder." }), button("Try again", "retry"), cancel);
+  if (!status.value.set) {
+    return stack(
+      heading("New project"),
+      text("Choose your projects folder first."),
+      ...(flow.step === "form" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : []),
+      row(button("Choose folder", "new:folder"), cancel),
+    );
+  }
+  if (flow.step !== "form") return stack(cancel);
+  const { draft, note } = flow;
+  const pool = await poolChoice(host, draft.pool);
+  return stack(
+    heading("New project"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    el({ kind: "field", id: "name", label: "Name", value: clean(draft.name), multiline: false }),
+    el({ kind: "field", id: "about", label: "What is it about?", value: prose(draft.about), multiline: true }),
+    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(draft.tech), multiline: true }),
+    text("Platforms", "muted"),
+    ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
+    heading("What should agents start on?"),
+    text("Your picks are saved with the project. You can start research once it is created.", "muted"),
+    ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
+    ...pool,
+    row(button("Create project", "new:create", pool.length > 0 ? [...INPUTS, "pool"] : INPUTS), cancel),
+  );
+}
+
+function drafted(inputs                                  )        {
+  const on = (prefix        , each                            ) => inputs[`${prefix}-${each.value}`] === "true";
+  return {
+    name: (inputs.name ?? "").trim(),
+    about: inputs.about ?? "",
+    tech: inputs.tech ?? "",
+    platforms: PLATFORMS.filter((each) => on("platform", each)).map((each) => each.value),
+    research: RESEARCH.filter((each) => on("research", each)).map((each) => each.value),
+    pool: inputs.pool === undefined || inputs.pool === NO_POOL ? "" : inputs.pool,
+  };
+}
+
+function fields(draft       )              {
+  return {
+    about: draft.about,
+    tech_stack: draft.tech.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
+    platforms: PLATFORMS.filter((each) => draft.platforms.includes(each.value)).map((each) => each.value),
+    research: [...draft.research],
+    pool: draft.pool === "" ? null : draft.pool,
+  };
+}
+
+function problem(what        , refusal         )         {
+  const code = codeOf(refusal);
+  if (code === "owner_declined") return "";
+  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : clean(`${what} (${code})`);
+}
+
+async function create(host      , draft       , made               )                {
+  const back = (note        , folder               )       => ({ step: "form", draft, made: folder, note });
+  if (draft.name === "") return back("Give the project a name.", made);
+  if (made !== draft.name) {
+    const folder = await host.call("owner.new_project_folder", { name: draft.name });
+    if (!("ok" in folder)) return back(problem("Couldn't make the project's folder.", folder.refused), made);
+  }
+  const added = await adopt(host, draft.name);
+  if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
+  const saved = await saveSetup(host, added.value.id, fields(draft));
+  if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
+  return { step: "created", id: added.value.id, name: added.value.name };
+}
+
+async function createAct(host      , id        , inputs                                  )                {
+  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
+  else if (id === "new:cancel") flow = { step: "closed" };
+  else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
+  else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
+}
+return { creating, createPage, createAct };
 })();
 
 const { list } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { createAct, createPage, creating } = __m7;
-const { runsSection } = __m9;
+const { createAct, createPage, creating } = __m9;
+const { runAct, runsSection } = __m8;
 
 const KINDS = ["projects.ProjectsChanged"];
 const RUN_KINDS = [
@@ -1848,11 +1959,12 @@ async function nav(host      )                {
 async function render(host      , input             )                       {
   if (input.page === "nav") return reply(await nav(host), KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
-  return reply(creating() ? await createPage(host) : await grid(host), KINDS);
+  return creating() ? reply(await createPage(host), [...KINDS, ...RUN_KINDS]) : reply(await grid(host), KINDS);
 }
 
 async function act(host      , action                                                                             )                {
   if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;
   else if (action.id.startsWith("more:")) after = action.id.slice("more:".length);
 }

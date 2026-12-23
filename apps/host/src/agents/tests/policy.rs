@@ -1,0 +1,139 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
+use sdk::Refusal;
+use sdk::generated::agents::Provide;
+
+use super::{Case, PLUGIN, git};
+use crate::agents::Projects;
+use crate::project_policy::{LaunchPaths, new_project_policy};
+
+/// A fake harness that says what proxy it has, commits one file, and tries a listener on
+/// this computer directly and through the proxy.
+fn harness(port: u16) -> String {
+    format!(
+        "#!/bin/sh\n\
+         read -r task\n\
+         echo \"proxy=$HTTPS_PROXY\"\n\
+         echo mine > made.txt\n\
+         git add made.txt && git commit -qm mine && echo committed-$((1+1))\n\
+         curl -q -sS -m 5 --noproxy '*' http://127.0.0.1:{port}/ && echo reached-$((1+1))\n\
+         curl -q -sS -m 5 -f -p -x \"$HTTPS_PROXY\" http://localhost:{port}/ && echo reached-$((1+1))\n\
+         echo tried-$((1+1))\n\
+         while read -r line; do :; done\n"
+    )
+}
+
+struct Saved(PathBuf, Arc<Mutex<AgentPolicy>>);
+
+impl Projects for Saved {
+    fn root(&self, _: &str) -> Option<PathBuf> {
+        Some(self.0.clone())
+    }
+
+    fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        Ok(LaunchPaths::under(self.1.lock().expect("policy").clone()))
+    }
+}
+
+/// A case whose project has a saved policy, and the policy to change.
+pub(super) fn under(policy: AgentPolicy) -> (Case, Arc<Mutex<AgentPolicy>>) {
+    let mut case = Case::new();
+    let saved = Arc::new(Mutex::new(policy));
+    case.caps.projects = Box::new(Saved(case.project.clone(), saved.clone()));
+    (case, saved)
+}
+
+fn ran(policy: AgentPolicy) -> String {
+    let (case, _) = under(policy);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let port = listener.local_addr().expect("an address").port();
+    case.fake("claude", &harness(port));
+    let base = git(&case.project, &["rev-parse", "main"]);
+    let agent = case.start().expect("started");
+    case.printed(&agent, "tried-2");
+    let printed = case.caps.output(PLUGIN, agent.id, 0).expect("output");
+    assert_eq!(git(&case.project, &["rev-parse", "main"]), base);
+    String::from_utf8_lossy(&printed.data).into_owned()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_project_agent_has_its_own_git_and_reaches_nothing_on_this_computer() {
+    let printed = ran(new_project_policy());
+    assert!(printed.contains("committed-2"), "{printed}");
+    assert!(printed.contains("proxy=http://127.0.0.1:"), "{printed}");
+    assert!(!printed.contains("reached-2"), "{printed}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_sandboxed_agent_under_no_network_cannot_commit_and_reaches_only_its_proxy() {
+    let printed = ran(AgentPolicy {
+        network: AgentNetwork::None,
+        ..AgentPolicy::default()
+    });
+    assert!(!printed.contains("committed-2"), "{printed}");
+    assert!(printed.contains("proxy=http://127.0.0.1:"), "{printed}");
+    assert!(!printed.contains("reached-2"), "{printed}");
+}
+
+#[test]
+fn an_agent_with_its_own_branch_does_not_restart_once_the_project_is_sandboxed() {
+    let (case, saved) = under(new_project_policy());
+    if saved.lock().expect("policy").access != AgentAccess::OwnBranch {
+        return;
+    }
+    let agent = case.start().expect("started");
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    saved.lock().expect("policy").access = AgentAccess::Sandboxed;
+    let refused = case.caps.restart(PLUGIN, agent.id).expect_err("refused");
+    let code = "agent_access_lowered".into();
+    assert_eq!(refused, Refusal::Failed { code });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn lowering_the_level_ends_the_process_of_an_agent_started_above_it() {
+    let (case, saved) = under(new_project_policy());
+    case.fake(
+        "claude",
+        "#!/bin/sh\nread -r task\necho \"pid=$$.\"\nwhile read -r line; do :; done\n",
+    );
+    let agent = case.start().expect("started");
+    case.printed(&agent, "pid=");
+    let printed = case
+        .caps
+        .output(PLUGIN, agent.id.clone(), 0)
+        .expect("output");
+    let printed = String::from_utf8_lossy(&printed.data).into_owned();
+    let pid = printed
+        .split_once("pid=")
+        .and_then(|(_, rest)| rest.split_once('.'))
+        .map(|(pid, _)| pid.to_owned())
+        .expect("a process id");
+    let alive = || {
+        std::process::Command::new("/bin/kill")
+            .args(["-0", &pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("kill runs")
+            .success()
+    };
+    let state = || {
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        listed.items[0].state.clone()
+    };
+    case.caps.enforce_access();
+    assert_eq!(state(), "running", "nothing was lowered");
+    assert!(alive());
+    saved.lock().expect("policy").access = AgentAccess::Sandboxed;
+    case.caps.enforce_access();
+    assert_eq!(state(), "stopped");
+    assert!(crate::poll_support::poll_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(30),
+        || !alive()
+    ));
+}

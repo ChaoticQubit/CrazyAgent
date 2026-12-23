@@ -349,7 +349,10 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
         layout.clone(),
         places,
         Box::new(HostProjects(state_root.clone())),
-        Box::new(HostAccounts(state_root)),
+        Box::new(HostAccounts(
+            state_root.clone(),
+            Box::new(dispatch::SavedKeys::new(&state_root)),
+        )),
     )?;
     Ok(agents.with_desk(Arc::new(desk)))
 }

@@ -19,6 +19,9 @@ const NAME_BYTES_MAX: usize = 255;
 /// The capability that moves the projects folder to a picked place.
 const MOVE_HOME: &str = "projects.move_home";
 
+/// The capability that finishes or undoes a projects folder move that stopped part way.
+const END_MOVE: &str = "projects.end_move";
+
 /// What the owner picked, by the request that carries it: the first projects folder, a new
 /// folder in it, a place to move it to, or the end of a move that will not run.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -170,7 +173,9 @@ impl Dispatch {
             Picking::NewFolder => new_folder(&db, value).map(|()| None),
             Picking::DropMove => {
                 *moving = None;
-                end_move(&db, &self.state_root).map(|()| None)
+                move_home::drop_unstarted(&db, &self.state_root)
+                    .map(|()| None)
+                    .map_err(|_| crate::session::STORE_FAILED)
             }
             Picking::MoveHome => {
                 *moving = None;
@@ -196,12 +201,13 @@ impl Dispatch {
         }
     }
 
-    /// Runs the confirmed home move on the store's connection with no transaction open, since
+    /// Runs the confirmed home move, or its end, on the store's connection with no transaction open, since
     /// the move settles in transactions of its own around the disk work. Inputs: as
     /// [`Dispatch::call`]. Output: the reply.
     pub(super) fn move_home(
         &self,
         plugin: &'static str,
+        capability: &str,
         input: &[u8],
         confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
@@ -217,7 +223,7 @@ impl Dispatch {
             gateway = gateway.confirming(confirmed);
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
-        let result: Result<Vec<u8>, Refusal> = call_wire(&host, MOVE_HOME, input);
+        let result: Result<Vec<u8>, Refusal> = call_wire(&host, capability, input);
         let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         if result.is_ok() {
             *moving = None;
@@ -225,9 +231,9 @@ impl Dispatch {
         super::reply(result, true)
     }
 
-    /// Whether a call is the home move, which [`Dispatch::move_home`] runs.
+    /// Whether a call is the home move or its end, which [`Dispatch::move_home`] runs.
     pub(super) fn moves_home(phase: Phase, capability: &str) -> bool {
-        phase == Phase::Act && capability == MOVE_HOME
+        phase == Phase::Act && [MOVE_HOME, END_MOVE].contains(&capability)
     }
 }
 

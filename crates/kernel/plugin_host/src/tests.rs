@@ -8,6 +8,8 @@ use crate::manifest::{
 };
 use crate::permission::{Permission, Tier};
 
+mod unconfirmed_writes;
+
 /// Writes one `plugin.toml` into a fresh folder of its own. Inputs: a name unique per row
 /// and the text. Output: the folder.
 fn plugin_dir(name: &str, text: &str) -> PathBuf {
@@ -920,7 +922,7 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 33] = [
+const UI_SET: [&str; 36] = [
     "agent_desk.confirm",
     "agent_desk.read",
     "agent_desk.write",
@@ -953,7 +955,10 @@ const UI_SET: [&str; 33] = [
     "setup.write",
     "update.apply",
     "update.read",
+    "workflow.cancel",
     "workflow.read",
+    "workflow.recover",
+    "workflow.start",
 ];
 
 fn ui_held(word: &str) -> Result<(), &'static str> {
@@ -997,12 +1002,7 @@ fn a_ui_manifest_holding_any_other_capability_permission_is_refused_with_its_cod
         seen += 1;
     }
     assert!(seen > 0);
-    for word in [
-        "workflow.cancel",
-        "workflow.start",
-        "secrets.put",
-        "settings.write",
-    ] {
+    for word in ["secrets.put", "settings.write", "workflow.resume"] {
         assert!(!UI_PERMISSIONS.contains(&word), "{word}");
     }
     assert_eq!(

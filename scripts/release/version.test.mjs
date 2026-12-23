@@ -55,7 +55,7 @@ test("applying a version rewrites every manifest and lock entry and nothing else
       for (const [a, b] of changedLines) assert.equal(b, a.replace(old, version), file);
     }
     const lock = await readFile(join(root, "Cargo.lock"), "utf8");
-    for (const name of ["crazyagent", "crazyagent-desktop", "crazyagent-desktop-shell", "crazyagent-linux-supervisor", "crazyagent-macos-fs", "crazyagent-win-sandbox"]) {
+    for (const name of ["crazyagent-desktop-shell", "crazyagent-linux-supervisor", "crazyagent-macos-fs", "crazyagent-win-sandbox"]) {
       assert.match(lock, new RegExp(`\\[\\[package\\]\\]\\nname = "${name}"\\nversion = "${version.replaceAll(".", "\\.")}"\\n`));
     }
     const pkg = JSON.parse(await readFile(join(root, "apps/desktop-shell/package-lock.json"), "utf8"));

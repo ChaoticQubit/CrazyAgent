@@ -1,5 +1,7 @@
 use std::collections::HashMap;
+use std::fs;
 use std::io;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,11 +10,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
-use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues};
+use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
 use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
-use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
+use kernel_sandbox::model_proxy::ModelProxy;
+use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_security::secret::SecretString;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
@@ -20,7 +24,7 @@ use sdk::generated::agents::{
     LeftoverList, SignIn,
 };
 
-use crate::layout::{HostLayout, agent_sandbox_running};
+use crate::layout::{Checkout, HostLayout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
@@ -34,8 +38,12 @@ mod finished;
 mod git;
 pub(crate) mod host;
 mod land;
+mod own_branch;
 mod page;
+mod reach;
 mod records;
+mod relay;
+mod repository;
 mod sign_in;
 pub(crate) mod terminal;
 #[cfg(test)]
@@ -102,6 +110,22 @@ pub struct Picked {
     pub id: u64,
     pub account: Account,
     pub model: Option<String>,
+    /// The saved key of a keyed account, which only the run's relay ever holds.
+    pub key: Option<SavedKey>,
+}
+
+/// A saved key and the one address it is sent to.
+pub struct SavedKey {
+    pub upstream: String,
+    pub value: Arc<SecretString>,
+}
+
+/// The owner's saved model keys.
+pub trait Keys: Send + Sync {
+    /// The key of an account, for requests to one host only. Inputs: the account's number
+    /// and the host key of the address. Output: the key, or a refusal code, which a host
+    /// the owner did not approve the key for gives.
+    fn key(&self, account: u64, host: &str) -> Result<SecretString, &'static str>;
 }
 
 /// The owner's model accounts.
@@ -122,6 +146,19 @@ pub trait Accounts: Send + Sync {
     fn record_sign_in(&self, account: u64, signed_in: bool);
 }
 
+/// A harness that has started: its run and everything that lives as long as it.
+struct Spawned {
+    access: AgentAccess,
+    relay: Option<relay::Relay>,
+    run: RunId,
+    driver: Driver,
+    credential: Option<Credential>,
+    installed: InstalledSandbox,
+    proxy: Option<ModelProxy>,
+    /// What the harness was given, none without a desk.
+    given: Option<Given>,
+}
+
 /// One started harness: its run, its files, the sandbox it runs in and the account it
 /// still holds.
 struct Live {
@@ -136,16 +173,13 @@ struct Live {
     given: Option<Given>,
     leaves: Leaves,
     _installed: InstalledSandbox,
+    /// The access level the run started with.
+    access: AgentAccess,
+    /// Carries the run's traffic and closes with it.
+    _proxy: Option<ModelProxy>,
+    /// Holds a keyed account's key and closes with the run.
+    _relay: Option<relay::Relay>,
 }
-
-/// What a spawned harness leaves to hold.
-type Spawned = (
-    RunId,
-    Driver,
-    Option<Credential>,
-    InstalledSandbox,
-    Option<Given>,
-);
 
 /// What the provider holds between calls.
 struct Held {
@@ -301,7 +335,16 @@ impl AgentCaps {
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
         let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
         match self.spawn(record, picked, start, &leaves, screen) {
-            Ok((run, driver, credential, installed, given)) => {
+            Ok(Spawned {
+                run,
+                driver,
+                credential,
+                installed,
+                proxy,
+                access,
+                relay,
+                given,
+            }) => {
                 let codex = record.harness == "codex";
                 let followed = (codex || screen.is_none()).then(|| {
                     usage::Follower::start(usage::Source {
@@ -336,6 +379,9 @@ impl AgentCaps {
                         usage,
                         leaves,
                         _installed: installed,
+                        access,
+                        _proxy: proxy,
+                        _relay: relay,
                     },
                 );
                 Ok(())
@@ -364,6 +410,16 @@ impl AgentCaps {
         let identity = landing::engine_identity();
         let state = text(self.layout.state_root())?;
         let owner_home = std::env::var("HOME").map_err(|_| failed("agents_home_unset"))?;
+        let relayed = picked
+            .key
+            .as_ref()
+            .map(|saved| relayed(saved, &leaves.home))
+            .transpose()
+            .map_err(failed)?;
+        let (relay, account) = match relayed {
+            Some((relay, account)) => (Some(relay), account),
+            None => (None, picked.account.clone()),
+        };
         let built = build(&Launch {
             harness: known_harness(&record.harness).map_err(rejected)?,
             start,
@@ -375,7 +431,7 @@ impl AgentCaps {
             data_root_25: state,
             model: picked.model.clone(),
             tools: true,
-            account: picked.account.clone(),
+            account: account.clone(),
             git_identity: GitIdentity {
                 name: identity.name.clone(),
                 email: identity.email.clone(),
@@ -383,16 +439,23 @@ impl AgentCaps {
         })
         .map_err(rejected)?;
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
-        let (harness, endpoints) = harness_of(codex, &picked.account, picked.model.as_deref());
-        let remotes = endpoints
-            .into_iter()
-            .map(SandboxRemote::for_endpoint)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|_| rejected("agents_endpoint_refused"))?;
+        let (harness, endpoints) = harness_of(codex, &account, picked.model.as_deref());
+        let paths = self.projects.launch_paths(&record.project)?;
+        let access = paths.policy().access;
+        if record.own_branch && access == AgentAccess::Sandboxed {
+            return Err(failed("agent_access_lowered"));
+        }
+        let choice = paths.policy().network;
+        let reach = reach::reach(
+            choice,
+            i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
+            &endpoints,
+        )
+        .map_err(failed)?;
         let given = self
             .desk
             .as_deref()
-            .map(|desk| Given::read(desk, &record.project, &record.root, ""))
+            .map(|desk| Given::read(desk, &record.project, &record.root, access, ""))
             .transpose()?;
         let mut argv = built.argv;
         if let Some(given) = &given {
@@ -408,10 +471,14 @@ impl AgentCaps {
             &worktree,
             &leaves.home,
             &leaves.folder.join("tmp"),
-            SandboxNetwork::Only(remotes),
+            reach.network,
             &leaves.profile,
             Some(Path::new(program)),
-            &self.projects.launch_paths(&record.project)?,
+            &paths,
+            match record.own_branch {
+                true => Checkout::Own,
+                false => Checkout::Linked,
+            },
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");
@@ -441,17 +508,41 @@ impl AgentCaps {
             tools: true,
             identity_name: &identity.name,
             identity_email: &identity.email,
+            proxy: reach.proxy.as_ref().map(|proxy| Proxy {
+                port: proxy.port(),
+                direct_loopback: reach.direct,
+            }),
         };
         let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
             .map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
                 .map_err(failed)?;
-            return Ok((run, Driver::Terminal, credential, installed, given));
+            let driver = Driver::Terminal;
+            let proxy = reach.proxy;
+            return Ok(Spawned {
+                access,
+                relay,
+                given,
+                run,
+                driver,
+                credential,
+                installed,
+                proxy,
+            });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
-            Ok(driver) => Ok((run, driver, credential, installed, given)),
+            Ok(driver) => Ok(Spawned {
+                access,
+                relay,
+                given,
+                run,
+                driver,
+                credential,
+                installed,
+                proxy: reach.proxy,
+            }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);
                 Err(failed(code))
@@ -618,10 +709,9 @@ impl AgentCaps {
     fn open_shells(&self, held: &Held) -> usize {
         held.shells
             .values()
-            .filter(|(owner, run)| {
-                self.runs
-                    .read(*owner, *run, 0)
-                    .is_ok_and(|read| !read.ended)
+            .filter(|shell| {
+                let (owner, run) = shell.run;
+                self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
             })
             .count()
     }
@@ -653,8 +743,8 @@ impl AgentCaps {
         }
         held.closing = true;
         held.sign_ins = sign_in::SignIns::default();
-        for (owner, run) in std::mem::take(&mut held.shells).into_values() {
-            let _ = self.runs.stop(owner, run);
+        for shell in std::mem::take(&mut held.shells).into_values() {
+            let _ = self.runs.stop(shell.run.0, shell.run.1);
         }
         for id in running {
             self.halt(&mut held, &id)?;
@@ -695,6 +785,21 @@ impl AgentCaps {
 }
 
 impl agents::Provide for AgentCaps {
+    fn repository(&self, _: &'static str, project: String) -> Result<agents::Repository, Refusal> {
+        self.repository_of(&project)
+    }
+
+    fn create_repository(
+        &self,
+        _: &'static str,
+        project: String,
+        commit: Vec<String>,
+        left_out: Vec<String>,
+        digest: String,
+    ) -> Result<agents::Accepted, Refusal> {
+        self.created_repository(&project, &commit, &left_out, &digest)
+    }
+
     fn start(
         &self,
         _: &'static str,
@@ -997,6 +1102,40 @@ struct Asked {
 }
 
 impl AgentCaps {
+    /// Stops every running agent and project shell that started with more access than its
+    /// project now allows, or whose project's saved access no longer launches.
+    pub(crate) fn enforce_access(&self) {
+        let mut held = self.held();
+        let over = |project: &str, started: AgentAccess| match self.projects.launch_paths(project) {
+            Ok(paths) => started.wider_than(paths.policy().access),
+            Err(_) => true,
+        };
+        let agents: Vec<String> = held
+            .live
+            .iter()
+            .filter(|(id, live)| {
+                Self::record(&held, id).is_ok_and(|record| over(&record.project, live.access))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in agents {
+            if let Err(refusal) = self.halt(&mut held, &id) {
+                eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
+            }
+        }
+        let shells: Vec<String> = held
+            .shells
+            .iter()
+            .filter(|(_, shell)| over(&shell.project, shell.access))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in shells {
+            if let Some(shell) = held.shells.remove(&id) {
+                let _ = self.runs.stop(shell.run.0, shell.run.1);
+            }
+        }
+    }
+
     /// The rest of a start once an account is picked: record, worktree, harness.
     fn started(
         &self,
@@ -1011,9 +1150,12 @@ impl AgentCaps {
             harness,
             task,
         } = asked;
+        let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
-        let base = git.id(&Verb::Head).map_err(failed)?;
+        let base = git
+            .id(&Verb::Head)
+            .map_err(|_| failed("agents_project_no_commit"))?;
         let target = git.current_branch().map_err(failed)?;
         let now = now_ms();
         let id = format!("ag-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
@@ -1031,12 +1173,25 @@ impl AgentCaps {
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
+            own_branch: access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;
         let launched = self
             .checkout(&record, &Self::worktree(&record))
             .map_err(failed)
-            .and_then(|()| self.launch(held, &record, picked, screen));
+            .and_then(|()| {
+                if record.own_branch {
+                    own_branch::give(
+                        &record.root,
+                        &Self::worktree(&record),
+                        &Self::lease(&record).gitdir,
+                        &record.branch,
+                        &record.base,
+                    )
+                    .map_err(failed)?;
+                }
+                self.launch(held, &record, picked, screen)
+            });
         if let Err(refusal) = launched {
             self.abandon(held, &record);
             return Err(refusal);
@@ -1051,8 +1206,8 @@ impl Drop for AgentCaps {
     fn drop(&mut self) {
         let mut held = self.held();
         held.sign_ins = sign_in::SignIns::default();
-        for (owner, run) in std::mem::take(&mut held.shells).into_values() {
-            let _ = self.runs.stop(owner, run);
+        for shell in std::mem::take(&mut held.shells).into_values() {
+            let _ = self.runs.stop(shell.run.0, shell.run.1);
         }
         for (_, live) in held.live.drain() {
             if let Some(usage) = &live.usage {
@@ -1091,6 +1246,32 @@ fn write_line(
         runs.write(owner, run, chunk)?;
     }
     Ok(())
+}
+
+/// The file in an agent's home that holds its relay token, which is not a key.
+const TOKEN_FILE: &str = ".key-relay-token";
+
+/// Starts a keyed account's relay and writes the token the harness sends it into the
+/// agent's home. Inputs: the saved key and the home. Output: the relay and the account the
+/// harness is launched as, or a refusal code.
+fn relayed(saved: &SavedKey, home: &Path) -> Result<(relay::Relay, Account), &'static str> {
+    const UNWRITTEN: &str = "agents_home_unwritten";
+    let relay = relay::Relay::start(&saved.upstream, Arc::clone(&saved.value))?;
+    let file = home.join(TOKEN_FILE);
+    let _ = fs::remove_file(&file);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(&file)
+        .and_then(|mut open| open.write_all(relay.token().as_bytes()))
+        .map_err(|_| UNWRITTEN)?;
+    let account = Account::Keyed {
+        key_file: file.to_str().ok_or("agents_path_not_text")?.to_owned(),
+        base_url: Some(relay.base_url()),
+    };
+    Ok((relay, account))
 }
 
 /// The kernel's harness of a launch and the addresses it may reach. Inputs: whether it is

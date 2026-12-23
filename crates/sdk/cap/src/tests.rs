@@ -53,20 +53,33 @@ fn settings_cap_parses_to_its_ast() {
                 ],
             }],
             handles: vec![],
-            capabilities: vec![Capability {
-                name: "settings.save_quit".to_owned(),
-                inputs: vec![quit()],
-                output: None,
-                tier: Tier::Kernel,
-                needs: "settings.write".to_owned(),
-                access: Access::Write,
-                confirm: false,
-                words: "Change what team agents do when the app quits".to_owned(),
-                emits: vec![Event {
-                    kind: "AgentQuitSaved".to_owned(),
-                    fields: vec![quit()],
-                }],
-            }],
+            capabilities: vec![
+                Capability {
+                    name: "settings.save_quit".to_owned(),
+                    inputs: vec![quit()],
+                    output: None,
+                    tier: Tier::Kernel,
+                    needs: "settings.write".to_owned(),
+                    access: Access::Write,
+                    confirm: false,
+                    words: "Change what team agents do when the app quits".to_owned(),
+                    emits: vec![Event {
+                        kind: "AgentQuitSaved".to_owned(),
+                        fields: vec![quit()],
+                    }],
+                },
+                Capability {
+                    name: "settings.quit".to_owned(),
+                    inputs: vec![],
+                    output: Some(named("QuitSettings")),
+                    tier: Tier::Kernel,
+                    needs: "settings.read".to_owned(),
+                    access: Access::Read,
+                    confirm: false,
+                    words: "Read what happens to team agents when the app quits".to_owned(),
+                    emits: vec![],
+                }
+            ],
             event_words: None,
         }
     );

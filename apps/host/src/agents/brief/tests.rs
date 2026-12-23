@@ -6,6 +6,7 @@ use super::*;
 fn the_set_is_the_2_4_4_text_in_its_order() {
     let set = instruction_set(
         Path::new("/w/projects/demo"),
+        AgentAccess::Sandboxed,
         "\n## Asking the owner\n\nrule\n",
     );
     assert!(

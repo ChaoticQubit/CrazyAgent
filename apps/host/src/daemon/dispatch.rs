@@ -52,6 +52,7 @@ mod owner_pick;
 mod paste;
 mod running;
 mod security;
+pub(crate) use security::SavedKeys;
 
 #[cfg(test)]
 mod paste_tests;
@@ -218,7 +219,7 @@ impl Dispatch {
         turn: &Turn,
     ) -> Vec<u8> {
         if Self::moves_home(phase, capability) {
-            let reply = self.move_home(plugin, input, confirmed);
+            let reply = self.move_home(plugin, capability, input, confirmed);
             self.log_refusals();
             return reply;
         }
@@ -237,6 +238,12 @@ impl Dispatch {
             _ => self.read(plugin, capability, input, confirmed, turn),
         };
         self.log_refusals();
+        #[cfg(unix)]
+        if capability == "project_policy.save"
+            && let Some(agents) = self.agents.as_deref()
+        {
+            agents.enforce_access();
+        }
         match turn.asked() {
             Some(asker) => asking(reply, asker, &paste::hosts_of(capability, input)),
             None => reply,
