@@ -164,6 +164,7 @@ export function createFrame(env) {
       show: (state) => show(plugin, state),
       settled: () => {
         plugin.acted = true;
+        plugin.dirty ||= !plugin.stale;
         flush(plugin);
       },
       answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
