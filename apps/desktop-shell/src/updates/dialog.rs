@@ -7,11 +7,12 @@ const INSTALL: &str = "Install and restart";
 const VERSION_CHARS_MAX: usize = 64;
 const TITLE: &str = "CrazyAgent";
 
-fn question(agents: u64) -> String {
+fn question(running: u64) -> String {
     format!(
-        "CrazyAgent was updated, but its background service is still the old one and runs \
-         {agents} agent(s). Stopping it ends them now; their work so far stays on disk. Keep \
-         running lets them finish, and you are asked again when you next open the app."
+        "CrazyAgent was updated, but its background service is still the old one and has \
+         {running} running task(s): agents, terminals, sign-ins, harness installs or workflow \
+         runs. Stopping it ends them now; their work so far stays on disk. Keep running lets \
+         them finish, and you are asked again when you next open the app."
     )
 }
 
@@ -51,10 +52,10 @@ fn show(_: &str, _: &str, _: &str) -> bool {
     false
 }
 
-/// Asks the owner, in the OS's own dialog that no page can answer, whether the running agents
-/// may be stopped. Input: how many run. Output: true only for an explicit yes.
-pub fn stop_agents(agents: u64) -> bool {
-    show(&question(agents), KEEP, STOP)
+/// Asks the owner, in the OS's own dialog that no page can answer, whether the running work
+/// may be stopped. Input: how many pieces run. Output: true only for an explicit yes.
+pub fn stop_agents(running: u64) -> bool {
+    show(&question(running), KEEP, STOP)
 }
 
 /// The offer of a release, its version cut to the characters a version holds so no feed can

@@ -72,7 +72,7 @@ function found(installs: boolean): Tree[] {
     text(clean(`CrazyAgent ${version} is available. You have ${current_version}.`)),
     ...(notes === null ? [] : [text(clean(notes), "muted")]),
     ...(installs ? [
-      text("CrazyAgent keeps running while it installs. Restarting afterwards stops running agents.", "muted"),
+      text("CrazyAgent keeps running while it installs. After the restart it asks before it stops anything still running.", "muted"),
       button("Download and install", "updates:install"),
     ] : []),
     button("Check again", "updates:check"),
@@ -98,7 +98,7 @@ function status(progress: UpdateProgress): Tree[] {
     case "installing": return [text(`Installing ${named}.`), text("Installing...", "muted")];
     case "installed": return [
       text(`${named} is installed. Restart to finish.`),
-      text("Restarting stops the agents that are running.", "muted"),
+      text("CrazyAgent asks before it stops anything still running.", "muted"),
       button("Restart now", "updates:restart"),
     ];
     case "failed": return failedInstall(progress);

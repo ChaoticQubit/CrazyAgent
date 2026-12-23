@@ -35,7 +35,7 @@ enum Found {
     Gone,
     Same,
     Newer,
-    /// Another build that is not newer, with the agents it runs.
+    /// Another build that is not newer, with the pieces of work it runs.
     Other(u64),
     /// A host that names no version, which predates this exchange and cannot be stopped.
     Mute,
@@ -105,12 +105,13 @@ async fn stop(endpoint: &Path, stop_agents: bool) {
 /// The link the app starts with, once the host behind it is one this app may use.
 ///
 /// A host of this build is used. A newer one is left alone and the app says to update. A host
-/// of another build is replaced, at once when it runs no agent and otherwise only when
-/// `agree` says the owner lets those agents be stopped; without that word it keeps running
-/// with its agents and the app stays connected to it, asking again at the next start.
+/// of another build is replaced, at once when it runs nothing (no agent, terminal, sign-in,
+/// harness install or workflow run) and otherwise only when `agree` says the owner lets that
+/// work be stopped; without that word it keeps running and the app stays connected to it,
+/// asking again at the next start.
 ///
 /// Inputs: the started sidecar and its link, the owner's answer for a count of running
-/// agents, and how to start this app's own host. Output: the sidecar and link to use.
+/// work, and how to start this app's own host. Output: the sidecar and link to use.
 pub fn settle(
     (sidecar, link): (Option<Sidecar>, Link),
     agree: impl Fn(u64) -> bool,
