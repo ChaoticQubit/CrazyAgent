@@ -91,3 +91,15 @@ test("no saved folder, refused reads and a refused adopt each say so or hide", a
   await gone.act("adopt:0");
   assert.ok(texts(await drawn(gone)).includes("That folder is no longer in your projects folder."));
 });
+
+test("setup counts 40 accounts by paging within the host's page limit", async () => {
+  const all = Array.from({ length: 40 }, (_, at) => account(at + 1, `A${at + 1}`, true));
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "model.accounts": ({ after, limit }) => {
+      const from = after === null ? 0 : all.findIndex((item) => item.id === String(after)) + 1;
+      return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
+    },
+    "model.pools": ok({ pools: [] }),
+  }));
+  assert.ok(texts(await drawn(plugin)).includes("40 accounts are ready for agents."));
+});

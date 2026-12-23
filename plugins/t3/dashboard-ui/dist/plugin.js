@@ -1452,12 +1452,27 @@ return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, enc
 const __m7 = (() => {
 const { accounts, pools } = __m6;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
+
+async function firstAccounts(host      )                                     {
+  const found            = [];
+  let after                       = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last                      = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
 
 async function readSetup(host      )                 {
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const grouped = await pools(host);
-  return { accounts: owned.ok ? owned.value.items : null, pools: grouped.ok ? grouped.value.pools.length : null };
+  return { accounts: owned, pools: grouped.ok ? grouped.value.pools.length : null };
 }
 
 function accountBody(owned                    )         {

@@ -4,16 +4,33 @@ import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
-const ACCOUNTS_PAGE = 64;
+const ACCOUNTS_PAGE = 32;
+const ACCOUNT_PAGES = 2;
 
 export type Setup = { readonly accounts: readonly Account[] | null; readonly pools: number | null };
 
-/** What setup needs to know: the first page of accounts and how many pools there are, each
+/** Up to 64 accounts, each read at the host's page size. Input: the bound host. Output: the
+ * accounts, or null when a read is refused. */
+async function firstAccounts(host: Host): Promise<readonly Account[] | null> {
+  const found: Account[] = [];
+  let after: Account["id"] | null = null;
+  for (let page = 0; page < ACCOUNT_PAGES; page += 1) {
+    const read = await accounts(host, after, ACCOUNTS_PAGE);
+    if (!read.ok) return null;
+    found.push(...read.value.items);
+    const last: Account | undefined = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return found;
+}
+
+/** What setup needs to know: the first accounts and how many pools there are, each
  * null when its read is refused. Input: the bound host. Output: the reads. */
 export async function readSetup(host: Host): Promise<Setup> {
-  const owned = await accounts(host, null, ACCOUNTS_PAGE);
+  const owned = await firstAccounts(host);
   const grouped = await pools(host);
-  return { accounts: owned.ok ? owned.value.items : null, pools: grouped.ok ? grouped.value.pools.length : null };
+  return { accounts: owned, pools: grouped.ok ? grouped.value.pools.length : null };
 }
 
 function accountBody(owned: readonly Account[]): string {
