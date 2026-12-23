@@ -5,10 +5,11 @@ use std::time::Instant;
 use ::ui::Component;
 use host_client::session::Phase;
 
+use super::go_to::GoTo;
 use super::route::{DEFAULT_AREA, Route};
 use super::view::{Activation, Stop};
 use super::{App, Effect, Instance, Item};
-use crate::keys::Key;
+use crate::keys::{Global, Key};
 
 const PAGE_LINES: usize = 10;
 
@@ -41,24 +42,7 @@ impl App {
     pub(crate) fn sections(&self) -> Vec<(Item, String, bool)> {
         match &self.route {
             Route::Home => Vec::new(),
-            Route::Project { tab: open, .. } => {
-                let mut found: Vec<(Item, String, bool)> = Vec::new();
-                for row in self.places.rows.iter().filter(|row| row.slot == "tabs") {
-                    let Some(tab) = row.route.strip_prefix("project/") else {
-                        continue;
-                    };
-                    let placed = |other: &super::places::Place| {
-                        other.slot == "main" && other.route == row.route
-                    };
-                    let item = Item::Tab(tab.to_owned());
-                    if self.places.rows.iter().any(placed)
-                        && found.iter().all(|(other, ..)| *other != item)
-                    {
-                        found.push((item, row.label.clone(), tab == open));
-                    }
-                }
-                found
-            }
+            Route::Project { tab: open, .. } => self.project_sections(open),
             Route::Settings { area: open } => {
                 let areas = self.places.groups.iter().flat_map(|group| &group.areas);
                 let later = (
@@ -75,6 +59,25 @@ impl App {
                     .collect()
             }
         }
+    }
+
+    /// The project tabs that have a page, each with whether it is the open one. Input: the
+    /// open tab.
+    pub(super) fn project_sections(&self, open: &str) -> Vec<(Item, String, bool)> {
+        let mut found: Vec<(Item, String, bool)> = Vec::new();
+        for row in self.places.rows.iter().filter(|row| row.slot == "tabs") {
+            let Some(tab) = row.route.strip_prefix("project/") else {
+                continue;
+            };
+            let placed =
+                |other: &super::places::Place| other.slot == "main" && other.route == row.route;
+            let item = Item::Tab(tab.to_owned());
+            if self.places.rows.iter().any(placed) && found.iter().all(|(other, ..)| *other != item)
+            {
+                found.push((item, row.label.clone(), tab == open));
+            }
+        }
+        found
     }
 
     /// The focused item, or the one focus starts on: the first control of a page.
@@ -141,7 +144,7 @@ impl App {
     }
 
     /// Sends a page's action: a `go:` id moves the client, any other goes to the plugin.
-    fn act(&mut self, at: usize, action: Activation, now: Instant) {
+    pub(super) fn act(&mut self, at: usize, action: Activation, now: Instant) {
         let page = &mut self.pages[at];
         if page.quiet_until.is_some_and(|until| now < until) {
             return;
@@ -214,6 +217,13 @@ impl App {
         }
         if self.prompt().is_some() {
             return self.confirm_key(key, now);
+        }
+        if self.go_to.is_some() {
+            return self.go_to_key(key, now);
+        }
+        if crate::keys::global(key, false) == Some(Global::GoTo) {
+            self.go_to = Some(GoTo::default());
+            return;
         }
         match key {
             Key::Tab | Key::Down => return self.step(1),

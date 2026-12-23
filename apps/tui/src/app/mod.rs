@@ -3,6 +3,7 @@
 //! [`run`] carries its effects and draws it through [`screen`].
 
 pub mod confirm;
+pub mod go_to;
 mod keyboard;
 pub mod places;
 pub mod route;
@@ -102,6 +103,8 @@ pub struct App {
     pub(crate) route: Route,
     pub(crate) pages: Vec<Instance>,
     pub(crate) overlay: bool,
+    pub(crate) go_to: Option<go_to::GoTo>,
+    wants_new_project: bool,
     pub(crate) focus: Option<Item>,
     pub(crate) link: Link,
     pub(crate) scroll: usize,
@@ -117,6 +120,7 @@ fn hints() -> Vec<KeyHint> {
     [
         ("Tab", "Next control"),
         ("Enter", "Press"),
+        ("Ctrl-K", "Go to anything"),
         ("\u{2190}\u{2192}", "Change a choice"),
         ("[ ]", "Change section"),
         ("PgUp", "Scroll up"),
@@ -142,6 +146,8 @@ impl App {
             route: Route::Home,
             pages: Vec::new(),
             overlay: false,
+            go_to: None,
+            wants_new_project: false,
             focus: None,
             link: Link::default(),
             scroll: 0,
@@ -322,6 +328,7 @@ impl App {
             }
         }
         self.pages = pages;
+        self.start_new_project(now);
     }
 
     fn pump_page(&mut self, page: &mut Instance, now: Instant, stopped: &mut Vec<String>) {

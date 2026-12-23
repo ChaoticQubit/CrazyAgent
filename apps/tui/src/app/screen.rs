@@ -252,12 +252,44 @@ fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect,
     app.prompt_drawn(Instant::now());
 }
 
+/// Go to, alone on the screen: the typed query over the places it matches.
+fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
+    let Some(open) = &app.go_to else {
+        return;
+    };
+    let mut lines = vec![
+        styled("Go to", Role::Heading, theme),
+        Line::raw(format!("{}\u{2588}", plain(&open.query))),
+        Line::default(),
+    ];
+    let matches = app.go_to_matches();
+    for (at, target) in matches.iter().enumerate() {
+        let label = plain(&target.label);
+        if at == open.selected {
+            let cursor = if glyphs.ascii { ">" } else { "\u{25b8}" };
+            lines.push(styled(format!("{cursor} {label}"), Role::Accent, theme));
+        } else {
+            lines.push(Line::raw(format!("  {label}")));
+        }
+    }
+    if matches.is_empty() {
+        lines.push(styled("No match", Role::Muted, theme));
+    }
+    lines.push(Line::default());
+    lines.push(styled("Enter opens. Esc closes.", Role::Muted, theme));
+    draw_lines(buffer, area, &lines);
+}
+
 /// Draws the whole client. Inputs: the client, the buffer, its area, the theme and the
 /// glyphs. The client keeps the scroll that shows its focus.
 pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
     let width = area.width.max(PAGE_CELLS_MIN);
     if let Some(prompt) = app.prompt() {
         confirmation(app, &prompt, buffer, area, theme);
+        return;
+    }
+    if app.go_to.is_some() {
+        go_to(app, buffer, area, theme, glyphs);
         return;
     }
     let mut head = head(app, width, theme);

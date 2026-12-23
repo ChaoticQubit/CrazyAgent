@@ -34,7 +34,9 @@ fn answer(capability: &str) -> Value {
         "settled": null, "closed_by": null });
     match capability {
         "questions.list" => json!({ "ok": { "items": [item], "next": null } }),
-        "projects.cards" => json!({ "ok": { "cards": [], "more": false } }),
+        "projects.cards" => json!({ "ok": { "cards": [
+            { "id": "p1", "name": "Ledger", "path": "/tmp/ledger", "added": "1000" }
+        ], "more": false } }),
         _ => json!({ "refused": { "kind": "failed", "code": "not_played" } }),
     }
 }
@@ -233,4 +235,55 @@ fn a_dead_link_shows_why_without_the_controls_of_a_hostile_reason() {
         "{shown}"
     );
     assert!(shown.contains("bad[2Jreason"), "{shown}");
+}
+
+#[test]
+fn ctrl_k_searches_the_projects_and_enter_opens_the_chosen_place() {
+    let mut app = client();
+    app.key(&Key::Ctrl('k'), Instant::now());
+    for letter in "ledger / quest".chars() {
+        app.key(&Key::Char(letter), Instant::now());
+    }
+    let shown = text(&mut app, 90);
+    assert!(shown.contains("Ledger / Questions"), "{shown}");
+    assert!(!shown.contains("Settings /"), "{shown}");
+    app.key(&Key::Enter, Instant::now());
+    let asked = Route::Project {
+        id: "p1".into(),
+        tab: "questions".into(),
+    };
+    assert_eq!(app.route(), &asked);
+    assert!(app.go_to_matches().is_empty());
+}
+
+#[test]
+fn ctrl_k_works_from_a_text_field_and_esc_leaves_the_field_as_it_was() {
+    let mut app = questions();
+    let field = (0..200).find(|_| {
+        app.key(&Key::Tab, Instant::now());
+        text(&mut app, 90).contains('█')
+    });
+    assert!(field.is_some());
+    app.key(&Key::Char('a'), Instant::now());
+    app.key(&Key::Ctrl('k'), Instant::now());
+    app.key(&Key::Char('z'), Instant::now());
+    assert!(text(&mut app, 90).contains("No match"));
+    app.key(&Key::Esc, Instant::now());
+    let shown = text(&mut app, 90);
+    assert!(shown.contains('a') && !shown.contains("Go to"), "{shown}");
+    assert_eq!(app.route().key(), "project/questions");
+}
+
+#[test]
+fn new_project_from_go_to_opens_the_form_on_home() {
+    let mut app = questions();
+    app.key(&Key::Ctrl('k'), Instant::now());
+    for letter in "new project".chars() {
+        app.key(&Key::Char(letter), Instant::now());
+    }
+    app.key(&Key::Enter, Instant::now());
+    settle(&mut app);
+    assert_eq!(app.route(), &Route::Home);
+    let shown = text(&mut app, 120);
+    assert!(shown.contains("Cancel"), "{shown}");
 }
