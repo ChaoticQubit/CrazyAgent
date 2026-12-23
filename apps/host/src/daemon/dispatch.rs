@@ -15,9 +15,11 @@ use sdk::{Access, CAPABILITIES, Refusal};
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 
+use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::model_rows::ModelRows;
+use crate::project_policy::PolicyCaps;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
@@ -231,10 +233,17 @@ impl Dispatch {
         };
         let questions = QuestionsCaps::new(log, at_ms, runs);
         let models = ModelRows::new(log.tx(), at_ms);
+        let context_rows = ContextRows(&storage);
+        let policy = PolicyCaps {
+            storage: &storage,
+            state_root: &self.state_root,
+        };
         let providers = Providers {
             questions: &questions,
             model_rows: &models,
             model_store: &models,
+            context_rows: &context_rows,
+            project_policy: &policy,
             storage: &storage,
             fs: &fs,
             settings: &settings,

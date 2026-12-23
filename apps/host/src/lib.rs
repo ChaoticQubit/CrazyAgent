@@ -12,6 +12,10 @@ pub mod generated_served {
     /// The served wiring capgen writes from the bundled plugins' manifests.
     pub mod served;
 }
+/// The `context_rows` provider over the context plugin's own records.
+pub mod context_rows;
+#[cfg(test)]
+mod context_rows_tests;
 #[cfg(test)]
 mod context_sources_tests;
 /// The `landing.diff` provider: a landing diff read through the host's `exec` provider and
@@ -27,6 +31,8 @@ pub mod owner_auth;
 #[cfg(test)]
 #[path = "../../../crates/crazyagent/tests/poll_support/mod.rs"]
 mod poll_support;
+/// The `project_policy.*` provider and the folders a launch takes from a saved policy.
+pub mod project_policy;
 #[cfg(test)]
 mod projects_edit_tests;
 #[cfg(test)]

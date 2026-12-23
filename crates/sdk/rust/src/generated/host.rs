@@ -1,7 +1,7 @@
 use super::{
     context, context_rows, editor, events, exec, fs, installer, landing, message_rows, model,
-    model_rows, model_store, net, process, project_rows, projects, questions, sandbox, secrets,
-    service, settings, storage, update, workflow, workflow_graphs,
+    model_rows, model_store, net, process, project_policy, project_rows, projects, questions,
+    sandbox, secrets, service, settings, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -35,6 +35,48 @@ pub trait Host {
         sources: alloc::vec::Vec<context::Source>,
         budget: u32,
     ) -> Result<alloc::vec::Vec<context::Item>, Refusal>;
+
+    /// Calls context.process_text (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_process_text(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        agent: core::option::Option<u64>,
+    ) -> Result<context::ProcessText, Refusal>;
+
+    /// Calls context.save_process_text (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_save_process_text(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+        agent: core::option::Option<u64>,
+        chunks: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
+
+    /// Calls context.default_process (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_default_process(&self) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls context.items (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_items(
+        &self,
+        project: alloc::string::String,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<context::ItemPage, Refusal>;
+
+    /// Calls context.add_item (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_add_item(
+        &self,
+        project: alloc::string::String,
+        id: alloc::string::String,
+        text: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls context.delete_item (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_delete_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<bool, Refusal>;
 
     /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_rows_texts(
@@ -388,6 +430,22 @@ pub trait Host {
         &self,
         recipe: process::InstallRecipe,
     ) -> Result<process::InstallResult, Refusal>;
+
+    /// Calls project_policy.get (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_get(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<project_policy::StoredPolicy, Refusal>;
+
+    /// Calls project_policy.save (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_save(
+        &self,
+        project: alloc::string::String,
+        policy: core::option::Option<alloc::string::String>,
+        read_paths: alloc::vec::Vec<alloc::string::String>,
+        hidden_paths: alloc::vec::Vec<alloc::string::String>,
+        version: u64,
+    ) -> Result<u64, Refusal>;
 
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

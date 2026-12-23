@@ -14,6 +14,7 @@ import * as model_rows from "./model_rows.ts";
 import * as model_store from "./model_store.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
+import * as project_policy from "./project_policy.ts";
 import * as project_rows from "./project_rows.ts";
 import * as projects from "./projects.ts";
 import * as questions from "./questions.ts";
@@ -41,6 +42,7 @@ export {
   model_store,
   net,
   process,
+  project_policy,
   project_rows,
   projects,
   questions,
@@ -60,6 +62,12 @@ export const CAPABILITIES: readonly Capability[] = [
   context.SAVE_SETTINGS,
   context.REGISTER_SOURCE,
   context.SEARCH,
+  context.PROCESS_TEXT,
+  context.SAVE_PROCESS_TEXT,
+  context.DEFAULT_PROCESS,
+  context.ITEMS,
+  context.ADD_ITEM,
+  context.DELETE_ITEM,
   context_rows.TEXTS,
   context_rows.SETTINGS,
   context_rows.SAVE_SETTINGS,
@@ -131,6 +139,8 @@ export const CAPABILITIES: readonly Capability[] = [
   model_store.SET_RESET,
   net.REQUEST,
   process.INSTALL,
+  project_policy.GET,
+  project_policy.SAVE,
   project_rows.PAGE,
   projects.LIST,
   projects.CARDS,

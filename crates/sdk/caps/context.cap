@@ -26,3 +26,36 @@ capability context.search(project: text, query: text, sources: list<Source>, bud
   needs: context.read
   access: read
   words: "Search the context sources of your project"
+type ProcessText { chunks: list<text>, version: u64 }
+type ItemHead { from: text, id: text, bytes: u32 }
+type ItemPage { items: list<ItemHead>, more: bool }
+capability context.process_text(project: option<text>, agent: option<u64>) -> ProcessText
+  tier: t1
+  needs: context.read
+  access: read
+  words: "Read your app, project and agent instructions"
+capability context.save_process_text(project: option<text>, agent: option<u64>, chunks: list<text>, version: u64) -> u64
+  tier: t3
+  needs: context.edit
+  access: write
+  words: "Rewrite your app, project and agent instructions"
+capability context.default_process() -> list<text>
+  tier: t1
+  needs: context.read
+  access: read
+  words: "Read the CrazyAgent default instructions"
+capability context.items(project: text, after: option<text>) -> ItemPage
+  tier: t1
+  needs: context.read
+  access: read
+  words: "List the context items of your project"
+capability context.add_item(project: text, id: text, text: text) -> unit
+  tier: t3
+  needs: context.edit
+  access: write
+  words: "Add a context item to your project"
+capability context.delete_item(project: text, from: text, id: text) -> bool
+  tier: t3
+  needs: context.edit
+  access: write
+  words: "Delete a context item of your project"

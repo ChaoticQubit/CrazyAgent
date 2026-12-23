@@ -66,11 +66,35 @@ interface context-types {
     items: list<string>,
     bytes: u32,
   }
+
+  record process-text {
+    chunks: list<string>,
+    version: u64,
+  }
+
+  record item-head {
+    %from: string,
+    id: string,
+    bytes: u32,
+  }
+
+  record item-page {
+    items: list<item-head>,
+    more: bool,
+  }
 }
 
 interface context {
   use sdk-types.{refusal};
-  use context-types.{bundle as context-bundle, item, order, source, source-spec};
+  use context-types.{
+    bundle as context-bundle,
+    item,
+    item-page,
+    order,
+    process-text as context-process-text,
+    source,
+    source-spec,
+  };
 
   bundle: func(project: string, agent: u64, budget: u32) -> result<context-bundle, refusal>;
 
@@ -84,6 +108,26 @@ interface context {
     sources: list<source>,
     budget: u32,
   ) -> result<list<item>, refusal>;
+
+  process-text: func(
+    project: option<string>,
+    agent: option<u64>,
+  ) -> result<context-process-text, refusal>;
+
+  save-process-text: func(
+    project: option<string>,
+    agent: option<u64>,
+    chunks: list<string>,
+    version: u64,
+  ) -> result<u64, refusal>;
+
+  default-process: func() -> result<list<string>, refusal>;
+
+  items: func(project: string, after: option<string>) -> result<item-page, refusal>;
+
+  add-item: func(project: string, id: string, text: string) -> result<_, refusal>;
+
+  delete-item: func(project: string, %from: string, id: string) -> result<bool, refusal>;
 }
 
 interface context-rows-types {
@@ -971,6 +1015,30 @@ interface process {
   install: func(recipe: install-recipe) -> result<install-result, refusal>;
 }
 
+interface project-policy-types {
+  record stored-policy {
+    policy: option<string>,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  }
+}
+
+interface project-policy {
+  use sdk-types.{refusal};
+  use project-policy-types.{stored-policy};
+
+  get: func(project: string) -> result<stored-policy, refusal>;
+
+  save: func(
+    project: string,
+    policy: option<string>,
+    read-paths: list<string>,
+    hidden-paths: list<string>,
+    version: u64,
+  ) -> result<u64, refusal>;
+}
+
 interface project-rows-types {
   record project-row {
     id: string,
@@ -1544,6 +1612,7 @@ world plugin {
   import model-store;
   import net;
   import process;
+  import project-policy;
   import project-rows;
   import projects;
   import questions;

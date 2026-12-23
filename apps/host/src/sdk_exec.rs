@@ -1,6 +1,7 @@
 #[cfg(unix)]
 use crate::layout::SANDBOXED_GIT;
 use crate::layout::{HOST_HOOKS, HostLayout, agent_sandbox};
+use crate::project_policy::LaunchPaths;
 use kernel_exec_cap::{ENV_ALLOWED, ENV_REFUSED, OUTSIDE_GRANT, UNCONFINED_REFUSED, WRAP_REFUSED};
 use kernel_processes::exec::{
     INPUT_CLOSED, INPUT_FULL, NOT_CONFINED, NOT_TERMINAL, Owner, POSITION_INVALID, RUN_ENDED,
@@ -107,6 +108,9 @@ const SWEEP_ENTRIES_MAX: usize = 65_536;
 pub struct RunBinding {
     pub project_root: PathBuf,
     pub worktree: PathBuf,
+    /// The project's saved read and hidden folders, as `project_policy::launch_paths`
+    /// answers them.
+    pub paths: LaunchPaths,
 }
 
 /// The `exec` provider: it starts a plugin's pipe or git launch inside the host's installed
@@ -331,6 +335,7 @@ impl ExecCaps {
             &leaves.profile,
             LinuxSupervisor::On,
             LinuxStrict::On,
+            &binding.paths,
         )
         .map_err(|error| refusal_code(&error).unwrap_or(SANDBOX_REFUSED))?;
         #[cfg(test)]
@@ -744,6 +749,7 @@ fn resolved(binding: &RunBinding) -> Result<RunBinding, &'static str> {
     Ok(RunBinding {
         project_root,
         worktree,
+        paths: binding.paths.clone(),
     })
 }
 
