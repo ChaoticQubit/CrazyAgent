@@ -17,9 +17,6 @@ env:
   BUN_VERSION: "1.4.3"
   RCLI_SOURCE_REPOSITORY: Backboard-io/Backboard-R-CLI
   RCLI_SOURCE_REVISION: 51bee17e02344de5fffd89523ce2b73d5042f216
-  CLAUDE_CODE_VERSION: "2.1.309"
-  CODEX_VERSION: "0.164.0"
-  UV_VERSION: "0.13.5"
   BUN_DARWIN_ARM64_SHA256: 80afd4c069b46a6fa8f3ec520bebc750a7843e4a8d5b9583d29ad436c00a3403
   NODE_DARWIN_ARM64_SHA256: aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735
   RUSTC_DARWIN_ARM64_SHA256: 738e3f60114b20550fcf4f8a57c9cea0544239f214709f45594ff3fde327f577
@@ -205,7 +202,6 @@ jobs:
     name: macOS lint
     runs-on: macos-15
     timeout-minutes: 45
-    env:
     steps:
       - name: Refuse to run under Rosetta
         run: |

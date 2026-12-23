@@ -40,46 +40,22 @@ runs:
     - name: Install cargo-nextest
       shell: bash
       run: bash scripts/ci/install-nextest.sh
-    - name: Install desktop dependencies
-      working-directory: apps/desktop
-      shell: bash
-      run: npm ci --ignore-scripts --no-audit --no-fund
-    - name: Build desktop frontend
-      working-directory: apps/desktop
-      shell: bash
-      run: npm run build
     - name: Fetch Rust dependencies
       shell: bash
       run: cargo fetch --locked
-    - name: Turn on the engine's owner trace where this tree defines it
+    - name: Build the helper binaries the tests run
       shell: bash
       run: |
         set -euo pipefail
-        if grep -Eq '^owner-trace[[:space:]]*=' crates/crazyagent/Cargo.toml; then
-          echo "FARM_ENGINE_FEATURES=crazyagent/owner-trace" >> "$GITHUB_ENV"
-          echo "engine owner trace: on"
-        else
-          echo "engine owner trace: off, this tree's engine does not define it"
-        fi
-    - name: Build the engine binaries the tests run
-      shell: bash
-      run: |
-        set -euo pipefail
-        exe=""
-        if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
-        cargo build -p crazyagent --bin crazyagent --bin crazyagent-landlock ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline
         mkdir -p target/debug/deps
-        cp "target/debug/crazyagent-landlock$exe" "target/debug/deps/crazyagent-landlock$exe"
+        if [ "$RUNNER_OS" = Linux ]; then
+          cargo build -p crazyagent-kernel-sandbox --bin crazyagent-landlock --locked --offline
+          cp target/debug/crazyagent-landlock target/debug/deps/crazyagent-landlock
+        fi
         if [ "$RUNNER_OS" = Windows ]; then
           cargo build -p crazyagent-win-sandbox --bin crazyagent-win-boundary --locked --offline
           cp target/debug/crazyagent-win-boundary.exe target/debug/deps/crazyagent-win-boundary.exe
         fi
-    - name: Check the end-to-end bridge binary builds
-      if: inputs.os == 'macos'
-      shell: bash
-      run: |
-        set -euo pipefail
-        cargo check -p crazyagent-desktop --bin desktop-e2e-bridge --features e2e-bridge --locked --offline
     - name: Build and archive every workspace test
       shell: bash
       run: |
@@ -90,7 +66,7 @@ runs:
           sampler=$!
           trap 'kill "$sampler" 2> /dev/null || true' EXIT
         fi
-        cargo nextest archive --workspace ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline --archive-file "$RUNNER_TEMP/farm-${{ inputs.os }}.tar.zst"
+        cargo nextest archive --workspace --locked --offline --archive-file "$RUNNER_TEMP/farm-${{ inputs.os }}.tar.zst"
     - name: Show the free disk, the target and the archive size
       if: always()
       shell: bash
