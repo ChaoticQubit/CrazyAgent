@@ -111,10 +111,12 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
   const name = await projectName(host, id);
   const read = await overview(host, id);
   const fields = await setup(host, id);
-  const tabs = TABS.map((each) => button(each.id === selected ? `[${each.label}]` : each.label, `tab:${each.id}`));
+  const tabs = TABS.map((each) => button(each.label, `tab:${each.id}`));
+  const current = TABS.find((each) => each.id === selected)?.label ?? "Overview";
   return stack(
     heading(name === null ? "Project" : clean(name)),
     row(...tabs),
+    heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
     fields.ok ? facts(fields.value) : refused("project details", fields),

@@ -471,7 +471,7 @@ function codeOf(refusal         )         {
 }
 
 function utf8(value        )             {
-  const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, "\uFFFD"));
+  const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
   const bytes           = [];
   for (let at = 0; at < encoded.length; at += 1) {
     if (encoded[at] === "%") {
@@ -595,10 +595,12 @@ async function overviewPage(host      , id        )                {
   const name = await projectName(host, id);
   const read = await overview(host, id);
   const fields = await setup(host, id);
-  const tabs = TABS.map((each) => button(each.id === selected ? `[${each.label}]` : each.label, `tab:${each.id}`));
+  const tabs = TABS.map((each) => button(each.label, `tab:${each.id}`));
+  const current = TABS.find((each) => each.id === selected)?.label ?? "Overview";
   return stack(
     heading(name === null ? "Project" : clean(name)),
     row(...tabs),
+    heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
     fields.ok ? facts(fields.value) : refused("project details", fields),
@@ -644,16 +646,382 @@ async function overviewAct(host      , id        , inputs                       
 return { overviewPage, overviewAct };
 })();
 
+const __m5 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeStoredPolicy(value              )       {
+  return {
+    policy: value.policy,
+    read_paths: value.read_paths,
+    hidden_paths: value.hidden_paths,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredPolicy(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_policy");
+  }
+  const record = value                                    ;
+  return {
+    policy: record.policy                 ,
+    read_paths: record.read_paths                     ,
+    hidden_paths: record.hidden_paths                     ,
+    version: decodeU64(record.version),
+  };
+}
+
+const GET             = {
+  name: "project_policy.get",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function get(host      , project        )                                {
+  return call(host, GET, { project }, decodeStoredPolicy);
+}
+
+const SAVE             = {
+  name: "project_policy.save",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function save(
+  host      ,
+  project        ,
+  policy               ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE,
+    {
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, GET, get, SAVE, save };
+})();
+
+const __m6 = (() => {
+const { get, save } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf } = __m3;
+const LISTS
+
+    = [
+  {
+    kind: "read", title: "Extra read-only folders", none: "No extra folders.", add: "Add folder", save: "Save folders",
+    changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
+  },
+  {
+    kind: "hidden", title: "Folders agents can't open", none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
+    changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
+  },
+];
+
+const FAILURES                                      = {
+  stale_revision: "Agent access changed since you opened it. The page now shows the saved access; make your change again.",
+  read_path_refused: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
+  hidden_path_not_plain: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
+  hidden_paths_too_many: "That list holds too many folders. Remove one and save again.",
+};
+
+let shown                      = null;
+let drafts                             = {};
+let typed = 0;
+let note = "";
+
+function forgetAccess()       {
+  shown = null;
+  drafts = {};
+  note = "";
+}
+
+const stored = (held              , kind      )                    =>
+  kind === "read" ? held.read_paths : held.hidden_paths;
+
+const same = (a                   , b                   )          =>
+  a.length === b.length && a.every((value, at) => value === b[at]);
+
+function folders(held              , each                        )       {
+  const draft = drafts[each.kind];
+  const list = draft?.list ?? stored(held, each.kind);
+  const field = `${each.kind}-path-${typed}`;
+  return stack(
+    heading(each.title),
+    ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
+      row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
+    el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
+    row(
+      button(each.add, `${each.kind}-add`, [field]),
+      ...(draft === undefined ? [] : [button(each.save, `${each.kind}-save`)]),
+    ),
+  );
+}
+
+async function accessSection(host      , project        , mac         )                {
+  const read = await get(host, project);
+  if (!read.ok) {
+    shown = null;
+    return stack(
+      heading("Agent access"),
+      el({ kind: "load_error", text: `Couldn't load agent access. (${clean(codeOf(read.refusal))})` }),
+      button("Try again", "retry"),
+    );
+  }
+  shown = read.value;
+  for (const each of LISTS) {
+    const draft = drafts[each.kind];
+    if (draft !== undefined && !same(draft.base, stored(read.value, each.kind))) {
+      delete drafts[each.kind];
+      note = each.changed;
+    }
+  }
+  return stack(
+    heading("Agent access"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    folders(read.value, LISTS[0] ),
+    folders(read.value, LISTS[1] ),
+    ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
+  );
+}
+
+function change(held              , kind      , list                   )       {
+  const base = drafts[kind]?.base ?? stored(held, kind);
+  if (same(base, list)) delete drafts[kind];
+  else drafts[kind] = { base, list };
+}
+
+async function commit(host      , project        , held              , kind      )                {
+  const draft = drafts[kind];
+  if (draft === undefined) return;
+  const saved = await save(
+    host,
+    project,
+    held.policy,
+    kind === "read" ? draft.list : held.read_paths,
+    kind === "hidden" ? draft.list : held.hidden_paths,
+    held.version,
+  );
+  if (saved.ok) {
+    delete drafts[kind];
+    return;
+  }
+  const code = codeOf(saved.refusal);
+  if (code === "stale_revision") drafts = {};
+  note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
+}
+
+async function accessAct(host      , project        , id        , inputs                                    )                {
+  const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
+  if (kind === null || shown === null) return;
+  note = "";
+  const list = drafts[kind]?.list ?? stored(shown, kind);
+  if (id === `${kind}-add`) {
+    const path = (inputs[`${kind}-path-${typed}`] ?? "").trim();
+    if (path === "") note = "Type the full path of a folder.";
+    else if (list.includes(path)) note = "That folder is already in the list.";
+    else {
+      change(shown, kind, [...list, path]);
+      typed += 1;
+    }
+  }
+  if (id.startsWith(`${kind}-remove:`)) {
+    const at = Number(id.slice(`${kind}-remove:`.length));
+    change(shown, kind, list.filter((_, index) => index !== at));
+  }
+  if (id === `${kind}-save`) await commit(host, project, shown, kind);
+}
+return { forgetAccess, accessSection, accessAct };
+})();
+
+const __m7 = (() => {
+const { remove } = __m2;
+const { button, clean, el, heading, stack, text } = __m0;
+const { codeOf } = __m3;
+let removed = false;
+let note = "";
+
+function forgetRemove()       {
+  removed = false;
+  note = "";
+}
+
+function removedPage()              {
+  if (!removed) return null;
+  return stack(el({ kind: "empty", text: "Project removed. Its folder stays on disk." }), button("Back to Home", "go:home"));
+}
+
+function removeSection()       {
+  return stack(
+    heading("Remove project"),
+    text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
+    text("The project folder stays on disk, with every file in it.", "muted"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    button("Remove from dashboard (keep files)", "remove"),
+  );
+}
+
+async function removeAct(host      , project        , id        )                {
+  if (id !== "remove" || removed) return;
+  note = "";
+  const done = await remove(host, project);
+  if (done.ok) removed = true;
+  else note = `The project wasn't removed (${clean(codeOf(done.refusal))}).`;
+}
+return { forgetRemove, removedPage, removeSection, removeAct };
+})();
+
+const __m8 = (() => {
+const { overview, saveRefresh, saveSetup, setup } = __m2;
+const { button, clean, el, heading, stack, text } = __m0;
+const { accessAct, accessSection, forgetAccess } = __m6;
+const { PLATFORMS, codeOf, projectName, prose } = __m3;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m7;
+const WRITTEN                                                                     = [
+  { value: "after_landing", label: "After each landed change set and Refresh" },
+  { value: "refresh_only", label: "Refresh only" },
+  { value: "off", label: "Off" },
+];
+const APPLIED                                                                   = [
+  { value: "always_ask", label: "Always ask me" },
+  { value: "when_unedited", label: "Apply when I have not edited the tab" },
+];
+
+const FAILURES                                      = {
+  project_about_invalid: "The description is too long or has characters that can't be saved.",
+  tech_stack_too_long: "Pick at most 32 tech stack items.",
+  tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
+};
+
+let project                = null;
+let note = "";
+
+const failed = (result                 )         => {
+  if (result.ok) return "";
+  const code = codeOf(result.refusal);
+  return FAILURES[code] ?? `That wasn't saved (${clean(code)}). Try again.`;
+};
+
+function general(id        , fields             )       {
+  return stack(
+    heading("General"),
+    el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
+    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
+    text("Platforms", "muted"),
+    ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: fields.platforms.includes(each.value) })),
+    button("Save changes", "save-setup", ["about", "tech", ...PLATFORMS.map((each) => `platform-${each.value}`)]),
+    text(`Project id for support: ${clean(id)}`, "muted"),
+  );
+}
+
+function refreshing(settings                 )       {
+  return stack(
+    heading("Overview"),
+    text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
+    el({
+      kind: "segmented", id: "written", label: "Overview tabs", choices: WRITTEN,
+      selected: WRITTEN.findIndex((each) => each.value === settings.overview),
+    }),
+    el({
+      kind: "segmented", id: "applied", label: "Refreshed tabs", choices: APPLIED,
+      selected: APPLIED.findIndex((each) => each.value === settings.apply),
+    }),
+    button("Save", "save-refresh", ["written", "applied"]),
+  );
+}
+
+function unread(what        , result                 )       {
+  const code = result.ok ? "" : ` (${clean(codeOf(result.refusal))})`;
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.${code}` }), button("Try again", "retry"));
+}
+
+async function settingsPage(host      , id        , mac         )                {
+  if (id !== project) {
+    project = id;
+    note = "";
+    forgetAccess();
+    forgetRemove();
+  }
+  const gone = removedPage();
+  if (gone !== null) return gone;
+  const name = await projectName(host, id);
+  const fields = await setup(host, id);
+  const read = await overview(host, id);
+  return stack(
+    heading(name === null ? "Project settings" : clean(name)),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    fields.ok ? general(id, fields.value) : unread("project details", fields),
+    ...(read.ok ? [refreshing(read.value.refresh)] : []),
+    await accessSection(host, id, mac),
+    removeSection(),
+  );
+}
+
+async function saveGeneral(host      , id        , inputs                                    )                {
+  const held = await setup(host, id);
+  if (!held.ok) {
+    note = failed(held);
+    return;
+  }
+  const tech = (inputs.tech ?? "").split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const saved = await saveSetup(host, id, {
+    ...held.value,
+    about: inputs.about ?? held.value.about,
+    tech_stack: tech,
+    platforms: PLATFORMS.filter((each) => inputs[`platform-${each.value}`] === "true").map((each) => each.value),
+  });
+  note = failed(saved);
+}
+
+async function saveOverviewSettings(host      , id        , inputs                                    )                {
+  const read = await overview(host, id);
+  const written = WRITTEN.find((each) => each.value === inputs.written)?.value;
+  const applied = APPLIED.find((each) => each.value === inputs.applied)?.value;
+  if (!read.ok) {
+    note = failed(read);
+    return;
+  }
+  if (written === undefined || applied === undefined) return;
+  note = failed(await saveRefresh(host, id, { ...read.value.refresh, overview: written, apply: applied }));
+}
+
+async function settingsAct(host      , id        , inputs                                    )                {
+  if (project === null) return;
+  note = "";
+  if (id === "save-setup") await saveGeneral(host, project, inputs);
+  if (id === "save-refresh") await saveOverviewSettings(host, project, inputs);
+  await accessAct(host, project, id, inputs);
+  await removeAct(host, project, id);
+}
+return { settingsPage, settingsAct };
+})();
+
 const { el, reply } = __m0;
 const { overviewAct, overviewPage } = __m4;
+const { settingsAct, settingsPage } = __m8;
+
+let page = "overview";
 
 async function render(host      , input             )                       {
   if (input.target.kind !== "project") return reply(el({ kind: "empty", text: "Pick a project on Home." }));
-  return reply(await overviewPage(host, input.target.id));
+  page = input.page;
+  return reply(page === "settings"
+    ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
+    : await overviewPage(host, input.target.id));
 }
 
 async function act(host      , action                                                                              )                {
-  await overviewAct(host, action.id, action.inputs ?? {});
+  const carry = page === "settings" ? settingsAct : overviewAct;
+  await carry(host, action.id, action.inputs ?? {});
 }
 
 export { render, act };

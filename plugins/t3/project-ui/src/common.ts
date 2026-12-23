@@ -46,7 +46,7 @@ export function codeOf(refusal: Refusal): string {
 /** UTF-8 bytes of a text, without a TextEncoder, which a plugin host need not have. Input:
  * the text, a lone surrogate read as U+FFFD. Output: the bytes. */
 export function utf8(value: string): Uint8Array {
-  const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, "\uFFFD"));
+  const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
   const bytes: number[] = [];
   for (let at = 0; at < encoded.length; at += 1) {
     if (encoded[at] === "%") {
