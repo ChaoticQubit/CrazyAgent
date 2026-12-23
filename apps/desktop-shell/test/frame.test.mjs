@@ -124,7 +124,7 @@ const page = (title, extra = []) => ({
 
 const field = { kind: "field", id: "name", label: "Name", value: "", multiline: false };
 
-function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) {
+function setup({ places = PLACES, hash = "", mac = true, storage = null, session } = {}) {
   const doc = recording();
   const root = doc.createElement("div");
   doc.body.append(root);
@@ -161,6 +161,7 @@ function setup({ places = PLACES, hash = "", mac = true, storage = null } = {}) 
     timers: { set: () => 1, clear() {} },
     modifier: mac ? "Cmd" : "Ctrl",
     places,
+    session,
   });
   return { doc, root, workers, calls, target, location, frame, mac, control };
 }
@@ -488,4 +489,28 @@ test("focus goes to the main region when the opener is gone and when a focused n
   location.hash = "#/home";
   target.emit("hashchange", {});
   assert.equal(doc.activeElement, main);
+});
+
+test("a plugin's session is closed on release, only its waiting calls on a stop, and a retry keeps it", () => {
+  const closed = [];
+  const session = { answer: async () => ({ reply: {}, uncertain: false }), close: (...args) => closed.push(args) };
+  const { workers, frame, location } = setup({ places: place({}), hash: "#/home", session });
+  workers[0].onmessage({ data: { type: "failed", call: 0 } });
+  assert.deepEqual(closed, [["alpha", false]]);
+  location.hash = "#/settings/accounts";
+  frame.go(location.hash);
+  assert.deepEqual(closed, [["alpha", false], ["alpha", true]]);
+});
+
+test("a plugin's host call is answered under its own name", async () => {
+  const asked = [];
+  const session = {
+    answer: async (plugin, phase, call) => (asked.push([plugin, phase, call.capability]), { reply: { ok: 1 }, uncertain: false }),
+    close() {},
+  };
+  const { workers } = setup({ places: place({}), hash: "#/home", session });
+  workers[0].onmessage({ data: { type: "host_call", id: 0, call: 0, capability: "a.b", input: {} } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(asked, [["alpha", "render", "a.b"]]);
+  assert.deepEqual(workers[0].posted.at(-1), { type: "host_reply", id: 0, reply: { ok: 1 } });
 });

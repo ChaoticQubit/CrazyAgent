@@ -63,7 +63,9 @@ function harness(extra = {}) {
 }
 
 const rendered = (call, reply = GOOD) => ({ type: "rendered", call, reply });
-const hostCall = (id) => ({ type: "host_call", id, capability: "sys.ping", input: {} });
+const hostCall = (id, call = 0) => ({ type: "host_call", id, call, capability: "sys.ping", input: {} });
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+const offline = async () => ({ reply: OFFLINE, uncertain: false });
 
 test("opening shows loading, posts a checked render as call 0 and arms the wall cap", () => {
   const { worker, shown, timers, started } = harness();
@@ -175,7 +177,7 @@ test("the host call budget starts again with each call", () => {
   for (let id = 0; id < 256; id += 1) send(hostCall(id));
   send(rendered(0));
   handle.render([]);
-  for (let id = 0; id < 256; id += 1) send(hostCall(1000 + id));
+  for (let id = 0; id < 256; id += 1) send(hostCall(1000 + id, 1));
   assert.equal(last().kind, "drawn");
 });
 
@@ -190,13 +192,13 @@ test("the answer to a host call is told the phase from the running export", () =
   const seen = [];
   const answer = (phase, call) => {
     seen.push([phase, call.capability]);
-    return OFFLINE;
+    return offline();
   };
   const { send, handle } = harness({ answer });
   send(hostCall(0));
   send(rendered(0));
   handle.act("go", {});
-  send({ ...hostCall(1), capability: "sys.act" });
+  send({ ...hostCall(1, 1), capability: "sys.act" });
   assert.deepEqual(seen, [["render", "sys.ping"], ["act", "sys.act"]]);
 });
 
@@ -205,11 +207,60 @@ test("a worker message never sets the phase", () => {
   const { send } = harness({
     answer: (phase) => {
       seen.push(phase);
-      return OFFLINE;
+      return offline();
     },
   });
   send({ ...hostCall(0), phase: "act" });
   assert.deepEqual(seen, []);
+});
+
+test("a host call stamped with a call that is not running stops the plugin", () => {
+  const seen = [];
+  const { send, handle, last } = harness({ answer: () => (seen.push(1), offline()) });
+  send(rendered(0));
+  handle.act("go", {});
+  send(hostCall(0, 0));
+  assert.equal(last().stop.code, "ui_plugin_message");
+  assert.deepEqual(seen, []);
+});
+
+test("a host call message has exactly its keys, so it names no plugin and carries no confirm", () => {
+  for (const extra of [{ plugin: "other" }, { confirm: "x" }]) {
+    const { send, last } = harness({ answer: offline });
+    send({ ...hostCall(0), ...extra });
+    assert.equal(last().stop.code, "ui_plugin_message");
+  }
+});
+
+test("an answer is posted to the running call, and one that lands after it settled is dropped", async () => {
+  const answers = [];
+  const { send, worker } = harness({ answer: () => new Promise((resolve) => answers.push(resolve)) });
+  send(hostCall(0));
+  send(hostCall(1));
+  answers[0]({ reply: { ok: 1 }, uncertain: false });
+  await settled();
+  assert.deepEqual(worker.posted.at(-1), { type: "host_reply", id: 0, reply: { ok: 1 } });
+  send(rendered(0));
+  answers[1]({ reply: { ok: 2 }, uncertain: false });
+  await settled();
+  assert.equal(worker.posted.filter((message) => message.type === "host_reply").length, 1);
+});
+
+test("an uncertain act is raised even when the plugin was stopped before its answer", async () => {
+  const answers = [];
+  let raised = 0;
+  const { send, handle, timers, worker } = harness({
+    answer: () => new Promise((resolve) => answers.push(resolve)),
+    uncertain: () => (raised += 1),
+  });
+  send(rendered(0));
+  handle.act("go", {});
+  send(hostCall(0, 1));
+  timers.at(-1).run();
+  answers[0]({ reply: OFFLINE, uncertain: true });
+  await settled();
+  assert.equal(raised, 1);
+  assert.equal(worker.posted.filter((message) => message.type === "host_reply").length, 0);
 });
 
 test("the wall cap stops a call that runs too long and ends the worker", () => {
@@ -438,9 +489,48 @@ test("the worker forwards a host call and resumes with the page's reply", () => 
     { type: "host_reply", id: 0, reply: { ok: true } },
   ]);
   assert.deepEqual(out.posted, [
-    { type: "host_call", id: 0, capability: "sys.ping", input: {} },
+    { type: "host_call", id: 0, call: 0, capability: "sys.ping", input: {} },
     { type: "acted", call: 0 },
   ]);
+});
+
+test("a render's host used after its call settled is never sent", () => {
+  const demo = `
+let kept;
+export function render(host) { kept = host; host.call("sys.first", {}); return 1; }
+export async function act() { return kept.call("sys.late", {}); }
+`;
+  const out = runWorker("demo", { "index.js": INDEX, "demo.js": demo }, [
+    render(0),
+    { $wait: 2 },
+    { type: "act", call: 1, id: "go", inputs: {} },
+  ]);
+  assert.deepEqual(out.posted.map((message) => [message.type, message.capability ?? null]), [
+    ["host_call", "sys.first"], ["rendered", null], ["acted", null],
+  ]);
+});
+
+test("settling a call answers its waiting host calls with sdk_call_ended and frees their places", () => {
+  const demo = `
+let first;
+export function render(host) {
+  first = [];
+  for (let i = 0; i < 256; i += 1) first.push(host.call("sys.ping", {}));
+  return 1;
+}
+export async function act(host) {
+  const ended = await first[0];
+  if (ended.refused.code !== "sdk_call_ended") throw new Error("not ended");
+  host.call("sys.next", {});
+  return null;
+}
+`;
+  const out = runWorker("demo", { "index.js": INDEX, "demo.js": demo }, [
+    render(0),
+    { $wait: 257 },
+    { type: "act", call: 1, id: "go", inputs: {} },
+  ]);
+  assert.deepEqual(out.posted.slice(257).map((message) => message.type), ["host_call", "acted"]);
 });
 
 test("the worker ignores messages that are not a render, an act or a host reply", () => {

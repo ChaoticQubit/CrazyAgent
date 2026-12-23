@@ -25,20 +25,40 @@ const name = self.name;
 remove(globalThis, REMOVED_GLOBALS, "");
 remove(globalThis.navigator, REMOVED_NAVIGATOR, "navigator.");
 
+const ENDED = Object.freeze({ refused: Object.freeze({ kind: "failed", code: "sdk_call_ended" }) });
 const waiting = new Map();
 let next = 0;
-const host = Object.freeze({
-  call(capability, input) {
-    if (waiting.size >= PENDING_CALLS_MAX) return Promise.reject(new RangeError("host calls"));
-    const id = next;
-    next += 1;
-    return new Promise((resolve) => {
-      waiting.set(id, resolve);
-      post({ type: "host_call", id, capability, input });
-    });
-  },
-  subscribe: () => () => {},
-});
+
+/** The host object of one render or act, bound to its call number. Closing it answers its
+ * waiting calls and every later one with `sdk_call_ended`, and nothing more is posted.
+ * Input: the call number. Output: the host and close. */
+function hostFor(call) {
+  const mine = new Set();
+  let open = true;
+  const host = Object.freeze({
+    call(capability, input) {
+      if (!open) return Promise.resolve(ENDED);
+      if (waiting.size >= PENDING_CALLS_MAX) return Promise.reject(new RangeError("host calls"));
+      const id = next;
+      next += 1;
+      return new Promise((resolve) => {
+        waiting.set(id, resolve);
+        mine.add(id);
+        post({ type: "host_call", id, call, capability, input });
+      });
+    },
+    subscribe: () => () => {},
+  });
+  const close = () => {
+    open = false;
+    for (const id of mine) {
+      waiting.get(id)?.(ENDED);
+      waiting.delete(id);
+    }
+    mine.clear();
+  };
+  return { host, close };
+}
 
 /** Loads the named plugin once: the name must be a bundle name and listed in the generated
  * index, and only then is its module imported. Output: a promise of the module. */
@@ -66,10 +86,17 @@ function asJson(value) {
 }
 
 function run(call, entry, render) {
+  const { host, close } = hostFor(call);
   loaded
-    .then(entry)
-    .then((reply) => post(render ? { type: "rendered", call, reply: asJson(reply) } : { type: "acted", call }))
-    .catch(() => post({ type: "failed", call }));
+    .then((plugin) => entry(plugin, host))
+    .then((reply) => {
+      close();
+      post(render ? { type: "rendered", call, reply: asJson(reply) } : { type: "acted", call });
+    })
+    .catch(() => {
+      close();
+      post({ type: "failed", call });
+    });
 }
 
 self.onmessage = (event) => {
@@ -80,13 +107,13 @@ self.onmessage = (event) => {
     waiting.delete(message.id);
     resolve?.(message.reply);
   } else if (message.type === "render" && isCall(message.call)) {
-    run(message.call, (plugin) => plugin.render(host, message.input), true);
+    run(message.call, (plugin, host) => plugin.render(host, message.input), true);
   } else if (
     message.type === "act" && isCall(message.call)
     && typeof message.id === "string" && isRecord(message.inputs)
   ) {
     const input = { id: message.id, inputs: message.inputs };
-    const entry = (plugin) => (
+    const entry = (plugin, host) => (
       typeof plugin.act === "function" ? plugin.act(host, input) : Promise.reject(new Error("no act"))
     );
     run(message.call, entry, false);

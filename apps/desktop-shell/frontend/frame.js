@@ -20,7 +20,8 @@ function invariant(condition, message) {
 /** Builds the app frame in a root element and runs it: hash routes, the placement table's
  * pages in the nav, tab strip, main column and overlay layer, the key table, and the redraw
  * feed. Text goes by textContent only. Only trusted events act. Input: the environment
- * (document, root, target, location, history, storage, start, timers, modifier, places).
+ * (document, root, target, location, history, storage, start, timers, modifier, places,
+ * session).
  * Output: the frame with go, key, open, close and feed. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
@@ -68,6 +69,7 @@ export function createFrame(env) {
 
   function show(plugin, state) {
     plugin.last = state;
+    if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
     if (state.kind === "drawn") flush(plugin);
@@ -89,6 +91,7 @@ export function createFrame(env) {
       timers: env.timers,
       show: (state) => show(plugin, state),
       settled: () => flush(plugin),
+      answer: env.session && ((phase, call) => env.session.answer(plugin.name, phase, call)),
     }, keys);
   }
 
@@ -127,6 +130,7 @@ export function createFrame(env) {
     if (plugin.users.size > 0) return;
     plugin.handle?.close();
     plugins.delete(plugin.name);
+    env.session?.close(plugin.name, true);
   }
 
   function entryFor(index, parent) {

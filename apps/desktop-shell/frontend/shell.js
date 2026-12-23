@@ -1,4 +1,5 @@
 import { createFrame } from "./frame.js";
+import { createSession } from "./session.js";
 
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
@@ -19,7 +20,8 @@ function fail(error) {
 
 async function main() {
   const root = document.getElementById("root");
-  const status = await window.__TAURI__.core.invoke("shell_status");
+  const session = createSession(window.__TAURI__.core.invoke);
+  const status = await session.status();
   root.textContent = "";
   root.append(line("host-link", status.connected ? "host connected" : "host not connected"));
   if (status.failure !== null) root.append(line("host-failure", status.failure));
@@ -36,6 +38,7 @@ async function main() {
     start: startWorker,
     timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer) },
     modifier,
+    session,
   });
 }
 
