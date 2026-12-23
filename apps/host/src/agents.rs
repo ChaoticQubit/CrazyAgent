@@ -426,12 +426,15 @@ impl AgentCaps {
             return Err(failed("agent_access_lowered"));
         }
         let choice = paths.policy().network;
-        let reach = reach::reach(
-            choice,
-            i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
-            &endpoints,
-        )
-        .map_err(failed)?;
+        let reach = match access {
+            AgentAccess::Full => reach::unbounded(),
+            AgentAccess::Sandboxed | AgentAccess::OwnBranch => reach::reach(
+                choice,
+                i64::try_from(leaves.owner.0).unwrap_or(i64::MAX),
+                &endpoints,
+            )
+            .map_err(failed)?,
+        };
         let (program, words) = built.argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
             &self.layout,
@@ -481,8 +484,11 @@ impl AgentCaps {
                 direct_loopback: reach.direct,
             }),
         };
-        let confined = kernel_exec_cap::confined_harness(&installed, &worktree, &command, &values)
-            .map_err(failed)?;
+        let wrap = match installed.is_unconfined() {
+            true => kernel_exec_cap::full_access_harness,
+            false => kernel_exec_cap::confined_harness,
+        };
+        let confined = wrap(&installed, &worktree, &command, &values).map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
                 .map_err(failed)?;
@@ -1057,7 +1063,8 @@ struct Asked {
 
 impl AgentCaps {
     /// Stops every running agent and project shell that started with more access than its
-    /// project now allows, or whose project's saved access no longer launches.
+    /// project now allows, or whose project's saved access no longer launches. A process a
+    /// Full access agent started outside its terminal is not reached.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
         let over = |project: &str, started: AgentAccess| match self.projects.launch_paths(project) {

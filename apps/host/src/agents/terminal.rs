@@ -421,7 +421,12 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let reach = reach::reach(choice, run, &[]).map_err(failed)?;
+        let reach = match access {
+            AgentAccess::Full => reach::unbounded(),
+            AgentAccess::Sandboxed | AgentAccess::OwnBranch => {
+                reach::reach(choice, run, &[]).map_err(failed)?
+            }
+        };
         let mut command =
             project_shell(&self.layout, project, &root, &shell, &paths, reach.network).map_err(
                 |error| {
