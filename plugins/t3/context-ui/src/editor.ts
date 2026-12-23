@@ -51,7 +51,7 @@ function replace(draft: string | null): void {
 }
 
 function read(value: string): Tree[] {
-  return parts(shown(value)).map((part) => el({ kind: "markdown", text: part }));
+  return parts(shown(value)).map((part) => text(part));
 }
 
 /** The editor of one scope's instructions: the fields, Save and the seeds, after a stale save
@@ -66,7 +66,7 @@ export async function editor(host: Host, project: string | null, extra: (ids: re
   const landed = saved.value.chunks.join("");
   const value = shown(held.draft ?? landed);
   held.drawn = value;
-  held.version = saved.value.version;
+  if (held.draft === null || held.stale) held.version = saved.value.version;
   const drawn = value === "" ? [""] : parts(value);
   const ids = drawn.map((_, at) => field(held.turn, at));
   const tree: Tree[] = [];

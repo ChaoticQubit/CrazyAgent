@@ -152,3 +152,21 @@ test("Import says when the project has no instruction file", async () => {
   await plugin.act("from-files", { "text-0-0": "" });
   assert.ok(texts((await plugin.render(process)).page).includes("No instruction files found in this project."));
 });
+
+test("a held draft keeps the version it was read at, so a save made elsewhere is not overwritten", async () => {
+  let version = "3";
+  const plugin = await loadPlugin("context-ui", {
+    "context.process_text": () => saved("old", version),
+    "context.default_process": ok(["seed"]),
+    "context.save_process_text": ok("10"),
+  });
+  await plugin.render(process);
+  await plugin.act("default", { "text-0-0": "mine" });
+  await plugin.render(process);
+  version = "9";
+  await plugin.act("cancel", {});
+  const page = (await plugin.render(process)).page;
+  assert.equal(nodes(page, "markdown").length, 0);
+  await plugin.act("save", values(page));
+  assert.equal(plugin.calls.at(-1)[1].version, "3");
+});

@@ -34,7 +34,7 @@ async function given(host: Host, project: string): Promise<Tree> {
   if (!read.ok) return el({ kind: "notice", text: failure("What agents get could not be read.", read.refusal), tone: "danger" });
   const value = read.value.items.join("");
   if (value.trim() === "") return text("Agents get no instructions from you now.", "muted");
-  return stack(...parts(shown(value)).map((part) => el({ kind: "markdown", text: part })));
+  return stack(...parts(shown(value)).map((part) => text(part)));
 }
 
 async function listed(host: Host, project: string): Promise<Tree> {

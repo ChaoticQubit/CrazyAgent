@@ -4,6 +4,7 @@ use crate::sdk_storage::{HostLog, StorageCaps};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
+use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::settings::{LinuxStrict, LinuxSupervisor};
 use kernel_storage::fs_home::home;
@@ -175,26 +176,25 @@ fn a_save_is_checked_versioned_and_read_back() {
             code(save(None, &["relative"], &[], 0)),
             "read_path_not_absolute"
         );
-        assert_eq!(
-            code(save(None, &[], &["secret"], 0)),
-            "hidden_path_not_absolute"
-        );
+        let relative = match HIDDEN_UNHELD {
+            true => "hidden_paths_need_macos",
+            false => "hidden_path_not_absolute",
+        };
+        assert_eq!(code(save(None, &[], &["secret"], 0)), relative);
+        let (hidden, kept): (&[&str], _) = match HIDDEN_UNHELD {
+            true => (&[], Vec::new()),
+            false => (&[&secret, &secret], vec![secret.clone()]),
+        };
         let state = text(folders.layout.state_root());
         assert!(
             save(None, &[&state], &[], 0).is_err(),
             "the state root stays closed"
         );
-        assert_eq!(save(None, &[], &[&secret, &secret], 0), Ok(1));
+        assert_eq!(save(None, &[], hidden, 0), Ok(1));
         assert_eq!(code(save(None, &[], &[], 0)), "stale_revision");
         let stored = policies.get("project-ui", PROJECT.to_owned()).unwrap();
-        assert_eq!(
-            (stored.hidden_paths, stored.version),
-            (vec![secret.clone()], 1)
-        );
-        assert_eq!(
-            launch_paths(storage, PROJECT).unwrap().hidden,
-            std::slice::from_ref(&secret)
-        );
+        assert_eq!((stored.hidden_paths, stored.version), (kept.clone(), 1));
+        assert_eq!(launch_paths(storage, PROJECT).unwrap().hidden, kept);
         assert!(!kernel_plugin_host::manifest::is_plugin_id(super::OWNER));
     });
 }

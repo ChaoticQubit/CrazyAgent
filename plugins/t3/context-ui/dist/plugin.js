@@ -484,7 +484,7 @@ async function given(host      , project        )                {
   if (!read.ok) return el({ kind: "notice", text: failure("What agents get could not be read.", read.refusal), tone: "danger" });
   const value = read.value.items.join("");
   if (value.trim() === "") return text("Agents get no instructions from you now.", "muted");
-  return stack(...parts(shown(value)).map((part) => el({ kind: "markdown", text: part })));
+  return stack(...parts(shown(value)).map((part) => text(part)));
 }
 
 async function listed(host      , project        )                {
@@ -620,7 +620,7 @@ function replace(draft               )       {
 }
 
 function read(value        )         {
-  return parts(shown(value)).map((part) => el({ kind: "markdown", text: part }));
+  return parts(shown(value)).map((part) => text(part));
 }
 
 async function editor(host      , project               , extra                                     = () => [])                {
@@ -632,7 +632,7 @@ async function editor(host      , project               , extra                 
   const landed = saved.value.chunks.join("");
   const value = shown(held.draft ?? landed);
   held.drawn = value;
-  held.version = saved.value.version;
+  if (held.draft === null || held.stale) held.version = saved.value.version;
   const drawn = value === "" ? [""] : parts(value);
   const ids = drawn.map((_, at) => field(held.turn, at));
   const tree         = [];
