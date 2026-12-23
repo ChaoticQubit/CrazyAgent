@@ -27,7 +27,7 @@ const UNPACK_TIMEOUT: Duration = Duration::from_secs(120);
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(60);
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 const KEY_PLACEHOLDER: &str = "REPLACE_WITH_LEADER_PUBKEY";
-const DESKTOP_CONFIG: &str = include_str!("../../../../apps/desktop/src-tauri/tauri.conf.json");
+const DESKTOP_CONFIG: &str = include_str!("../../../../apps/desktop-shell/tauri.conf.json");
 /// The release executables `crazyagent update` swaps and the engine service checks beside
 /// its own program, without the platform suffix.
 pub const BINARIES: [&str; 6] = [

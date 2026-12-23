@@ -335,7 +335,7 @@ fn the_compiled_in_key_comes_from_the_desktop_updater_config() {
     );
     let shipped = public_key();
     let config: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../apps/desktop/src-tauri/tauri.conf.json"
+        "../../../../../apps/desktop-shell/tauri.conf.json"
     ))
     .unwrap();
     let configured = config["plugins"]["updater"]["pubkey"].as_str().unwrap();
@@ -757,7 +757,7 @@ fn cli_update_refuses_an_unsigned_archive() -> TestResult {
 #[test]
 fn the_desktop_config_public_key_is_the_one_read() -> TestResult {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../apps/desktop/src-tauri/tauri.conf.json");
+        .join("../../../apps/desktop-shell/tauri.conf.json");
     let text = at(&path, std::fs::read_to_string(&path))?;
     let config: serde_json::Value = serde_json::from_str(&text)?;
     let configured = config["plugins"]["updater"]["pubkey"]

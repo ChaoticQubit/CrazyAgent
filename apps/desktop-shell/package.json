@@ -1,0 +1,9 @@
+{
+  "name": "crazyagent-desktop-shell",
+  "private": true,
+  "version": "2.4.4",
+  "type": "module",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.3"
+  }
+}
