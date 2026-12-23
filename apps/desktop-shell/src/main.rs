@@ -52,12 +52,14 @@ async fn host_call(
 #[tauri::command]
 async fn owner_answer(
     session: tauri::State<'_, Session>,
+    updates: tauri::State<'_, Updates>,
     ticket: u64,
     approve: bool,
     key: Option<String>,
 ) -> Result<Value, String> {
     let key = key.map(zeroize::Zeroizing::new);
-    Ok(session.settle(ticket, approve, key).await)
+    let answer = session.settle(ticket, approve, key).await;
+    Ok(updates.settled(ticket, approve, answer))
 }
 
 /// Shows the folder dialog for one held call, as [`Session::choose`].

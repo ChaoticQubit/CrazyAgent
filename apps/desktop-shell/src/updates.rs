@@ -253,7 +253,6 @@ impl Updates {
 
     /// Acts on the host's answer to a call the owner was asked about. Inputs: the ticket, the
     /// owner's choice and the answer. Output: the answer for the page.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn settled(&self, ticket: u64, approve: bool, answer: Value) -> Value {
         let held = self.tracker.lock().held.remove(&ticket);
         match held {
