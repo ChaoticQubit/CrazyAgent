@@ -5,6 +5,7 @@ import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
+import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
 import { view } from "./view.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
@@ -26,7 +27,9 @@ function invariant(condition, message) {
  * Output: the frame with go, key, open, close and feed. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
+  const settings = [...places, { route: `settings/${THEME_AREA}`, slot: "main" }];
   const doc = env.document;
+  applyTheme(doc, readTheme(env.storage));
   const mac = env.modifier === "Cmd";
   const table = keyTable(mac);
   const keys = keyHints(table, env.modifier);
@@ -34,6 +37,7 @@ export function createFrame(env) {
   const plugins = new Map();
   const overlays = [];
   let route = parseRoute("");
+  let theme = null;
 
   function el(tag, cls = "", text = null) {
     const node = doc.createElement(tag);
@@ -243,7 +247,7 @@ export function createFrame(env) {
       anchor.className = "settings-nav-item";
       return anchor;
     };
-    for (const [at, group] of shownGroups(places).entries()) {
+    for (const [at, group] of shownGroups(settings).entries()) {
       const box = el("div");
       const title = el("p", "settings-nav-title", group.title);
       title.setAttribute("id", `settings-group-${at}`);
@@ -259,9 +263,15 @@ export function createFrame(env) {
     if (route.name !== "settings" || route.area !== LATER_AREA) return;
     later.textContent = "";
     const list = el("ul", "settings-later-list");
-    list.append(...laterNames(places).map((name) => el("li", "", name)));
+    list.append(...laterNames(settings).map((name) => el("li", "", name)));
     later.append(el("h2", "", LATER_TITLE), list);
     main.append(later);
+  }
+
+  function drawTheme() {
+    if (route.name !== "settings" || route.area !== THEME_AREA) return;
+    theme = themeSection(doc, env.storage, mac);
+    main.append(theme);
   }
 
   function saveLastProject() {
@@ -283,7 +293,7 @@ export function createFrame(env) {
     const inside = within(held, shell);
     const redrawn = [links, tabs, areas].some((region) => within(held, region));
     route = parseRoute(hash);
-    if (route.name === "settings") route = { name: "settings", area: openArea(places, route.area) };
+    if (route.name === "settings") route = { name: "settings", area: openArea(route.area === THEME_AREA ? settings : places, route.area) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();
@@ -292,8 +302,10 @@ export function createFrame(env) {
     drawAreas();
     syncRegion("nav", navPages);
     if (later.parentNode === main) main.removeChild(later);
+    if (theme !== null && theme.parentNode === main) main.removeChild(theme);
     syncRegion("main", main);
     drawLater();
+    drawTheme();
     if (redrawn || (inside && !within(held, shell))) main.focus();
   }
 

@@ -15,7 +15,7 @@ export const SETTINGS_GROUPS = Object.freeze([
     area("sandbox", "Sandbox"), area("service", "Service"), area("alerts", "Team alerts"), area("restore", "Restore 2.4"),
     area("terminal", "Terminal"), area("app-plugins", "App plugins")),
   group("You",
-    area("profile", "Profile"), area("updates", "Updates"), area("github", "GitHub"), area("home", "Projects folder")),
+    area("theme", "Theme"), area("profile", "Profile"), area("updates", "Updates"), area("github", "GitHub"), area("home", "Projects folder")),
 ]);
 
 const PROJECT_TABS = Object.freeze([["project/conversation", "Conversation"], ["project/ide", "IDE"]]);

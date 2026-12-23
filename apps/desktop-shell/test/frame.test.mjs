@@ -522,7 +522,7 @@ test("Settings draws its sections as links and the later list when nothing is pl
   const { root, location, target } = setup({ places: place({}), hash: "#/settings/accounts" });
   const [sections] = withClass(root, "settings-nav");
   assert.equal(sections.attrs.get("aria-label"), "Settings sections");
-  assert.deepEqual(texts(sections), ["Coming in later builds"]);
+  assert.deepEqual(texts(sections), ["You", "Theme", "Coming in later builds"]);
   assert.ok(texts(root).includes("Master"));
   location.hash = "#/home";
   target.emit("hashchange", {});
@@ -549,4 +549,14 @@ test("after a go action swaps the page, focus moves to the main column", () => {
   target.emit("hashchange", {});
   assert.equal(location.hash, "#/project/p1/overview");
   assert.equal(doc.activeElement, where(root, (node) => node.tag === "main")[0]);
+});
+
+test("the Theme area is built by the frame and leaves the page on another area", () => {
+  const places = place({ route: "settings/quit", plugin: "beta", page: "quit" });
+  const { root, location, target, workers } = setup({ places, hash: "#/settings/theme" });
+  assert.equal(withClass(root, "settings-theme").length, 1);
+  assert.equal(workers.length, 0);
+  location.hash = "#/settings/quit";
+  target.emit("hashchange", {});
+  assert.equal(withClass(root, "settings-theme").length, 0);
 });
