@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use bus_gateway::{Confirmed, Gateway, Grants};
+use kernel_security::net::Requests;
 use kernel_storage::fs_home::home;
 use kernel_storage::fs_home::ticket::Tickets;
 use kernel_storage::fs_home::watch::HomeWatch;
@@ -20,18 +21,26 @@ use crate::sdk_emit::HostEmits;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::security_caps::{NetCaps, SecretsCaps};
 use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
 
 use super::requests::refused;
+use security::Security;
+
+mod security;
 
 #[cfg(test)]
 mod tests;
 
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
+
+/// The namespaces whose write capabilities touch the credential store or the network and
+/// never the host's store, so their calls run outside its write lock.
+const OUTSIDE_THE_STORE: [&str; 2] = ["net.", "secrets."];
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -61,6 +70,7 @@ pub struct Dispatch {
     writer: Mutex<Connection>,
     serving: Arc<Serving>,
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
+    security: Security,
 }
 
 impl Dispatch {
@@ -73,7 +83,9 @@ impl Dispatch {
         writer: Connection,
         serving: Arc<Serving>,
     ) -> Self {
+        let security = Security::new(&state_root);
         Self {
+            security,
             state_root,
             grants,
             switches,
@@ -85,7 +97,7 @@ impl Dispatch {
 
     /// Runs one capability call as a plugin and answers the wire's JSON. In the render
     /// phase a write capability is refused `plugin_call_in_render` before the gateway. In
-    /// the act phase a write capability runs in one transaction of
+    /// the act phase a write capability, except one of [`OUTSIDE_THE_STORE`], runs in one transaction of
     /// the write connection that commits only when the call succeeded and its log is
     /// healthy. Every other call runs on a read connection of its own in a transaction that
     /// is never committed. The gateway refuses a capability that needs the owner as
@@ -109,8 +121,14 @@ impl Dispatch {
             .any(|known| known.name == capability && known.access == Access::Write);
         let reply = match (writes, phase) {
             (true, Phase::Render) => return refused(CALL_IN_RENDER),
-            (true, Phase::Act) => self.write(plugin, capability, input, confirmed),
-            (false, _) => self.read(plugin, capability, input),
+            (true, Phase::Act)
+                if !OUTSIDE_THE_STORE
+                    .iter()
+                    .any(|stem| capability.starts_with(stem)) =>
+            {
+                self.write(plugin, capability, input, confirmed)
+            }
+            _ => self.read(plugin, capability, input),
         };
         self.log_refusals();
         reply
@@ -168,9 +186,17 @@ impl Dispatch {
         let storage = StorageCaps::new(log, at_ms);
         let watch = self.live_watch(log.tx(), capability);
         let fs = FsCaps::new(log.tx(), watch.as_deref(), &TICKETS);
+        let secrets = SecretsCaps(self.security.secrets());
+        let net = NetCaps(Requests::new(
+            &secrets.0,
+            self.security.egress(),
+            self.security.rules(),
+        ));
         let providers = Providers {
             storage: &storage,
             fs: &fs,
+            secrets: &secrets,
+            net: &net,
             ..Providers::NONE
         };
         let served = served();

@@ -5,15 +5,21 @@ use crate::serving::{self, Serving};
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
-use bus_gateway::{Confirms, Grants};
+use bus_gateway::{AllOn, Confirms, Gateway, Grants};
 use crazyagent_plugin_workflow::{EndReason, Head, Pending, State, encode_head};
-use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_plugin_host::generated::permissions::{CONFIRMED, PERMISSIONS};
+use kernel_security::error::StoreError;
+use kernel_security::secret::SecretString;
+use kernel_security::store::{SecretRef, Store, reference};
 use kernel_storage::fs_home::home;
-use sdk::Tier;
+use sdk::generated::envelope::capability;
 use sdk::generated::storage::Provide;
+use sdk::{Refusal, Tier};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 /// A dispatcher over the host store of a state root. Inputs: the root, the grants and the
 /// flag its writes are fenced by. Output: the dispatcher.
@@ -409,4 +415,129 @@ fn a_saved_home_is_served_from_the_live_watch() {
     };
     served("first", "alpha");
     served("second", "beta");
+}
+
+/// The bytes the seeded secret holds, which no reply may carry.
+const VALUE: &str = "s3cr3t-value";
+
+#[derive(Default)]
+struct MemoryStore(Mutex<BTreeMap<SecretRef, Vec<u8>>>);
+
+impl Store for MemoryStore {
+    fn put(
+        &self,
+        service: &str,
+        account: &str,
+        secret: &SecretString,
+    ) -> Result<SecretRef, StoreError> {
+        let found = reference(service, account)?;
+        let value = secret.expose().as_bytes().to_vec();
+        self.0.lock().unwrap().insert(found.clone(), value);
+        Ok(found)
+    }
+
+    fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        let value = self.0.lock().unwrap().get(found).cloned();
+        value.map_or_else(
+            || Err(StoreError::code("credential_missing")),
+            SecretString::stored,
+        )
+    }
+
+    fn delete(&self, found: &SecretRef) -> Result<(), StoreError> {
+        self.0.lock().unwrap().remove(found);
+        Ok(())
+    }
+
+    fn git_credential_helper(&self, _: &SecretRef, _: &str) -> Result<String, StoreError> {
+        unreachable!("no call builds a git helper")
+    }
+}
+
+/// A granted `secrets.find` answers a handle and a `net.request` to an unlisted host is
+/// refused, neither carrying the value, and neither waits for the store's write lock.
+#[test]
+fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
+    let grants: &'static Grants = Box::leak(Box::new(
+        Grants::new(&[("keys-help", Tier::T3, &["secrets.find", "net.request"])]).unwrap(),
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    dispatch
+        .security
+        .use_store(Arc::new(MemoryStore::default()));
+    dispatch
+        .security
+        .secrets()
+        .keep(
+            "keys-help",
+            "token",
+            &SecretString::new(VALUE.as_bytes().to_vec()).unwrap(),
+            &["example.com".to_owned()],
+        )
+        .unwrap();
+    let held = dispatch.writer.lock().unwrap();
+
+    let found = call(
+        &dispatch,
+        "keys-help",
+        Phase::Act,
+        "secrets.find",
+        r#"{"name":"token"}"#,
+    );
+    let sent = call(
+        &dispatch,
+        "keys-help",
+        Phase::Act,
+        "net.request",
+        r#"{"request":{"method":"get","url":"https://example.com/","headers":[],"bearer":null,"form":[],"secret_form":[],"secret_headers":[],"json":null,"reply_headers":[],"capture":[]}}"#,
+    );
+
+    drop(held);
+    assert!(!found["output"].is_null(), "{found}");
+    assert_eq!(sent["refusal"]["code"], "net_host_refused", "{sent}");
+    for reply in [found, sent] {
+        assert!(!reply.to_string().contains(VALUE), "{reply}");
+    }
+}
+
+/// Every capability the generated list says the owner confirms is refused by the gateway
+/// without a spent token, whatever the list holds.
+#[test]
+fn every_confirmed_capability_is_refused_without_the_owners_token() {
+    assert!(!CONFIRMED.is_empty());
+    let refusals = crate::gateway::HostRefusals::new();
+    let needs: Vec<&'static str> = CONFIRMED
+        .iter()
+        .map(|name| {
+            capability(name)
+                .expect("a confirmed name is a capability")
+                .needs
+        })
+        .collect();
+    let needs: &'static [&'static str] = needs.leak();
+    let grants = Grants::new(&[("keys-help", Tier::T3, needs)]).unwrap();
+    let gateway = Gateway::new(&grants, &refusals, &AllOn);
+    for name in CONFIRMED {
+        let facts = capability(name).unwrap();
+        let ran = std::cell::Cell::new(false);
+        let result = gateway.bind("keys-help").call(
+            facts,
+            (),
+            |()| Ok(()),
+            |()| {
+                ran.set(true);
+                Ok(())
+            },
+            |()| Ok(()),
+        );
+        assert_eq!(
+            result,
+            Err(Refusal::Failed {
+                code: "capability_needs_owner".to_owned()
+            }),
+            "{name}"
+        );
+        assert!(!ran.get(), "{name} reached its provider");
+    }
 }
