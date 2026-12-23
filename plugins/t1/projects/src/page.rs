@@ -127,6 +127,18 @@ pub(crate) fn decode(key_id: &str, bytes: &[u8]) -> Result<ProjectRow, Refusal> 
     })
 }
 
+/// The key of a project's head record in the projects plugin's namespace. Input: the id.
+/// Output: the key, or none for a text that is no project id.
+pub fn head_key(id: &str) -> Option<String> {
+    is_id(id).then(|| format!("{HEAD}{id}"))
+}
+
+/// The name of the folder a project's head record holds. Inputs: the id its key names and
+/// the record's bytes. Output: the name, or `projects_record_invalid`.
+pub fn folder_name(id: &str, record: &[u8]) -> Result<String, Refusal> {
+    decode(id, record).map(|row| row.name)
+}
+
 /// Writes a version 1 head record, the layout `decode` reads. Inputs: the id, the name and
 /// the repository count, both texts within their bounds. Output: the bytes.
 pub(crate) fn encode(id: &str, name: &str, repository_count: u16) -> Vec<u8> {

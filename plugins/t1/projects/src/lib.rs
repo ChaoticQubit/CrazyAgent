@@ -22,7 +22,7 @@ pub use crate::edit::{adopt, home, remove, save_setup, setup};
 pub use crate::overview::{
     overview, overview_accept, overview_reject, overview_save, save_refresh,
 };
-pub use crate::page::{HEADS_MAX, page};
+pub use crate::page::{HEADS_MAX, folder_name, head_key, page};
 
 /// The page sizes the list takes, the engine's owner page bound.
 const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;

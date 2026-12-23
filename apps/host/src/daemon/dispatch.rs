@@ -236,6 +236,7 @@ impl Dispatch {
         let context_rows = ContextRows(&storage);
         let policy = PolicyCaps {
             storage: &storage,
+            state: log.tx(),
             state_root: &self.state_root,
         };
         let providers = Providers {
