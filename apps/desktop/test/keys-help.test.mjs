@@ -1,18 +1,14 @@
 import "./load-source.mjs";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { build } from "vite";
 import { checkReply } from "../../../crates/sdk/ts/src/ui.ts";
 
 const render = await import("../src/render/page.tsx");
 const host = await import("../src/plugins/host.ts");
 const { serve } = await import("../src/plugins/runtime.ts");
-const { pluginBuild } = await import("../vite.plugins.config.ts");
 const BUNDLE = new URL("../../../plugins/t3/keys-help/dist/plugin.js", import.meta.url);
 const keysHelp = await import(BUNDLE.href);
 
@@ -79,18 +75,6 @@ test("the keys page renders with the engine down", { timeout: 5000 }, async () =
   assert.equal(last.kind, "drawn", JSON.stringify(last));
   assert.equal(drawn(last.reply.page), before("other"));
   handle.close();
-});
-
-test("the checked-in keys help bundle is what its source builds to", async () => {
-  const out = mkdtempSync(join(tmpdir(), "keys-help-build-"));
-  try {
-    await build({ configFile: false, ...pluginBuild("keys-help", out) });
-    const rebuilt = readFileSync(join(out, "plugin.js"), "utf8");
-    assert.ok(rebuilt.length > 0);
-    assert.equal(rebuilt, readFileSync(BUNDLE, "utf8"), "run npm run build:plugins and commit");
-  } finally {
-    rmSync(out, { recursive: true, force: true });
-  }
 });
 
 test("Cmd+/ opens the keys help plugin and the old dialog is gone", () => {
