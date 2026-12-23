@@ -39,11 +39,14 @@ struct Record {
 }
 
 /// The extra folders a project's agents may read and the folders they are kept out of, as
-/// saved. Every one is checked again when a sandbox is built.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// saved. Every one is checked again when a sandbox is built. Outside tests
+/// [`launch_paths`] is the one way to make it, so no launch can name an empty list in place
+/// of the saved one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Default))]
 pub struct LaunchPaths {
-    pub reads: Vec<String>,
-    pub hidden: Vec<String>,
+    reads: Vec<String>,
+    hidden: Vec<String>,
 }
 
 impl LaunchPaths {
@@ -74,14 +77,16 @@ impl LaunchPaths {
     }
 }
 
-/// The git that answers whether a hidden folder holds tracked files, run with no system,
-/// user or repository setting that starts a program. Input: the project root. Output: the
-/// command, none for a folder with no `.git`, or unanswerable.
+/// The git that answers whether a hidden folder holds tracked files, run with no system or
+/// user settings, the repository named outright and no setting that starts a program.
+/// Input: the project root. Output: the command, none for a folder with no `.git`, or
+/// unanswerable for a `.git` that is not a folder and on Windows.
 pub(crate) fn tracked_git(root: &Path) -> Result<Option<Command>, ()> {
-    match fs::symlink_metadata(root.join(".git")) {
+    let git_dir = root.join(".git");
+    match fs::symlink_metadata(&git_dir) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(()),
-        Ok(_) => {}
+        Ok(found) if found.is_dir() => {}
+        _ => return Err(()),
     }
     let program = if cfg!(target_os = "macos") {
         "/Library/Developer/CommandLineTools/usr/bin/git"
@@ -93,21 +98,43 @@ pub(crate) fn tracked_git(root: &Path) -> Result<Option<Command>, ()> {
     let mut command = Command::new(program);
     command
         .env_clear()
-        .env("HOME", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .args([
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-        ])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_COMMON_DIR", &git_dir)
+        .arg("--no-optional-locks");
+    for setting in SAFE_GIT_SETTINGS {
+        command.args(["-c", setting]);
+    }
+    command
+        .arg("--git-dir")
+        .arg(&git_dir)
+        .arg("--work-tree")
+        .arg(root)
         .current_dir(root)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     Ok(Some(command))
 }
+
+/// The settings that keep a repository's own configuration from starting a program.
+const SAFE_GIT_SETTINGS: [&str; 11] = [
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "core.pager=cat",
+    "submodule.recurse=false",
+    "protocol.allow=never",
+    "gpg.program=/dev/null",
+    "gpg.x509.program=/dev/null",
+    "gpg.ssh.program=/dev/null",
+    "log.showSignature=false",
+    "core.untrackedCache=false",
+    "core.excludesFile=/dev/null",
+];
 
 /// A rejection with a code. Input: the code. Output: the refusal.
 fn rejected(code: &str) -> Refusal {

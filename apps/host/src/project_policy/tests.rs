@@ -45,12 +45,19 @@ fn folders() -> Folders {
     } else {
         "HOME"
     };
-    let layout = HostLayout::from_env(|asked| (asked == name).then(|| base.clone())).unwrap();
+    let legacy = root.join("legacy");
+    fs::create_dir(&legacy).unwrap();
+    fs::write(legacy.join(ENGINE_DATABASE), "held").unwrap();
+    let layout = HostLayout::from_env(|asked| match asked {
+        "CRAZYAGENT_HOME" => Some(legacy.clone().into_os_string()),
+        _ => (asked == name).then(|| base.clone()),
+    })
+    .unwrap();
     layout.prepare().unwrap();
     crate::store::open(layout.state_root()).unwrap();
     fs::create_dir_all(layout.agents().join("run/home")).unwrap();
     fs::create_dir_all(layout.agents().join("run/tmp")).unwrap();
-    let project = root.join("project");
+    let project = root.join("work").join("project");
     fs::create_dir_all(project.join("secret")).unwrap();
     git(&project, &["init", "-q"]);
     git(&project, &["commit", "-q", "--allow-empty", "-m", "start"]);
@@ -188,20 +195,27 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
     assert!(!plain.contains(&text(&secret)));
     drop(open);
 
+    let work = folders.root.join("work");
+    let legacy = folders.root.join("legacy");
     let docs = folders.root.join("docs");
     fs::create_dir(&docs).unwrap();
+    fs::write(docs.join("note"), "seen").unwrap();
     assert!(!plain.contains(&text(&docs)));
     let paths = LaunchPaths {
-        reads: vec![text(&folders.project), text(&docs)],
+        reads: vec![text(&work), text(&docs), text(&legacy)],
         hidden: vec![text(&secret)],
     };
     let installed = build(&folders, &paths).unwrap();
     let profile = fs::read_to_string(installed.profile()).unwrap();
-    let denied = profile
+    profile
         .find(&format!("{denies}\n  {rule}"))
         .expect("a deny rule");
     assert_eq!(profile.matches(&rule).count(), 1, "no allow rule names it");
-    assert!(denied > 0 && profile.contains(&text(&docs)));
+    assert!(profile.contains(&text(&docs)), "a read folder is granted");
+    assert!(
+        profile.contains(&format!("(subpath \"{}\")", work.display())),
+        "the folder that covers the hidden one is granted"
+    );
     let cat = |path: &Path| {
         std::process::Command::new("/usr/bin/sandbox-exec")
             .arg("-f")
@@ -214,7 +228,9 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
             .success()
     };
     assert!(cat(&folders.project.join("open")));
+    assert!(cat(&docs.join("note")));
     assert!(!cat(&secret.join("key")));
+    assert!(!cat(&legacy.join(ENGINE_DATABASE)));
 }
 
 #[test]
