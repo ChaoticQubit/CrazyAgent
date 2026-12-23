@@ -611,7 +611,13 @@ pub(crate) fn agent_sandbox_running(
         }
         None => sandbox,
     };
-    installed(layout, sandbox, profile)
+    let settings = saved_settings(layout);
+    InstalledSandbox::install(
+        sandbox.limit_sockets(settings.linux_sockets),
+        profile,
+        settings.linux_supervisor,
+        settings.linux_strict,
+    )
 }
 
 /// Builds the installed sandbox the host's own git runs in for a project's agents: the same
@@ -650,7 +656,13 @@ pub(crate) fn repo_sandbox(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
-    installed(layout, sandbox, profile)
+    let settings = saved_settings(layout);
+    InstalledSandbox::install(
+        sandbox.limit_sockets(settings.linux_sockets),
+        profile,
+        settings.linux_supervisor,
+        settings.linux_strict,
+    )
 }
 
 /// The owner's saved sandbox settings as the launch reads them now; every one at its
@@ -673,23 +685,6 @@ fn saved_settings(layout: &HostLayout) -> SandboxSettings {
             }
         }
     }
-}
-
-/// Installs a launch's profile under the owner's saved sandbox settings, the one step both
-/// sandboxes of this module end in. Inputs: the layout, the sandbox and the profile.
-/// Output: the installed sandbox, or the refusal.
-fn installed(
-    layout: &HostLayout,
-    sandbox: ProjectSandbox,
-    profile: &Path,
-) -> Result<InstalledSandbox, SandboxError> {
-    let settings = saved_settings(layout);
-    InstalledSandbox::install(
-        sandbox.limit_sockets(settings.linux_sockets),
-        profile,
-        settings.linux_supervisor,
-        settings.linux_strict,
-    )
 }
 
 /// The finding seed of the host: its hooks and its state root as the data folder.

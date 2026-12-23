@@ -440,6 +440,7 @@ fn secrets_not_granted(name: &'static str) -> Refusal {
     Refusal::NotGranted { capability, needs }
 }
 
+mod agents_absent;
 mod wire_call;
 
 #[test]
@@ -1136,96 +1137,7 @@ fn each_none_provider_answers_provider_absent() {
     seen(
         sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
     );
-    seen(sdk::generated::agents::Provide::accept(none.agents, "plugin", String::new()).map(drop));
-    seen(sdk::generated::agents::Provide::discard(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::restore(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::undo(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::update(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::branches(none.agents, "plugin", String::new()).map(drop));
-    seen(
-        sdk::generated::agents::Provide::commit_owner_files(
-            none.agents,
-            "plugin",
-            String::new(),
-            String::new(),
-        )
-        .map(drop),
-    );
-    seen(sdk::generated::agents::Provide::finished(none.agents, "plugin", String::new()).map(drop));
-    seen(sdk::generated::agents::Provide::remove(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::cleanup(none.agents, "plugin").map(drop));
-    seen(sdk::generated::agents::Provide::save_cleanup(
-        none.agents,
-        "plugin",
-        sdk::generated::agents::CleanupSettings {
-            mode: sdk::generated::agents::CleanupMode::Manual,
-            days: 1,
-        },
-    ));
-    seen(
-        sdk::generated::agents::Provide::leftovers(none.agents, "plugin", String::new()).map(drop),
-    );
-    seen(sdk::generated::agents::Provide::remove_leftover(
-        none.agents,
-        "plugin",
-        String::new(),
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::stop(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::interrupt(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::restart(
-        none.agents,
-        "plugin",
-        String::new(),
-    ));
-    seen(sdk::generated::agents::Provide::list(none.agents, "plugin", String::new()).map(drop));
-    seen(
-        sdk::generated::agents::Provide::output(none.agents, "plugin", String::new(), 0).map(drop),
-    );
-    seen(sdk::generated::agents::Provide::send(
-        none.agents,
-        "plugin",
-        String::new(),
-        String::new(),
-    ));
-    seen(
-        sdk::generated::agents::Provide::start(
-            none.agents,
-            "plugin",
-            String::new(),
-            String::new(),
-            String::new(),
-        )
-        .map(drop),
-    );
+    agents_absent::calls(&none, &seen);
     seen(
         sdk::generated::context_rows::Provide::texts(
             none.context_rows,
