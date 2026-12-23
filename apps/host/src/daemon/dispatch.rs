@@ -13,8 +13,10 @@ use serde::Deserialize;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_service::{OsManager, ServiceCaps, host_service};
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::sdk_update::UpdateCaps;
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -103,11 +105,20 @@ impl Dispatch {
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
         let settings = SettingsCaps::new(&log, now_ms());
+        let service = ServiceCaps::new(
+            std::env::current_exe()
+                .ok()
+                .and_then(|program| host_service(program, &self.state_root).ok()),
+            &OsManager,
+        );
+        let update = UpdateCaps::new(&self.state_root);
         let providers = Providers {
             storage: &storage,
             fs: &fs,
             settings: &settings,
             sandbox: &settings,
+            service: &service,
+            update: &update,
             ..Providers::NONE
         };
         let served = served();
