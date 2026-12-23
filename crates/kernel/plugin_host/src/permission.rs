@@ -37,6 +37,10 @@ pub const ENGINE_PLUGIN_KINDS: [&str; 10] = [
     "CallRefused",
 ];
 
+/// The stems the host itself serves that emit events, each stored under its own stem as the
+/// provider id.
+pub const HOST_EVENT_STEMS: [&str; 1] = ["questions"];
+
 /// One capability's facts from its `.cap` file: its dotted name, the lowest tier that may
 /// call it, the permission a caller needs and the event kinds a call emits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,8 +51,8 @@ pub struct Permission {
     pub emits: &'static [&'static str],
 }
 
-/// One `<stem>.events` permission: reading the plugin event kinds of a plugin-served stem
-/// that emits, at the highest tier among the stem's emitting capabilities.
+/// One `<stem>.events` permission: reading the plugin event kinds of a served stem that
+/// emits, at the highest tier among the stem's emitting capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventPermission {
     pub name: &'static str,

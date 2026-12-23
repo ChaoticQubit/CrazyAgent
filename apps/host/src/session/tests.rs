@@ -16,6 +16,7 @@ use sdk::Tier;
 
 const FLOW: &str = "flow";
 const WATCHER: &str = "watcher";
+const QUESTIONS: &str = "questions";
 const ASKER: &str = "asker";
 const ENDED: &str = "WorkflowRunEnded";
 const STEPPED: &str = "WorkflowStepped";
@@ -28,7 +29,7 @@ fn grants() -> &'static Grants {
         Grants::new_serving(
             &[
                 (FLOW, Tier::T1, &["storage.read", "storage.write"]),
-                (WATCHER, Tier::T1, &["workflow.events"]),
+                (WATCHER, Tier::T1, &["workflow.events", "questions.events"]),
                 (ASKER, Tier::T1, &["workflow.resume"]),
             ],
             &[("workflow", FLOW)],
@@ -86,12 +87,18 @@ impl Rig {
     /// Appends one FLOW event in its own committed request. Inputs: the bare kind and the
     /// event body. Output: its seq.
     fn emit(&mut self, kind: &'static str, event: &[u8]) -> u64 {
+        self.emit_from(FLOW, kind, event)
+    }
+
+    /// Appends one event of a provider. Inputs: the provider id, the bare kind and the event
+    /// body. Output: its seq.
+    fn emit_from(&mut self, provider: &str, kind: &'static str, event: &[u8]) -> u64 {
         let tx = self.writer.transaction().unwrap();
         let seq = {
             let log = HostLog::writing(&tx, Box::new(|_| Ok(())), body);
             log.with(|appender| {
                 appender.append_plugin(
-                    FLOW,
+                    provider,
                     &Draft {
                         aggregate: PLUGINS,
                         kind,
@@ -459,5 +466,26 @@ fn a_closed_or_expired_sessions_confirm_tokens_are_dropped() {
         rig.sessions
             .spend(&idle, &token, cap, b"{}", due - 1)
             .is_err()
+    );
+}
+
+/// A stem the host serves itself is polled like a plugin-served one, under its own id.
+#[test]
+fn a_host_served_stem_is_polled_by_a_plugin_holding_its_events() {
+    let mut rig = rig(system_fill);
+    rig.emit_from(QUESTIONS, "QuestionAsked", b"x");
+    let watcher = rig.session(WATCHER);
+    let page = rig
+        .sessions
+        .after(&watcher, "questions", &["QuestionAsked"], 0, AT)
+        .unwrap();
+    assert_eq!(page.events.len(), 1);
+    let asker = rig.session(ASKER);
+    assert_eq!(
+        rig.sessions
+            .after(&asker, "questions", &["QuestionAsked"], 0, AT)
+            .err()
+            .unwrap(),
+        KINDS_REFUSED
     );
 }

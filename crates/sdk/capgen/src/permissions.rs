@@ -4,7 +4,7 @@ use std::path::Path;
 
 use crazyagent_cap::{File, Tier};
 use kernel_plugin_host::manifest;
-use kernel_plugin_host::permission;
+use kernel_plugin_host::permission::{self, HOST_EVENT_STEMS};
 
 use crate::CapgenError;
 
@@ -265,8 +265,8 @@ fn served(files: &[(&str, File)], grants: &[Grant]) -> Result<(), CapgenError> {
     Ok(())
 }
 
-/// The `<stem>.events` permissions: one per stem a bundled plugin serves whose capabilities
-/// emit, at the highest tier among the emitting ones, sorted by stem; and every granted
+/// The `<stem>.events` permissions: one per stem a bundled plugin or the host serves whose
+/// capabilities emit, at the highest tier among the emitting ones, sorted by stem; and every granted
 /// `<x>.events` names one of them. Inputs: the parsed files and the grants. Output: the
 /// (stem, tier) pairs, or `capgen_events_unknown_stem` for a grant naming a stem that no
 /// plugin serves or that emits nothing.
@@ -275,12 +275,13 @@ fn events(
     grants: &[Grant],
 ) -> Result<Vec<(String, permission::Tier)>, CapgenError> {
     let mut events: BTreeMap<&str, permission::Tier> = BTreeMap::new();
-    for stem in grants.iter().flat_map(|grant| grant.capabilities.iter()) {
+    let served = grants.iter().flat_map(|grant| grant.capabilities.iter());
+    for stem in served.map(String::as_str).chain(HOST_EVENT_STEMS) {
         let tier = files
             .iter()
             .flat_map(|(_, file)| file.capabilities.iter())
             .filter(|capability| {
-                capability.name.split_once('.').map(|(s, _)| s) == Some(stem.as_str())
+                capability.name.split_once('.').map(|(s, _)| s) == Some(stem)
                     && !capability.emits.is_empty()
             })
             .map(|capability| host_tier(capability.tier))
