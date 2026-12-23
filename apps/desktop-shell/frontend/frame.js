@@ -69,19 +69,22 @@ export function createFrame(env) {
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
 
-  /** The answer the plugin gets, after the owner answered every ask its call raised. Inputs:
-   * the plugin, the shell's first answer and hold, which stops the call's clock. Output: the
-   * last answer. */
+  /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
+   * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
+   * shell's first answer and hold, which stops the call's clock while one prompt is open.
+   * Output: the last answer. */
   async function answered(plugin, first, hold) {
     let answer = await first;
-    if (answer.ask === undefined) return answer;
-    const release = hold();
     while (answer.ask !== undefined) {
       const { ticket } = answer.ask;
-      const choice = await ask.open(answer.ask, plugin);
+      const resume = hold();
+      let choice = { approve: false };
+      if (resume !== null) {
+        choice = await ask.open(answer.ask, plugin);
+        resume();
+      }
       answer = await env.session.settle(ticket, choice.approve);
     }
-    release();
     return answer;
   }
 

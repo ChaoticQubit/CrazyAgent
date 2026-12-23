@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { FRONTEND, GO, keyPress, page, place, recording, setup, texts, trusted, where } from "./frame-support.mjs";
 
-const { ARM_MS, createAsk, shown } = await import(new URL("ask.js", FRONTEND).href);
+const { ARM_MS, ASK_MS_MAX, createAsk, shown } = await import(new URL("ask.js", FRONTEND).href);
 
 const ASK = Object.freeze({
   ticket: 1, kind: "confirm", plugin: "projects-ui", capability: "projects.remove",
@@ -37,14 +37,14 @@ test("the sheet names the plugin, the words and the real input, and focus starts
   assert.equal(dialog.attrs.get("aria-modal"), "true");
   assert.equal(dialog.attrs.get("aria-labelledby"), "ask-title");
   assert.equal(doc.activeElement, button("Cancel"));
-  assert.equal(armed[0].ms, ARM_MS);
+  assert.deepEqual(armed.map((timer) => timer.ms), [ASK_MS_MAX, ARM_MS]);
 });
 
 test("only a trusted press after the sheet has been up for a moment confirms", async () => {
   const { ask, button, armed, root } = sheetOver();
   const answer = ask.open(ASK, "one");
   button("Confirm").click();
-  armed[0].run();
+  armed.find((timer) => timer.ms === ARM_MS).run();
   button("Confirm").click({ isTrusted: false });
   assert.equal(ask.active(), true);
   button("Confirm").click();
@@ -73,34 +73,106 @@ test("direction and control characters are written out", () => {
   assert.equal(shown("a‮b\u0007c\nd"), "a\\u{202e}b\\u{7}c\nd");
 });
 
-test("an ask holds the call's clock, blocks the app and gives the plugin only the reply", async () => {
+const { OWNER_ASKS_PER_CALL_MAX, PLUGIN_WALL_MS_MAX } = await import(new URL("plugin.js", FRONTEND).href);
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+/** A frame whose one plugin has an act running, over timers that only run when told to. */
+function acting(answer) {
+  const live = new Map();
+  let ids = 0;
+  const timers = {
+    set: (run, ms) => (live.set(++ids, { run, ms }), ids),
+    clear: (timer) => live.delete(timer),
+  };
   const settled = [];
-  const cleared = [];
-  const armed = [];
-  const timers = { set: (run, ms) => armed.push({ run, ms }), clear: (timer) => cleared.push(timer) };
   const session = {
-    answer: async () => ({ reply: { refused: {} }, uncertain: false, ask: ASK }),
+    answer,
     settle: async (...args) => (settled.push(args), { reply: { ok: 1 }, uncertain: false }),
     close: async () => undefined,
   };
-  const places = place({});
-  const { root, workers, target, frame } = setup({ places, session, timers, hash: "#/home" });
-  const [worker] = workers;
+  const built = setup({ places: place({}), session, timers, hash: "#/home" });
+  const [worker] = built.workers;
   worker.reply(page("Home", [GO]));
-  where(root, (node) => node.tag === "button" && node.textContent === "Go")[0].click(trusted());
+  where(built.root, (node) => node.tag === "button" && node.textContent === "Go")[0].click(trusted());
   const act = worker.posted.at(-1);
-  const clock = armed.length;
-  worker.onmessage({ data: { type: "host_call", id: 7, call: act.call, capability: "projects.remove", input: {} } });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.ok(cleared.includes(clock), "the act's clock is stopped");
-  const [shell] = where(root, (node) => node.className === "frame");
+  const hostCall = (id) => worker.onmessage({
+    data: { type: "host_call", id, call: act.call, capability: "projects.remove", input: {} },
+  });
+  const fire = (ms) => {
+    for (const [id, timer] of [...live]) {
+      if (timer.ms === ms && live.delete(id)) timer.run();
+    }
+  };
+  const caps = () => [...live.values()].filter((timer) => timer.ms === PLUGIN_WALL_MS_MAX).length;
+  const [shell] = where(built.root, (node) => node.className === "frame");
+  const confirm = () => where(built.root, (node) => node.tag === "button" && node.textContent === "Confirm")[0];
+  return { ...built, worker, hostCall, fire, caps, settled, shell, confirm };
+}
+
+const asking = async () => ({ reply: { refused: {} }, uncertain: false, ask: ASK });
+
+test("a slow owner does not stop the page, and the cap starts again when the sheet closes", async () => {
+  const { worker, hostCall, fire, caps, settled, shell, confirm, frame } = acting(asking);
+  assert.equal(caps(), 1);
+  hostCall(7);
+  await tick();
+  assert.equal(caps(), 0);
+  fire(PLUGIN_WALL_MS_MAX);
+  assert.equal(worker.ended, 0);
   assert.equal(shell.attrs.has("inert"), true);
   assert.equal(frame.key(keyPress("Escape")), false);
-  assert.equal(target.on.has("keydown"), true);
-  armed.findLast((timer) => timer.ms === ARM_MS).run();
-  where(root, (node) => node.tag === "button" && node.textContent === "Confirm")[0].click(trusted());
-  await new Promise((resolve) => setImmediate(resolve));
+  fire(ARM_MS);
+  confirm().click(trusted());
+  await tick();
+  assert.equal(caps(), 1);
   assert.deepEqual(settled, [[1, true]]);
   assert.deepEqual(worker.posted.at(-1), { type: "host_reply", id: 7, reply: { ok: 1 } });
   assert.equal(shell.attrs.has("inert"), false);
+});
+
+test("a plugin that only spins, or only waits on the host, is stopped at its cap", async () => {
+  const { worker, hostCall, fire, caps } = acting(() => new Promise(() => {}));
+  hostCall(7);
+  await tick();
+  assert.equal(caps(), 1);
+  fire(PLUGIN_WALL_MS_MAX);
+  assert.equal(worker.ended, 1);
+});
+
+test("a prompt left open is cancelled at its own bound", async () => {
+  const { hostCall, fire, caps, settled, confirm } = acting(asking);
+  hostCall(7);
+  await tick();
+  fire(ASK_MS_MAX);
+  await tick();
+  assert.equal(caps(), 1);
+  assert.deepEqual(settled, [[1, false]]);
+  assert.equal(confirm(), undefined);
+});
+
+test("a call gets a fixed number of prompts, then its asks are declined with the clock running", async () => {
+  const { hostCall, fire, settled, confirm, caps } = acting(asking);
+  for (let id = 0; id < OWNER_ASKS_PER_CALL_MAX; id += 1) {
+    hostCall(id);
+    await tick();
+    fire(ASK_MS_MAX);
+    await tick();
+  }
+  hostCall(99);
+  await tick();
+  assert.equal(confirm(), undefined);
+  assert.equal(caps(), 1);
+  assert.equal(settled.length, OWNER_ASKS_PER_CALL_MAX + 1);
+});
+
+test("one of two open prompts closing leaves the clock stopped", async () => {
+  const { hostCall, fire, caps, confirm } = acting(asking);
+  hostCall(1);
+  hostCall(2);
+  await tick();
+  fire(ARM_MS);
+  confirm().click(trusted());
+  await tick();
+  assert.equal(caps(), 0);
 });

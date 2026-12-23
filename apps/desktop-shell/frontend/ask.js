@@ -1,4 +1,5 @@
 export const ARM_MS = 500;
+export const ASK_MS_MAX = 300_000;
 const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 
 /** Text safe to show the owner: every control, format and direction character is written out
@@ -11,7 +12,8 @@ export function shown(text) {
 const DECLINED = Object.freeze({ approve: false });
 
 /** The frame's sheet for what only the owner may do. One sheet shows at a time and the rest
- * wait in order. It is drawn from the shell's ask by textContent, and only a trusted click or
+ * wait in order. An ask not answered within ASK_MS_MAX of being raised is declined, which is
+ * sooner than the host drops an idle session. It is drawn from the shell's ask by textContent, and only a trusted click or
  * key press inside it answers yes. Inputs: the document, the element to draw in, the timers
  * and changed, called when the sheet appears or goes.
  * Output: open, which resolves to the owner's choice for one ask, drop, which declines every
@@ -38,12 +40,23 @@ export function createAsk({ document: doc, root, timers, changed }) {
     timers.clear(timer);
     root.removeChild(backdrop);
     sheet = null;
-    entry.resolve(choice);
+    finish(entry, choice);
     next();
     if (sheet === null) {
       changed();
       if (opener?.isConnected) opener.focus();
     }
+  }
+
+  function finish(entry, choice) {
+    timers.clear(entry.bound);
+    entry.resolve(choice);
+  }
+
+  function expire(entry) {
+    const at = queue.indexOf(entry);
+    if (at >= 0) finish(queue.splice(at, 1)[0], DECLINED);
+    else if (sheet !== null && sheet.entry === entry) close(DECLINED);
   }
 
   function keys(event) {
@@ -107,12 +120,14 @@ export function createAsk({ document: doc, root, timers, changed }) {
 
   return Object.freeze({
     open: (ask, asker) => new Promise((resolve) => {
-      queue.push({ ask, asker, resolve });
+      const entry = { ask, asker, resolve, bound: null };
+      entry.bound = timers.set(() => expire(entry), ASK_MS_MAX);
+      queue.push(entry);
       next();
     }),
     drop: (asker) => {
       for (let at = queue.length - 1; at >= 0; at -= 1) {
-        if (queue[at].asker === asker) queue.splice(at, 1)[0].resolve(DECLINED);
+        if (queue[at].asker === asker) finish(queue.splice(at, 1)[0], DECLINED);
       }
       if (sheet !== null && sheet.entry.asker === asker) close(DECLINED);
     },
