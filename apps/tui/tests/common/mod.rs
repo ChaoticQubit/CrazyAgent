@@ -50,17 +50,24 @@ pub fn state_root(base: &Path) -> PathBuf {
     .expect("the fixture base names a state root")
 }
 
-/// The real `crazyagent-host` binary, built beside the TUI binary once per process so
-/// it is never stale. No input. Output: its path.
+/// The real `crazyagent-host` binary, built once per process so it is never stale, into a
+/// target folder of its own so the build never replaces a binary another test of the same run
+/// is starting. No input. Output: its path.
 pub fn host_binary() -> PathBuf {
     static BUILD: Once = Once::new();
+    let target = Path::new(env!("CARGO_BIN_EXE_crazyagent-tui"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("a target folder")
+        .join("host-under-test");
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     BUILD.call_once(|| {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut build = Command::new(cargo);
         build
             .args(["build", "-p", "crazyagent-host", "--bin", "crazyagent-host"])
-            .args(["--locked", "--offline"])
+            .args(["--locked", "--offline", "--target-dir"])
+            .arg(&target)
             .current_dir(manifest)
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -71,10 +78,8 @@ pub fn host_binary() -> PathBuf {
             String::from_utf8_lossy(&out.stderr)
         );
     });
-    let tui = Path::new(env!("CARGO_BIN_EXE_crazyagent-tui"));
-    let profile = tui.parent().expect("a profile folder");
     let name = format!("crazyagent-host{}", std::env::consts::EXE_SUFFIX);
-    let found = profile.join(name);
+    let found = target.join("debug").join(name);
     assert!(found.is_file(), "no host binary at {}", found.display());
     found
 }
