@@ -153,6 +153,74 @@ pub fn settle(
 }
 
 /// The store failure as a refusal carrying its text. Input: the error. Output: the refusal.
+/// Converges a home move that a stop cut short, so every planned folder is whole in one home
+/// and the record is gone. A move already saved, or whose folders all arrived, ends at the new
+/// home; any other is undone. A file is removed only after its twin is checked byte for byte.
+/// Inputs: the store, with no transaction open, and the state root. Output: Ok, also with no
+/// move pending, or the code; then the record stays for another try.
+pub fn recover(db: &Connection, state_root: &Path) -> Result<(), StorageError> {
+    let Some(pending) = home::pending(db)? else {
+        return Ok(());
+    };
+    let exchange = Some(pending.exchange);
+    if home::home(db)?.as_ref() == Some(&pending.target) {
+        return settle(db, state_root, exchange, true, None).map(drop);
+    }
+    if !pending
+        .folders
+        .iter()
+        .all(|name| super::watch::plain_name(name))
+    {
+        return Err(refused("home_folder_name_invalid"));
+    }
+    let from = held::hold(&pending.origin)?;
+    let to = held::hold(&pending.target)?;
+    held::check_scope(&from, &to, state_root)?;
+    for name in &pending.folders {
+        keep_one_copy(&from, &to, name)?;
+    }
+    sweep_target(&from, pending.exchange);
+    sweep_target(&to, pending.exchange);
+    let there = arrived(&pending.origin, &pending.target, &pending.folders).len();
+    if there > 0 && there == pending.folders.len() {
+        return settle(db, state_root, exchange, true, Some((&from, &to))).map(drop);
+    }
+    let staging = home_staging(pending.exchange);
+    for name in &pending.folders {
+        if is_folder(&pending.target.join(name)) {
+            move_one(&to, &from, name, &staging)?;
+        }
+    }
+    settle(db, state_root, exchange, false, None).map(drop)
+}
+
+fn is_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+/// Leaves one copy of a folder that a stopped checked copy left in both homes. The side that
+/// holds nothing the other lacks is removed; when each holds something, the new home's copy is
+/// merged back over the old one. Inputs: both held homes and the folder name. Output: Ok, or
+/// the code with every file still on disk.
+fn keep_one_copy(from: &Held, to: &Held, name: &str) -> Result<(), StorageError> {
+    if !is_folder(&from.path.join(name)) || !is_folder(&to.path.join(name)) {
+        return Ok(());
+    }
+    let (home, next) = trees(from, to)?;
+    let name = OsStr::new(name);
+    let old = Spot {
+        folder: &home,
+        name,
+    };
+    let new = Spot {
+        folder: &next,
+        name,
+    };
+    walk::drop_duplicate(old, new)
+        .or_else(|_| walk::drop_duplicate(new, old))
+        .or_else(|_| walk::restore(new, old))
+}
+
 fn store(error: rusqlite::Error) -> StorageError {
     StorageError(error.to_string())
 }
@@ -436,5 +504,7 @@ fn rename_back(from: &Held, to: &Held, name: &str) -> Result<(), StorageError> {
         .map_err(|refusal| move_refused(&refusal))
 }
 
+#[cfg(test)]
+mod recover_tests;
 #[cfg(test)]
 mod tests;

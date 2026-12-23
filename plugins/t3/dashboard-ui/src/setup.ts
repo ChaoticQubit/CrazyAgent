@@ -3,6 +3,7 @@ import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import type { HarnessRow } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -15,6 +16,7 @@ export type Setup = {
   readonly harnesses: readonly HarnessRow[] | null;
   readonly tools: readonly Tool[] | null;
   readonly skipped: readonly string[];
+  readonly folderUnset: boolean;
 };
 
 /** What setup needs to know: the first accounts, how many pools there are, the harnesses, the
@@ -26,12 +28,14 @@ export async function readSetup(host: Host): Promise<Setup> {
   const listed = await list(host);
   const tools = await status(host);
   const left = await skipped(host);
+  const folder = await home(host);
   return {
     accounts: owned,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
     skipped: left.ok ? left.value : [],
+    folderUnset: folder.ok && !folder.value.set,
   };
 }
 
@@ -70,7 +74,7 @@ function toolBody(tools: readonly Tool[]): string {
  * The first-run steps replace it while
  * they show. Output: the panel or nothing. */
 export function setupPanel(setup: Setup, linked: boolean): Tree[] {
-  if (setup.accounts === null || setup.pools === null) return [];
+  if (setup.folderUnset || setup.accounts === null || setup.pools === null) return [];
   if (firstRun(setup.harnesses, setup.accounts, setup.tools, setup.skipped).current !== null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;

@@ -4,7 +4,7 @@ use crate::sdk_fs::FsCaps;
 use bus_gateway::{Confirmed, Gateway};
 use kernel_storage::fs_home::home::{self, PendingHome};
 use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
-use kernel_storage::fs_home::watch;
+use kernel_storage::fs_home::{move_home, watch};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::envelope::call_wire;
@@ -106,24 +106,12 @@ fn new_folder(db: &Connection, name: &str) -> Result<(), &'static str> {
     })
 }
 
-/// Forgets a pending home move none of whose folders reached its target.
-fn forget_unmoved(db: &mut Connection) -> Result<(), &'static str> {
-    let failed = |_| crate::session::STORE_FAILED;
-    let Some(pending) = home::pending(db).map_err(failed)? else {
-        return Ok(());
-    };
-    let moved = pending
-        .folders
-        .iter()
-        .any(|name| pending.target.join(name).symlink_metadata().is_ok());
-    if moved {
-        return Err("home_move_in_progress");
-    }
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(|_| crate::session::STORE_FAILED)?;
-    home::clear_pending(&tx, pending.exchange).map_err(failed)?;
-    tx.commit().map_err(|_| crate::session::STORE_FAILED)
+/// Ends a home move still on record, as a host start does, so a new one can be planned.
+fn end_move(db: &Connection, state_root: &Path) -> Result<(), &'static str> {
+    move_home::recover(db, state_root).map_err(|refusal| {
+        eprintln!("home_move_recover_failed code={}", refusal.0);
+        "home_move_in_progress"
+    })
 }
 
 /// Checks a home move and records it as pending. Output: the new home.
@@ -182,12 +170,12 @@ impl Dispatch {
             Picking::NewFolder => new_folder(&db, value).map(|()| None),
             Picking::DropMove => {
                 *moving = None;
-                forget_unmoved(&mut db).map(|()| None)
+                end_move(&db, &self.state_root).map(|()| None)
             }
             Picking::MoveHome => {
                 *moving = None;
                 let exchange = super::now_ms();
-                forget_unmoved(&mut db)
+                end_move(&db, &self.state_root)
                     .and_then(|()| plan_move(&mut db, &self.state_root, value, exchange))
                     .and_then(|target| {
                         PICKS

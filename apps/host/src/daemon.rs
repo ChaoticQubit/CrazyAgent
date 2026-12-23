@@ -10,6 +10,7 @@ use std::task::Poll;
 use bus_gateway::listener::{self, ClientLimits};
 use kernel_processes::finding::Places;
 use kernel_storage::StorageError;
+use kernel_storage::fs_home::move_home;
 use tokio::sync::oneshot;
 
 #[cfg(unix)]
@@ -137,6 +138,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         Ok(db) => db,
         Err(refusal) => return refusal.0,
     };
+    if let Err(refusal) = move_home::recover(&writer, layout.state_root()) {
+        eprintln!("home_move_recover_failed code={}", refusal.0);
+    }
     let calls = match store::open(layout.state_root()) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,

@@ -112,7 +112,7 @@ test("direction and control characters are written out", () => {
   assert.equal(shown("a‮b\u0007c\nd"), "a\\u{202e}b\\u{7}c\nd");
 });
 
-const { OWNER_ASKS_PER_CALL_MAX, PLUGIN_WALL_MS_MAX } = await import(new URL("plugin.js", FRONTEND).href);
+const { HOST_WAIT_MS_MAX, OWNER_ASKS_PER_CALL_MAX, PLUGIN_WALL_MS_MAX } = await import(new URL("plugin.js", FRONTEND).href);
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -123,6 +123,7 @@ function acting(answer) {
   const timers = {
     set: (run, ms) => (live.set(++ids, { run, ms }), ids),
     clear: (timer) => live.delete(timer),
+    now: () => 0,
   };
   const settled = [];
   const session = {
@@ -170,12 +171,16 @@ test("a slow owner does not stop the page, and the cap starts again when the she
   assert.equal(shell.attrs.has("inert"), false);
 });
 
-test("a plugin that only spins, or only waits on the host, is stopped at its cap", async () => {
+test("a plugin that only spins is stopped at its cap, and one waiting on the host at the wait bound", async () => {
+  const spinning = acting(() => new Promise(() => {}));
+  assert.equal(spinning.caps(), 1);
+  spinning.fire(PLUGIN_WALL_MS_MAX);
+  assert.equal(spinning.worker.ended, 1);
   const { worker, hostCall, fire, caps } = acting(() => new Promise(() => {}));
   hostCall(7);
   await tick();
-  assert.equal(caps(), 1);
-  fire(PLUGIN_WALL_MS_MAX);
+  assert.equal(caps(), 0);
+  fire(HOST_WAIT_MS_MAX);
   assert.equal(worker.ended, 1);
 });
 

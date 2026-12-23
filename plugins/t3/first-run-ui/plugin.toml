@@ -10,6 +10,8 @@ permissions = [
   "installer.write",
   "model.events",
   "model.read",
+  "projects.read",
+  "projects.write",
   "setup.events",
   "setup.read",
   "setup.write",

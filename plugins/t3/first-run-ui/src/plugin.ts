@@ -1,10 +1,12 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { skip, skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
+import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
 import { firstAccounts, firstRun } from "./steps.ts";
 import type { StepId } from "./steps.ts";
@@ -39,6 +41,15 @@ let note = "";
  * in, or every step is done or skipped. A skip is kept by the host. Inputs: the bound host and
  * the render input. Output: the reply, empty when nothing is left. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
+  const folder = await home(host);
+  if (folder.ok && !folder.value.set) {
+    return reply(stack(
+      heading("Choose your projects folder"),
+      text("Start here. CrazyAgent keeps each project in its own folder inside the one you choose.", "muted"),
+      ...(note === "" ? [] : [text(clean(note), "warning")]),
+      button("Choose folder", "folder"),
+    ), KINDS);
+  }
   const listed = await list(host);
   const owned = await firstAccounts(host);
   const tools = await status(host);
@@ -84,6 +95,7 @@ export async function act(host: Host, action: { readonly id: string; readonly in
       const kept = await skip(host, step.id);
       if (!kept.ok) note = "Couldn't skip this step. Try again.";
     }
-  } else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
+  } else if (action.id === "folder") note = (await chooseFolder(host))?.text ?? "";
+  else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else if (action.id.startsWith("install")) note = await installHarnesses(host, action.id, action.inputs ?? {});
 }

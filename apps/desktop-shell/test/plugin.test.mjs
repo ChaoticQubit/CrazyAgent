@@ -7,7 +7,7 @@ const FRONTEND = new URL("../frontend/", import.meta.url);
 const runner = await import(new URL("plugin.js", FRONTEND).href);
 const {
   ACTION_ID_BYTES_MAX, HOST_CALLS_PER_CALL_MAX, OFFLINE, PLUGIN_WALL_MS_MAX, openPlugin,
-  readFromWorker, stoppedPage,
+  HOST_WAIT_MS_MAX, readFromWorker, stoppedPage,
 } = runner;
 
 test("opening shows loading, posts a checked render as call 0 and arms the wall cap", () => {
@@ -323,4 +323,79 @@ test("a worker message that is not a plain object stops the plugin", () => {
     assert.equal(worker.ended, 1);
   }
   assert.equal(readFromWorker({ __proto__: null, type: "acted", call: 3 })?.call, 3);
+});
+
+/** A harness over a clock that moves only when told to, with host calls answered by hand.
+ * Output: the harness, pending answers, the pass of time and the one live timer. */
+function clocked() {
+  let at = 0;
+  const answers = [];
+  const armed = new Map();
+  let ids = 0;
+  const built = harness({
+    timers: {
+      set: (run, ms) => (armed.set(++ids, { run, ms }), ids),
+      clear: (id) => armed.delete(id),
+      now: () => at,
+    },
+    answer: () => new Promise((resolve) => answers.push(resolve)),
+  });
+  const pass = (ms) => { at += ms; };
+  const live = () => {
+    assert.ok(armed.size <= 1, "one timer a call");
+    return [...armed.values()][0];
+  };
+  const answer = async () => {
+    answers.shift()({ reply: { ok: 1 }, uncertain: false });
+    await settled();
+  };
+  return { ...built, answers, pass, live, answer };
+}
+
+test("time waiting for a host reply is not the plugin's running time", async () => {
+  const { send, pass, live, answer, last, worker } = clocked();
+  pass(500);
+  send(hostCall(0));
+  assert.equal(live().ms, HOST_WAIT_MS_MAX);
+  pass(30_000);
+  await answer();
+  assert.equal(live().ms, PLUGIN_WALL_MS_MAX - 500);
+  pass(100);
+  send(rendered(0));
+  assert.equal(last().kind, "drawn");
+  assert.equal(worker.ended, 0);
+});
+
+test("a plugin that spins between host calls is stopped at its own 2 s in total", async () => {
+  const { send, pass, live, answer, last } = clocked();
+  for (let id = 0; id < 3; id += 1) {
+    pass(600);
+    send(hostCall(id));
+    pass(10_000);
+    await answer();
+  }
+  assert.equal(live().ms, PLUGIN_WALL_MS_MAX - 1800);
+  live().run();
+  assert.deepEqual(last().stop, { kind: "time" });
+});
+
+test("host calls one after another share one wait bound", async () => {
+  const { send, pass, live, answer, last } = clocked();
+  send(hostCall(0));
+  pass(HOST_WAIT_MS_MAX - 1000);
+  await answer();
+  send(hostCall(1));
+  assert.equal(live().ms, 1000);
+  live().run();
+  assert.deepEqual(last().stop, { kind: "time" });
+});
+
+test("endless host calls stop at the call budget even when each is answered at once", async () => {
+  const { send, answer, last } = clocked();
+  for (let id = 0; id < HOST_CALLS_PER_CALL_MAX; id += 1) {
+    send(hostCall(id));
+    await answer();
+  }
+  send(hostCall(HOST_CALLS_PER_CALL_MAX));
+  assert.deepEqual(last().stop, { kind: "refused", code: "ui_plugin_host_calls" });
 });

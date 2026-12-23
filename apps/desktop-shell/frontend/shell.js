@@ -33,7 +33,7 @@ async function main() {
     history: window.history,
     storage: window.localStorage,
     start: startWorker,
-    timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer) },
+    timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer), now: () => performance.now() },
     modifier,
     session,
     onLink: bar.update,

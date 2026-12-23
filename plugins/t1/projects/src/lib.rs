@@ -68,6 +68,7 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
     for _ in 0..PASSES {
         let first = fs::watch_home(host, None, FOLDERS_PAGE)?;
         let mut folders: Vec<String> = first.folders;
+        let mut repositories: Vec<String> = first.repositories;
         let mut more = first.more;
         let mut pages = 1;
         let mut moved = false;
@@ -84,6 +85,7 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
                 break;
             }
             folders.extend(next.folders);
+            repositories.extend(next.repositories);
             more = next.more;
         }
         if !moved {
@@ -92,6 +94,7 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
                 folders,
                 more: false,
                 readable: first.readable,
+                repositories,
             });
         }
     }

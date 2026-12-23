@@ -7,7 +7,7 @@ use kernel_storage::fs_home::{ticket::Tickets, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::fs::{self, HomeFolders};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The most folder names one page carries, the SDK's bound on one list.
 const PAGE_MAX: usize = sdk::LIST_ITEMS_MAX;
@@ -54,17 +54,21 @@ impl<'a> FsCaps<'a> {
         }
     }
 
-    /// The saved home's folders as this call sees them. Input: whether to rescan a live
-    /// watch first. Output: the generation, the sorted names and readability, with
-    /// generation 0 for a scan, or `fs_home_failed` / `fs_home_unset`.
-    fn snapshot(&self, fresh: bool) -> Result<(u64, Vec<String>, bool), Refusal> {
-        let saved = home::home(self.state)
+    fn saved_home(&self) -> Result<PathBuf, Refusal> {
+        home::home(self.state)
             .map_err(|_| Refusal::Failed {
                 code: "fs_home_failed".to_owned(),
             })?
             .ok_or_else(|| Refusal::Failed {
                 code: "fs_home_unset".to_owned(),
-            })?;
+            })
+    }
+
+    /// The saved home's folders as this call sees them. Input: whether to rescan a live
+    /// watch first. Output: the generation, the sorted names and readability, with
+    /// generation 0 for a scan, or `fs_home_failed` / `fs_home_unset`.
+    fn snapshot(&self, fresh: bool) -> Result<(u64, Vec<String>, bool), Refusal> {
+        let saved = self.saved_home()?;
         match self.watch.filter(|live| live.home() == saved) {
             Some(live) => {
                 if fresh {
@@ -115,7 +119,14 @@ impl fs::Provide for FsCaps<'_> {
         let end = all.len().min(start + usize::from(limit));
         let folders = all[start..end].to_vec();
         assert!(folders.len() <= PAGE_MAX);
+        let saved = self.saved_home()?;
+        let repositories = folders
+            .iter()
+            .filter(|name| saved.join(name).join(".git").symlink_metadata().is_ok())
+            .cloned()
+            .collect();
         Ok(HomeFolders {
+            repositories,
             generation,
             folders,
             more: end < all.len(),

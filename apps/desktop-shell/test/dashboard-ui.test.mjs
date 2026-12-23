@@ -91,7 +91,7 @@ test("a long folder list pages from the last name read", async () => {
 
 test("no saved folder, refused reads and a refused adopt each say so or hide", async () => {
   const unset = await loadPlugin("dashboard-ui", reads({ "projects.home": ok({ set: false, readable: false }) }));
-  assert.ok(texts(await drawn(unset)).includes("Choose your projects folder"));
+  assert.ok(!texts(await drawn(unset)).includes("In your projects folder"), "first-run asks for the folder");
   const down = await loadPlugin("dashboard-ui", reads({
     "model.accounts": refused(), "model.pools": refused(), "questions.counts": refused(), "projects.home": refused(),
   }));
@@ -125,4 +125,10 @@ test("setup counts 40 accounts by paging within the host's page limit", async ()
     "model.pools": ok({ pools: [] }),
   }));
   assert.ok(texts(await drawn(plugin)).includes("40 accounts are ready for agents."));
+});
+
+test("Get set up waits while the first-run folder step shows", async () => {
+  const fresh = { "model.pools": ok({ pools: [] }), "setup.skipped": ok(["harnesses", "accounts"]) };
+  const unset = await loadPlugin("dashboard-ui", reads({ ...fresh, "projects.home": ok({ set: false, readable: true }) }));
+  assert.ok(!texts(await drawn(unset)).includes("Get set up"));
 });

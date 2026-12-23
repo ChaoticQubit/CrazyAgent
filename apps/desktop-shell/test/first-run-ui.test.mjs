@@ -18,6 +18,8 @@ async function open(change = {}) {
   };
   const plugin = await loadPlugin("first-run-ui", {
     "harness.list": () => ok(state.rows),
+    "projects.home": () => ok({ set: state.homeSet ?? true, readable: true }),
+    "owner.set_projects_folder": () => ok({}),
     "model.accounts": () => ok(state.accounts),
     "setup.status": () => ok(state.tools),
     "setup.skipped": () => ok(state.skipped),
@@ -103,4 +105,23 @@ test("the accounts step has no Check again, since adding an account draws it aga
   const { draw } = await open({ skipped: ["tools", "harnesses"] });
   const page = await draw();
   assert.deepEqual(actions(page), ["go:settings:accounts", "skip:accounts"]);
+});
+
+test("without a projects folder the first step is choosing it, even when the rest is done", async () => {
+  const { plugin, draw } = await open({
+    homeSet: false, rows: [harness("claude-code", "Claude Code", "/bin/claude")], accounts: account(true),
+  });
+  const page = await draw();
+  assert.ok(texts(page).includes("Choose your projects folder"));
+  await plugin.act("folder");
+  assert.deepEqual(plugin.calls.at(-1), ["owner.set_projects_folder", {}]);
+});
+
+test("a declined folder sheet says nothing, and a refused folder says why", async () => {
+  const declined = await open({ homeSet: false, fixtures: { "owner.set_projects_folder": refused("owner_declined") } });
+  await declined.plugin.act("folder");
+  assert.ok(!texts(await declined.draw()).some((line) => line.includes("owner_declined")));
+  const unsafe = await open({ homeSet: false, fixtures: { "owner.set_projects_folder": refused("projects_home_unsafe") } });
+  await unsafe.plugin.act("folder");
+  assert.ok(texts(await unsafe.draw()).includes("Choose a separate folder for your projects, not your home folder or a system folder."));
 });

@@ -547,8 +547,7 @@ async function readNames(host      )                                            
 async function foundSection(host      , names                                    )                  {
   folders.shown = [];
   const saved = await home(host);
-  if (!saved.ok) return [];
-  if (!saved.value.set) return [stack(heading("Choose your projects folder"), button("Open settings", "go:settings:home"))];
+  if (!saved.ok || !saved.value.set) return [];
   const note = folders.note === "" ? [] : [text(folders.note, "accent")];
   const read = await found(host, folders.after, FOUND_PAGE);
   if (!read.ok || !read.value.readable || names === null) {
@@ -1707,6 +1706,7 @@ return { firstAccounts, firstRun };
 const __m10 = (() => {
 const { list } = __m6;
 const { accounts, pools } = __m7;
+const { home } = __m2;
 const { skipped, status } = __m8;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { firstAccounts, firstRun } = __m9;
@@ -1716,12 +1716,14 @@ async function readSetup(host      )                 {
   const listed = await list(host);
   const tools = await status(host);
   const left = await skipped(host);
+  const folder = await home(host);
   return {
     accounts: owned,
     pools: grouped.ok ? grouped.value.pools.length : null,
     harnesses: listed.ok ? listed.value : null,
     tools: tools.ok ? tools.value : null,
     skipped: left.ok ? left.value : [],
+    folderUnset: folder.ok && !folder.value.set,
   };
 }
 
@@ -1753,7 +1755,7 @@ function toolBody(tools                 )         {
 }
 
 function setupPanel(setup       , linked         )         {
-  if (setup.accounts === null || setup.pools === null) return [];
+  if (setup.folderUnset || setup.accounts === null || setup.pools === null) return [];
   if (firstRun(setup.harnesses, setup.accounts, setup.tools, setup.skipped).current !== null) return [];
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
