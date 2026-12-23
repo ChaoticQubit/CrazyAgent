@@ -105,12 +105,12 @@ impl Dispatch {
         let storage = StorageCaps::new(&log, now_ms());
         let fs = FsCaps::new(&tx, None, &TICKETS);
         let settings = SettingsCaps::new(&log, now_ms());
-        let service = ServiceCaps::new(
+        let describe = || {
             std::env::current_exe()
                 .ok()
-                .and_then(|program| host_service(program, &self.state_root).ok()),
-            &OsManager,
-        );
+                .and_then(|program| host_service(program, &self.state_root).ok())
+        };
+        let service = ServiceCaps::new(&describe, &OsManager);
         let update = UpdateCaps::new(&self.state_root);
         let providers = Providers {
             storage: &storage,

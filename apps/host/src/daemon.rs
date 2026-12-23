@@ -35,6 +35,8 @@ const USAGE_CODE: u8 = 2;
 
 const ALREADY_RUNNING: &str = "host_already_running";
 
+const ROOT_MISMATCH: &str = "host_service_root_mismatch";
+
 /// Runs the host daemon's start sequence.
 ///
 /// The help form, then the layout of this process's environment, this state root's
@@ -65,7 +67,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let ended = stopped(service_root.as_deref());
     eprintln!("{ended}");
-    match ended == ALREADY_RUNNING && service_root.is_some() {
+    let settled = ended == ALREADY_RUNNING || ended == ROOT_MISMATCH;
+    match settled && service_root.is_some() {
         true => ExitCode::SUCCESS,
         false => ExitCode::FAILURE,
     }
@@ -79,7 +82,7 @@ fn stopped(service_root: Option<&Path>) -> String {
         Err(refusal) => return refusal.to_owned(),
     };
     if service_root.is_some_and(|root| root != layout.state_root()) {
-        return "host_service_root_mismatch".to_owned();
+        return ROOT_MISMATCH.to_owned();
     }
     let _lock = match layout.lock_instance() {
         Ok(lock) => lock,

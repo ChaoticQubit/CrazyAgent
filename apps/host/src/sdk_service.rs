@@ -92,20 +92,21 @@ pub fn host_service(executable: PathBuf, state_root: &Path) -> Result<Service, S
 
 /// The `service.*` provider of the host's login service.
 pub struct ServiceCaps<'m> {
-    service: Option<Service>,
+    describe: &'m dyn Fn() -> Option<Service>,
     manager: &'m dyn Manager,
 }
 
 impl<'m> ServiceCaps<'m> {
-    /// The provider over a service, none when this process cannot describe one.
-    /// Inputs: the service and the manager. Output: the provider.
-    pub fn new(service: Option<Service>, manager: &'m dyn Manager) -> Self {
-        Self { service, manager }
+    /// The provider over a service described only when a `service.*` call arrives, none
+    /// when this process cannot describe one. Inputs: the description and the manager.
+    /// Output: the provider.
+    pub fn new(describe: &'m dyn Fn() -> Option<Service>, manager: &'m dyn Manager) -> Self {
+        Self { describe, manager }
     }
 
-    fn observed(&self) -> Result<(&Service, Status), Refusal> {
-        let service = self.service.as_ref().ok_or_else(|| failed(FAILED))?;
-        let status = self.manager.status(service).map_err(|_| failed(FAILED))?;
+    fn observed(&self) -> Result<(Service, Status), Refusal> {
+        let service = (self.describe)().ok_or_else(|| failed(FAILED))?;
+        let status = self.manager.status(&service).map_err(|_| failed(FAILED))?;
         Ok((service, status))
     }
 }
@@ -133,7 +134,7 @@ impl service::Provide for ServiceCaps<'_> {
         let kept = Service {
             executable: persistable(&bundled, &service.root, appdir.as_deref(), &HOOKS)
                 .map_err(|_| failed(FAILED))?,
-            ..service.clone()
+            ..service
         };
         match kept.repair(&bundled, status.installed, false, &HOOKS) {
             Repair::Refuse => {

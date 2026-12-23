@@ -220,5 +220,5 @@ fn an_unreadable_record_reads_as_the_safer_option() {
 #[test]
 fn no_bundled_plugin_can_name_the_hosts_namespace() {
     assert!(BUNDLED_GRANTS.iter().all(|grant| grant.plugin != NAMESPACE));
-    assert!(NAMESPACE.contains('_'));
+    assert!(!kernel_plugin_host::manifest::is_plugin_id(NAMESPACE));
 }
