@@ -479,6 +479,13 @@ fn a_call_through_the_real_host_is_the_gateways_answer_as_the_sessions_plugin() 
     );
     assert_eq!(act["refusal"]["kind"], "not_granted", "{act}");
 
+    let exec = call(
+        &endpoint,
+        &json!({"op":"call","session":id,"capability":"exec.start","phase":"act",
+            "input":r#"{"launch":{"kind":"pipe","program":"git","args":[],"folder":"/","env":[],"terminal":false,"rows":24,"cols":80}}"#}),
+    );
+    assert_eq!(exec["refusal"]["kind"], "not_granted", "{exec}");
+
     let put = call(
         &endpoint,
         &json!({"op":"call","session":id,"capability":"storage.put","phase":"act",

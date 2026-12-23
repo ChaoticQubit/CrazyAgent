@@ -18,6 +18,7 @@ use serde::Deserialize;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::sdk_emit::HostEmits;
+use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_storage::{HostLog, StorageCaps};
@@ -38,9 +39,9 @@ mod tests;
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
-/// The namespaces whose write capabilities touch the credential store or the network and
-/// never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 2] = ["net.", "secrets."];
+/// The namespaces whose write capabilities touch programs, the credential store or the
+/// network and never the host's store, so their calls run outside its write lock.
+const OUTSIDE_THE_STORE: [&str; 3] = ["exec.", "net.", "secrets."];
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -71,6 +72,7 @@ pub struct Dispatch {
     serving: Arc<Serving>,
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
     security: Security,
+    exec: Option<ExecCaps>,
 }
 
 impl Dispatch {
@@ -85,6 +87,7 @@ impl Dispatch {
     ) -> Self {
         let security = Security::new(&state_root);
         Self {
+            exec: None,
             security,
             state_root,
             grants,
@@ -92,6 +95,15 @@ impl Dispatch {
             writer: Mutex::new(writer),
             serving,
             home_watch: Mutex::new(None),
+        }
+    }
+
+    /// The dispatcher serving `exec` from the process's one provider, which holds the live
+    /// runs. Without it `exec` answers its absent refusal.
+    pub(super) fn with_exec(self, exec: ExecCaps) -> Self {
+        Self {
+            exec: Some(exec),
+            ..self
         }
     }
 
@@ -197,6 +209,7 @@ impl Dispatch {
             fs: &fs,
             secrets: &secrets,
             net: &net,
+            exec: self.exec.as_ref().map_or(Providers::NONE.exec, |exec| exec),
             ..Providers::NONE
         };
         let served = served();

@@ -4,13 +4,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use bus_gateway::listener::{self, ClientLimits};
+use kernel_processes::finding::Places;
 
 use crate::gateway;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys};
-use crate::sdk_exec;
+use crate::sdk_exec::{self, ExecCaps};
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -145,7 +146,8 @@ fn stopped() -> String {
             switches,
             calls,
             Arc::clone(&running),
-        );
+        )
+        .with_exec(exec_provider(layout));
         let requests = Arc::new(Requests::new(sessions, owners, socket, dispatch));
         let jobs = Tick::new(tick::prune_job(writer));
         let ticking = tokio::spawn({
@@ -170,6 +172,14 @@ fn stopped() -> String {
             Err(error) => format!("host_accept_failed {error}"),
         }
     })
+}
+
+/// The process's `exec` provider over the recorded layout, finding programs from this
+/// process's environment with the host's own folders set aside.
+fn exec_provider(layout: &HostLayout) -> ExecCaps {
+    let places =
+        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
+    ExecCaps::new(layout.clone(), places)
 }
 
 /// Makes the two owner capability files in the state root, after clearing the ones an earlier
