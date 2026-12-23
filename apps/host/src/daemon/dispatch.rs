@@ -3,8 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
-use bus_gateway::{Gateway, Grants};
-use kernel_plugin_host::generated::permissions::CONFIRMED;
+use bus_gateway::{Confirmed, Gateway, Grants};
 use kernel_storage::fs_home::ticket::Tickets;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::envelope::call_wire;
@@ -31,9 +30,6 @@ mod tests;
 
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
-
-/// The refusal of a capability that needs the owner's confirmation, called without one.
-pub const NEEDS_OWNER: &str = "capability_needs_owner";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -85,13 +81,15 @@ impl Dispatch {
 
     /// Runs one capability call as a plugin and answers the wire's JSON. In the render
     /// phase a write capability is refused `plugin_call_in_render` before the gateway. In
-    /// the act phase a capability that needs the owner is refused
-    /// `capability_needs_owner`, and any other write capability runs in one transaction of
+    /// the act phase a write capability runs in one transaction of
     /// the write connection that commits only when the call succeeded and its log is
     /// healthy. Every other call runs on a read connection of its own in a transaction that
-    /// is never committed. The refusals the call queued are then logged.
+    /// is never committed. The gateway refuses a capability that needs the owner as
+    /// `capability_needs_owner` unless `confirmed` proves the owner's
+    /// token for it. The refusals the call queued are then logged.
     ///
-    /// Inputs: the session's plugin, the phase, the capability name and its input envelope.
+    /// Inputs: the session's plugin, the phase, the capability name, its input envelope and
+    /// the spent owner token when the call carried one.
     /// Output: `{"output":..}`, `{"refusal":..}` when the gateway or a provider refused the
     /// call, or `{"refused":".."}` with a fixed code.
     pub fn call(
@@ -100,14 +98,14 @@ impl Dispatch {
         phase: Phase,
         capability: &str,
         input: &[u8],
+        confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
         let writes = CAPABILITIES
             .iter()
             .any(|known| known.name == capability && known.access == Access::Write);
         let reply = match (writes, phase) {
             (true, Phase::Render) => return refused(CALL_IN_RENDER),
-            (true, Phase::Act) if CONFIRMED.contains(&capability) => return refused(NEEDS_OWNER),
-            (true, Phase::Act) => self.write(plugin, capability, input),
+            (true, Phase::Act) => self.write(plugin, capability, input, confirmed),
             (false, _) => self.read(plugin, capability, input),
         };
         self.log_refusals();
@@ -123,20 +121,26 @@ impl Dispatch {
             return refused(STORE_FAILED);
         };
         let log = HostLog::reading(&tx);
-        let result = self.run(&log, plugin, capability, input);
+        let result = self.run(&log, plugin, capability, input, None);
         reply(result, log.healthy().is_ok())
     }
 
     /// Runs a call that may write, holding the write lock of the store from its start.
     /// Inputs: as [`Self::call`]. Output: the reply, a success only once it is committed.
-    fn write(&self, plugin: &'static str, capability: &str, input: &[u8]) -> Vec<u8> {
+    fn write(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+    ) -> Vec<u8> {
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
             return refused(STORE_FAILED);
         };
         let (result, healthy) = {
             let log = serving::writing(&tx, &self.serving);
-            let result = self.run(&log, plugin, capability, input);
+            let result = self.run(&log, plugin, capability, input, confirmed);
             (result, log.healthy().is_ok())
         };
         if result.is_ok() && healthy && tx.commit().is_err() {
@@ -154,6 +158,7 @@ impl Dispatch {
         plugin: &'static str,
         capability: &str,
         input: &[u8],
+        confirmed: Option<Confirmed>,
     ) -> Result<Vec<u8>, Refusal> {
         let at_ms = now_ms();
         let storage = StorageCaps::new(log, at_ms);
@@ -165,7 +170,11 @@ impl Dispatch {
         };
         let served = served();
         let emits = HostEmits::bundled(log, at_ms);
-        let gateway = Gateway::new(self.grants, host_refusals(), &self.switches).with_emits(&emits);
+        let mut gateway =
+            Gateway::new(self.grants, host_refusals(), &self.switches).with_emits(&emits);
+        if let Some(confirmed) = confirmed {
+            gateway = gateway.confirming(confirmed);
+        }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
         call_wire(&host, capability, input)
     }

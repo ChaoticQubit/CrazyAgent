@@ -1,5 +1,5 @@
 use crate::owner_auth::packet::{OwnerToken, owner_token, owner_token_copy};
-use bus_gateway::Grants;
+use bus_gateway::{Confirmed, Confirms, Grants};
 use kernel_security::secret::Zeroizing;
 use kernel_storage::state_log::page::{self, PAGE_KINDS_MAX, Page};
 use rusqlite::Connection;
@@ -164,6 +164,7 @@ fn position<'s>(held: impl Iterator<Item = &'s Secret>, presented: &Secret) -> O
 struct Pending {
     secret: Secret,
     plugin: &'static str,
+    client: u8,
     expires_ms: u64,
 }
 
@@ -172,6 +173,7 @@ struct Pending {
 struct Open {
     id: Secret,
     plugin: &'static str,
+    client: u8,
     last_ms: u64,
 }
 
@@ -181,6 +183,7 @@ struct Open {
 pub struct Sessions {
     pending: Vec<Pending>,
     open: Vec<Open>,
+    confirms: Confirms,
     fill: Fill,
 }
 
@@ -190,6 +193,7 @@ impl Sessions {
         Self {
             pending: Vec::new(),
             open: Vec::new(),
+            confirms: Confirms::new(),
             fill,
         }
     }
@@ -221,11 +225,18 @@ impl Sessions {
     /// the time.
     fn expire(&mut self, now_ms: u64) {
         self.pending.retain(|pending| pending.expires_ms > now_ms);
-        self.open
-            .retain(|open| now_ms.saturating_sub(open.last_ms) < SESSION_IDLE_MS);
+        let confirms = &mut self.confirms;
+        self.open.retain(|open| {
+            let live = now_ms.saturating_sub(open.last_ms) < SESSION_IDLE_MS;
+            if !live {
+                confirms.drop_session(open.id.bytes());
+            }
+            live
+        });
     }
 
-    /// Mints one single-use token for a plugin's session. Inputs: the plugin and the time.
+    /// Mints one single-use token for a plugin's session. Inputs: the plugin, the kind of the
+    /// owner client admitted for it and the time.
     /// Output: the token.
     ///
     /// # Errors
@@ -235,7 +246,12 @@ impl Sessions {
     /// # Panics
     ///
     /// When the random source repeats a secret already held.
-    pub fn mint(&mut self, plugin: &'static str, now_ms: u64) -> Result<Secret, &'static str> {
+    pub fn mint(
+        &mut self,
+        plugin: &'static str,
+        client: u8,
+        now_ms: u64,
+    ) -> Result<Secret, &'static str> {
         self.expire(now_ms);
         if self.pending.len() >= TOKENS_MAX {
             return Err(TOKEN_LIMIT);
@@ -244,6 +260,7 @@ impl Sessions {
         self.pending.push(Pending {
             secret: secret.copy(),
             plugin,
+            client,
             expires_ms: now_ms.saturating_add(TOKEN_TTL_MS),
         });
         Ok(secret)
@@ -274,6 +291,7 @@ impl Sessions {
         self.open.push(Open {
             id: id.copy(),
             plugin: used.plugin,
+            client: used.client,
             last_ms: now_ms,
         });
         Ok(id)
@@ -290,11 +308,52 @@ impl Sessions {
         Some(open.plugin)
     }
 
+    /// Mints the owner's confirm token for one call of an open session, bound to the
+    /// session, the capability and the exact input, and renews the session's idle time.
+    /// Output: the token and the kind of the owner client the session was admitted for.
+    ///
+    /// # Errors
+    ///
+    /// [`SESSION_UNKNOWN`], [`ENTROPY`], or the refusal of [`Confirms::mint`].
+    pub fn confirm(
+        &mut self,
+        id: &Secret,
+        capability: &str,
+        input: &[u8],
+        now_ms: u64,
+    ) -> Result<(Secret, u8), &'static str> {
+        self.touch(id, now_ms).ok_or(SESSION_UNKNOWN)?;
+        let at = position(self.open.iter().map(|open| &open.id), id).ok_or(SESSION_UNKNOWN)?;
+        let client = self.open[at].client;
+        let token = self.fresh()?;
+        self.confirms
+            .mint(token.bytes(), id.bytes(), capability, input, now_ms)?;
+        Ok((token, client))
+    }
+
+    /// Uses up a confirm token for one call of a session.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Confirms::spend`].
+    pub fn spend(
+        &mut self,
+        id: &Secret,
+        token: &Secret,
+        capability: &str,
+        input: &[u8],
+        now_ms: u64,
+    ) -> Result<Confirmed, &'static str> {
+        self.confirms
+            .spend(token.bytes(), id.bytes(), capability, input, now_ms)
+    }
+
     /// Closes a session. Input: the id. Output: whether one was open.
     pub fn close(&mut self, id: &Secret) -> bool {
         match position(self.open.iter().map(|open| &open.id), id) {
             Some(at) => {
-                self.open.swap_remove(at);
+                let closed = self.open.swap_remove(at);
+                self.confirms.drop_session(closed.id.bytes());
                 true
             }
             None => false,
@@ -338,7 +397,7 @@ impl SessionStore {
     }
 
     /// Mints a single-use token for a session of a bundled plugin. The caller has admitted
-    /// the owner. Inputs: the plugin id and the time. Output: the token.
+    /// the owner. Inputs: the plugin id, the owner client's kind and the time. Output: the token.
     ///
     /// # Errors
     ///
@@ -347,9 +406,9 @@ impl SessionStore {
     /// # Panics
     ///
     /// When the random source repeats a secret already held.
-    pub fn mint(&self, plugin: &str, now_ms: u64) -> Result<Secret, &'static str> {
+    pub fn mint(&self, plugin: &str, client: u8, now_ms: u64) -> Result<Secret, &'static str> {
         let plugin = (self.known)(plugin).ok_or(PLUGIN_UNKNOWN)?;
-        self.table().mint(plugin, now_ms)
+        self.table().mint(plugin, client, now_ms)
     }
 
     /// Opens a session with a token, once. Inputs: the token and the time. Output: the
@@ -371,6 +430,37 @@ impl SessionStore {
     /// closed, expired or never opened.
     pub fn touch(&self, id: &Secret, now_ms: u64) -> Option<&'static str> {
         self.table().touch(id, now_ms)
+    }
+
+    /// As [`Sessions::confirm`].
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Sessions::confirm`].
+    pub fn confirm(
+        &self,
+        id: &Secret,
+        capability: &str,
+        input: &[u8],
+        now_ms: u64,
+    ) -> Result<(Secret, u8), &'static str> {
+        self.table().confirm(id, capability, input, now_ms)
+    }
+
+    /// As [`Sessions::spend`].
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Sessions::spend`].
+    pub fn spend(
+        &self,
+        id: &Secret,
+        token: &Secret,
+        capability: &str,
+        input: &[u8],
+        now_ms: u64,
+    ) -> Result<Confirmed, &'static str> {
+        self.table().spend(id, token, capability, input, now_ms)
     }
 
     /// Closes a session. Input: the id. Output: whether one was open.

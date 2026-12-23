@@ -1,13 +1,13 @@
-use super::{CALL_IN_RENDER, Dispatch, NEEDS_OWNER, Phase};
+use super::{CALL_IN_RENDER, Dispatch, Phase};
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::sdk_storage::StorageCaps;
 use crate::serving::{self, Serving};
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
-use bus_gateway::Grants;
+use bus_gateway::{Confirms, Grants};
 use crazyagent_plugin_workflow::{EndReason, Head, Pending, State, encode_head};
-use kernel_plugin_host::generated::permissions::{CONFIRMED, PERMISSIONS};
+use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::Tier;
 use sdk::generated::storage::Provide;
 use serde_json::{Value, json};
@@ -50,7 +50,7 @@ const WATCH: &str = r#"{"after":null,"limit":10}"#;
 /// One call parsed. Inputs: the dispatcher, the plugin, the phase, the capability and the
 /// input. Output: the reply JSON.
 fn call(dispatch: &Dispatch, plugin: &'static str, phase: Phase, cap: &str, input: &str) -> Value {
-    serde_json::from_slice(&dispatch.call(plugin, phase, cap, input.as_bytes())).unwrap()
+    serde_json::from_slice(&dispatch.call(plugin, phase, cap, input.as_bytes(), None)).unwrap()
 }
 
 /// A phase reads from its snake word, and no other word.
@@ -68,8 +68,8 @@ fn a_phase_is_render_or_act() {
 }
 
 /// The render rule keys on a capability's access: every write capability the SDK names is
-/// refused in render, only the ones the owner confirms are refused in act, and no read
-/// capability is refused.
+/// refused in render, none is refused before the gateway in act, and no read capability
+/// is refused.
 #[test]
 fn the_render_rule_follows_each_capabilitys_access() {
     let (_root, _writer, dispatch) = rig();
@@ -79,11 +79,7 @@ fn the_render_rule_follows_each_capabilitys_access() {
         match known.access {
             sdk::Access::Write => {
                 assert_eq!(render["refused"], CALL_IN_RENDER, "{}", known.name);
-                if CONFIRMED.contains(&known.name) {
-                    assert_eq!(act["refused"], NEEDS_OWNER, "{}", known.name);
-                } else {
-                    assert!(act["refused"].is_null(), "{}", known.name);
-                }
+                assert!(act["refused"].is_null(), "{}", known.name);
             }
             sdk::Access::Read => {
                 assert!(render["refused"].is_null(), "{}", known.name);
@@ -175,7 +171,12 @@ fn viewer_grants() -> &'static Grants {
                 (
                     "viewer",
                     Tier::T3,
-                    &["workflow.read", "workflow.resume", "workflow.events"],
+                    &[
+                        "workflow.read",
+                        "workflow.resume",
+                        "workflow.events",
+                        "workflow.cancel",
+                    ],
                 ),
             ],
             &[("workflow", "workflow")],
@@ -273,7 +274,7 @@ fn an_act_write_that_emits_is_seen_by_the_next_after() {
         |_| Some("viewer"),
         system_fill,
     );
-    let token = sessions.mint("viewer", 1).unwrap();
+    let token = sessions.mint("viewer", 0, 1).unwrap();
     let id = sessions.open(&token, 1).unwrap();
 
     let reply = call(&dispatch, "viewer", Phase::Act, "workflow.resume", RESUME);
@@ -355,4 +356,34 @@ fn a_refused_call_appends_one_call_refused_event() {
         assert_eq!(reply["refusal"]["kind"], "not_granted");
     }
     assert_eq!(logged(&writer, "CallRefused"), 1);
+}
+
+/// A capability the owner confirms passes the gateway only with a spent token, and the
+/// token lets through that one capability alone.
+#[test]
+fn a_guarded_call_needs_the_owners_token() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), viewer_grants(), &Arc::new(Serving::new()));
+    let input = r#"{"run":"1"}"#;
+    let without = call(&dispatch, "viewer", Phase::Act, "workflow.cancel", input);
+    assert_eq!(
+        without,
+        json!({"refusal":{"kind":"failed","code":"capability_needs_owner"}})
+    );
+    let mut table = Confirms::new();
+    table
+        .mint(b"t", b"s", "workflow.cancel", input.as_bytes(), 1)
+        .unwrap();
+    let confirmed = table
+        .spend(b"t", b"s", "workflow.cancel", input.as_bytes(), 1)
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&dispatch.call(
+        "viewer",
+        Phase::Act,
+        "workflow.cancel",
+        input.as_bytes(),
+        Some(confirmed),
+    ))
+    .unwrap();
+    assert_eq!(reply["refusal"]["code"], "capability_unserved", "{reply}");
 }

@@ -477,7 +477,7 @@ fn a_call_through_the_real_host_is_the_gateways_answer_as_the_sessions_plugin() 
         &json!({"op":"call","session":id,"capability":"workflow.start","phase":"act",
             "input":r#"{"project":"p","workflow":"w","input":""}"#}),
     );
-    assert_eq!(act["refused"], "capability_needs_owner");
+    assert_eq!(act["refusal"]["kind"], "not_granted", "{act}");
 
     let put = call(
         &endpoint,

@@ -73,6 +73,7 @@ fn a_t1_plugin_may_not_call_a_t2_capability() {
     assert_eq!(
         gateway.call(
             "low",
+            0,
             &T2_ONLY,
             (),
             |_: &()| Ok(()),
@@ -179,6 +180,7 @@ fn bounded_call(
 ) -> Result<String, Refusal> {
     gateway.call(
         "low",
+        0,
         &BOUNDED,
         input.to_owned(),
         |input: &String| within(input, input_too_large),
@@ -244,6 +246,7 @@ fn an_ungranted_bounded_call_runs_no_check() {
     assert_eq!(
         gateway.call(
             "reader",
+            0,
             &BOUNDED,
             (),
             |_: &()| {
@@ -280,6 +283,7 @@ fn owned_call(
     let (checked, provided) = (Cell::new(None), Cell::new(None));
     let result = gateway.call(
         plugin,
+        0,
         &BOUNDED,
         Request { url },
         |request: &Request| {
@@ -379,6 +383,7 @@ fn an_off_plugin_is_refused_with_plugin_off_before_its_grant_check() {
     assert_eq!(
         gateway.call(
             "low",
+            0,
             &USE,
             (),
             |_: &()| Ok(()),

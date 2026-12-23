@@ -1,9 +1,10 @@
 use core::cell::Cell;
 
+use kernel_plugin_host::generated::permissions::CONFIRMED;
 use kernel_plugin_host::permission::ENGINE_PLUGIN_KINDS;
 use sdk::{Capability, EMIT_BODY_BYTES_MAX, Refusal, Tier};
 
-use crate::Grants;
+use crate::{Confirmed, Grants};
 
 /// The most served hops one call chain may take: a caller's served call is hop 1, and each
 /// served call its provider makes adds one.
@@ -68,6 +69,7 @@ pub struct Gateway<'p> {
     switches: &'p dyn Switches,
     emits: &'p dyn Emits,
     served: Cell<u64>,
+    confirmed: Cell<Option<&'static str>>,
     active: [Cell<u64>; HOPS_MAX as usize],
 }
 
@@ -81,6 +83,7 @@ impl<'p> Gateway<'p> {
             switches,
             emits: &NoEmits,
             served: Cell::new(0),
+            confirmed: Cell::new(None),
             active: Default::default(),
         }
     }
@@ -89,6 +92,26 @@ impl<'p> Gateway<'p> {
     /// the gateway.
     pub fn with_emits(self, emits: &'p dyn Emits) -> Self {
         Self { emits, ..self }
+    }
+
+    /// The same gateway letting the one capability the owner confirmed through once, from a
+    /// top-level caller. Every other capability that needs the owner is refused
+    /// `capability_needs_owner` at any hop.
+    pub fn confirming(self, confirmed: Confirmed) -> Self {
+        self.confirmed.set(Some(confirmed.capability()));
+        self
+    }
+
+    /// Spends the confirmation of a capability that needs the owner; any other passes.
+    pub(crate) fn owner_passes(&self, capability: &Capability, depth: u8) -> Result<(), Refusal> {
+        if !CONFIRMED.contains(&capability.name) {
+            return Ok(());
+        }
+        if depth == 0 && self.confirmed.get() == Some(capability.name) {
+            self.confirmed.set(None);
+            return Ok(());
+        }
+        Err(failed("capability_needs_owner"))
     }
 
     /// Binds a caller to one plugin id; the only way a caller's identity enters a call.
@@ -190,9 +213,11 @@ impl<'p> Gateway<'p> {
     /// never to the sink. Several inputs travel as one tuple. Inputs: the plugin id, the
     /// capability, the input, its check, the provider call and the output check. Output:
     /// the provider's result, or the refusal.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn call<I, T>(
         &self,
         plugin: &'static str,
+        depth: u8,
         capability: &Capability,
         input: I,
         check_input: impl FnOnce(&I) -> Result<(), Refusal>,
@@ -203,6 +228,7 @@ impl<'p> Gateway<'p> {
             self.refusals.refused(plugin, capability, &refusal);
             return Err(refusal);
         }
+        self.owner_passes(capability, depth)?;
         check_input(&input)?;
         let output = provide(input)?;
         check_output(&output)?;
@@ -270,6 +296,7 @@ impl<'g> Gateway<'g> {
             self.refusals.refused(plugin, capability, &refusal);
             return Err(refusal);
         }
+        self.owner_passes(capability, depth)?;
         check_input(&input)?;
         if depth >= HOPS_MAX {
             return Err(failed("capability_call_too_deep"));
@@ -342,6 +369,7 @@ impl<'g> Caller<'g> {
     ) -> Result<T, Refusal> {
         self.gateway.call(
             self.plugin,
+            self.depth,
             capability,
             input,
             check_input,
