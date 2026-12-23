@@ -85,6 +85,8 @@ export const CAPABILITIES: readonly Capability[] = [
   agent_desk.UNDO,
   agent_desk.UPDATE,
   agent_desk.BRANCHES,
+  agent_desk.REPOSITORY,
+  agent_desk.CREATE_REPOSITORY,
   agent_desk.COMMIT_OWNER_FILES,
   agent_desk.FINISHED,
   agent_desk.REMOVE,

@@ -3,6 +3,20 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { button, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 const WORDS: { readonly [code: string]: string } = {
+  agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
+  agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
+  agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_endpoint_refused: "The model's address isn't one an agent may reach.",
+  agents_repository_changed: "The files changed since you were asked. Check the list and confirm again.",
+  agents_repository_exists: "This project already has a repository with a commit.",
+  agents_repository_failed: "The repository couldn't be made.",
+  agents_repository_name_unsupported: "A file name in this folder has a line break or isn't text. Rename it and try again.",
+  agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",

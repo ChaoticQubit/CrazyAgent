@@ -355,6 +355,42 @@ function branches(host      , project        )                              {
   return call(host, BRANCHES, { project }, (value) => value              );
 }
 
+const REPOSITORY             = {
+  name: "agent_desk.repository",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function repository(host      , project        )                              {
+  return call(host, REPOSITORY, { project }, (value) => value              );
+}
+
+const CREATE_REPOSITORY             = {
+  name: "agent_desk.create_repository",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function createRepository(
+  host      ,
+  project        ,
+  commit                   ,
+  left_out                   ,
+  digest        ,
+)                            {
+  return call(
+    host,
+    CREATE_REPOSITORY,
+    {
+      project,
+      commit,
+      left_out,
+      digest,
+    },
+    (value) => value            ,
+  );
+}
+
 const COMMIT_OWNER_FILES             = {
   name: "agent_desk.commit_owner_files",
   tier: "t2",
@@ -432,7 +468,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m2 = (() => {
@@ -477,6 +513,20 @@ return { el, stack, row, heading, text, button, clean, actionable, reply };
 const __m3 = (() => {
 const { button, el, stack, text } = __m2;
 const WORDS                                      = {
+  agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
+  agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
+  agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_endpoint_refused: "The model's address isn't one an agent may reach.",
+  agents_repository_changed: "The files changed since you were asked. Check the list and confirm again.",
+  agents_repository_exists: "This project already has a repository with a commit.",
+  agents_repository_failed: "The repository couldn't be made.",
+  agents_repository_name_unsupported: "A file name in this folder has a line break or isn't text. Rename it and try again.",
+  agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",

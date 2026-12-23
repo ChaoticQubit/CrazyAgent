@@ -87,6 +87,21 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<agent_desk::BranchList, Refusal>;
 
+    /// Calls agent_desk.repository (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::Repository, Refusal>;
+
+    /// Calls agent_desk.create_repository (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<agent_desk::Accepted, Refusal>;
+
     /// Calls agent_desk.commit_owner_files (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_commit_owner_files(
         &self,

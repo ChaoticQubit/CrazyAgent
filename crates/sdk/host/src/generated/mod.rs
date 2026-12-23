@@ -227,6 +227,31 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn repository(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Repository, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn create_repository(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _commit: alloc::vec::Vec<alloc::string::String>,
+        _left_out: alloc::vec::Vec<alloc::string::String>,
+        _digest: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn commit_owner_files(
         &self,
         _host: &dyn sdk::Host,
@@ -1718,6 +1743,64 @@ impl sdk::Host for Bound<'_, '_> {
                     .branches(&host, self.caller.plugin(), project)
             },
             agent_desk::check_branches_output,
+        )
+    }
+
+    /// Calls agent_desk.repository (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_repository(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Repository, Refusal> {
+        self.caller.serve(
+            &agent_desk::REPOSITORY,
+            project,
+            |project| agent_desk::check_repository_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .repository(&host, self.caller.plugin(), project)
+            },
+            agent_desk::check_repository_output,
+        )
+    }
+
+    /// Calls agent_desk.create_repository (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_create_repository(
+        &self,
+        project: alloc::string::String,
+        commit: alloc::vec::Vec<alloc::string::String>,
+        left_out: alloc::vec::Vec<alloc::string::String>,
+        digest: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        self.caller.serve(
+            &agent_desk::CREATE_REPOSITORY,
+            (project, commit, left_out, digest),
+            |(project, commit, left_out, digest)| {
+                agent_desk::check_create_repository_input(project, commit, left_out, digest)
+            },
+            |provider, (project, commit, left_out, digest)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.agent_desk.create_repository(
+                    &host,
+                    self.caller.plugin(),
+                    project,
+                    commit,
+                    left_out,
+                    digest,
+                )
+            },
+            agent_desk::check_create_repository_output,
         )
     }
 

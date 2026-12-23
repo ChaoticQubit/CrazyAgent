@@ -98,7 +98,6 @@ capability agents.create_repository(project: text, commit: list<text>, left_out:
   tier: kernel
   needs: agents.manage
   access: write
-  confirm: owner
   words: "Make your project a git repository; commit what is listed, keep out what is left out"
 capability agents.commit_owner_files(project: text, message: text) -> Accepted
   tier: kernel

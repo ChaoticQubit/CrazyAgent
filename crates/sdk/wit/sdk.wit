@@ -65,6 +65,14 @@ interface agent-desk-types {
     items: list<string>,
   }
 
+  record repository {
+    state: string,
+    files: u32,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  }
+
   record cleanup-settings {
     mode: cleanup-mode,
     days: u16,
@@ -116,6 +124,7 @@ interface agent-desk {
     cleanup-settings,
     diff as agent-desk-diff,
     leftover-list,
+    repository as agent-desk-repository,
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
@@ -147,6 +156,15 @@ interface agent-desk {
   update: func(id: string) -> result<_, refusal>;
 
   branches: func(project: string) -> result<branch-list, refusal>;
+
+  repository: func(project: string) -> result<agent-desk-repository, refusal>;
+
+  create-repository: func(
+    project: string,
+    commit: list<string>,
+    left-out: list<string>,
+    digest: string,
+  ) -> result<accepted, refusal>;
 
   commit-owner-files: func(project: string, message: string) -> result<accepted, refusal>;
 

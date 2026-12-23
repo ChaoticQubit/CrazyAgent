@@ -176,6 +176,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::BranchesOutput::from),
             )
         }
+        "agent_desk.repository" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::RepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_repository(p0)
+                    .map(agent_desk::RepositoryOutput::from),
+            )
+        }
+        "agent_desk.create_repository" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<agent_desk::CreateRepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_create_repository(p0, p1, p2, p3)
+                    .map(agent_desk::CreateRepositoryOutput::from),
+            )
+        }
         "agent_desk.commit_owner_files" => {
             let (p0, p1) =
                 crate::wire::call_input::<agent_desk::CommitOwnerFilesInput>(input)?.into_parts();
@@ -1409,6 +1424,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.undo" => Some(&super::agent_desk::UNDO),
         "agent_desk.update" => Some(&super::agent_desk::UPDATE),
         "agent_desk.branches" => Some(&super::agent_desk::BRANCHES),
+        "agent_desk.repository" => Some(&super::agent_desk::REPOSITORY),
+        "agent_desk.create_repository" => Some(&super::agent_desk::CREATE_REPOSITORY),
         "agent_desk.commit_owner_files" => Some(&super::agent_desk::COMMIT_OWNER_FILES),
         "agent_desk.finished" => Some(&super::agent_desk::FINISHED),
         "agent_desk.remove" => Some(&super::agent_desk::REMOVE),
