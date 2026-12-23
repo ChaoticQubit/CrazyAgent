@@ -811,6 +811,25 @@ impl update::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn progress(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::update::UpdateProgress, Refusal> {
+        Err(unprovided())
+    }
+
+    fn install(
+        &self,
+        _caller: &'static str,
+        _version: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn restart(&self, _caller: &'static str) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl workflow_graphs::Provide for Unprovided {

@@ -17,12 +17,12 @@ const EXECUTABLE: &str = "Contents/MacOS/crazyagent-desktop-shell";
 /// The answers of a fixture feed by path: the announced size and the bytes sent.
 type Pages = Arc<Mutex<BTreeMap<&'static str, (usize, Vec<u8>)>>>;
 
-struct Fixture {
+pub(crate) struct Fixture {
     base: String,
     pages: Pages,
-    app: tauri::App<MockRuntime>,
+    pub(crate) app: tauri::App<MockRuntime>,
     pair: minisign::KeyPair,
-    folder: tempfile::TempDir,
+    pub(crate) folder: tempfile::TempDir,
 }
 
 fn serve(pages: &Pages) -> String {
@@ -61,7 +61,7 @@ fn shipped_updater() -> Value {
     updater
 }
 
-fn fixture() -> Fixture {
+pub(crate) fn fixture() -> Fixture {
     let pages = Pages::default();
     let base = serve(&pages);
     let mut context = mock_context(noop_assets());
@@ -134,17 +134,17 @@ impl Fixture {
     }
 
     /// A correctly signed release of `version`.
-    fn release(&self, version: &str) {
+    pub(crate) fn release(&self, version: &str) {
         let bytes = archive();
         let signature = signed(&self.pair, &bytes, Some(version));
         self.publish(version, &signature, bytes.len(), bytes);
     }
 
-    fn program(&self) -> PathBuf {
+    pub(crate) fn program(&self) -> PathBuf {
         self.folder.path().join("CrazyAgent.app").join(EXECUTABLE)
     }
 
-    fn source(&self) -> Source {
+    pub(crate) fn source(&self) -> Source {
         Source {
             channel: Channel::Dev,
             endpoint: format!("{}/latest.json", self.base),
@@ -171,7 +171,7 @@ impl Fixture {
     }
 }
 
-fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn contents(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let mut found = BTreeMap::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();

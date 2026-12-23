@@ -155,9 +155,17 @@ fn the_csp_forbids_remote_script_and_any_connect_beyond_the_app() {
 }
 
 #[test]
-fn the_shell_has_no_tauri_plugin_and_no_webview_socket_feature() {
+fn the_shell_has_one_tauri_plugin_it_grants_the_page_nothing_of_and_no_webview_socket_feature() {
     let manifest = std::fs::read_to_string(root().join("Cargo.toml")).unwrap();
-    assert!(!manifest.contains("tauri-plugin"));
+    let plugins: Vec<&str> = manifest
+        .lines()
+        .filter(|line| line.contains("tauri-plugin"))
+        .collect();
+    assert_eq!(plugins, [r#"tauri-plugin-updater = "=2.14.0""#]);
+    for entry in std::fs::read_dir(root().join("capabilities")).unwrap() {
+        let capability = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!capability.contains("updater"), "{capability}");
+    }
     let tauri_line = manifest
         .lines()
         .find(|line| line.starts_with("tauri = "))

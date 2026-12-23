@@ -108,3 +108,25 @@ fn an_unreadable_or_missing_feed_fails() {
         Err(failed("update_url_refused"))
     );
 }
+
+/// The host carries out no update itself: it says it has no progress to report, takes an
+/// install only for a version newer than its own and writes nothing for either order.
+#[test]
+fn update_orders_are_answered_for_the_app_to_carry_out() {
+    let root = tempfile::tempdir().unwrap();
+    let caps = UpdateCaps::new(root.path());
+    assert_eq!(
+        caps.progress("screen").unwrap().stage,
+        sdk::generated::update::UpdateStage::Unavailable
+    );
+    assert_eq!(caps.install("screen", "999.0.0".to_owned()), Ok(()));
+    assert_eq!(caps.restart("screen"), Ok(()));
+    let refused = |version: &str| match caps.install("screen", version.to_owned()) {
+        Err(Refusal::Failed { code }) => code,
+        other => panic!("{version}: {other:?}"),
+    };
+    assert_eq!(refused("0.0.1"), "update_not_newer");
+    assert_eq!(refused(VERSION), "update_not_newer");
+    assert_eq!(refused(&"9".repeat(65)), "update_not_newer");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+}

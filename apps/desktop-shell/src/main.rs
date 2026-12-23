@@ -1,7 +1,6 @@
 mod feed;
 mod link;
 mod session;
-#[allow(dead_code)]
 mod updates;
 
 use std::borrow::Cow;
@@ -14,6 +13,7 @@ use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 use feed::Feed;
 use session::{Phase, Session, Timing};
+use updates::{Updates, host_version};
 
 /// The policy the plugin worker's script is served under: its own script from the app and
 /// nothing else, so the worker reaches no network (the IPC endpoint included), starts no
@@ -35,13 +35,15 @@ async fn shell_status(session: tauri::State<'_, Session>) -> Result<Value, Strin
 #[tauri::command]
 async fn host_call(
     session: tauri::State<'_, Session>,
+    updates: tauri::State<'_, Updates>,
     plugin: String,
     phase: String,
     capability: String,
     input: Value,
 ) -> Result<Value, String> {
     let phase = Phase::of(&phase).ok_or("phase_unknown")?;
-    Ok(session.call(&plugin, phase, &capability, &input).await)
+    let answer = session.call(&plugin, phase, &capability, &input).await;
+    Ok(updates.answered(&capability, &input, answer))
 }
 
 /// Ends a plugin's waiting calls and, with `release`, its session.
@@ -60,9 +62,13 @@ async fn session_close(
 async fn session_feed(
     session: tauri::State<'_, Session>,
     feed: tauri::State<'_, Feed>,
+    updates: tauri::State<'_, Updates>,
     watches: Value,
 ) -> Result<Value, String> {
-    Ok(feed.pull(&session, &watches).await?)
+    let (watches, asked) = Updates::watched(watches);
+    let mut found = feed.pull(&session, &watches).await?;
+    updates.redraw(&mut found, asked);
+    Ok(found)
 }
 
 /// The session store over a started link and the host process it watches.
@@ -113,6 +119,7 @@ fn secure(_request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u8]>
 /// Output: the process exit code.
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             shell_status,
             host_call,
@@ -121,7 +128,9 @@ fn main() {
         ])
         .setup(|app| {
             let (sidecar, link) = link::open(std::env::current_exe());
+            let link = host_version::settle(link);
             let host = Arc::new(Mutex::new(sidecar));
+            app.manage(Updates::over(app.handle().clone()));
             app.manage(session_over(link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());
@@ -176,6 +185,39 @@ mod tests {
             "application/octet-stream",
         ] {
             assert_eq!(policies(&served(kind)), [PLUGIN_WORKER_CSP], "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_page_may_call_no_updater_command() {
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(tauri::generate_context!(test = true))
+            .unwrap();
+        let window = WebviewWindowBuilder::new(&app, "main", WebviewUrl::default())
+            .build()
+            .unwrap();
+        for command in ["check", "download", "install", "download_and_install"] {
+            let request = tauri::webview::InvokeRequest {
+                cmd: format!("plugin:updater|{command}"),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: if cfg!(windows) {
+                    "http://tauri.localhost"
+                } else {
+                    "tauri://localhost"
+                }
+                .parse()
+                .unwrap(),
+                body: tauri::ipc::InvokeBody::default(),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            };
+            let refused = tauri::test::get_ipc_response(&window, request)
+                .err()
+                .expect("the command is refused")
+                .to_string();
+            assert!(refused.contains("not allowed"), "{command}: {refused}");
         }
     }
 

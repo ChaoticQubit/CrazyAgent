@@ -1,5 +1,7 @@
 enum UpdateChannel { stable, dev }
 type UpdateSettings { current_version: text, channel: UpdateChannel }
+enum UpdateStage { unavailable, idle, downloading, installing, installed, failed }
+type UpdateProgress { stage: UpdateStage, version: option<text>, downloaded: u64, total: option<u64>, failure: option<text> }
 type AvailableUpdate { version: text, current_version: text, notes: option<text> }
 capability update.settings() -> UpdateSettings
   tier: kernel
@@ -16,3 +18,20 @@ capability update.set_channel(channel: UpdateChannel) -> unit
   needs: update.write
   access: write
   words: "Change which update channel the app follows"
+capability update.progress() -> UpdateProgress
+  tier: kernel
+  needs: update.read
+  access: read
+  words: "See how far the app's update is"
+capability update.install(version: text) -> unit
+  tier: kernel
+  needs: update.write
+  access: write
+  confirm: owner
+  words: "Download and install this version of the app; restarting then ends the agents running now"
+capability update.restart() -> unit
+  tier: kernel
+  needs: update.write
+  access: write
+  confirm: owner
+  words: "Restart the app into the installed update, which ends the agents running now"

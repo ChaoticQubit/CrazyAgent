@@ -14,6 +14,7 @@ mod tests;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(8);
 const NOTES_CHARS_MAX: usize = 4000;
+const VERSION_BYTES_MAX: usize = 64;
 
 /// The fields a check reads from the release feed the app's updater installs from.
 #[derive(Deserialize)]
@@ -23,7 +24,9 @@ struct Feed {
 }
 
 /// The `update.*` provider: the channel saved in the host's state root, and whether the
-/// release feed of that channel names a newer version. It installs nothing.
+/// release feed of that channel names a newer version. It installs nothing: `update.install`
+/// and `update.restart` answer once the owner confirmed them and the desktop app carries them
+/// out, and `update.progress` answers `unavailable`, which the app replaces with its own.
 pub struct UpdateCaps<'a> {
     state_root: &'a Path,
     feed: fn(Channel) -> String,
@@ -99,5 +102,27 @@ impl update::Provide for UpdateCaps<'_> {
             update::UpdateChannel::Dev => Channel::Dev,
         };
         write_channel(self.state_root, channel).map_err(refusal)
+    }
+
+    fn progress(&self, _: &'static str) -> Result<update::UpdateProgress, Refusal> {
+        Ok(update::UpdateProgress {
+            stage: update::UpdateStage::Unavailable,
+            version: None,
+            downloaded: 0,
+            total: None,
+            failure: None,
+        })
+    }
+
+    fn install(&self, _: &'static str, version: String) -> Result<(), Refusal> {
+        let newer = version.len() <= VERSION_BYTES_MAX
+            && is_newer(&version, VERSION).map_err(refusal)?;
+        newer.then_some(()).ok_or_else(|| Refusal::Failed {
+            code: "update_not_newer".to_owned(),
+        })
+    }
+
+    fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Ok(())
     }
 }

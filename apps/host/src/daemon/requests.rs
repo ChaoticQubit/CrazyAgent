@@ -5,6 +5,7 @@ use crate::session::{self, SessionStore, hex_into, secret_from_hex, secret_hex};
 use bus_gateway::CONFIRM_REFUSED;
 use bus_gateway::endpoint::Wiping;
 use bus_gateway::listener::WIRE_VERSION;
+use kernel_processes::version::VERSION;
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_plugin_host::permission::Tier;
 use serde::{Deserialize, Serialize};
@@ -74,7 +75,8 @@ struct Lenient {
 /// token for a session id; `after` polls one stem's events after a seq; `close` ends a
 /// session; `call` runs one capability as the session's plugin in the phase of the export
 /// that made it, spending the owner's token when it carries one; `confirm` mints that token
-/// for one capability and input, after the owner's click.
+/// for one capability and input, after the owner's click; `version` answers the host's version
+/// with no session, so an app can tell an older or newer host from its own.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request<'a> {
@@ -104,6 +106,7 @@ enum Request<'a> {
         #[serde(default)]
         confirm: Option<&'a str>,
     },
+    Version {},
     Confirm {
         session: &'a str,
         capability: &'a str,
@@ -213,6 +216,7 @@ impl Requests {
         };
         let now = self.now_ms();
         match request {
+            Request::Version {} => format!(r#"{{"version":"{VERSION}"}}"#).into_bytes(),
             Request::Hello {
                 wire,
                 packet,

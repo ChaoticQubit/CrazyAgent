@@ -173,6 +173,7 @@ fn a_request_that_does_not_parse_gets_no_bytes() {
         b"{}",
         br#"{"op":"nope"}"#,
         br#"{"op":"open","token":"x","extra":1}"#,
+        br#"{"op":"version","newer":true}"#,
         br#"{"op":"after","session":"x","stem":"s","kinds":[],"after":-1}"#,
     ] {
         let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
@@ -386,6 +387,16 @@ fn a_hello_of_another_wire_version_is_refused_before_its_packet_is_checked() {
     let admitted =
         rig.ask(&json!({"op":"hello","wire":1,"packet":rig.capability(),"plugin":PLUGIN}));
     assert!(admitted["token"].is_string());
+}
+
+/// `version` answers the host's version with no session and takes no other field.
+#[test]
+fn version_answers_the_hosts_version_without_a_session() {
+    let rig = rig();
+    assert_eq!(
+        rig.ask(&json!({"op":"version"})),
+        json!({"version": kernel_processes::version::VERSION})
+    );
 }
 
 /// Only a tier-3 bundled plugin may open a client session.

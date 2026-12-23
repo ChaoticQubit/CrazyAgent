@@ -863,6 +863,15 @@ pub trait Host {
     /// Calls update.set_channel (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn update_set_channel(&self, channel: update::UpdateChannel) -> Result<(), Refusal>;
 
+    /// Calls update.progress (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_progress(&self) -> Result<update::UpdateProgress, Refusal>;
+
+    /// Calls update.install (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_install(&self, version: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls update.restart (update.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_restart(&self) -> Result<(), Refusal>;
+
     /// Calls workflow.start (workflow.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn workflow_start(
         &self,

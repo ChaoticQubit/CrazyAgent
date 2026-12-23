@@ -39,6 +39,24 @@ impl update::Provide for UpdateProvider<'_> {
         };
         crate::update::save_channel(self.layout.root(), channel).map_err(|error| failed(error.code))
     }
+
+    fn progress(&self, _: &'static str) -> Result<update::UpdateProgress, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn install(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 /// The engine's provider of `service.*` for its own data folder. The caller is the running

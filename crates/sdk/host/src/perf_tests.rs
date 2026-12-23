@@ -318,6 +318,24 @@ impl update::Provide for Noop {
         black_box(channel);
         Ok(())
     }
+
+    fn progress(&self, _: &'static str) -> Result<update::UpdateProgress, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn install(&self, _: &'static str, _: std::string::String) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
+
+    fn restart(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 /// A refusal sink the rows never reach: the bound plugin holds every grant.
