@@ -21,6 +21,7 @@ import * as sandbox from "./sandbox.ts";
 import * as secrets from "./secrets.ts";
 import * as service from "./service.ts";
 import * as settings from "./settings.ts";
+import * as setup from "./setup.ts";
 import * as storage from "./storage.ts";
 import * as update from "./update.ts";
 import * as workflow from "./workflow.ts";
@@ -48,6 +49,7 @@ export {
   secrets,
   service,
   settings,
+  setup,
   storage,
   update,
   workflow,
@@ -109,6 +111,7 @@ export const CAPABILITIES: readonly Capability[] = [
   net.REQUEST,
   process.INSTALL,
   programs.FIND,
+  programs.PIN,
   project_rows.PAGE,
   projects.LIST,
   sandbox.SAVE_SETTINGS,
@@ -121,6 +124,8 @@ export const CAPABILITIES: readonly Capability[] = [
   service.INSTALL,
   service.UNINSTALL,
   settings.SAVE_QUIT,
+  setup.STATUS,
+  setup.RUN,
   storage.GET,
   storage.PUT,
   storage.REMOVE,

@@ -313,6 +313,14 @@ impl programs::Provide for Unprovided {
     ) -> Result<alloc::vec::Vec<sdk::generated::programs::Program>, Refusal> {
         Err(unprovided())
     }
+
+    fn pin(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::programs::Pin>, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {

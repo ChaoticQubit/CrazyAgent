@@ -3,15 +3,17 @@ use crate::{DEFAULT, SETTINGS_KEY};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use sdk::generated::installer::UpdateSettings;
+use sdk::generated::programs::{Pin, Program};
 
 #[derive(Default)]
-struct Memory {
-    records: BTreeMap<String, Vec<u8>>,
-    writes: usize,
-    queued: Vec<String>,
-    ended: Vec<(QueueVerb, Ended)>,
-    started: Vec<InstallRecipe>,
-    answer: Option<Result<InstallResult, Refusal>>,
+pub(crate) struct Memory {
+    pub(crate) records: BTreeMap<String, Vec<u8>>,
+    pub(crate) writes: usize,
+    pub(crate) queued: Vec<String>,
+    pub(crate) ended: Vec<(QueueVerb, Ended)>,
+    pub(crate) started: Vec<InstallRecipe>,
+    pub(crate) answer: Option<Result<InstallResult, Refusal>>,
+    pub(crate) pinned: bool,
 }
 
 impl Keep for Memory {
@@ -34,6 +36,29 @@ impl Runs for Memory {
     fn queued_event(&mut self, id: &str) -> Result<(), Refusal> {
         self.queued.push(String::from(id));
         Ok(())
+    }
+
+    fn setup_event(&mut self, id: &str) -> Result<(), Refusal> {
+        self.queued.push(format!("setup:{id}"));
+        Ok(())
+    }
+
+    fn found(&mut self, program: &str) -> Result<Vec<Program>, Refusal> {
+        Ok((program == "git")
+            .then(|| Program {
+                path: String::from("/usr/bin/git"),
+                version: None,
+            })
+            .into_iter()
+            .collect())
+    }
+
+    fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal> {
+        Ok(self.pinned.then(|| Pin {
+            version: format!("{program}-1"),
+            target: String::from("aarch64-apple-darwin"),
+            sha256: "a".repeat(64),
+        }))
     }
 
     fn ended_event(&mut self, verb: QueueVerb, ended: &Ended) -> Result<(), Refusal> {
@@ -65,7 +90,7 @@ fn with_settings(settings: UpdateSettings) -> Memory {
     memory
 }
 
-fn drain(memory: &mut Memory) -> Ended {
+pub(crate) fn drain_one(memory: &mut Memory) -> Ended {
     take(memory).expect("take").expect("a waiting install");
     let mut ended = run(memory).expect("run");
     ended.ended_ms = 7;
@@ -78,21 +103,47 @@ fn the_settings_gate_the_verb_they_name() {
     for mode in [UpdateMode::CheckOnly, UpdateMode::Off] {
         let mut memory = with_settings(UpdateSettings { mode, ..DEFAULT });
         assert_eq!(
-            enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Update),
+            enqueue(
+                &mut memory,
+                &ids(&["codex"]),
+                QueueVerb::Update,
+                Kind::Harness
+            ),
             Err(failed(UPDATE_OFF)),
             "{mode:?}"
         );
-        assert!(enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Install).is_ok());
+        assert!(
+            enqueue(
+                &mut memory,
+                &ids(&["codex"]),
+                QueueVerb::Install,
+                Kind::Harness
+            )
+            .is_ok()
+        );
     }
     let mut memory = with_settings(UpdateSettings {
         install: InstallFromApp::Off,
         ..DEFAULT
     });
     assert_eq!(
-        enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Install),
+        enqueue(
+            &mut memory,
+            &ids(&["codex"]),
+            QueueVerb::Install,
+            Kind::Harness
+        ),
         Err(failed(INSTALL_OFF))
     );
-    assert!(enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Update).is_ok());
+    assert!(
+        enqueue(
+            &mut memory,
+            &ids(&["codex"]),
+            QueueVerb::Update,
+            Kind::Harness
+        )
+        .is_ok()
+    );
 }
 
 #[test]
@@ -104,7 +155,7 @@ fn a_bad_or_repeated_id_queues_nothing() {
     ] {
         let mut memory = Memory::default();
         assert_eq!(
-            enqueue(&mut memory, &list, QueueVerb::Install),
+            enqueue(&mut memory, &list, QueueVerb::Install, Kind::Harness),
             Err(failed(code)),
             "{list:?}"
         );
@@ -112,14 +163,30 @@ fn a_bad_or_repeated_id_queues_nothing() {
         assert!(memory.queued.is_empty());
     }
     let mut memory = Memory::default();
-    enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Install).unwrap();
+    enqueue(
+        &mut memory,
+        &ids(&["codex"]),
+        QueueVerb::Install,
+        Kind::Harness,
+    )
+    .unwrap();
     assert_eq!(
-        enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Update),
+        enqueue(
+            &mut memory,
+            &ids(&["codex"]),
+            QueueVerb::Update,
+            Kind::Harness
+        ),
         Err(failed(ALREADY_QUEUED))
     );
     take(&mut memory).unwrap();
     assert_eq!(
-        enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Install),
+        enqueue(
+            &mut memory,
+            &ids(&["codex"]),
+            QueueVerb::Install,
+            Kind::Harness
+        ),
         Err(failed(ALREADY_QUEUED)),
         "the started id is still taken"
     );
@@ -133,6 +200,7 @@ fn installs_drain_in_the_given_order_one_at_a_time() {
         &mut memory,
         &ids(&["codex", "claude-code"]),
         QueueVerb::Install,
+        Kind::Harness,
     )
     .unwrap();
     assert_eq!(memory.queued, ids(&["codex", "claude-code"]));
@@ -157,7 +225,7 @@ fn installs_drain_in_the_given_order_one_at_a_time() {
     finish(&mut memory, ended.clone()).unwrap();
     assert_eq!(memory.ended, vec![(QueueVerb::Install, ended.clone())]);
     assert_eq!(last(&mut memory, "codex").unwrap(), Some(ended));
-    assert_eq!(drain(&mut memory).id, "claude-code");
+    assert_eq!(drain_one(&mut memory).id, "claude-code");
     assert_eq!(take(&mut memory).unwrap(), None);
     assert_eq!(run(&mut memory), Err(failed(NOT_RUNNING)));
     assert_eq!(memory.started.len(), 2);
@@ -170,6 +238,7 @@ fn a_start_that_never_finished_is_taken_again() {
         &mut memory,
         &ids(&["codex", "claude-code"]),
         QueueVerb::Update,
+        Kind::Harness,
     )
     .unwrap();
     let first = take(&mut memory).unwrap();
@@ -193,8 +262,14 @@ fn a_failed_or_refused_install_ends_with_its_code_and_frees_the_queue() {
             answer: Some(answer),
             ..Memory::default()
         };
-        enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Update).unwrap();
-        let ended = drain(&mut memory);
+        enqueue(
+            &mut memory,
+            &ids(&["codex"]),
+            QueueVerb::Update,
+            Kind::Harness,
+        )
+        .unwrap();
+        let ended = drain_one(&mut memory);
         assert_eq!((ended.ok, ended.code.as_deref()), (false, Some(code)));
         assert_eq!(memory.ended[0].0, QueueVerb::Update);
         assert_eq!(last(&mut memory, "codex").unwrap(), Some(ended));
@@ -205,7 +280,13 @@ fn a_failed_or_refused_install_ends_with_its_code_and_frees_the_queue() {
 #[test]
 fn a_finish_for_another_id_is_refused_and_long_results_are_cut() {
     let mut memory = Memory::default();
-    enqueue(&mut memory, &ids(&["codex"]), QueueVerb::Install).unwrap();
+    enqueue(
+        &mut memory,
+        &ids(&["codex"]),
+        QueueVerb::Install,
+        Kind::Harness,
+    )
+    .unwrap();
     take(&mut memory).unwrap();
     let ended = Ended {
         id: String::from("claude-code"),
@@ -230,7 +311,7 @@ fn a_finish_for_another_id_is_refused_and_long_results_are_cut() {
 
 #[test]
 fn stored_bytes_this_plugin_did_not_write_are_refused() {
-    for bytes in [vec![0u8], vec![2, 0], vec![0, 2], vec![0; 6]] {
+    for bytes in [vec![0u8], vec![4, 0], vec![0, 2], vec![0; 10]] {
         let mut memory = Memory::default();
         memory
             .records

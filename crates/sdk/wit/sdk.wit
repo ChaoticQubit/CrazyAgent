@@ -762,13 +762,21 @@ interface programs-types {
     path: string,
     version: option<string>,
   }
+
+  record pin {
+    version: string,
+    target: string,
+    sha256: string,
+  }
 }
 
 interface programs {
   use sdk-types.{refusal};
-  use programs-types.{program};
+  use programs-types.{pin as programs-pin, program};
 
   find: func(program: string) -> result<list<program>, refusal>;
+
+  pin: func(program: string) -> result<option<programs-pin>, refusal>;
 }
 
 interface project-rows-types {
@@ -916,6 +924,28 @@ interface settings {
   use settings-types.{quit-settings};
 
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
+}
+
+interface setup-types {
+  record tool {
+    id: string,
+    path: option<string>,
+    version: option<string>,
+    installable: bool,
+  }
+
+  record setup-queued {
+    id: string,
+  }
+}
+
+interface setup {
+  use sdk-types.{refusal};
+  use setup-types.{tool};
+
+  status: func() -> result<list<tool>, refusal>;
+
+  run: func(id: string) -> result<_, refusal>;
 }
 
 interface storage-types {
@@ -1076,6 +1106,7 @@ world plugin {
   import secrets;
   import service;
   import settings;
+  import setup;
   import storage;
   import update;
   import workflow;

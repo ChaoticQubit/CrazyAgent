@@ -12,15 +12,22 @@ use sdk::generated::installer::{
     UpdateMode, UpdateSettings,
 };
 use sdk::generated::process::{self, InstallRecipe, InstallResult};
+use sdk::generated::programs::{self, Pin, Program};
+use sdk::generated::setup::SetupQueued;
 use sdk::generated::storage;
 
 mod install;
 
-use self::install::Runs;
+/// The served `setup` stem: the status of uv, Node and git, and the queueing of the two
+/// the app installs.
+mod setup;
+
 pub use self::install::{
-    ALREADY_QUEUED, INSTALL_OFF, NOT_RUNNING, OUTPUT_KEPT, QUEUE_INVALID, QUEUE_KEY, RUNNING_KEY,
-    UNKNOWN, UPDATE_OFF,
+    ALREADY_QUEUED, INSTALL_OFF, MANUAL_TOOL, NOT_RUNNING, OUTPUT_KEPT, QUEUE_INVALID, QUEUE_KEY,
+    RUNNING_KEY, TOOLS, UNAVAILABLE, UNKNOWN, UPDATE_OFF,
 };
+use self::install::{Kind, Runs};
+pub use self::setup::{NO_INSTALLER, SETUP, Setup};
 
 /// One harness the plugin can install: the id the harness catalog uses and the npm package
 /// that carries its CLI.
@@ -123,6 +130,23 @@ impl Runs for Bus<'_> {
 
     fn start(&mut self, recipe: InstallRecipe) -> Result<InstallResult, Refusal> {
         process::install(self.0, recipe)
+    }
+
+    fn setup_event(&mut self, id: &str) -> Result<(), Refusal> {
+        sdk::generated::setup::emit_setup_queued(
+            self.0,
+            &SetupQueued {
+                id: String::from(id),
+            },
+        )
+    }
+
+    fn found(&mut self, program: &str) -> Result<Vec<Program>, Refusal> {
+        programs::find(self.0, String::from(program))
+    }
+
+    fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal> {
+        programs::pin(self.0, String::from(program))
     }
 }
 
@@ -237,7 +261,7 @@ impl Serve for Installer {
         _caller: &'static str,
         id: String,
     ) -> Result<(), Refusal> {
-        install::enqueue(&mut Bus(host), &[id], QueueVerb::Install)
+        install::enqueue(&mut Bus(host), &[id], QueueVerb::Install, Kind::Harness)
     }
 
     /// Queues the update of one harness. Inputs: the bound host, the caller and the harness
@@ -248,7 +272,7 @@ impl Serve for Installer {
         _caller: &'static str,
         id: String,
     ) -> Result<(), Refusal> {
-        install::enqueue(&mut Bus(host), &[id], QueueVerb::Update)
+        install::enqueue(&mut Bus(host), &[id], QueueVerb::Update, Kind::Harness)
     }
 
     /// Queues the install of several harnesses in the given order, all or none. Inputs: the
@@ -259,7 +283,7 @@ impl Serve for Installer {
         _caller: &'static str,
         ids: Vec<String>,
     ) -> Result<(), Refusal> {
-        install::enqueue(&mut Bus(host), &ids, QueueVerb::Install)
+        install::enqueue(&mut Bus(host), &ids, QueueVerb::Install, Kind::Harness)
     }
 
     /// Reads the waiting ids in run order. Inputs: the bound host and the caller. Output:

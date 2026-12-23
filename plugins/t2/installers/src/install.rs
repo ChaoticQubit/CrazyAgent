@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::installer::{Ended, InstallFromApp, Pending, QueueVerb, UpdateMode};
 use sdk::generated::process::{InstallRecipe, InstallResult, InstallVerb, Installer};
+use sdk::generated::programs::{Pin, Program};
 
 use crate::{Keep, TARGETS, package, read};
 
@@ -13,6 +14,12 @@ pub const QUEUE_KEY: &str = "queue";
 
 /// The storage key of the install a `take` started and no `finish` has ended.
 pub const RUNNING_KEY: &str = "running";
+
+/// The tools setup installs, after the harnesses in the queue's numbering.
+pub const TOOLS: [&str; 2] = ["uv", "node"];
+
+/// The program setup reports but never installs.
+pub const MANUAL_TOOL: &str = "git";
 
 /// An id this plugin does not install.
 pub const UNKNOWN: &str = "installer_unknown";
@@ -25,6 +32,9 @@ pub const UPDATE_OFF: &str = "installer_update_off";
 
 /// An install while the owner turned installing from the app off.
 pub const INSTALL_OFF: &str = "installer_install_off";
+
+/// A tool with no pinned release for this computer.
+pub const UNAVAILABLE: &str = "installer_unavailable";
 
 /// A `run` or `finish` with no matching started install.
 pub const NOT_RUNNING: &str = "installer_not_running";
@@ -41,13 +51,30 @@ const CODE_KEPT: usize = 128;
 const NO_CODE: u16 = u16::MAX;
 
 const _: () = assert!(OUTPUT_KEPT + CODE_KEPT + 16 < 32 * 1024);
-const _: () = assert!(TARGETS.len() < u8::MAX as usize);
+const _: () = assert!(TARGETS.len() + TOOLS.len() < u8::MAX as usize);
 
-/// What the queue needs from the host besides storage: its events and the install itself.
+/// How many different installs can wait at once, one place each.
+const PLACES: usize = TARGETS.len() + TOOLS.len();
+
+fn name_of(target: usize) -> &'static str {
+    TARGETS
+        .get(target)
+        .map_or_else(|| TOOLS[target - TARGETS.len()], |one| one.id)
+}
+
+fn index_of(id: &str) -> Option<usize> {
+    (0..PLACES).find(|target| name_of(*target) == id)
+}
+
+/// What the queue needs from the host besides storage: its events, the programs found, the
+/// pinned tool versions and the install itself.
 pub(crate) trait Runs: Keep {
     fn queued_event(&mut self, id: &str) -> Result<(), Refusal>;
+    fn setup_event(&mut self, id: &str) -> Result<(), Refusal>;
     fn ended_event(&mut self, verb: QueueVerb, ended: &Ended) -> Result<(), Refusal>;
     fn start(&mut self, recipe: InstallRecipe) -> Result<InstallResult, Refusal>;
+    fn found(&mut self, program: &str) -> Result<Vec<Program>, Refusal>;
+    fn pin(&mut self, program: &str) -> Result<Option<Pin>, Refusal>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +85,7 @@ struct Entry {
 
 impl Entry {
     fn id(self) -> &'static str {
-        TARGETS[self.target].id
+        name_of(self.target)
     }
 
     fn bytes(self) -> [u8; 2] {
@@ -77,7 +104,7 @@ impl Entry {
             1 => QueueVerb::Update,
             _ => return Err(failed(QUEUE_INVALID)),
         };
-        if target >= TARGETS.len() {
+        if target >= PLACES {
             return Err(failed(QUEUE_INVALID));
         }
         Ok(Entry { target, verb })
@@ -90,10 +117,9 @@ fn failed(code: &str) -> Refusal {
     }
 }
 
-fn entry(id: &str, verb: QueueVerb) -> Result<Entry, Refusal> {
-    let target = TARGETS
-        .iter()
-        .position(|target| target.id == id)
+fn entry(id: &str, verb: QueueVerb, kind: Kind) -> Result<Entry, Refusal> {
+    let target = index_of(id)
+        .filter(|target| (*target < TARGETS.len()) == (kind == Kind::Harness))
         .ok_or_else(|| failed(UNKNOWN))?;
     Ok(Entry { target, verb })
 }
@@ -102,7 +128,7 @@ fn entries(keep: &mut dyn Runs, key: &str) -> Result<Vec<Entry>, Refusal> {
     let Some(bytes) = keep.get(key)? else {
         return Ok(Vec::new());
     };
-    if bytes.len() % 2 != 0 || bytes.len() > 2 * TARGETS.len() {
+    if bytes.len() % 2 != 0 || bytes.len() > 2 * PLACES {
         return Err(failed(QUEUE_INVALID));
     }
     bytes
@@ -114,7 +140,7 @@ fn entries(keep: &mut dyn Runs, key: &str) -> Result<Vec<Entry>, Refusal> {
 }
 
 fn store(keep: &mut dyn Runs, key: &str, held: &[Entry]) -> Result<(), Refusal> {
-    assert!(held.len() <= TARGETS.len(), "one place per harness");
+    assert!(held.len() <= PLACES, "one place per install");
     let bytes = held.iter().flat_map(|entry| entry.bytes()).collect();
     keep.put(key, bytes)
 }
@@ -123,26 +149,40 @@ fn running(keep: &mut dyn Runs) -> Result<Option<Entry>, Refusal> {
     Ok(entries(keep, RUNNING_KEY)?.first().copied())
 }
 
+/// Which verbs queue an entry: the harness verbs, gated by the owner's settings, or setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Harness,
+    Tool,
+}
+
 /// Appends installs or updates to the queue, all or none. Inputs: the host, the ids in run
 /// order and the verb. Output: nothing, after one `HarnessQueued` per id, or the refusal:
 /// the settings', `installer_unknown`, or `installer_queued` for an id that waits, runs or
 /// is named twice.
-pub(crate) fn enqueue(keep: &mut dyn Runs, ids: &[String], verb: QueueVerb) -> Result<(), Refusal> {
-    let settings = read(keep)?;
-    match verb {
-        QueueVerb::Install if settings.install == InstallFromApp::Off => {
-            return Err(failed(INSTALL_OFF));
+pub(crate) fn enqueue(
+    keep: &mut dyn Runs,
+    ids: &[String],
+    verb: QueueVerb,
+    kind: Kind,
+) -> Result<(), Refusal> {
+    if kind == Kind::Harness {
+        let settings = read(keep)?;
+        match verb {
+            QueueVerb::Install if settings.install == InstallFromApp::Off => {
+                return Err(failed(INSTALL_OFF));
+            }
+            QueueVerb::Update if settings.mode != UpdateMode::CheckAndUpdate => {
+                return Err(failed(UPDATE_OFF));
+            }
+            QueueVerb::Install | QueueVerb::Update => {}
         }
-        QueueVerb::Update if settings.mode != UpdateMode::CheckAndUpdate => {
-            return Err(failed(UPDATE_OFF));
-        }
-        QueueVerb::Install | QueueVerb::Update => {}
     }
     let mut held = entries(keep, QUEUE_KEY)?;
     let started = running(keep)?;
     let mut added = Vec::new();
     for id in ids {
-        let next = entry(id, verb)?;
+        let next = entry(id, verb, kind)?;
         if started
             .iter()
             .chain(&held)
@@ -157,7 +197,10 @@ pub(crate) fn enqueue(keep: &mut dyn Runs, ids: &[String], verb: QueueVerb) -> R
         return Ok(());
     }
     store(keep, QUEUE_KEY, &held)?;
-    added.iter().try_for_each(|one| keep.queued_event(one.id()))
+    added.iter().try_for_each(|one| match kind {
+        Kind::Harness => keep.queued_event(one.id()),
+        Kind::Tool => keep.setup_event(one.id()),
+    })
 }
 
 /// The ids still waiting, in run order; the started one is not listed. Input: the host.
@@ -192,19 +235,11 @@ pub(crate) fn take(keep: &mut dyn Runs) -> Result<Option<Pending>, Refusal> {
     }))
 }
 
-/// Runs the started install through `process.install` and writes nothing. Input: the host.
-/// Output: how it ended, with `ended_ms` zero for the caller to set; a refused or failed
-/// install is an ended run with its code, so the queue moves on.
-pub(crate) fn run(keep: &mut dyn Runs) -> Result<Ended, Refusal> {
-    let started = running(keep)?.ok_or_else(|| failed(NOT_RUNNING))?;
-    let name = package(started.id()).ok_or_else(|| failed(UNKNOWN))?;
-    let recipe = InstallRecipe {
+fn recipe_of(keep: &mut dyn Runs, started: Entry) -> Result<Option<InstallRecipe>, Refusal> {
+    let mut recipe = InstallRecipe {
         installer: Installer::NpmGlobal,
-        name: String::from(name),
-        verb: Some(match started.verb {
-            QueueVerb::Install => InstallVerb::Install,
-            QueueVerb::Update => InstallVerb::Update,
-        }),
+        name: String::new(),
+        verb: None,
         version: None,
         target: None,
         python: None,
@@ -214,7 +249,37 @@ pub(crate) fn run(keep: &mut dyn Runs) -> Result<Ended, Refusal> {
         args: Vec::new(),
         flags: Vec::new(),
     };
-    let (ok, code, output) = match keep.start(recipe) {
+    if let Some(name) = package(started.id()) {
+        recipe.name = String::from(name);
+        recipe.verb = Some(match started.verb {
+            QueueVerb::Install => InstallVerb::Install,
+            QueueVerb::Update => InstallVerb::Update,
+        });
+        return Ok(Some(recipe));
+    }
+    let Some(pin) = keep.pin(started.id())? else {
+        return Ok(None);
+    };
+    recipe.installer = match started.id() {
+        "uv" => Installer::UvRelease,
+        _ => Installer::NodeArchive,
+    };
+    recipe.version = Some(pin.version);
+    recipe.target = Some(pin.target);
+    recipe.sha256 = Some(pin.sha256);
+    Ok(Some(recipe))
+}
+
+/// Runs the started install through `process.install` and writes nothing. Input: the host.
+/// Output: how it ended, with `ended_ms` zero for the caller to set; a refused or failed
+/// install is an ended run with its code, so the queue moves on.
+pub(crate) fn run(keep: &mut dyn Runs) -> Result<Ended, Refusal> {
+    let started = running(keep)?.ok_or_else(|| failed(NOT_RUNNING))?;
+    let answer = recipe_of(keep, started).and_then(|recipe| match recipe {
+        Some(recipe) => keep.start(recipe),
+        None => Err(failed(UNAVAILABLE)),
+    });
+    let (ok, code, output) = match answer {
         Ok(ran) if ran.code == 0 => (true, None, ran.output),
         Ok(ran) => (
             false,
@@ -251,7 +316,7 @@ pub(crate) fn finish(keep: &mut dyn Runs, ended: Ended) -> Result<(), Refusal> {
 /// How the last run of a harness ended. Inputs: the host and the id. Output: the result,
 /// none before the first run, or `installer_unknown`.
 pub(crate) fn last(keep: &mut dyn Runs, id: &str) -> Result<Option<Ended>, Refusal> {
-    if package(id).is_none() {
+    if index_of(id).is_none() {
         return Err(failed(UNKNOWN));
     }
     keep.get(&result_key(id))?
@@ -317,4 +382,4 @@ fn decode(id: &str, bytes: &[u8]) -> Result<Ended, Refusal> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use kernel_processes::finding::{self, FindingSeed, Places};
 use sdk::Refusal;
-use sdk::generated::programs::{Program, Provide};
+use sdk::generated::programs::{Pin, Program, Provide};
 
 use crate::layout::{self, HostLayout};
 
@@ -108,19 +108,71 @@ impl HostPrograms {
     }
 }
 
+/// The release the app would install for a tool on this computer: none for a program the
+/// app does not install and on a target with no pin.
+fn pinned(program: &str) -> Option<Pin> {
+    #[cfg(unix)]
+    {
+        use kernel_processes::install::{InstallRecipe, Verb};
+        let tool = match program {
+            "uv" => installers::Installer::Uv,
+            "node" => installers::Installer::Node,
+            _ => return None,
+        };
+        match installers::recipe(tool, Verb::Install, super::native::HOST_TARGET).ok()? {
+            InstallRecipe::UvRelease {
+                version,
+                target,
+                sha256,
+            }
+            | InstallRecipe::NodeArchive {
+                version,
+                target,
+                sha256,
+            } => Some(Pin {
+                version,
+                target,
+                sha256,
+            }),
+            _ => None,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = program;
+        None
+    }
+}
+
+fn known(program: &str) -> Result<(), Refusal> {
+    if PROGRAMS.contains(&program) {
+        Ok(())
+    } else {
+        Err(Refusal::Rejected {
+            code: UNKNOWN.to_owned(),
+        })
+    }
+}
+
 impl Provide for HostPrograms {
+    fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {
+        known(&program)?;
+        Ok(pinned(&program))
+    }
+
     fn find(&self, caller: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
         Programs::of(&self.0).find(caller, program)
     }
 }
 
 impl Provide for Programs {
+    fn pin(&self, _: &'static str, program: String) -> Result<Option<Pin>, Refusal> {
+        known(&program)?;
+        Ok(pinned(&program))
+    }
+
     fn find(&self, _: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
-        if !PROGRAMS.contains(&program.as_str()) {
-            return Err(Refusal::Rejected {
-                code: UNKNOWN.to_owned(),
-            });
-        }
+        known(&program)?;
         Ok(self.search(&program))
     }
 }

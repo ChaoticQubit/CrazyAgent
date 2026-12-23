@@ -2,6 +2,8 @@ use super::*;
 use crate::gateway::bundled_grants;
 use crate::sdk_install::{Ran, Recipe};
 use crate::switches::HostSwitches;
+use sdk::generated::programs;
+use sdk::generated::setup::Serve as _;
 use std::cell::RefCell;
 
 thread_local! {
@@ -9,6 +11,23 @@ thread_local! {
 }
 
 const INSTALLS: InstallCaps = InstallCaps::with(record);
+
+/// A program search that finds nothing and pins one Node.
+struct Pins;
+
+impl programs::Provide for Pins {
+    fn find(&self, _: &'static str, _: String) -> Result<Vec<programs::Program>, Refusal> {
+        Ok(Vec::new())
+    }
+
+    fn pin(&self, _: &'static str, program: String) -> Result<Option<programs::Pin>, Refusal> {
+        Ok((program == "node").then(|| programs::Pin {
+            version: "26.13.1".to_owned(),
+            target: "aarch64-apple-darwin".to_owned(),
+            sha256: "a".repeat(64),
+        }))
+    }
+}
 
 fn record(recipe: &Recipe) -> Result<Ran, &'static str> {
     RAN.with_borrow_mut(|ran| ran.push(recipe.clone()));
@@ -48,6 +67,7 @@ impl Rig {
             switches: &self.switches,
             serving: &self.serving,
             process: &INSTALLS,
+            programs: &Pins,
         }
     }
 
@@ -122,6 +142,28 @@ fn a_drain_runs_one_queued_install_in_order_with_scripts_off() {
     assert_eq!(rig.events("plugin.installers.HarnessQueued"), 3);
     assert_eq!(rig.events("plugin.installers.HarnessInstallEnded"), 2);
     assert_eq!(rig.events("plugin.installers.HarnessUpdateEnded"), 1);
+}
+
+/// A queued tool goes through the same drain: the plugin builds the archive recipe from
+/// the host's pin.
+#[test]
+fn a_drain_installs_a_queued_tool_from_the_hosts_pin() {
+    let rig = Rig::new();
+    write(&rig.drain(), 1, &sdk::generated::setup::RUN, |host| {
+        crazyagent_plugin_installers::SETUP.run(host, HOST_CALLER, "node".to_owned())
+    })
+    .expect("queued");
+    let ended = rig.one().expect("one ran");
+    assert_eq!((ended.id.as_str(), ended.ok), ("node", true));
+    assert_eq!(
+        RAN.with_borrow(Clone::clone),
+        [Recipe::NodeArchive {
+            version: "26.13.1".to_owned(),
+            target: "aarch64-apple-darwin".to_owned(),
+            sha256: "a".repeat(64),
+        }]
+    );
+    assert_eq!(rig.events("plugin.installers.SetupQueued"), 1);
 }
 
 /// A drain on an empty queue starts nothing, and a stopping host writes nothing.

@@ -7,6 +7,7 @@ pub fn served() -> sdk_host::generated::Served<'static> {
         installer: &crazyagent_plugin_installers::INSTALLER,
         model: &crazyagent_plugin_model_access::MODEL,
         projects: &crazyagent_plugin_projects::PROJECTS,
+        setup: &crazyagent_plugin_installers::SETUP,
         workflow: &crazyagent_plugin_workflow::WORKFLOW,
     }
 }

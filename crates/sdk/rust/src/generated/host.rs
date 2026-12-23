@@ -1,7 +1,7 @@
 use super::{
     context, context_rows, editor, events, exec, fs, harness, installer, landing, message_rows,
     model, model_rows, net, process, programs, project_rows, projects, sandbox, secrets, service,
-    settings, storage, update, workflow, workflow_graphs,
+    settings, setup, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -337,6 +337,12 @@ pub trait Host {
         program: alloc::string::String,
     ) -> Result<alloc::vec::Vec<programs::Program>, Refusal>;
 
+    /// Calls programs.pin (programs.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn programs_pin(
+        &self,
+        program: alloc::string::String,
+    ) -> Result<core::option::Option<programs::Pin>, Refusal>;
+
     /// Calls project_rows.page (project_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(
         &self,
@@ -390,6 +396,20 @@ pub trait Host {
 
     /// Calls settings.save_quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_save_quit(&self, settings: settings::QuitSettings) -> Result<(), Refusal>;
+
+    /// Calls setup.status (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_status(&self) -> Result<alloc::vec::Vec<setup::Tool>, Refusal>;
+
+    /// Emits a batch of setup.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn setup_emit_batch(&self, events: &[setup::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls setup.run (setup.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn setup_run(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Emits SetupQueued (setup.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn setup_emit_setup_queued(&self, body: &setup::SetupQueued) -> Result<(), Refusal>;
 
     /// Calls storage.get (storage.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn storage_get(

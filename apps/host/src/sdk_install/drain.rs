@@ -29,7 +29,7 @@ const COMMIT: &str = "installer_drain_commit";
 
 /// What one drain needs: the store's one writer, its state root for the read connection the
 /// install runs on, the grants, the plugin switches, the serving flag every write is fenced
-/// by, and the install provider.
+/// by, the install provider and the program search that names each tool's pin.
 pub struct Drain<'d> {
     pub writer: &'d Mutex<Connection>,
     pub state_root: &'d Path,
@@ -37,6 +37,7 @@ pub struct Drain<'d> {
     pub switches: &'d dyn Switches,
     pub serving: &'d Arc<Serving>,
     pub process: &'d InstallCaps,
+    pub programs: &'d dyn sdk::generated::programs::Provide,
 }
 
 /// Runs at most one queued harness install: takes the head in a short write, runs it on a
@@ -111,6 +112,7 @@ fn run(drain: &Drain<'_>, at_ms: u64) -> Result<Ended, StorageError> {
     let providers = Providers {
         storage: &storage,
         process: drain.process,
+        programs: drain.programs,
         ..Providers::NONE
     };
     let ended = gateway
