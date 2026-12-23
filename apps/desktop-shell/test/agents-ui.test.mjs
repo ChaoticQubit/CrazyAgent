@@ -17,6 +17,7 @@ const fixtures = (over = {}) => ({
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
   "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
+  "agent_desk.repository": ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" }),
   "agent_desk.output": ({ from }) => ok(from === "0"
     ? { data: printed, next: "10", ended: false, dropped: "0" }
     : { data: "", next: "10", ended: false, dropped: "0" }),
@@ -207,6 +208,7 @@ test("each long list turns its own page", async () => {
     "agent_desk.list": ok({ items: [], more: false }),
     "agent_desk.finished": ({ after }) => ok({ items, more: after === 0 }),
     "agent_desk.leftovers": ({ after }) => ok({ items: ["ag-9"], more: after === 0 }),
+    "agent_desk.repository": ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" }),
   });
   await plugin.render({ page: "agents", target });
   await plugin.act("page:done:64");
@@ -229,4 +231,40 @@ test("the desktop opens a terminal of a harness session or of an agent that is n
   assert.deepEqual([boxes(desktop.page), boxes(tui.page)], [1, 0]);
   await plugin.act("start", { harness: "codex", "task.0": "x" });
   assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
+});
+
+const UNMADE = { state: "no_repository", files: 3, commit: ["README.md", "src/ (2 files)"], left_out: [".env"], digest: "d1" };
+
+test("a project with no repository says what a first commit holds and makes it on request", async () => {
+  let repository = UNMADE;
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.repository": () => ok(repository),
+    "agent_desk.create_repository": () => {
+      repository = { state: "ready", files: 0, commit: [], left_out: [], digest: "" };
+      return ok({ commit: "c1" });
+    },
+  }));
+  const before = await draw(plugin);
+  for (const want of ["This project isn't a git repository yet, so agents have nothing to work on.",
+    "A first commit would hold 3 files.", "README.md", "src/ (2 files)", "Kept out of the commit", ".env"]) {
+    assert.ok(texts(before).includes(want), want);
+  }
+  assert.ok(actions(before).includes("first-commit"));
+  assert.ok(!before.nodes.some((node) => node.component.kind === "form" && node.component.id === "start"), "nothing to start on yet");
+  await plugin.act("first-commit");
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository",
+    { project: "p1", commit: UNMADE.commit, left_out: UNMADE.left_out, digest: "d1" }]);
+  assert.ok((await draw(plugin)).nodes.some((node) => node.component.kind === "form" && node.component.id === "start"));
+});
+
+test("a repository with no commit says so, and a declined first commit leaves the offer quietly", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.repository": ok({ ...UNMADE, state: "no_commit" }),
+    "agent_desk.create_repository": refused("owner_declined"),
+  }));
+  assert.ok(texts(await draw(plugin)).includes("This project has no commit yet, so agents have nothing to work on."));
+  await plugin.act("first-commit");
+  const after = await draw(plugin);
+  assert.ok(actions(after).includes("first-commit"));
+  assert.ok(!texts(after).some((each) => each.includes("owner_declined")));
 });

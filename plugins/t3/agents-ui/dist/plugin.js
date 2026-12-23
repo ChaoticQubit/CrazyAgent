@@ -724,10 +724,29 @@ function shown(held                        )       {
 return { transcript, entries, follow, shown };
 })();
 
-const { finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop } = __m1;
+const __m6 = (() => {
+const { actionable, button, clean, el, stack, text } = __m2;
+const { words } = __m3;
+function offer(project        , found            )       {
+  const why = found.state === "no_commit" ? "agents_project_no_commit" : "agents_project_not_a_repo";
+  const files = found.files === 1 ? "1 file" : `${found.files} files`;
+  return stack(
+    el({ kind: "notice", text: words({ kind: "rejected", code: why }), tone: "warning" }),
+    text(`A first commit would hold ${files}.`),
+    ...found.commit.map((line) => text(clean(line), "muted")),
+    ...(found.left_out.length === 0 ? [] : [text("Kept out of the commit")]),
+    ...found.left_out.map((line) => text(clean(line), "muted")),
+    ...(actionable(project) ? [button("Make first commit", "first-commit")] : []),
+  );
+}
+return { offer };
+})();
+
+const { createRepository, finished, interrupt, leftovers, list, remove, removeLeftover, repository, restart, send, start, stop } = __m1;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
 const { save, settingsPage } = __m4;
 const { follow, shown, transcript } = __m5;
+const { offer } = __m6;
 const { failed, words } = __m3;
 
 const HARNESSES = [
@@ -752,6 +771,7 @@ const page = {
   harnesses: new Map                (),
   read: new Map                    (),
   desktop: false,
+  unmade: null                     ,
 };
 
 const harnessName = (id        )         => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
@@ -856,13 +876,14 @@ async function agentsPage(host      , project        )                {
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
+  const found = await repository(host, project);
+  page.unmade = found.ok && found.value.state !== "ready" ? found.value : null;
   return stack(
     heading("Agents"),
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    startForm(),
-    ...sessions(project),
+    ...(page.unmade === null ? [startForm(), ...sessions(project)] : [offer(project, page.unmade)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
@@ -888,7 +909,8 @@ async function render(host      , input             )                       {
 }
 
 function settled(result                 , harness = "")          {
-  page.problem = result.ok ? "" : words(result.refusal);
+  const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
+  page.problem = result.ok || declined ? "" : words(result.refusal);
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }
@@ -922,6 +944,10 @@ async function act(
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "first-commit" && page.unmade !== null) {
+    const { commit, left_out, digest } = page.unmade;
+    settled(await createRepository(host, page.project, commit, left_out, digest));
+  }
   else if (verb === "send") {
     const message = action.inputs?.[`message.${page.turn}`] ?? "";
     if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;

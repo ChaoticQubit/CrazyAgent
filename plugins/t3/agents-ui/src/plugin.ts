@@ -1,13 +1,14 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import {
-  finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop,
+  createRepository, finished, interrupt, leftovers, list, remove, removeLeftover, repository, restart, send, start, stop,
 } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
-import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
+import type { Agent, Repository } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
 import { follow, shown, transcript } from "./output.ts";
+import { offer } from "./repository.ts";
 import type { Transcript } from "./output.ts";
 import { failed, words } from "./words.ts";
 
@@ -33,6 +34,7 @@ const page = {
   harnesses: new Map<string, string>(),
   read: new Map<string, Transcript>(),
   desktop: false,
+  unmade: null as Repository | null,
 };
 
 const harnessName = (id: string): string => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
@@ -142,13 +144,14 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
+  const found = await repository(host, project);
+  page.unmade = found.ok && found.value.state !== "ready" ? found.value : null;
   return stack(
     heading("Agents"),
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    startForm(),
-    ...sessions(project),
+    ...(page.unmade === null ? [startForm(), ...sessions(project)] : [offer(project, page.unmade)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
@@ -180,7 +183,8 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 /** Records how a write ended: its sentence when refused, and a harness the host does not serve.
  * Inputs: the result and the harness the write started, if any. Output: whether it passed. */
 function settled(result: Result<unknown>, harness = ""): boolean {
-  page.problem = result.ok ? "" : words(result.refusal);
+  const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
+  page.problem = result.ok || declined ? "" : words(result.refusal);
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }
@@ -217,6 +221,10 @@ export async function act(
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "first-commit" && page.unmade !== null) {
+    const { commit, left_out, digest } = page.unmade;
+    settled(await createRepository(host, page.project, commit, left_out, digest));
+  }
   else if (verb === "send") {
     const message = action.inputs?.[`message.${page.turn}`] ?? "";
     if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;
