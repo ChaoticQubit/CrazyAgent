@@ -788,14 +788,25 @@ fn packing_and_adding_an_agents_commits_builds_exact_words() {
     ];
     assert_eq!(built[built.len() - tail.len()..], tail);
     let add = Verb::Unbundle {
+        lease: None,
         file: at("/w/import.bundle"),
     };
     let built = words(&prefix(), &add).unwrap();
-    assert!(
-        built.contains(&"fetch.fsckObjects=true".to_owned()),
-        "{built:?}"
-    );
     assert_eq!(built.last(), Some(&native("/w/import.bundle")));
+    let check = Verb::CheckPack {
+        lease: lease(),
+        pack: at("/w/p.pack"),
+        index: at("/w/p.idx"),
+    };
+    let built = words(&prefix(), &check).unwrap();
+    let tail = [
+        "index-pack".to_owned(),
+        "--strict".to_owned(),
+        "-o".to_owned(),
+        native("/w/p.idx"),
+        native("/w/p.pack"),
+    ];
+    assert_eq!(built[built.len() - tail.len()..], tail);
     for bad in ["-x", "a..b"] {
         let pack = Verb::Bundle {
             lease: lease(),

@@ -73,6 +73,46 @@ impl AgentCaps {
             .map_err(|_| failed("agents_record_write_failed"))
     }
 
+    /// Unpacks the agent's commits into a quarantine the host wrote and has git check every
+    /// object strictly, so a malformed one never reaches the project's store.
+    fn checked(
+        git: &Git<'_>,
+        record: &Record,
+        worktree: &std::path::Path,
+        quarantine: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<(), &'static str> {
+        own_branch::quarantine(quarantine, &record.root)?;
+        let lease = Lease {
+            gitdir: quarantine.to_path_buf(),
+            path: worktree.to_path_buf(),
+        };
+        git.output(&Verb::Unbundle {
+            lease: Some(lease.clone()),
+            file: file.to_path_buf(),
+        })?;
+        let held = fs::read_dir(quarantine.join("objects/pack"))
+            .map_err(|_| "agents_own_branch_failed")?;
+        let mut packs = 0;
+        for entry in held {
+            let pack = entry.map_err(|_| "agents_own_branch_failed")?.path();
+            if pack.extension().is_none_or(|end| end != "pack") {
+                continue;
+            }
+            git.output(&Verb::CheckPack {
+                lease: lease.clone(),
+                index: quarantine.join("checked.idx"),
+                pack,
+            })?;
+            packs += 1;
+        }
+        if packs == 1 {
+            Ok(())
+        } else {
+            Err("agents_own_branch_failed")
+        }
+    }
+
     /// The agent's last commit, brought into the project's repository first when the agent
     /// keeps its commits in a git folder of its own.
     fn agent_head(git: &Git<'_>, record: &Record, started: &str) -> Result<String, &'static str> {
@@ -100,10 +140,21 @@ impl AgentCaps {
                     branch: record.branch.clone(),
                 })
             })
-            .and_then(|_| git.output(&Verb::Unbundle { file: file.clone() }));
+            .and_then(|_| Self::checked(git, record, &worktree, &admin.join("check.git"), &file))
+            .and_then(|()| {
+                git.output(&Verb::Unbundle {
+                    lease: None,
+                    file: file.clone(),
+                })
+            });
         let cleared = (fs::remove_dir_all(&folder), fs::remove_file(&file));
+        let checked = admin.join("check.git");
+        let cleared = (
+            cleared,
+            fs::symlink_metadata(&checked).is_err() || fs::remove_dir_all(&checked).is_ok(),
+        );
         brought?;
-        if cleared.0.is_err() || cleared.1.is_err() {
+        if cleared.0.0.is_err() || cleared.0.1.is_err() || !cleared.1 {
             return Err("agents_own_branch_failed");
         }
         Ok(head)

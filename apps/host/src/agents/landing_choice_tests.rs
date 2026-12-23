@@ -214,3 +214,30 @@ fn an_own_branch_agents_commits_stay_under_a_merge_and_become_one_under_a_squash
         assert!(!case.project.join("one.txt").exists());
     }
 }
+
+/// A fake harness whose commit holds a tree git itself calls malformed.
+#[cfg(target_os = "macos")]
+const MALFORMED: &str = "#!/bin/sh\n\
+    read -r task\n\
+    blob=$(echo x | git hash-object -w --stdin)\n\
+    tree=$(printf '100644 blob %s\\t.git\\n' $blob | git mktree)\n\
+    git update-ref HEAD $(git commit-tree $tree -p HEAD -m bad)\n\
+    echo left > left.txt\n\
+    echo ready\n\
+    while read -r line; do :; done\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_malformed_object_of_an_agent_never_enters_the_project() {
+    let (case, _) = super::tests::policy::under(crate::project_policy::new_project_policy());
+    case.fake("claude", MALFORMED);
+    save(&case, None, LandingMode::Merge).expect("saved");
+    let before = tip(&case, "main");
+    let agent = finished(&case);
+    let made = git(&case.worktree(&agent), &["log", "--format=%s", "-1"]);
+    assert_eq!(made.trim(), "bad");
+    let refused = format!("{:?}", accept(&case, &agent).err());
+    assert!(refused.contains("agents_git_failed"), "{refused}");
+    assert_eq!(tip(&case, "main"), before);
+    git(&case.project, &["fsck", "--full"]);
+}

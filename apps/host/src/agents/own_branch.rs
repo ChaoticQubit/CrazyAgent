@@ -129,3 +129,19 @@ pub(super) fn staging(
     fs::write(name, format!("{head}\n")).map_err(failed)?;
     fs::write(folder.join("HEAD"), format!("ref: refs/heads/{branch}\n")).map_err(failed)
 }
+
+/// Writes an empty repository of the host's own that reads the project's objects and none of
+/// the agent's. Inputs: the new folder and the project folder. Output: none, or the code.
+pub(super) fn quarantine(folder: &Path, root: &Path) -> Result<(), &'static str> {
+    let failed = |_| FAILED;
+    let ours = root.join(".git/objects");
+    let line = ours
+        .to_str()
+        .filter(|text| !text.contains('\n'))
+        .ok_or(FAILED)?;
+    for made in ["objects/info", "refs"] {
+        fs::create_dir_all(folder.join(made)).map_err(failed)?;
+    }
+    fs::write(folder.join("objects/info/alternates"), format!("{line}\n")).map_err(failed)?;
+    fs::write(folder.join("HEAD"), "ref: refs/heads/main\n").map_err(failed)
+}

@@ -277,7 +277,13 @@ pub enum Verb {
     /// Adds the objects of a packed `file` to the project's repository, each checked as it
     /// is added; no ref moves.
     Unbundle {
+        lease: Option<Lease>,
         file: PathBuf,
+    },
+    CheckPack {
+        lease: Lease,
+        pack: PathBuf,
+        index: PathBuf,
     },
 }
 
@@ -460,10 +466,19 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(format!("^{}", object(base)?));
             tail
         }
-        Verb::Unbundle { file } => {
-            words.extend(["-c".into(), "fetch.fsckObjects=true".into()]);
+        Verb::Unbundle { lease, file } => {
+            if let Some(lease) = lease {
+                words.extend(scoped(lease)?);
+            }
             let mut tail = fixed(&["bundle", "unbundle"]);
             tail.push(text_path(file)?);
+            tail
+        }
+        Verb::CheckPack { lease, pack, index } => {
+            words.extend(scoped(lease)?);
+            let mut tail = fixed(&["index-pack", "--strict", "-o"]);
+            tail.push(text_path(index)?);
+            tail.push(text_path(pack)?);
             tail
         }
         Verb::Commit {
@@ -690,7 +705,18 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             all.extend(lease(held));
             all.extend([path(file), base.as_bytes(), branch.as_bytes()]);
         }
-        Verb::Unbundle { file } => all.push(path(file)),
+        Verb::Unbundle { lease: scope, file } => {
+            all.extend(scope.iter().flat_map(&lease));
+            all.push(path(file));
+        }
+        Verb::CheckPack {
+            lease: scope,
+            pack,
+            index,
+        } => {
+            all.extend(lease(scope));
+            all.extend([path(pack), path(index)]);
+        }
     }
     all
 }
