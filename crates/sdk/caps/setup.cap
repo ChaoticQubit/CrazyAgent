@@ -1,0 +1,13 @@
+events "Follow the setup of the agent tools"
+type Tool { id: text, path: option<text>, version: option<text>, installable: bool }
+capability setup.status() -> list<Tool>
+  tier: t2
+  needs: setup.read
+  access: read
+  words: "See which agent tools are installed"
+capability setup.run(id: text) -> unit
+  tier: t3
+  needs: setup.write
+  access: write
+  words: "Install a tool the agents need"
+  emits: SetupQueued { id: text }

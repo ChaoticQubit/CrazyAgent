@@ -13,7 +13,7 @@ use std::fs::{self, File};
 #[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// No layout is recorded, so the executor has no state root.
 const LAYOUT_UNRECORDED: &str = "install_layout_unrecorded";
@@ -37,6 +37,16 @@ const LOCK_FAILED: &str = "install_lock_failed";
 /// The longest one npm run may take before its process group is stopped.
 #[cfg(unix)]
 const NPM_LIMIT: Duration = Duration::from_secs(15 * 60);
+
+/// The longest wait for the prefix lock: one holder's whole npm run and its placement.
+#[cfg(unix)]
+const LOCK_WAIT: Duration = Duration::from_secs(16 * 60);
+
+/// The first and the longest pause between two tries of the prefix lock.
+#[cfg(unix)]
+const LOCK_PAUSE_MIN: Duration = Duration::from_millis(10);
+#[cfg(unix)]
+const LOCK_PAUSE_MAX: Duration = Duration::from_millis(500);
 
 /// The longest the Rosetta read may take.
 #[cfg(target_os = "macos")]
@@ -103,11 +113,15 @@ fn pinned_cli(
     Ok((cli, *verb))
 }
 
-/// The npm of the pinned Node: its path under the setup folder, when it resolves to a file
-/// inside the pinned Node folder. Input: the setup folders. Output: the npm path, or
+/// The npm of the pinned Node: its path under the setup folder, when that folder is a real
+/// directory and the path resolves to a file inside it. Input: the setup folders. Output: the npm path, or
 /// `install_node_missing`.
 #[cfg(unix)]
-fn pinned_npm(setup: &SetupFolders) -> Result<PathBuf, &'static str> {
+pub(super) fn pinned_npm(setup: &SetupFolders) -> Result<PathBuf, &'static str> {
+    let folder = fs::symlink_metadata(&setup.node).map_err(|_| NODE_MISSING)?;
+    if !folder.file_type().is_dir() {
+        return Err(NODE_MISSING);
+    }
     let npm = setup.node.join("bin").join(kernel_install::NPM);
     let real = fs::canonicalize(&npm).map_err(|_| NODE_MISSING)?;
     let node = fs::canonicalize(&setup.node).map_err(|_| NODE_MISSING)?;
@@ -155,6 +169,25 @@ fn rosetta_translated() -> bool {
     matches!(found, Ok((true, output)) if output.trim_ascii() == b"1")
 }
 
+/// Installs uv or Node from the pinned archive of a target, under the setup lock. Inputs:
+/// the layout, the target triple and the recipe. Output: what ran, `installer_unpinned`
+/// for a recipe that is not the pin's, or the install's code.
+#[cfg(unix)]
+fn run_archive(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran, &'static str> {
+    let tool = match recipe {
+        Recipe::UvRelease { .. } => installers::Installer::Uv,
+        _ => installers::Installer::Node,
+    };
+    if installers::recipe(tool, Verb::Install, target)? != *recipe {
+        return Err(UNPINNED);
+    }
+    let from = super::archive::source(recipe).ok_or(UNPINNED)?;
+    let setup = layout.setup();
+    setup.prepare()?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    super::archive::install(&setup, recipe, &from)
+}
+
 /// Runs one recipe on a target with a given layout; [`pinned`] passes the host's own.
 /// Inputs: the layout, the target triple, whether the process is translated, the recipe.
 /// Output: what ran, or the refusal.
@@ -165,6 +198,9 @@ fn run_on(
     translated: bool,
     recipe: &Recipe,
 ) -> Result<Ran, &'static str> {
+    if let Recipe::UvRelease { .. } | Recipe::NodeArchive { .. } = recipe {
+        return run_archive(layout, target, recipe);
+    }
     let (cli, verb) = pinned_cli(recipe, target)?;
     let setup = layout.setup();
     setup.prepare()?;
@@ -265,24 +301,34 @@ pub(super) struct PrefixLock {
 
 #[cfg(unix)]
 impl PrefixLock {
-    /// Takes the lock, waiting while another holder has it. The wait is bounded by that
-    /// holder's own bounded run. Input: the lock file's path. Output: the lock, or
-    /// `install_lock_failed`.
+    /// Takes the lock, waiting while another holder has it, for at most [`LOCK_WAIT`].
+    /// Input: the lock file's path. Output: the lock, or `install_lock_failed`.
     pub(super) fn take(path: &Path) -> Result<Self, &'static str> {
-        Self::acquire(path, rustix::fs::FlockOperation::LockExclusive)?.ok_or(LOCK_FAILED)
+        Self::take_within(path, LOCK_WAIT)
+    }
+
+    /// Takes the lock, trying again with a growing pause until a deadline. Inputs: the lock
+    /// file's path and the longest wait. Output: the lock, or `install_lock_failed` when the
+    /// deadline passes.
+    pub(super) fn take_within(path: &Path, wait: Duration) -> Result<Self, &'static str> {
+        let started = Instant::now();
+        let mut pause = LOCK_PAUSE_MIN;
+        loop {
+            if let Some(lock) = Self::try_take(path)? {
+                return Ok(lock);
+            }
+            let left = wait.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(LOCK_FAILED);
+            }
+            std::thread::sleep(pause.min(left));
+            pause = (pause * 2).min(LOCK_PAUSE_MAX);
+        }
     }
 
     /// Takes the lock only if it is free. Input: the lock file's path. Output: the lock, or
     /// none while another holder has it, or `install_lock_failed`.
-    #[cfg(test)]
     pub(super) fn try_take(path: &Path) -> Result<Option<Self>, &'static str> {
-        Self::acquire(path, rustix::fs::FlockOperation::NonBlockingLockExclusive)
-    }
-
-    fn acquire(
-        path: &Path,
-        operation: rustix::fs::FlockOperation,
-    ) -> Result<Option<Self>, &'static str> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let nofollow =
             i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(|_| LOCK_FAILED)?;
@@ -304,7 +350,7 @@ impl PrefixLock {
             return Err(LOCK_FAILED);
         }
         loop {
-            match rustix::fs::flock(&file, operation) {
+            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
                 Ok(()) => return Ok(Some(PrefixLock { file })),
                 Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
                 Err(rustix::io::Errno::INTR) => {}

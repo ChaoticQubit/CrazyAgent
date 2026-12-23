@@ -67,7 +67,7 @@ pub(crate) fn plan(
 }
 
 /// The order's strategy for a row strategy. Input: the strategy. Output: its mirror.
-fn strategy(strategy: model_rows::Strategy) -> order::Strategy {
+pub fn strategy(strategy: model_rows::Strategy) -> order::Strategy {
     match strategy {
         model_rows::Strategy::UseItOrLoseIt => order::Strategy::UseItOrLoseIt,
         model_rows::Strategy::ManualRank => order::Strategy::ManualRank,

@@ -3,10 +3,13 @@
 pub fn served() -> sdk_host::generated::Served<'static> {
     sdk_host::generated::Served {
         agent_desk: &crazyagent_plugin_agents::AGENT_DESK,
+        app_settings: &crazyagent_plugin_app_settings::APP_SETTINGS,
         context: &crazyagent_plugin_context::CONTEXT,
+        harness: &crazyagent_plugin_harnesses::HARNESS,
         installer: &crazyagent_plugin_installers::INSTALLER,
         model: &crazyagent_plugin_model_access::MODEL,
         projects: &crazyagent_plugin_projects::PROJECTS,
+        setup: &crazyagent_plugin_installers::SETUP,
         workflow: &crazyagent_plugin_workflow::WORKFLOW,
     }
 }

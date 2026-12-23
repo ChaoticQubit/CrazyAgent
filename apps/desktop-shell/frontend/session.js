@@ -1,0 +1,64 @@
+const UNREACHED = Object.freeze({
+  reply: Object.freeze({ refused: Object.freeze({ kind: "failed", code: "sdk_transport_failed" }) }),
+  uncertain: false,
+});
+
+/** The page's one way to the shell's session, which holds the capability and every session id.
+ * Input: Tauri's invoke. Output: status for the link, answer for one plugin host call, close
+ * for a plugin's waiting calls and, on release, its session, and pull for the event feed. */
+export function createSession(invoke) {
+  return Object.freeze({
+    status: () => invoke("shell_status"),
+    answer: (plugin, phase, call) => invoke("host_call", {
+      plugin, phase, capability: call.capability, input: call.input,
+    }).catch(() => UNREACHED),
+    close: (plugin, release) => invoke("session_close", { plugin, release }).catch(() => undefined),
+    pull: (watches) => invoke("session_feed", { watches }),
+  });
+}
+
+const LINES = Object.freeze({
+  starting: "Connecting to the app's background service.",
+  connected: "host connected",
+  host_failed: "The app's background service did not start.",
+  host_stopped: "The app's background service stopped. Quit CrazyAgent and open it again.",
+  host_silent: "The app's background service is not answering.",
+  refused: "The background service did not let this window in. Quit CrazyAgent and open it again.",
+  wire_mismatch: "This window and its background service are from different builds. Quit CrazyAgent and open it again.",
+});
+
+/** The window's line about its host, with a Check again button while the host is silent. Only a
+ * trusted click checks, one check at a time. Inputs: the document, the element to draw in and
+ * check, which resolves to the link. Output: update, which draws a link. */
+export function createLinkBar(doc, root, check) {
+  const make = (tag, id) => {
+    const node = doc.createElement(tag);
+    node.id = id;
+    return node;
+  };
+  const line = make("p", "host-link");
+  const failure = make("p", "host-failure");
+  const again = make("button", "host-recheck");
+  again.className = "btn";
+  again.textContent = "Check again";
+  again.setAttribute("type", "button");
+  root.append(line);
+  let checking = false;
+  const place = (node, wanted) => {
+    if (wanted && node.parentNode !== root) root.append(node);
+    if (!wanted && node.parentNode === root) root.removeChild(node);
+  };
+  const update = (link) => {
+    const text = LINES[link.state];
+    if (line.textContent !== text) line.textContent = text;
+    failure.textContent = link.failure ?? "";
+    place(failure, (link.failure ?? null) !== null);
+    place(again, link.state === "host_silent");
+  };
+  again.addEventListener("click", (event) => {
+    if (event.isTrusted !== true || checking) return;
+    checking = true;
+    check().then(update).finally(() => { checking = false; });
+  });
+  return Object.freeze({ update });
+}

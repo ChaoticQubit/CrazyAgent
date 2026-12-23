@@ -243,6 +243,46 @@ interface agents {
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
 }
 
+interface app-settings-types {
+  enum on-quit {
+    keep-running,
+    stop,
+  }
+
+  enum left-running {
+    after-hours,
+    never,
+  }
+
+  enum update-channel {
+    stable,
+    dev,
+  }
+
+  record quit-choice {
+    on-quit: on-quit,
+    left-running: left-running,
+    hours: u16,
+  }
+
+  record found-update {
+    version: string,
+    current-version: string,
+    notes: option<string>,
+  }
+}
+
+interface app-settings {
+  use sdk-types.{refusal};
+  use app-settings-types.{found-update, quit-choice, update-channel};
+
+  save-quit: func(settings: quit-choice) -> result<_, refusal>;
+
+  check-update: func() -> result<option<found-update>, refusal>;
+
+  set-channel: func(channel: update-channel) -> result<_, refusal>;
+}
+
 interface context-types {
   enum mode {
     project-only,
@@ -521,6 +561,46 @@ interface fs {
   move-home: func(target: pick) -> result<home-moved, refusal>;
 }
 
+interface harness-types {
+  record harness-row {
+    id: string,
+    name: string,
+    path: option<string>,
+    version: option<string>,
+    chosen: bool,
+  }
+
+  record harness-found {
+    id: string,
+    candidates: list<string>,
+    path: option<string>,
+    chosen: bool,
+  }
+
+  record harness-versions {
+    id: string,
+    installed: option<string>,
+    latest: option<string>,
+  }
+
+  record harness-path-chosen {
+    id: string,
+  }
+}
+
+interface harness {
+  use sdk-types.{refusal};
+  use harness-types.{harness-found, harness-row, harness-versions};
+
+  %list: func() -> result<list<harness-row>, refusal>;
+
+  versions: func(id: string) -> result<harness-versions, refusal>;
+
+  find: func(id: string) -> result<harness-found, refusal>;
+
+  choose-path: func(id: string, path: option<string>) -> result<harness-found, refusal>;
+}
+
 interface installer-types {
   enum update-mode {
     check-and-update,
@@ -543,6 +623,24 @@ interface installer-types {
     off,
   }
 
+  enum queue-verb {
+    install,
+    update,
+  }
+
+  record pending {
+    id: string,
+    verb: queue-verb,
+  }
+
+  record ended {
+    id: string,
+    ok: bool,
+    code: option<string>,
+    output: list<u8>,
+    ended-ms: u64,
+  }
+
   record update-settings {
     mode: update-mode,
     when: check-when,
@@ -553,15 +651,43 @@ interface installer-types {
   record harness-update-settings-saved {
     settings: update-settings,
   }
+
+  record harness-queued {
+    id: string,
+  }
+
+  record harness-install-ended {
+    ended: ended,
+  }
+
+  record harness-update-ended {
+    ended: ended,
+  }
 }
 
 interface installer {
   use sdk-types.{refusal};
-  use installer-types.{update-settings};
+  use installer-types.{ended, pending, update-settings};
 
   settings: func() -> result<update-settings, refusal>;
 
   save-settings: func(settings: update-settings) -> result<_, refusal>;
+
+  install: func(id: string) -> result<_, refusal>;
+
+  update: func(id: string) -> result<_, refusal>;
+
+  install-many: func(ids: list<string>) -> result<_, refusal>;
+
+  queued: func() -> result<list<string>, refusal>;
+
+  last: func(id: string) -> result<option<ended>, refusal>;
+
+  take: func() -> result<option<pending>, refusal>;
+
+  run: func() -> result<ended, refusal>;
+
+  finish: func(ended: ended) -> result<_, refusal>;
 }
 
 interface landing-types {
@@ -1243,6 +1369,28 @@ interface process {
   install: func(recipe: install-recipe) -> result<install-result, refusal>;
 }
 
+interface programs-types {
+  record program {
+    path: string,
+    version: option<string>,
+  }
+
+  record pin {
+    version: string,
+    target: string,
+    sha256: string,
+  }
+}
+
+interface programs {
+  use sdk-types.{refusal};
+  use programs-types.{pin as programs-pin, program};
+
+  find: func(program: string) -> result<list<program>, refusal>;
+
+  pin: func(program: string) -> result<option<programs-pin>, refusal>;
+}
+
 interface project-policy-types {
   record stored-policy {
     policy: option<string>,
@@ -1250,11 +1398,17 @@ interface project-policy-types {
     hidden-paths: list<string>,
     version: u64,
   }
+
+  record instruction-file {
+    found: bool,
+    chunks: list<string>,
+    refused: option<string>,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
-  use project-policy-types.{stored-policy};
+  use project-policy-types.{instruction-file as project-policy-instruction-file, stored-policy};
 
   get: func(project: string) -> result<stored-policy, refusal>;
 
@@ -1265,6 +1419,11 @@ interface project-policy {
     hidden-paths: list<string>,
     version: u64,
   ) -> result<u64, refusal>;
+
+  instruction-file: func(
+    project: string,
+    name: string,
+  ) -> result<project-policy-instruction-file, refusal>;
 }
 
 interface project-rows-types {
@@ -1674,6 +1833,28 @@ interface settings {
   quit: func() -> result<quit-settings, refusal>;
 }
 
+interface setup-types {
+  record tool {
+    id: string,
+    path: option<string>,
+    version: option<string>,
+    installable: bool,
+  }
+
+  record setup-queued {
+    id: string,
+  }
+}
+
+interface setup {
+  use sdk-types.{refusal};
+  use setup-types.{tool};
+
+  status: func() -> result<list<tool>, refusal>;
+
+  run: func(id: string) -> result<_, refusal>;
+}
+
 interface storage-types {
   record key-page {
     keys: list<string>,
@@ -1756,6 +1937,19 @@ interface workflow-types {
     more: bool,
   }
 
+  record recovery-item {
+    run: u64,
+    project: string,
+    workflow: string,
+    block: string,
+    reason: string,
+    retry: bool,
+  }
+
+  record recovery-banner {
+    runs: list<recovery-item>,
+  }
+
   record workflow-run-started {
     run: u64,
     project: string,
@@ -1789,7 +1983,13 @@ interface workflow-types {
 
 interface workflow {
   use sdk-types.{refusal};
-  use workflow-types.{block-done as workflow-block-done, outcome, run-page, run-view};
+  use workflow-types.{
+    block-done as workflow-block-done,
+    outcome,
+    recovery-banner,
+    run-page,
+    run-view,
+  };
 
   start: func(project: string, workflow: string, input: list<u8>) -> result<u64, refusal>;
 
@@ -1809,6 +2009,12 @@ interface workflow {
   cancel: func(run: u64) -> result<_, refusal>;
 
   resume: func() -> result<u32, refusal>;
+
+  recovery: func(project: string) -> result<recovery-banner, refusal>;
+
+  retry: func(run: u64) -> result<_, refusal>;
+
+  dismiss: func(run: u64) -> result<_, refusal>;
 }
 
 interface workflow-graphs-types {
@@ -1828,12 +2034,14 @@ interface workflow-graphs {
 world plugin {
   import agent-desk;
   import agents;
+  import app-settings;
   import context;
   import context-rows;
   import editor;
   import events;
   import exec;
   import fs;
+  import harness;
   import installer;
   import landing;
   import message-rows;
@@ -1842,6 +2050,7 @@ world plugin {
   import model-store;
   import net;
   import process;
+  import programs;
   import project-policy;
   import project-rows;
   import projects;
@@ -1850,6 +2059,7 @@ world plugin {
   import secrets;
   import service;
   import settings;
+  import setup;
   import storage;
   import update;
   import workflow;

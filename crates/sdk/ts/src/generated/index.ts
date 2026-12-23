@@ -2,12 +2,14 @@
 import type { Capability } from "../core.ts";
 import * as agent_desk from "./agent_desk.ts";
 import * as agents from "./agents.ts";
+import * as app_settings from "./app_settings.ts";
 import * as context from "./context.ts";
 import * as context_rows from "./context_rows.ts";
 import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as exec from "./exec.ts";
 import * as fs from "./fs.ts";
+import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
 import * as landing from "./landing.ts";
 import * as message_rows from "./message_rows.ts";
@@ -16,6 +18,7 @@ import * as model_rows from "./model_rows.ts";
 import * as model_store from "./model_store.ts";
 import * as net from "./net.ts";
 import * as process from "./process.ts";
+import * as programs from "./programs.ts";
 import * as project_policy from "./project_policy.ts";
 import * as project_rows from "./project_rows.ts";
 import * as projects from "./projects.ts";
@@ -24,6 +27,7 @@ import * as sandbox from "./sandbox.ts";
 import * as secrets from "./secrets.ts";
 import * as service from "./service.ts";
 import * as settings from "./settings.ts";
+import * as setup from "./setup.ts";
 import * as storage from "./storage.ts";
 import * as update from "./update.ts";
 import * as workflow from "./workflow.ts";
@@ -32,12 +36,14 @@ import * as workflow_graphs from "./workflow_graphs.ts";
 export {
   agent_desk,
   agents,
+  app_settings,
   context,
   context_rows,
   editor,
   events,
   exec,
   fs,
+  harness,
   installer,
   landing,
   message_rows,
@@ -46,6 +52,7 @@ export {
   model_store,
   net,
   process,
+  programs,
   project_policy,
   project_rows,
   projects,
@@ -54,6 +61,7 @@ export {
   secrets,
   service,
   settings,
+  setup,
   storage,
   update,
   workflow,
@@ -104,6 +112,9 @@ export const CAPABILITIES: readonly Capability[] = [
   agents.SAVE_CLEANUP,
   agents.LEFTOVERS,
   agents.REMOVE_LEFTOVER,
+  app_settings.SAVE_QUIT,
+  app_settings.CHECK_UPDATE,
+  app_settings.SET_CHANNEL,
   context.BUNDLE,
   context.SAVE_SETTINGS,
   context.REGISTER_SOURCE,
@@ -127,8 +138,20 @@ export const CAPABILITIES: readonly Capability[] = [
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,
+  harness.LIST,
+  harness.VERSIONS,
+  harness.FIND,
+  harness.CHOOSE_PATH,
   installer.SETTINGS,
   installer.SAVE_SETTINGS,
+  installer.INSTALL,
+  installer.UPDATE,
+  installer.INSTALL_MANY,
+  installer.QUEUED,
+  installer.LAST,
+  installer.TAKE,
+  installer.RUN,
+  installer.FINISH,
   landing.DIFF,
   message_rows.SEND,
   message_rows.REPLY,
@@ -185,8 +208,11 @@ export const CAPABILITIES: readonly Capability[] = [
   model_store.SET_RESET,
   net.REQUEST,
   process.INSTALL,
+  programs.FIND,
+  programs.PIN,
   project_policy.GET,
   project_policy.SAVE,
+  project_policy.INSTRUCTION_FILE,
   project_rows.PAGE,
   projects.LIST,
   projects.CARDS,
@@ -221,6 +247,8 @@ export const CAPABILITIES: readonly Capability[] = [
   service.UNINSTALL,
   settings.SAVE_QUIT,
   settings.QUIT,
+  setup.STATUS,
+  setup.RUN,
   storage.GET,
   storage.PUT,
   storage.REMOVE,
@@ -234,5 +262,8 @@ export const CAPABILITIES: readonly Capability[] = [
   workflow.BLOCK_DONE,
   workflow.CANCEL,
   workflow.RESUME,
+  workflow.RECOVERY,
+  workflow.RETRY,
+  workflow.DISMISS,
   workflow_graphs.LOAD,
 ];

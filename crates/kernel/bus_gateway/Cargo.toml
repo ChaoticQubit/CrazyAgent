@@ -13,8 +13,10 @@ path = "src/lib.rs"
 test-support = []
 
 [dependencies]
+crazyagent-kernel-common = { path = "../common" }
 crazyagent-kernel-plugin-host = { path = "../plugin_host", default-features = false }
 crazyagent-kernel-processes = { path = "../processes" }
+crazyagent-kernel-sandbox = { path = "../sandbox" }
 crazyagent-kernel-security = { path = "../security" }
 crazyagent-sdk = { path = "../../sdk/rust" }
 sha2 = "=0.10.9"

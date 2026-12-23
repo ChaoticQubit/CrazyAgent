@@ -1,8 +1,8 @@
 use sdk::Refusal;
 use sdk::generated::{
     agents, context_rows, editor, events, exec, fs, landing, message_rows, model_rows, model_store,
-    net, process, project_policy, project_rows, questions, sandbox, secrets, service, settings,
-    storage, update, workflow_graphs,
+    net, process, programs, project_policy, project_rows, questions, sandbox, secrets, service,
+    settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -561,6 +561,24 @@ impl process::Provide for Unprovided {
     }
 }
 
+impl programs::Provide for Unprovided {
+    fn find(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<sdk::generated::programs::Program>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn pin(
+        &self,
+        _caller: &'static str,
+        _program: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::programs::Pin>, Refusal> {
+        Err(unprovided())
+    }
+}
+
 impl project_policy::Provide for Unprovided {
     fn get(
         &self,
@@ -579,6 +597,15 @@ impl project_policy::Provide for Unprovided {
         _hidden_paths: alloc::vec::Vec<alloc::string::String>,
         _version: u64,
     ) -> Result<u64, Refusal> {
+        Err(unprovided())
+    }
+
+    fn instruction_file(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
         Err(unprovided())
     }
 }
@@ -821,6 +848,7 @@ impl Providers<'static> {
         model_store: &Unprovided,
         net: &Unprovided,
         process: &Unprovided,
+        programs: &Unprovided,
         project_policy: &Unprovided,
         project_rows: &Unprovided,
         questions: &Unprovided,

@@ -15,26 +15,31 @@ use sdk::{Access, CAPABILITIES, Refusal};
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 
+#[cfg(unix)]
+use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
+use crate::layout::installed_layout;
 use crate::model_rows::ModelRows;
-use crate::project_policy::PolicyCaps;
+use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_install::InstallCaps;
+use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_service::{OsManager, ServiceCaps, host_service};
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::sdk_update::UpdateCaps;
-use crate::security_caps::Absent;
 use crate::security_caps::{NetCaps, SecretsCaps};
 use crate::serving::{self, Serving};
 use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
+use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
 use security::Security;
@@ -43,19 +48,26 @@ mod security;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod workflow_tests;
 
 /// The refusal of a write capability called in the render phase, before the gateway.
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 5] = [
+const OUTSIDE_THE_STORE: [&str; 7] = [
+    "app_settings.check_update",
+    "agents.",
     "exec.",
     "model.check",
     "model.local_models",
     "net.",
     "secrets.",
 ];
+
+/// The capability that forgets a project, whose host-owned policy record goes with it.
+const PROJECT_REMOVE: &str = "projects.remove";
 
 /// The bytes a reply adds around a call's output: `{"output":` and `}`.
 const OUTPUT_FRAME_BYTES: usize = 11;
@@ -87,6 +99,8 @@ pub struct Dispatch {
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
     security: Security,
     exec: Option<ExecCaps>,
+    #[cfg(unix)]
+    agents: Option<AgentCaps>,
 }
 
 impl Dispatch {
@@ -102,6 +116,8 @@ impl Dispatch {
         let security = Security::new(&state_root);
         Self {
             exec: None,
+            #[cfg(unix)]
+            agents: None,
             security,
             state_root,
             grants,
@@ -117,6 +133,16 @@ impl Dispatch {
     pub(super) fn with_exec(self, exec: ExecCaps) -> Self {
         Self {
             exec: Some(exec),
+            ..self
+        }
+    }
+
+    /// The dispatcher serving `agents` from the process's one provider, which holds the
+    /// running agents. Without it `agents` answers its absent refusal.
+    #[cfg(unix)]
+    pub(crate) fn with_agents(self, agents: AgentCaps) -> Self {
+        Self {
+            agents: Some(agents),
             ..self
         }
     }
@@ -229,16 +255,26 @@ impl Dispatch {
         let runs = Runs {
             grants: self.grants,
             switches: &self.switches,
-            graphs: &Absent,
+            graphs: &Graphs,
         };
         let questions = QuestionsCaps::new(log, at_ms, runs);
         let models = ModelRows::new(log.tx(), at_ms);
         let context_rows = ContextRows(&storage);
         let policy = PolicyCaps {
             storage: &storage,
+            state: log.tx(),
             state_root: &self.state_root,
         };
+        let programs = installed_layout().map(HostPrograms::new);
+        #[cfg(unix)]
+        let agents = self
+            .agents
+            .as_ref()
+            .map_or(Providers::NONE.agents, |agents| agents);
+        #[cfg(not(unix))]
+        let agents = Providers::NONE.agents;
         let providers = Providers {
+            agents,
             questions: &questions,
             model_rows: &models,
             model_store: &models,
@@ -246,6 +282,7 @@ impl Dispatch {
             project_policy: &policy,
             storage: &storage,
             fs: &fs,
+            workflow_graphs: &Graphs,
             settings: &settings,
             sandbox: &settings,
             service: &service,
@@ -253,6 +290,11 @@ impl Dispatch {
             secrets: &secrets,
             net: &net,
             exec: self.exec.as_ref().map_or(Providers::NONE.exec, |exec| exec),
+            process: &InstallCaps::HOST,
+            programs: match &programs {
+                Some(programs) => programs,
+                None => Providers::NONE.programs,
+            },
             ..Providers::NONE
         };
         let served = served();
@@ -263,7 +305,11 @@ impl Dispatch {
             gateway = gateway.confirming(confirmed);
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
-        call_wire(&host, capability, input)
+        let output = call_wire(&host, capability, input)?;
+        if capability == PROJECT_REMOVE {
+            project_policy::forget(&storage, input)?;
+        }
+        Ok(output)
     }
 
     /// The process's watch of the saved home for a call that may read it, started on the

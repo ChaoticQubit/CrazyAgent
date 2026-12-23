@@ -896,6 +896,7 @@ dependencies = [
  "crazyagent-macos-fs",
  "crazyagent-plugin-agent-quit",
  "crazyagent-plugin-agents",
+ "crazyagent-plugin-app-settings",
  "crazyagent-plugin-check",
  "crazyagent-plugin-comms",
  "crazyagent-plugin-context",
@@ -941,8 +942,10 @@ dependencies = [
 name = "crazyagent-bus-gateway"
 version = "2.4.4"
 dependencies = [
+ "crazyagent-kernel-common",
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
+ "crazyagent-kernel-sandbox",
  "crazyagent-kernel-security",
  "crazyagent-sdk",
  "crazyagent-win-sandbox",
@@ -1015,6 +1018,7 @@ name = "crazyagent-desktop-shell"
 version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
+ "crazyagent-host-client",
  "serde_json",
  "tauri",
  "tauri-build",
@@ -1037,6 +1041,7 @@ dependencies = [
  "crazyagent-kernel-storage",
  "crazyagent-landing",
  "crazyagent-plugin-agents",
+ "crazyagent-plugin-app-settings",
  "crazyagent-plugin-context",
  "crazyagent-plugin-harnesses",
  "crazyagent-plugin-installers",
@@ -1056,6 +1061,18 @@ dependencies = [
  "subtle",
  "tempfile",
  "tokio",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
+name = "crazyagent-host-client"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-bus-gateway",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1241,6 +1258,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-plugin-app-settings"
+version = "2.4.4"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
 name = "crazyagent-plugin-check"
 version = "2.4.4"
 dependencies = [
@@ -1329,6 +1354,8 @@ version = "2.4.4"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-host",
+ "crazyagent-host-client",
+ "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
  "crazyagent-kernel-security",
  "crazyagent-ui",
@@ -1336,6 +1363,7 @@ dependencies = [
  "libc",
  "ratatui",
  "rquickjs",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

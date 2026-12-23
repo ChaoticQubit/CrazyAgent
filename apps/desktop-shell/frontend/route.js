@@ -1,6 +1,7 @@
 export const DEFAULT_TAB = "overview";
 export const DEFAULT_AREA = "accounts";
 export const HOME = Object.freeze({ name: "home" });
+const METRICS = Object.freeze({ name: "metrics" });
 const ID_CHARS_MAX = 256;
 const SEGMENT = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
@@ -42,7 +43,7 @@ export function parseRoute(hash) {
     const area = parts[1] ?? DEFAULT_AREA;
     return SEGMENT.test(area) ? { name: "settings", area } : HOME;
   }
-  return HOME;
+  return parts.length === 1 && parts[0] === "metrics" ? METRICS : HOME;
 }
 
 /** Writes a route as a location hash, the inverse of parseRoute. Input: the route. Output:
@@ -56,7 +57,8 @@ export function formatRoute(route) {
     invariant(SEGMENT.test(route.area), "a settings route has an area");
     return `#/settings/${route.area}`;
   }
-  invariant(route.name === "home", "a route is home, a project or settings");
+  if (route.name === "metrics") return "#/metrics";
+  invariant(route.name === "home", "a route is home, metrics, a project or settings");
   return "#/home";
 }
 
@@ -65,7 +67,7 @@ export function formatRoute(route) {
 export function routeKey(route) {
   if (route.name === "project") return `project/${route.tab}`;
   if (route.name === "settings") return `settings/${route.area}`;
-  return "home";
+  return route.name === "metrics" ? "metrics" : "home";
 }
 
 /** Whether a placement pattern covers a route: "*" covers every route, else the key must

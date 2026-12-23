@@ -130,12 +130,12 @@ test("an owner token compared with == or != in the owner auth module fails", () 
   const problems = check(
     new Map([
       ["apps/host/src/owner_auth.rs", "if slot.token == observed {"],
-      ["apps/host/src/owner_auth/key_root.rs", "let same = *token != packet[5..];"],
+      ["crates/kernel/bus_gateway/src/owner_client/key_root.rs", "let same = *token != packet[5..];"],
     ]),
   );
   assert.deepEqual(problems, [
     "apps/host/src/owner_auth.rs:1: compare the owner token with subtle's ct_eq",
-    "apps/host/src/owner_auth/key_root.rs:1: compare the owner token with subtle's ct_eq",
+    "crates/kernel/bus_gateway/src/owner_client/key_root.rs:1: compare the owner token with subtle's ct_eq",
   ]);
 });
 

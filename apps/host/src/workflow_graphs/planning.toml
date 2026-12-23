@@ -1,0 +1,12 @@
+workflow = "planning"
+
+[blocks]
+planner = { agent = { role = "planner" } }
+
+[[edges]]
+from = "start"
+to = "planner"
+
+[[edges]]
+from = "planner"
+to = "end"
