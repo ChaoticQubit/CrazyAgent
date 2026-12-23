@@ -58,6 +58,13 @@ impl InstallCaps {
         engine: engine_values,
     };
 
+    /// The provider the host registers for `process.install`: it runs only the pinned
+    /// recipes, through the pinned executor, with npm scripts off and a fixed environment.
+    pub const HOST: InstallCaps = InstallCaps {
+        executor: Some(pinned::pinned),
+        engine: engine_values,
+    };
+
     /// A provider over one executor whose output is redacted against no engine value, so
     /// no row depends on the process environment. Input: the executor. Output: the
     /// provider.
@@ -246,6 +253,7 @@ pub(crate) fn bounded(ran: Ran, engine: &[OsString]) -> InstallResult {
 
 #[cfg(unix)]
 mod native;
+mod pinned;
 
 #[cfg(test)]
 mod tests;

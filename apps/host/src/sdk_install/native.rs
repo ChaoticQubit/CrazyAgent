@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const MANIFEST_BYTES_MAX: u64 = 64 * 1024;
 pub(crate) const NATIVE_BYTES_MAX: u64 = 1 << 30;
@@ -28,7 +29,11 @@ const WRAPPER_NAME: &str = "@anthropic-ai/claude-code";
 const PLATFORM_PREFIX: &str = "claude-code-";
 const WRAPPER_BIN: &str = "bin/claude.exe";
 const DEST: &str = "claude.exe";
-const TEMP: &str = ".claude.exe.place";
+/// The name a staged copy starts with. A call's own staging file is `STAGING.<pid>.<count>`;
+/// the bare name is what an earlier build left.
+pub(crate) const STAGING: &str = ".claude.exe.place";
+
+static STAGED: AtomicU64 = AtomicU64::new(0);
 const BINARY: &str = "claude";
 
 const ROWS: [(&str, &str); 6] = [
@@ -42,7 +47,6 @@ const ROWS: [(&str, &str); 6] = [
 
 /// The target triple of this host, the key into the platform table. A Unix host outside the
 /// table reads as `unsupported`, which `place` refuses.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) const HOST_TARGET: &str = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
     "aarch64-apple-darwin"
 } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
@@ -215,21 +219,82 @@ fn check_manifests(wrapper: &Wrapper, platform: &Platform, key: &str) -> Result<
     Ok(())
 }
 
+fn staging_name() -> String {
+    let name = format!(
+        "{STAGING}.{}.{}",
+        std::process::id(),
+        STAGED.fetch_add(1, Ordering::Relaxed)
+    );
+    assert_component(&name);
+    name
+}
+
+fn is_alive(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return true;
+    };
+    !matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
+}
+
+fn sweep_staging(bin: &OwnedFd) -> Result<(), &'static str> {
+    let entries = rustix::fs::Dir::read_from(bin).map_err(|_| PLACE)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| PLACE)?;
+        let Ok(name) = entry.file_name().to_str() else {
+            continue;
+        };
+        if name == STAGING {
+            match rustix::fs::unlinkat(bin, name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(_) => return Err(PLACE),
+            }
+            continue;
+        }
+        let Some(rest) = name
+            .strip_prefix(STAGING)
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            continue;
+        };
+        let Some((pid, count)) = rest.split_once('.') else {
+            continue;
+        };
+        let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), count.parse::<u64>()) else {
+            continue;
+        };
+        if pid != std::process::id() && !is_alive(pid) {
+            let _ = rustix::fs::unlinkat(bin, name, AtFlags::empty());
+        }
+    }
+    Ok(())
+}
+
 fn write_binary(bin: &OwnedFd, source: File) -> Result<(), &'static str> {
-    match rustix::fs::unlinkat(bin, TEMP, AtFlags::empty()) {
+    sweep_staging(bin)?;
+    let staging = staging_name();
+    match rustix::fs::unlinkat(bin, staging.as_str(), AtFlags::empty()) {
         Ok(()) | Err(Errno::NOENT) => {}
         Err(_) => return Err(PLACE),
     }
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let fd = rustix::fs::openat(bin, TEMP, flags, Mode::from_raw_mode(0o600)).map_err(|_| PLACE)?;
-    let written = copy_and_rename(bin, File::from(fd), source);
+    let fd = rustix::fs::openat(bin, staging.as_str(), flags, Mode::from_raw_mode(0o600))
+        .map_err(|_| PLACE)?;
+    let written = copy_and_rename(bin, &staging, File::from(fd), source);
     if written.is_err() {
-        let _ = rustix::fs::unlinkat(bin, TEMP, AtFlags::empty());
+        let _ = rustix::fs::unlinkat(bin, staging.as_str(), AtFlags::empty());
     }
     written
 }
 
-fn copy_and_rename(bin: &OwnedFd, mut dest: File, source: File) -> Result<(), &'static str> {
+fn copy_and_rename(
+    bin: &OwnedFd,
+    staging: &str,
+    mut dest: File,
+    source: File,
+) -> Result<(), &'static str> {
     let copied =
         std::io::copy(&mut source.take(NATIVE_BYTES_MAX + 1), &mut dest).map_err(|_| PLACE)?;
     if copied > NATIVE_BYTES_MAX || copied <= PLACEHOLDER_BYTES_MAX {
@@ -238,7 +303,7 @@ fn copy_and_rename(bin: &OwnedFd, mut dest: File, source: File) -> Result<(), &'
     assert!(copied <= NATIVE_BYTES_MAX);
     dest.sync_all().map_err(|_| PLACE)?;
     rustix::fs::fchmod(&dest, Mode::from_raw_mode(0o755)).map_err(|_| PLACE)?;
-    rustix::fs::renameat(bin, TEMP, bin, DEST).map_err(|_| PLACE)
+    rustix::fs::renameat(bin, staging, bin, DEST).map_err(|_| PLACE)
 }
 
 /// Copies the Claude Code platform binary over the wrapper's `bin/claude.exe` placeholder in
@@ -250,7 +315,6 @@ fn copy_and_rename(bin: &OwnedFd, mut dest: File, source: File) -> Result<(), &'
 /// A code of `install_native_*`: `platform` and `translated` for a host with no row,
 /// `missing`, `link`, `kind`, `size`, `manifest` and `mismatch` for a tree that fails a check,
 /// and `place` when writing fails. A refusal places nothing.
-#[cfg_attr(not(test), expect(dead_code))]
 pub(crate) fn place(state_root: &Path, target: &str, translated: bool) -> Result<(), &'static str> {
     let found = row(target, translated)?;
     let mut folder = open_root(state_root)?;
