@@ -154,3 +154,20 @@ fn a_lapsed_codex_sign_in_is_renewed_before_the_agent_gets_it() {
     let seen = fs::read_to_string(case.worktree(&agent).join("seen.json")).expect("seen");
     assert!(seen.contains("a.eyJleHAiOjk5OTk5OTk5OTl9.s"), "{seen}");
 }
+
+#[test]
+fn an_open_sign_in_is_running_work_a_stop_needs_the_owners_word_for() {
+    let case = Case::new();
+    case.fake("codex", CODEX);
+    case.caps
+        .sign_in(PLUGIN, "codex".into(), 3, true)
+        .expect("started");
+    waits(&case, "codex", SignInState::Waiting);
+    assert_eq!(case.caps.running().expect("counted"), 1);
+    case.caps.close(false).expect_err("a sign-in waits");
+    case.caps.close(true).expect("closed");
+    assert_eq!(case.caps.running().expect("none"), 0);
+    case.caps
+        .sign_in(PLUGIN, "codex".into(), 3, true)
+        .expect_err("closed");
+}

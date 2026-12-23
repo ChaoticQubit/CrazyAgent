@@ -219,6 +219,16 @@ impl Drop for Flow {
 #[derive(Default)]
 pub(super) struct SignIns(HashMap<(&'static str, u64), Flow>);
 
+impl SignIns {
+    /// How many sign-ins are still waiting on the vendor or the owner.
+    pub(super) fn open(&self) -> usize {
+        self.0
+            .values()
+            .filter(|flow| locked(&flow.view).open())
+            .count()
+    }
+}
+
 /// Starts the vendor's sign-in and the thread that follows it.
 fn flow(runs: Arc<Runs>, owner: Owner, cli: Cli, device_code: bool) -> Result<Flow, &'static str> {
     let codex = cli.codex;
@@ -531,14 +541,11 @@ impl AgentCaps {
     ) -> Result<SignIn, Refusal> {
         let (id, cli) = self.cli(harness, account)?;
         let mut held = self.held();
+        if held.closing {
+            return Err(failed("agents_host_stopping"));
+        }
         held.sign_ins.0.remove(&(id, account));
-        let open = held
-            .sign_ins
-            .0
-            .values()
-            .filter(|flow| locked(&flow.view).open())
-            .count();
-        if open >= FLOWS_MAX {
+        if held.sign_ins.open() >= FLOWS_MAX {
             return Err(failed("agents_sign_ins_full"));
         }
         #[cfg(target_os = "macos")]

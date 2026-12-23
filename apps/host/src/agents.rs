@@ -561,28 +561,48 @@ impl AgentCaps {
         Ok(running.map(|(id, _)| id.clone()).collect())
     }
 
-    /// How many agents are running now.
+    /// How many project shells have a process that has not ended.
+    fn open_shells(&self, held: &Held) -> usize {
+        held.shells
+            .values()
+            .filter(|(owner, run)| {
+                self.runs
+                    .read(*owner, *run, 0)
+                    .is_ok_and(|read| !read.ended)
+            })
+            .count()
+    }
+
+    /// How much work runs now: agents, project shells and open sign-ins.
     ///
     /// # Errors
     ///
     /// When the record of an ended agent cannot be written.
     pub(crate) fn running(&self) -> Result<usize, Refusal> {
-        Ok(self.unended(&mut self.held())?.len())
+        let mut held = self.held();
+        let agents = self.unended(&mut held)?.len();
+        Ok(agents + self.open_shells(&held) + held.sign_ins.open())
     }
 
-    /// Readies the provider for the host to stop: no agent starts afterwards. Input: whether
-    /// the owner agreed to stop running agents. Output: nothing, every agent stopped.
+    /// Readies the provider for the host to stop: no agent, shell or sign-in starts
+    /// afterwards. Input: whether the owner agreed to stop running work. Output: nothing,
+    /// every agent, shell and sign-in ended.
     ///
     /// # Errors
     ///
-    /// `agents_running`, with nothing changed, when agents run and the owner did not agree.
+    /// `agents_running`, with nothing changed, when work runs and the owner did not agree.
     pub(crate) fn close(&self, stop_running: bool) -> Result<(), Refusal> {
         let mut held = self.held();
         let running = self.unended(&mut held)?;
-        if !running.is_empty() && !stop_running {
+        let others = self.open_shells(&held) + held.sign_ins.open();
+        if !stop_running && running.len() + others > 0 {
             return Err(failed("agents_running"));
         }
         held.closing = true;
+        held.sign_ins = sign_in::SignIns::default();
+        for (owner, run) in std::mem::take(&mut held.shells).into_values() {
+            let _ = self.runs.stop(owner, run);
+        }
         for id in running {
             self.halt(&mut held, &id)?;
         }
