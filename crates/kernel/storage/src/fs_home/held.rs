@@ -207,6 +207,14 @@ pub(crate) fn check_target(to: &Held, state_root: &Path) -> Result<(), StorageEr
 /// `fs_scope` or `fs_move_failed`.
 #[cfg(unix)]
 pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), StorageError> {
+    check_apart(from, to)?;
+    check_target(to, state_root)
+}
+
+/// Refuses two held homes that are one folder or nest, read as [`check_scope`] reads them.
+/// Inputs: both held homes. Output: Ok, `fs_scope` or `fs_move_failed`.
+#[cfg(unix)]
+pub(crate) fn check_apart(from: &Held, to: &Held) -> Result<(), StorageError> {
     let target = chain(to)?;
     #[cfg(test)]
     super::walk::run_step(&BETWEEN_SCOPE_CHAINS);
@@ -218,7 +226,7 @@ pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), Stor
     if target.contains(&home[0]) || home.contains(&target[0]) {
         return Err(refused("fs_scope"));
     }
-    check_target(to, state_root)
+    Ok(())
 }
 
 /// Refuses a path that is not its own `std::fs::canonicalize` spelling, so a prefix test
@@ -254,8 +262,16 @@ pub(crate) fn check_target(to: &Held, state_root: &Path) -> Result<(), StorageEr
 /// and the state root. Output: Ok, `fs_scope` or `fs_move_failed`.
 #[cfg(windows)]
 pub fn check_scope(from: &Held, to: &Held, state_root: &Path) -> Result<(), StorageError> {
-    canonical(&from.path)?;
     check_target(to, state_root)?;
+    check_apart(from, to)
+}
+
+/// Refuses two held homes that are one folder or nest, both paths first checked as their
+/// canonical spelling. Inputs: both held homes. Output: Ok, `fs_scope` or `fs_move_failed`.
+#[cfg(windows)]
+pub(crate) fn check_apart(from: &Held, to: &Held) -> Result<(), StorageError> {
+    canonical(&from.path)?;
+    canonical(&to.path)?;
     if to.path.starts_with(&from.path) || from.path.starts_with(&to.path) {
         return Err(refused("fs_scope"));
     }

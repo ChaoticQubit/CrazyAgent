@@ -260,6 +260,12 @@ pub enum Verb {
         identity: Identity,
         message: String,
     },
+    /// Commits a tree with no parent, a repository's first commit.
+    RootCommit {
+        tree: String,
+        identity: Identity,
+        message: String,
+    },
 }
 
 /// One worktree of a `worktree list --porcelain -z` output.
@@ -447,6 +453,18 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(object(tree)?.to_owned());
             tail
         }
+        Verb::RootCommit {
+            tree,
+            identity,
+            message,
+        } => {
+            write::message(message)?;
+            let mut tail = signed(identity)?;
+            tail.extend(fixed(&["commit-tree", "--no-gpg-sign", "-m"]));
+            tail.push(message.clone());
+            tail.push(object(tree)?.to_owned());
+            tail
+        }
         Verb::Patch { from, to } => {
             let mut tail = fixed(&[
                 "diff-tree",
@@ -519,6 +537,14 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             all.extend(lease(held));
         }
         Verb::Patch { from, to } => all.extend([from.as_bytes(), to.as_bytes()]),
+        Verb::RootCommit {
+            tree,
+            identity,
+            message,
+        } => {
+            all.extend([tree.as_bytes(), message.as_bytes()]);
+            all.extend([identity.name.as_bytes(), identity.email.as_bytes()]);
+        }
         Verb::Commit {
             tree,
             parents,

@@ -431,31 +431,32 @@ fn only_the_session_script_calls_a_host_command() {
     }
 }
 
+const REMOVED_GLOBALS: [&str; 13] = [
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "WebSocketStream",
+    "EventSource",
+    "WebTransport",
+    "importScripts",
+    "indexedDB",
+    "caches",
+    "Worker",
+    "SharedWorker",
+    "BroadcastChannel",
+    "StorageManager",
+];
+const REMOVED_NAVIGATOR: [&str; 2] = ["storage", "serviceWorker"];
+
 #[test]
-fn the_plugin_worker_is_locked_as_the_desktop_worker_is() {
+fn the_plugin_worker_is_locked_down() {
     let worker = source("frontend/plugin.worker.js");
-    let desktop = source("../desktop/src/plugins/lockdown.ts");
-    for list in ["REMOVED_GLOBALS", "REMOVED_NAVIGATOR"] {
-        let removed = quoted_list(&worker, list);
-        assert!(!removed.is_empty(), "{list}");
-        assert_eq!(removed, quoted_list(&desktop, list), "{list}");
-    }
-    let navigator = quoted_list(&worker, "REMOVED_NAVIGATOR");
-    assert!(
-        navigator.contains(&"serviceWorker".to_owned()),
-        "{navigator:?}"
-    );
-    assert!(navigator.contains(&"storage".to_owned()), "{navigator:?}");
-    let globals = quoted_list(&worker, "REMOVED_GLOBALS");
-    for required in [
-        "fetch",
-        "WebSocket",
-        "Worker",
-        "SharedWorker",
-        "importScripts",
-        "indexedDB",
-    ] {
-        assert!(globals.contains(&required.to_owned()), "{required}");
+    let pinned = [
+        ("REMOVED_GLOBALS", &REMOVED_GLOBALS[..]),
+        ("REMOVED_NAVIGATOR", &REMOVED_NAVIGATOR[..]),
+    ];
+    for (list, expected) in pinned {
+        assert_eq!(quoted_list(&worker, list), expected, "{list}");
     }
     assert!(worker.contains("remove(globalThis, REMOVED_GLOBALS, \"\")"));
     assert!(worker.contains("remove(globalThis.navigator, REMOVED_NAVIGATOR, \"navigator.\")"));
@@ -473,10 +474,12 @@ fn the_plugin_worker_is_locked_as_the_desktop_worker_is() {
 }
 
 #[test]
-fn the_plugin_worker_is_served_under_the_desktop_worker_policy() {
+fn the_plugin_worker_is_served_under_its_own_policy() {
     let shell_policy = worker_csp(&source("src/main.rs"));
-    let desktop_policy = worker_csp(&source("../desktop/src-tauri/src/app_window.rs"));
-    assert_eq!(shell_policy, desktop_policy);
+    assert_eq!(
+        shell_policy,
+        "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'; base-uri 'none'"
+    );
     let directives: Vec<&str> = shell_policy.split("; ").collect();
     for required in [
         "default-src 'none'",

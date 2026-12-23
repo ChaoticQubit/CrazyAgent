@@ -1,6 +1,6 @@
 use super::super::held::hold;
 use super::super::home::{self, PendingHome};
-use super::{Settled, move_folders, settle};
+use super::{Ran, Settled, move_folders, settle};
 use crate::StorageError;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -358,14 +358,20 @@ fn a_new_home_renamed_between_move_and_settle_is_not_recorded_and_refuses_fs_sco
     let held = case.root.join("held");
     std::fs::rename(&case.next, &held).unwrap();
     link_folder(&held, &case.next);
-    let settled = settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)));
+    let settled = settle(
+        &db,
+        &case.state,
+        Some(EXCHANGE),
+        Ran::Through,
+        Some((&from, &to)),
+    );
     assert_eq!(
         code(&settled),
         Some(Some("fs_scope".to_owned())),
         "a new home renamed after the move is refused fs_scope"
     );
     assert_eq!(home::home(&db).unwrap(), Some(case.home.clone()));
-    assert_eq!(pending_exchange(&db), None);
+    assert_eq!(pending_exchange(&db), Some(EXCHANGE));
     let settled = settled.unwrap().unwrap();
     assert_eq!(
         settled.arrived,
@@ -393,7 +399,7 @@ fn a_user_folder_named_like_staging_in_the_saved_home_survives_a_start_sweep() {
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("inside"), "inside").unwrap();
     }
-    let settled = settle(&db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, Ran::Through, None);
     assert!(
         settled.as_ref().is_ok_and(Option::is_some),
         "the start settle finishes the pending move"
@@ -430,7 +436,13 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
     let to = hold(&case.next).unwrap();
     BETWEEN_SETTLE_TXS.with(|step| *step.borrow_mut() = Some(Box::new(crash)));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)))
+        settle(
+            &db,
+            &case.state,
+            Some(EXCHANGE),
+            Ran::Through,
+            Some((&from, &to)),
+        )
     }));
     assert!(
         stopped.is_err(),
@@ -443,7 +455,7 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
     );
     assert!(staging.is_dir(), "the staging stays until the cleanup");
     assert!(claim.is_dir(), "the claim folder stays until the cleanup");
-    let settled = settle(&db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, Ran::Through, None);
     assert_eq!(
         code(&settled),
         Some(Some("home_move_partial".to_owned())),
@@ -456,7 +468,7 @@ fn a_settle_stopped_after_its_record_cleans_up_on_the_next_start() {
         "the claimed entry is back"
     );
     assert!(!claim.exists(), "the claim folder is gone");
-    assert_eq!(pending_exchange(&db), None);
+    assert_eq!(pending_exchange(&db), Some(EXCHANGE));
     assert_eq!(home::home(&db).unwrap(), Some(case.home.clone()));
 }
 
@@ -593,7 +605,13 @@ fn a_renamed_move_lands_every_folder_and_the_settle_records_the_new_home() {
         Ok(()),
         "every folder lands by rename"
     );
-    let settled = settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)));
+    let settled = settle(
+        &db,
+        &case.state,
+        Some(EXCHANGE),
+        Ran::Through,
+        Some((&from, &to)),
+    );
     assert_eq!(
         code(&settled),
         Some(None),
@@ -613,7 +631,7 @@ fn a_renamed_move_lands_every_folder_and_the_settle_records_the_new_home() {
 fn a_settle_for_another_exchange_leaves_the_pending_move() {
     let case = Case::new();
     let db = case.store(&case.next);
-    let settled = settle(&db, &case.state, Some(EXCHANGE + 1), true, None);
+    let settled = settle(&db, &case.state, Some(EXCHANGE + 1), Ran::Through, None);
     assert!(
         matches!(settled, Ok(None)),
         "another exchange's settle does nothing"
@@ -626,7 +644,7 @@ fn a_settle_for_another_exchange_leaves_the_pending_move() {
 fn a_settle_whose_move_never_ran_forgets_the_pending_and_records_nothing() {
     let case = Case::new();
     let db = case.store(&case.next);
-    let settled = settle(&db, &case.state, Some(EXCHANGE), false, None);
+    let settled = settle(&db, &case.state, Some(EXCHANGE), Ran::Not, None);
     assert!(
         matches!(settled, Ok(None)),
         "a move that never ran is forgotten"
@@ -637,20 +655,26 @@ fn a_settle_whose_move_never_ran_forgets_the_pending_and_records_nothing() {
 }
 
 #[test]
-fn a_settle_with_one_folder_not_arrived_records_nothing_and_reports_partial() {
+fn a_settle_with_one_folder_not_arrived_keeps_the_record_and_reports_partial() {
     let case = Case::new();
     let db = case.store(&case.next);
     case.landed(&["alpha"], &case.next);
     let from = hold(&case.home).unwrap();
     let to = hold(&case.next).unwrap();
-    let settled = settle(&db, &case.state, Some(EXCHANGE), true, Some((&from, &to)));
+    let settled = settle(
+        &db,
+        &case.state,
+        Some(EXCHANGE),
+        Ran::Through,
+        Some((&from, &to)),
+    );
     assert_eq!(
         code(&settled),
         Some(Some("home_move_partial".to_owned())),
         "a folder short refuses as partial"
     );
     assert_eq!(home::home(&db).unwrap(), Some(case.home.clone()));
-    assert_eq!(pending_exchange(&db), None);
+    assert_eq!(pending_exchange(&db), Some(EXCHANGE));
     let settled = settled.unwrap().unwrap();
     assert_eq!(settled.arrived, vec!["alpha".to_owned()]);
 }
@@ -661,7 +685,7 @@ fn a_start_settle_with_the_old_home_gone_records_the_new_home() {
     let db = case.store(&case.next);
     case.landed(&FOLDERS, &case.next);
     std::fs::remove_dir_all(&case.home).unwrap();
-    let settled = settle(&db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, Ran::Through, None);
     assert_eq!(
         code(&settled),
         Some(None),
@@ -672,20 +696,20 @@ fn a_start_settle_with_the_old_home_gone_records_the_new_home() {
 }
 
 #[test]
-fn a_start_settle_with_the_new_home_inside_the_state_root_records_nothing_and_refuses_fs_scope() {
+fn a_start_settle_with_the_new_home_inside_the_state_root_keeps_the_record_and_refuses_fs_scope() {
     let case = Case::new();
     let inside = case.state.join("next");
     std::fs::create_dir(&inside).unwrap();
     let db = case.store(&inside);
     case.landed(&FOLDERS, &inside);
-    let settled = settle(&db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, Ran::Through, None);
     assert_eq!(
         code(&settled),
         Some(Some("fs_scope".to_owned())),
         "a new home inside the state root is refused"
     );
     assert_eq!(home::home(&db).unwrap(), Some(case.home.clone()));
-    assert_eq!(pending_exchange(&db), None);
+    assert_eq!(pending_exchange(&db), Some(EXCHANGE));
 }
 
 #[test]
@@ -694,7 +718,7 @@ fn a_settle_inside_an_open_transaction_panics() {
     let case = Case::new();
     let db = case.store(&case.next);
     db.execute_batch("BEGIN").unwrap();
-    let _settled = settle(&db, &case.state, None, true, None);
+    let _settled = settle(&db, &case.state, None, Ran::Through, None);
 }
 
 #[test]
@@ -744,7 +768,7 @@ fn a_stale_pending_name_out_of_the_home_never_touches_a_claim_folder_beside_it()
         .join(format!(".crazyagent-claim-{TOKEN}"));
     std::fs::create_dir_all(&claim).unwrap();
     std::fs::write(claim.join("kept.txt"), "kept").unwrap();
-    let settled = settle(&db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, Ran::Through, None);
     assert_eq!(
         code(&settled),
         Some(Some("home_move_partial".to_owned())),
@@ -775,7 +799,7 @@ fn a_stale_pending_name_holding_a_separator_never_counts_as_arrived() {
         .unwrap();
     assert_eq!(changed, 1, "the stale row is written");
     std::fs::create_dir_all(case.next.join("sub").join("x")).unwrap();
-    let settled = settle(&db, &case.state, None, true, None);
+    let settled = settle(&db, &case.state, None, Ran::Through, None);
     assert_eq!(
         code(&settled),
         Some(Some("home_move_partial".to_owned())),

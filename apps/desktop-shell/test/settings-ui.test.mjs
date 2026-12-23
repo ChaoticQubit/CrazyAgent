@@ -230,8 +230,8 @@ test("Service shows the state and Repair calls service.repair", async () => {
     .includes("The engine is newer than this app. Update CrazyAgent first."));
 });
 
-const homeRead = (set, readable = true, more = {}) => ({
-  "projects.home": ok({ set, readable }), "owner.set_projects_folder": ok({}), "projects.move_home": ok({ folders: 2 }), ...more,
+const homeRead = (set, readable = true, more = {}, unfinished = false) => ({
+  "projects.home": ok({ set, readable, unfinished }), "owner.set_projects_folder": ok({}), "projects.move_home": ok({ folders: 2 }), ...more,
 });
 
 test("Projects folder offers to choose one when none is set and to move it once set", async () => {
@@ -268,4 +268,21 @@ test("after a stale failure a later check offers even the same version again", a
   assert.ok(!actions(await drawn(failed)).includes("updates:install"), "the accepted order drops the old check");
   await failed.act("updates:check");
   assert.ok(actions(await drawn(failed)).includes("updates:install"));
+});
+
+test("Projects folder offers to finish or undo a move that stopped part way, and no new move", async () => {
+  const split = await loadPlugin("settings-ui", homeRead(true, true, { "projects.end_move": ok({}) }, true));
+  const { page } = await split.render({ page: "home" });
+  assert.deepEqual(actions(page), ["home:finish", "home:undo"]);
+  assert.ok(texts(page).includes("A move of your projects folder stopped part way, so projects may be in both folders."));
+  await split.act("home:finish");
+  assert.deepEqual(split.calls.at(-1), ["projects.end_move", { finish: true }]);
+  await split.act("home:undo");
+  assert.deepEqual(split.calls.at(-1), ["projects.end_move", { finish: false }]);
+  assert.ok(texts((await split.render({ page: "home" })).page).includes("The move was undone."));
+  const stuck = await loadPlugin("settings-ui",
+    homeRead(true, true, { "projects.end_move": refused("home_move_folder_missing") }, true));
+  await stuck.act("home:undo");
+  assert.ok(texts((await stuck.render({ page: "home" })).page)
+    .includes("A project folder is in neither place. Put it back into one of the two folders, then try again."));
 });

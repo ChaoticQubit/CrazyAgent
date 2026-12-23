@@ -700,9 +700,9 @@ fn the_git_kind_graft_value_reads_no_graft_file() {
     );
 }
 
-/// The 30 variable names a harness launch may hold, in the order the harness launch builder
+/// The 36 variable names a harness launch may hold, in the order the harness launch builder
 /// sets them.
-const HARNESS_NAMES: [&str; 30] = [
+const HARNESS_NAMES: [&str; 36] = [
     "HOME",
     "TMPDIR",
     "PATH",
@@ -719,6 +719,12 @@ const HARNESS_NAMES: [&str; 30] = [
     "GIT_AUTHOR_EMAIL",
     "GIT_COMMITTER_NAME",
     "GIT_COMMITTER_EMAIL",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "NO_PROXY",
+    "no_proxy",
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
     "CLAUDE_CODE_TMPDIR",
@@ -756,6 +762,7 @@ fn claude_full() -> HarnessValues<'static> {
         tools: true,
         identity_name: "Agent One",
         identity_email: "agent@example.com",
+        proxy: None,
     }
 }
 
@@ -766,6 +773,7 @@ fn codex() -> HarnessValues<'static> {
         tools: true,
         identity_name: "Agent One",
         identity_email: "agent@example.com",
+        proxy: None,
     }
 }
 
@@ -887,7 +895,7 @@ fn a_harness_child_keeps_the_base_owned_names() {
     }
 }
 
-/// A harness launch refuses each of its 30 names set by the caller, the terminal type and
+/// A harness launch refuses each of its 36 names set by the caller, the terminal type and
 /// the key placeholder included; the colour variables and a removal pass.
 #[cfg(target_os = "macos")]
 #[test]
@@ -1145,12 +1153,12 @@ fn the_harness_sets_are_exact() {
     }
 }
 
-/// The harness kind's table holds the builder's 30 names in order: the first 12 owned by the
-/// boundary's base, the other 18 by the kind, with no name in both.
+/// The harness kind's table holds the builder's 36 names in order: the first 12 owned by the
+/// boundary's base, the other 24 by the kind, with no name in both.
 #[test]
 fn the_harness_table_is_exact() {
     assert_eq!(HARNESS_BASE_OWNED.len(), 12);
-    assert_eq!(HARNESS_KIND_OWNED.len(), 18);
+    assert_eq!(HARNESS_KIND_OWNED.len(), 24);
     let all: Vec<&str> = HARNESS_BASE_OWNED
         .into_iter()
         .chain(HARNESS_KIND_OWNED)

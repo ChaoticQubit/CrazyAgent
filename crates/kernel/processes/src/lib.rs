@@ -59,5 +59,5 @@ mod perf_tests;
 mod tests;
 
 #[cfg(test)]
-#[path = "../../../crazyagent/tests/poll_support/mod.rs"]
+#[path = "../../../test_support/poll_support/mod.rs"]
 mod poll_support;

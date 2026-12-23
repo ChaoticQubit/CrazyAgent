@@ -288,6 +288,10 @@ impl fs::Provide for Absent {
     fn move_home(&self, _: &'static str, _: fs::Pick) -> Result<fs::HomeMoved, Refusal> {
         Err(absent())
     }
+
+    fn end_home_move(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }
 
 impl message_rows::Provide for Absent {
@@ -382,6 +386,14 @@ impl message_rows::Provide for Absent {
 }
 
 impl project_policy::Provide for Absent {
+    fn choices(
+        &self,
+        _: &'static str,
+        _: String,
+    ) -> Result<project_policy::PolicyChoices, Refusal> {
+        Err(absent())
+    }
+
     fn instruction_file(
         &self,
         _: &'static str,
@@ -552,6 +564,19 @@ impl questions::Provide for Absent {
 }
 
 impl agents::Provide for Absent {
+    fn repository(&self, _: &'static str, _: String) -> Result<agents::Repository, Refusal> {
+        Err(absent())
+    }
+    fn create_repository(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Vec<String>,
+        _: Vec<String>,
+        _: String,
+    ) -> Result<agents::Accepted, Refusal> {
+        Err(absent())
+    }
     fn start(
         &self,
         _: &'static str,

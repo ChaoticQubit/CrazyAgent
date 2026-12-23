@@ -25,7 +25,6 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
     assert_eq!(
         ids,
         [
-            "agent-quit",
             "agents",
             "app-settings",
             "comms",
@@ -40,20 +39,6 @@ fn the_listing_shows_each_plugins_granted_capabilities_with_their_tier() {
             "voyage",
             "workflow"
         ]
-    );
-    assert_eq!(
-        entry(&listing, "agent-quit", Origin::Bundled),
-        &PluginGrants {
-            plugin: "agent-quit".to_owned(),
-            tier: "t2".to_owned(),
-            origin: Origin::Bundled,
-            state: GrantState::On,
-            essential: true,
-            capabilities: vec![GrantedCapability {
-                name: "settings.save_quit".to_owned(),
-                tier: "kernel".to_owned(),
-            }],
-        }
     );
     let comms: Vec<GrantedCapability> = [
         "message_rows.delivered_into",
@@ -136,14 +121,17 @@ fn an_unlocked_essential_plugin_turned_off_lists_as_off() {
         when_off: crate::usage::TurnOff::RefuseNewCalls,
         essential_unlocked: true,
     };
-    set_enabled(&case.db, &case.engine(), "agent-quit", switch).unwrap();
+    set_enabled(&case.db, &case.engine(), "app-settings", switch).unwrap();
     let listing = list(&case.db, &case.engine()).unwrap();
-    let quit = entry(&listing, "agent-quit", Origin::Bundled);
-    assert_eq!((quit.state, quit.essential), (GrantState::Off, true));
-    set_enabled(&case.db, &case.engine(), "agent-quit", Switch::On).unwrap();
+    let settings = entry(&listing, "app-settings", Origin::Bundled);
+    assert_eq!(
+        (settings.state, settings.essential),
+        (GrantState::Off, true)
+    );
+    set_enabled(&case.db, &case.engine(), "app-settings", Switch::On).unwrap();
     let listing = list(&case.db, &case.engine()).unwrap();
     assert_eq!(
-        entry(&listing, "agent-quit", Origin::Bundled).state,
+        entry(&listing, "app-settings", Origin::Bundled).state,
         GrantState::On
     );
 }

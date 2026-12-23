@@ -7,7 +7,13 @@ import test from "node:test";
 import { harness, rendered, settled } from "./support.mjs";
 
 const FRONTEND = new URL("../frontend/", import.meta.url);
-const LOCKDOWN = new URL("../../desktop/src/plugins/lockdown.ts", import.meta.url);
+const REMOVED = Object.freeze({
+  REMOVED_GLOBALS: [
+    "fetch", "XMLHttpRequest", "WebSocket", "WebSocketStream", "EventSource", "WebTransport",
+    "importScripts", "indexedDB", "caches", "Worker", "SharedWorker", "BroadcastChannel", "StorageManager",
+  ],
+  REMOVED_NAVIGATOR: ["storage", "serviceWorker"],
+});
 
 function lockdownList(text, name) {
   const match = new RegExp(`${name}\\s*=\\s*(?:Object\\.freeze\\()?\\[([^\\]]*)\\]`, "u").exec(text);
@@ -16,16 +22,11 @@ function lockdownList(text, name) {
 }
 
 const worker = readFileSync(new URL("plugin.worker.js", FRONTEND), "utf8");
-const lockdown = readFileSync(LOCKDOWN, "utf8");
 
-test("the worker lockdown lists equal lockdown.ts and name serviceWorker", () => {
+test("the worker removes exactly the pinned globals and navigator members", () => {
   for (const name of ["REMOVED_GLOBALS", "REMOVED_NAVIGATOR"]) {
-    const desktop = lockdownList(lockdown, name);
-    assert.ok(desktop.length > 0, name);
-    assert.deepEqual(lockdownList(worker, name), desktop, name);
+    assert.deepEqual(lockdownList(worker, name), REMOVED[name], name);
   }
-  assert.deepEqual(lockdownList(worker, "REMOVED_NAVIGATOR"), ["storage", "serviceWorker"]);
-  assert.equal(lockdownList(worker, "REMOVED_GLOBALS").length, 13);
 });
 
 const DRIVER = `
@@ -88,8 +89,8 @@ function runWorker(name, files, steps, text = worker) {
         encoding: "utf8",
         env: {
           ...process.env,
-          GLOBALS: JSON.stringify(lockdownList(lockdown, "REMOVED_GLOBALS")),
-          NAVIGATOR: JSON.stringify(lockdownList(lockdown, "REMOVED_NAVIGATOR")),
+          GLOBALS: JSON.stringify(REMOVED.REMOVED_GLOBALS),
+          NAVIGATOR: JSON.stringify(REMOVED.REMOVED_NAVIGATOR),
         },
       },
     );

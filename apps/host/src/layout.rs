@@ -587,23 +587,36 @@ pub(crate) fn agent_sandbox(
         profile,
         None,
         paths,
+        Checkout::Linked,
     )
 }
 
+/// The kind of copy of the project an agent works in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Checkout {
+    /// A linked worktree, whose history only the host writes.
+    Linked,
+    /// A worktree with a git folder of its own, where the agent has full git.
+    Own,
+}
+
 /// The command of the owner's login shell confined to one project: the project's folder is
-/// writable, the host's state is guarded, and it has a home of its own and no network.
-/// Inputs: the layout, the project's id and folder and the shell. Output: the command, or
-/// the refusal, which every platform but macOS gives.
+/// writable, the host's state is guarded, and it has a home of its own. It reads what the
+/// project's saved policy lets its agents read and reaches only `network`. Inputs: the
+/// layout, the project's id and folder, the shell, the saved choices and the network.
+/// Output: the command, or the refusal, which every platform but macOS gives.
 #[cfg(unix)]
 pub(crate) fn project_shell(
     layout: &HostLayout,
     project: &str,
     root: &Path,
     shell: &Path,
+    paths: &LaunchPaths,
+    network: SandboxNetwork,
 ) -> Result<std::process::Command, SandboxError> {
     let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
     let terminal = [("TERM".into(), "xterm-256color".into())];
-    ide_shell::command(
+    ide_shell::command_reaching(
         &HOST_HOOKS,
         &ide_shell::Launch {
             root: &engine,
@@ -619,6 +632,8 @@ pub(crate) fn project_shell(
             kept_ports: &[],
             agent_files: Default::default(),
         },
+        network,
+        |sandbox| paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root),
     )
 }
 
@@ -637,6 +652,7 @@ pub(crate) fn agent_sandbox_running(
     profile: &Path,
     program: Option<&Path>,
     paths: &LaunchPaths,
+    checkout: Checkout,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -651,7 +667,15 @@ pub(crate) fn agent_sandbox_running(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
-    let sandbox = sandbox.confine_to_worktree(worktree)?;
+    let sandbox = match checkout {
+        Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
+        Checkout::Own => sandbox.confine_to_clone(worktree)?,
+    };
+    kernel_sandbox::toolchains::prepare_cargo_home(
+        HOST_HOOKS.toolchain,
+        agent_home,
+        &kernel_sandbox::toolchains::ToolHomes::owner()?,
+    )?;
     #[cfg(unix)]
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,

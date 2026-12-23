@@ -1,0 +1,112 @@
+use super::{CONFIRMED, PERMISSIONS, UI_PERMISSIONS};
+use std::path::Path;
+
+/// The screen permissions on a stem with confirmed verbs that still write without the
+/// owner's confirmation: each with exactly those verbs and why a screen may call them.
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 4] = [
+    (
+        "agent_desk.write",
+        &[
+            "agent_desk.accept",
+            "agent_desk.interrupt",
+            "agent_desk.restart",
+            "agent_desk.restore",
+            "agent_desk.save_cleanup",
+            "agent_desk.send",
+            "agent_desk.start",
+            "agent_desk.stop",
+            "agent_desk.undo",
+            "agent_desk.update",
+        ],
+        "work in an agent's own copy that its screen can stop or undo; what destroys asks",
+    ),
+    (
+        "app_settings.write",
+        &["app_settings.check_update", "app_settings.save_quit"],
+        "a preference and a read of the newest version; changing the channel asks",
+    ),
+    (
+        "harness.write",
+        &[
+            "harness.choose_path",
+            "harness.sign_in_cancel",
+            "harness.sign_in_code",
+        ],
+        "steps of a sign-in the owner already confirmed and the choice of a found program",
+    ),
+    (
+        "projects.write",
+        &[
+            "projects.adopt",
+            "projects.overview_accept",
+            "projects.overview_reject",
+            "projects.overview_save",
+            "projects.roadmap_accept",
+            "projects.roadmap_reject",
+            "projects.save_refresh",
+            "projects.save_setup",
+        ],
+        "the owner's own project records and pages, edited in place",
+    ),
+];
+
+/// The names of every capability its `.cap` file declares as a write, one access line read
+/// for each row of the permission table. Output: the names.
+fn write_capabilities() -> std::collections::BTreeSet<String> {
+    let caps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/caps");
+    let mut writes = std::collections::BTreeSet::new();
+    let mut read = 0;
+    for entry in std::fs::read_dir(caps).expect("the caps folder is read") {
+        let path = entry.expect("a caps entry is read").path();
+        if path.extension().is_none_or(|extension| extension != "cap") {
+            continue;
+        }
+        let mut name = None;
+        for line in std::fs::read_to_string(path)
+            .expect("a cap file is read")
+            .lines()
+        {
+            if let Some(header) = line.strip_prefix("capability ") {
+                name = header.split_once('(').map(|(name, _)| name.to_owned());
+            } else if let Some(access) = line.strip_prefix("  access: ") {
+                let name = name.take().expect("one access line follows a capability");
+                assert!(matches!(access, "read" | "write"), "{name}: {access}");
+                read += 1;
+                if access == "write" {
+                    writes.insert(name);
+                }
+            }
+        }
+    }
+    assert_eq!(read, PERMISSIONS.len());
+    writes
+}
+
+#[test]
+fn a_ui_write_on_a_stem_with_confirmed_verbs_is_confirmed_or_listed_with_its_reason() {
+    let writes = write_capabilities();
+    let mut listed = 0;
+    for allowed in UI_PERMISSIONS {
+        let stem = |name: &str| name.split_once('.').map(|(stem, _)| stem.to_owned());
+        if !CONFIRMED.iter().any(|name| stem(name) == stem(allowed)) {
+            continue;
+        }
+        let mut unconfirmed: Vec<&str> = PERMISSIONS
+            .iter()
+            .filter(|row| row.needs == allowed && writes.contains(row.name))
+            .map(|row| row.name)
+            .filter(|name| !CONFIRMED.contains(name))
+            .collect();
+        unconfirmed.sort_unstable();
+        let entry = UNCONFIRMED_WRITES
+            .iter()
+            .find(|(word, ..)| *word == allowed);
+        let expected = entry.map_or(&[][..], |(_, names, reason)| {
+            assert!(!reason.is_empty(), "{allowed}");
+            listed += 1;
+            names
+        });
+        assert_eq!(unconfirmed, expected, "{allowed}");
+    }
+    assert_eq!(listed, UNCONFIRMED_WRITES.len());
+}

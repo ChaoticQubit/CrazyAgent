@@ -1,0 +1,342 @@
+use std::fs;
+use std::io::{Read, Write};
+use std::path::Path;
+
+use landing::{Lease, Verb};
+use sdk::Refusal;
+use sdk::generated::agents::{Accepted, Repository};
+use sha2::{Digest, Sha256};
+
+use super::git::{Git, OwnerIndex};
+use super::{AgentCaps, failed, rejected};
+
+/// The branch a repository the host makes starts on.
+const BRANCH: &str = "main";
+
+/// The most files a first commit may hold.
+const FILES_MAX: usize = 20_000;
+
+/// The most lines each list of a plan holds; a longer one ends with a count of the rest.
+const LINES_MAX: usize = 100;
+
+/// The bytes read from the start of a file to find a private key in it.
+const HEAD_BYTES: u64 = 4096;
+
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+const SECRET_ENDINGS: [&str; 6] = [".pem", ".p12", ".pfx", ".keystore", ".jks", ".key"];
+const SECRET_STARTS: [&str; 4] = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"];
+const SECRET_NAMES: [&str; 5] = [".env", ".envrc", ".netrc", ".npmrc", ".pypirc"];
+const SECRET_WORDS: [&str; 3] = ["secret", "credential", "password"];
+const SECRET_FOLDERS: [&str; 3] = [".aws", ".ssh", ".gnupg"];
+
+/// What a first commit of a folder would hold.
+struct Plan {
+    committed: Vec<String>,
+    left_out: Vec<String>,
+}
+
+impl Plan {
+    /// The files by top folder, as the owner reads them.
+    fn commit_lines(&self) -> Vec<String> {
+        let mut lines: Vec<(String, usize)> = Vec::new();
+        for path in &self.committed {
+            let top = match path.split_once('/') {
+                Some((folder, _)) => format!("{folder}/"),
+                None => path.clone(),
+            };
+            match lines.last_mut() {
+                Some((last, count)) if *last == top => *count += 1,
+                _ => lines.push((top, 1)),
+            }
+        }
+        bounded(
+            lines
+                .into_iter()
+                .map(|(name, count)| match name.ends_with('/') {
+                    true => format!("{name} ({count} files)"),
+                    false => name,
+                }),
+        )
+    }
+
+    fn left_out_lines(&self) -> Vec<String> {
+        bounded(self.left_out.iter().cloned())
+    }
+
+    /// A digest of every path on both lists, so a confirmation holds for exactly them.
+    fn digest(&self) -> String {
+        let mut hash = Sha256::new();
+        for list in [&self.committed, &self.left_out] {
+            for path in list {
+                hash.update(path.as_bytes());
+                hash.update([0]);
+            }
+            hash.update([1]);
+        }
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+}
+
+fn bounded(lines: impl Iterator<Item = String>) -> Vec<String> {
+    let mut all: Vec<String> = lines.collect();
+    if all.len() > LINES_MAX {
+        let rest = all.len() - LINES_MAX;
+        all.truncate(LINES_MAX);
+        all.push(format!("and {rest} more"));
+    }
+    all
+}
+
+/// Whether a file looks like it holds a secret: by its name, a folder it sits in, or a
+/// private key at its start. Inputs: the project root and the file's path under it.
+fn looks_secret(root: &Path, path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let mut parts: Vec<&str> = lower.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    if parts.iter().any(|part| SECRET_FOLDERS.contains(part))
+        || SECRET_NAMES.contains(&name)
+        || name.starts_with(".env.")
+        || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
+        || SECRET_STARTS.iter().any(|start| name.starts_with(start))
+        || SECRET_WORDS.iter().any(|word| name.contains(word))
+    {
+        return true;
+    }
+    let file = root.join(path);
+    if !fs::symlink_metadata(&file).is_ok_and(|found| found.is_file()) {
+        return false;
+    }
+    let mut head = Vec::new();
+    let read = fs::File::open(file).and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
+    read.is_ok() && String::from_utf8_lossy(&head).contains("PRIVATE KEY-----")
+}
+
+/// The line of an exclude file that names exactly one path from the top of the repository.
+fn exclude_line(path: &str) -> String {
+    let mut line = String::from("/");
+    for letter in path.chars() {
+        if matches!(letter, '\\' | '*' | '?' | '[' | ' ') {
+            line.push('\\');
+        }
+        line.push(letter);
+    }
+    line
+}
+
+/// Whether the folder holds a repository, and whether that has a commit.
+enum Found {
+    None,
+    Empty,
+    Ready,
+}
+
+impl Found {
+    fn id(&self) -> &'static str {
+        match self {
+            Self::None => "no_repository",
+            Self::Empty => "no_commit",
+            Self::Ready => "ready",
+        }
+    }
+}
+
+fn found(git: &Git<'_>, root: &Path) -> Result<Found, Refusal> {
+    match fs::symlink_metadata(root.join(".git")) {
+        Err(_) => Ok(Found::None),
+        Ok(metadata) if !metadata.is_dir() => Err(rejected("agents_project_folder_unsafe")),
+        Ok(_) => Ok(match git.run(&Verb::Head).map_err(failed)?.code {
+            0 => Found::Ready,
+            _ => Found::Empty,
+        }),
+    }
+}
+
+/// The files git would add to the folder, read with a throwaway repository outside it, so
+/// nothing in the folder is written. Inputs: the git and the folder. Output: the plan.
+fn plan(git: &Git<'_>, root: &Path) -> Result<Plan, Refusal> {
+    let listed = git.untracked().map_err(failed)?;
+    let mut plan = Plan {
+        committed: Vec::new(),
+        left_out: Vec::new(),
+    };
+    let state = format!("{}/", kernel_common::names::CRAZYAGENT_DIRECTORY);
+    for path in listed.split(|byte| *byte == 0) {
+        let path = std::str::from_utf8(path)
+            .ok()
+            .filter(|path| !path.contains(['\n', '\r']))
+            .ok_or_else(|| rejected("agents_repository_name_unsupported"))?;
+        if path.is_empty() || path.starts_with(&state) {
+            continue;
+        }
+        if path.ends_with('/') || looks_secret(root, path) {
+            plan.left_out.push(path.to_owned());
+        } else {
+            plan.committed.push(path.to_owned());
+        }
+        if plan.committed.len() + plan.left_out.len() > FILES_MAX {
+            return Err(rejected("agents_repository_too_many_files"));
+        }
+    }
+    plan.committed.sort();
+    plan.left_out.sort();
+    Ok(plan)
+}
+
+/// Writes the empty repository git init would, by hand, since the host's git may not.
+fn init(root: &Path) -> Result<(), &'static str> {
+    const FAILED: &str = "agents_repository_failed";
+    let failed = |_| FAILED;
+    let git = root.join(".git");
+    fs::create_dir(&git).map_err(failed)?;
+    for folder in [
+        "objects/info",
+        "objects/pack",
+        "refs/heads",
+        "refs/tags",
+        "info",
+    ] {
+        fs::create_dir_all(git.join(folder)).map_err(failed)?;
+    }
+    fs::write(git.join("HEAD"), format!("ref: refs/heads/{BRANCH}\n")).map_err(failed)?;
+    fs::write(
+        git.join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+    )
+    .map_err(failed)
+}
+
+fn exclude(root: &Path, paths: &[String]) -> Result<(), &'static str> {
+    const FAILED: &str = "agents_repository_failed";
+    let info = root.join(".git/info");
+    fs::create_dir_all(&info).map_err(|_| FAILED)?;
+    let file = info.join("exclude");
+    if fs::symlink_metadata(&file).is_ok_and(|found| !found.is_file()) {
+        return Err(FAILED);
+    }
+    let mut text = String::from("\n");
+    for path in paths {
+        text.push_str(&exclude_line(path));
+        text.push('\n');
+    }
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(file)
+        .and_then(|mut open| open.write_all(text.as_bytes()))
+        .map_err(|_| FAILED)
+}
+
+/// Commits exactly the planned files as the first commit of the folder's branch. Inputs:
+/// the git, the folder and the plan. Output: the commit, or the refusal, with no ref
+/// written.
+fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
+    let branch = git.current_branch().map_err(failed)?;
+    exclude(root, &plan.left_out).map_err(failed)?;
+    git.worktrees_folder().map_err(failed)?;
+    let name = format!("first-{}", std::process::id());
+    let index = OwnerIndex::take(root, &name, &branch).map_err(failed)?;
+    index.emptied().map_err(failed)?;
+    let lease: Lease = index.lease();
+    git.no_programs(&lease).map_err(failed)?;
+    git.output(&Verb::StageAll {
+        lease: lease.clone(),
+    })
+    .map_err(failed)?;
+    let tree = git.id(&Verb::WriteTree { lease }).map_err(failed)?;
+    let added = git
+        .output(&Verb::ChangedTree {
+            from: EMPTY_TREE.to_owned(),
+            to: tree.clone(),
+        })
+        .map_err(failed)?;
+    let mut added: Vec<&[u8]> = added
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty() && !field.starts_with(b":"))
+        .collect();
+    added.sort_unstable();
+    if !added
+        .iter()
+        .copied()
+        .eq(plan.committed.iter().map(String::as_bytes))
+    {
+        return Err(rejected("agents_repository_changed"));
+    }
+    let commit = git
+        .id(&Verb::RootCommit {
+            tree,
+            identity: git.owner_identity().map_err(failed)?,
+            message: "Start project".to_owned(),
+        })
+        .map_err(failed)?;
+    let head = root.join(".git/refs/heads").join(&branch);
+    let written = head
+        .parent()
+        .ok_or(())
+        .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
+        .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
+    written.map_err(|()| failed("agents_repository_failed"))?;
+    index.install().map_err(failed)?;
+    Ok(commit)
+}
+
+impl AgentCaps {
+    /// What agents find in a project's folder, and what a first commit there would hold.
+    pub(super) fn repository_of(&self, project: &str) -> Result<Repository, Refusal> {
+        let root = self.project_root(project)?;
+        let git = self.git(&root);
+        let found = found(&git, &root)?;
+        let plan = match found {
+            Found::Ready => Plan {
+                committed: Vec::new(),
+                left_out: Vec::new(),
+            },
+            Found::None | Found::Empty => plan(&git, &root)?,
+        };
+        Ok(Repository {
+            state: found.id().to_owned(),
+            files: u32::try_from(plan.committed.len()).unwrap_or(u32::MAX),
+            commit: plan.commit_lines(),
+            left_out: plan.left_out_lines(),
+            digest: plan.digest(),
+        })
+    }
+
+    /// Makes the folder a repository with its first commit, as the owner confirmed it: the
+    /// lists and the digest must still be those of the folder. A repository made here is
+    /// removed again when the commit fails.
+    pub(super) fn created_repository(
+        &self,
+        project: &str,
+        commit_lines: &[String],
+        left_out: &[String],
+        digest: &str,
+    ) -> Result<Accepted, Refusal> {
+        let root = self.project_root(project)?;
+        let _held = self.held();
+        let git = self.git(&root);
+        let found = found(&git, &root)?;
+        if matches!(found, Found::Ready) {
+            return Err(rejected("agents_repository_exists"));
+        }
+        let plan = plan(&git, &root)?;
+        if plan.commit_lines() != commit_lines
+            || plan.left_out_lines() != left_out
+            || plan.digest() != digest
+        {
+            return Err(rejected("agents_repository_changed"));
+        }
+        let made = matches!(found, Found::None);
+        if made {
+            init(&root).map_err(failed)?;
+        }
+        let done = commit(&git, &root, &plan);
+        if done.is_err() && made {
+            let _ = fs::remove_dir_all(root.join(".git"));
+        }
+        Ok(Accepted { commit: done? })
+    }
+}

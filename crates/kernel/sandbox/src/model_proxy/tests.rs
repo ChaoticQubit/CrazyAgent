@@ -1,4 +1,14 @@
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::net::{SandboxNetwork, SandboxRemote};
+#[cfg(target_os = "macos")]
+use crate::profile::ProjectSandbox;
+#[cfg(target_os = "macos")]
+use crate::profile::installed::InstalledSandbox;
+#[cfg(target_os = "macos")]
+use crate::settings::{LinuxStrict, LinuxSupervisor};
+#[cfg(target_os = "macos")]
+use crate::test_hooks::STAND_IN;
 
 /// Builds one TLS record holding a ClientHello as a client sends it, with a server_name
 /// extension for `name` when given and one other extension before it. Input: the name.
@@ -769,4 +779,159 @@ fn dropping_an_idle_proxy_stops_its_accept_thread_at_once() {
     drop(proxy);
     let took = started.elapsed();
     assert!(took < Duration::from_millis(50), "dropping took {took:?}");
+}
+
+/// Answers `GET /hop` with a redirect to a private name and any other request with a fixed
+/// body, one connection at a time.
+#[cfg(target_os = "macos")]
+#[expect(clippy::disallowed_methods, reason = "a test fixture")]
+fn web_fixture() -> u16 {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let mut client = client.unwrap();
+            let mut read = [0u8; 2048];
+            let got = client.read(&mut read).unwrap_or(0);
+            let reply = if read[..got].starts_with(b"GET /hop") {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://lan.test:{port}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            } else {
+                "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nfixture-answer"
+                    .to_owned()
+            };
+            let _ = client.write_all(reply.as_bytes());
+        }
+    });
+    port
+}
+
+/// Names for the fixture and for addresses a proxy must refuse. `turns.test` gives the
+/// fixture on its first lookup and a private address afterwards.
+#[cfg(target_os = "macos")]
+fn web_names(name: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    static TURNS: AtomicUsize = AtomicUsize::new(0);
+    let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), port);
+    Ok(match name {
+        "allowed.test" => vec![at("127.0.0.1")],
+        "turns.test" if TURNS.fetch_add(1, Ordering::SeqCst) == 0 => vec![at("127.0.0.1")],
+        "turns.test" | "lan.test" => vec![at("10.0.0.1")],
+        "meta.test" => vec![at("169.254.169.254")],
+        "loop.test" => vec![at("::1")],
+        "mixed.test" => vec![at("127.0.0.1"), at("192.168.1.1")],
+        _ => Vec::new(),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn fixture_or_public(address: IpAddr) -> bool {
+    address == IpAddr::V4(Ipv4Addr::LOCALHOST) || public_address(address)
+}
+
+/// A real program in a sandbox that reaches only its proxy gets an answer from an allowed
+/// host, is refused every private, loopback and metadata name, also after a redirect or a
+/// changed lookup, and cannot connect to anything without the proxy.
+#[cfg(target_os = "macos")]
+#[test]
+#[expect(clippy::disallowed_methods, reason = "a test fixture")]
+fn a_sandboxed_program_reaches_the_web_only_as_the_proxy_rule_allows() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap();
+    let [project, home, tmp] = ["project", "home", "tmp"].map(|name| {
+        let folder = root.join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    });
+    let fixture = web_fixture();
+    let rule = |web| web::Rule {
+        web,
+        lookup: Some(web_names),
+        may: fixture_or_public,
+    };
+    let proxy =
+        |web| ModelProxy::start(7, Vec::new(), None, &[], false, Some(rule(web))).expect("a proxy");
+    let (any, https) = (proxy(Web::Any), proxy(Web::Https));
+    let run = |through: &ModelProxy, extra: &[&str], url: String| {
+        let remotes = vec![SandboxRemote::Loopback(through.port())];
+        let sandbox = ProjectSandbox::new(
+            &STAND_IN,
+            &project,
+            &home,
+            &tmp,
+            SandboxNetwork::Only(remotes),
+        )
+        .expect("a sandbox");
+        let installed = InstalledSandbox::install(
+            sandbox,
+            &root.join("profile.sb"),
+            LinuxSupervisor::On,
+            LinuxStrict::Off,
+        )
+        .expect("installed");
+        let mut curl = std::process::Command::new("/usr/bin/curl");
+        curl.args(["-q", "-sS", "-L", "--max-time", "10", "-p", "-x"])
+            .arg(format!("http://127.0.0.1:{}", through.port()))
+            .args(extra)
+            .arg(url)
+            .current_dir(&project);
+        let done = installed.wrap(&curl).expect("wrapped").output().unwrap();
+        (
+            done.status.success(),
+            String::from_utf8_lossy(&done.stdout).into_owned(),
+            String::from_utf8_lossy(&done.stderr).into_owned(),
+        )
+    };
+    let url = |name: &str, path: &str| format!("http://{name}:{fixture}{path}");
+
+    let (ok, body, error) = run(&any, &[], url("allowed.test", "/"));
+    assert!(ok && body == "fixture-answer", "{body} {error}");
+    for name in ["lan.test", "meta.test", "loop.test", "mixed.test"] {
+        let (ok, body, error) = run(&any, &[], url(name, "/"));
+        assert!(
+            !ok && body.is_empty() && error.contains("403"),
+            "{name} {error}"
+        );
+    }
+    let (ok, body, error) = run(&any, &[], url("allowed.test", "/hop"));
+    assert!(
+        !ok && body.is_empty() && error.contains("403"),
+        "{body} {error}"
+    );
+    let (ok, body, error) = run(&any, &[], url("turns.test", "/"));
+    assert!(ok && body == "fixture-answer", "{body} {error}");
+    let (ok, _, error) = run(&any, &[], url("turns.test", "/"));
+    assert!(!ok && error.contains("403"), "{error}");
+    let (ok, body, error) = run(
+        &any,
+        &["--noproxy", "*"],
+        format!("http://127.0.0.1:{fixture}/"),
+    );
+    assert!(!ok && body.is_empty(), "{body} {error}");
+    let (ok, body, error) = run(&https, &[], url("allowed.test", "/"));
+    assert!(
+        !ok && body.is_empty() && error.contains("403"),
+        "{body} {error}"
+    );
+}
+
+#[test]
+fn a_web_address_is_public_and_never_this_machine() {
+    for refused in [
+        "127.0.0.1",
+        "::1",
+        "::ffff:127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "100.64.0.1",
+        "169.254.169.254",
+        "100.100.100.200",
+        "fe80::1",
+        "fd00::1",
+        "0.0.0.0",
+    ] {
+        assert!(!public_address(refused.parse().unwrap()), "{refused}");
+    }
+    assert!(public_address("93.184.216.34".parse().unwrap()));
 }

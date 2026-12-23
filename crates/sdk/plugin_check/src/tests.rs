@@ -113,18 +113,18 @@ fn the_canonical_build_rs_is_what_the_plugins_carry() {
 
 #[test]
 fn a_manifest_permission_list_is_read() {
-    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/t2/agent-quit");
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../plugins/t2/app-settings");
     assert_eq!(
         read_manifest(&plugin),
         Ok(Manifest {
-            plugin: "agent-quit".to_owned(),
+            plugin: "app-settings".to_owned(),
             tier: "t2".to_owned(),
             kind: "setting".to_owned(),
             version: 1,
-            permissions: vec!["settings.write".to_owned()],
+            permissions: vec!["settings.write".to_owned(), "update.write".to_owned()],
             net: None,
             essential: true,
-            capabilities: Vec::new(),
+            capabilities: vec!["app_settings".to_owned()],
             subscribes: Vec::new(),
             code: None,
             ui: None,

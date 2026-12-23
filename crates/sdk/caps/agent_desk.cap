@@ -4,6 +4,7 @@ type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
 type BranchList { items: list<text> }
+type Repository { state: text, files: u32, commit: list<text>, left_out: list<text>, digest: text }
 enum CleanupMode { after_days, once_landed, manual }
 type CleanupSettings { mode: CleanupMode, days: u16 }
 enum LandingMode { squash, merge }
@@ -89,6 +90,17 @@ capability agent_desk.branches(project: text) -> BranchList
   needs: agent_desk.read
   access: read
   words: "See your agents and what they changed"
+capability agent_desk.repository(project: text) -> Repository
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.create_repository(project: text, commit: list<text>, left_out: list<text>, digest: text) -> Accepted
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Make your project a git repository; commit what is listed, keep out what is left out"
 capability agent_desk.commit_owner_files(project: text, message: text) -> Accepted
   tier: t2
   needs: agent_desk.confirm

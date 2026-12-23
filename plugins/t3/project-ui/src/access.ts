@@ -3,6 +3,7 @@ import { get, save } from "../../../../crates/sdk/ts/src/generated/project_polic
 import type { StoredPolicy } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { choicesSection, forgetChoices, saveChoices } from "./choices.ts";
 import { codeOf } from "./common.ts";
 
 type Kind = "read" | "hidden";
@@ -39,6 +40,7 @@ export function forgetAccess(): void {
   shown = null;
   drafts = {};
   note = "";
+  forgetChoices();
 }
 
 const stored = (held: StoredPolicy, kind: Kind): readonly string[] =>
@@ -86,6 +88,7 @@ export async function accessSection(host: Host, project: string, mac: boolean): 
   }
   return stack(
     heading("Agent access"),
+    await choicesSection(host, project),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0]!),
     folders(read.value, LISTS[1]!),
@@ -123,6 +126,7 @@ async function commit(host: Host, project: string, held: StoredPolicy, kind: Kin
  * policy and the other list as they are. Inputs: the host, the project id, the action id and
  * the named inputs. Output: none. */
 export async function accessAct(host: Host, project: string, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
+  if (id === "access-save" && shown !== null) await saveChoices(host, project, shown, inputs);
   const kind: Kind | null = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
   note = "";

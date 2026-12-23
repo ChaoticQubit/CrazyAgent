@@ -199,7 +199,7 @@ test("the Windows CI job is off until v2.2.1: an if that is always false skips i
   assert(windows.includes("    name: Windows lint and tests (off until v2.2.1)"));
   assert.deepEqual(windows.filter((line) => /^ {4}if:/.test(line)), ["    if: ${{ false }}"], "the job never runs");
   assert(windows.includes("    continue-on-error: true"));
-  assert(windows.includes("          cargo test -p crazyagent --locked --offline --test windows_terminal"), "the job body is kept");
+  assert(windows.includes("        run: cargo test -p crazyagent-win-sandbox --locked --offline"), "the job body is kept");
   assert.equal(windows.filter((line) => line.includes("continue-on-error")).length, 1, "no Windows step hides its own failure");
   for (const job of ["linux", "macos"]) assert(!block(jobs, 2, job).some((line) => line.includes("continue-on-error")), job);
 });
@@ -288,31 +288,6 @@ test("no release step pipes a tool into grep -q, since under pipefail an early g
   assert.match(stage, /\$\{tmux\[@\]\+"\$\{tmux\[@\]\}"\}/, "an empty tmux list expands to nothing under set -u on any bash");
 });
 
-test("the committed context-mode lock CI installs from holds the default pack's version and hash and pins every package by hash from the npm registry", async () => {
-  const root = new URL("../../", import.meta.url);
-  const pack = await readFile(new URL("crates/crazyagent/src/setup/pack.toml", root), "utf8");
-  const entry = pack.split("[[entries]]").find((block) => /^id = "context-mode"$/m.test(block));
-  const version = entry?.match(/^install = ".*\bcontext-mode@([0-9]+\.[0-9]+\.[0-9]+) /m)?.[1];
-  const integrity = entry?.match(/^integrity = "(sha512-[A-Za-z0-9+/]+=*)"$/m)?.[1];
-  assert(version && integrity, "the default pack pins an exact context-mode");
-  const manifest = JSON.parse(await readFile(new URL(".github/ci/context-mode/package.json", root), "utf8"));
-  assert.deepEqual(manifest.dependencies, { "context-mode": version });
-  assert.equal(manifest.private, true);
-  const lock = JSON.parse(await readFile(new URL(".github/ci/context-mode/package-lock.json", root), "utf8"));
-  assert.equal(lock.lockfileVersion, 3);
-  assert.equal(lock.name, manifest.name);
-  assert.deepEqual(lock.packages[""].dependencies, manifest.dependencies);
-  assert.equal(lock.packages["node_modules/context-mode"].version, version);
-  assert.equal(lock.packages["node_modules/context-mode"].integrity, integrity);
-  const packages = Object.entries(lock.packages).filter(([path]) => path !== "");
-  assert(packages.length > 1 && packages.length < 1000, `${packages.length} packages`);
-  for (const [path, locked] of packages) {
-    assert.match(locked.integrity ?? "", /^sha512-[A-Za-z0-9+/]+=*$/, `${path} is pinned by hash`);
-    assert.equal(new URL(locked.resolved).origin, "https://registry.npmjs.org", `${path} comes from the npm registry`);
-    assert.notEqual(locked.link, true, `${path} is no link`);
-  }
-});
-
 /**
  * Returns the value of one workflow-level `env:` entry.
  * Inputs: the workflow text and the variable name. Output: the text after `NAME: ` on its one line.
@@ -323,26 +298,10 @@ function envValue(workflowText, name) {
   return lines[0].slice(`  ${name}: `.length);
 }
 
-test("make test and test-rust-selected give every cargo test the native-auth host, desktop tests included", async () => {
-  const lines = (await readFile(new URL("../../Makefile", import.meta.url), "utf8")).split("\n");
-  const exported = new Set(lines.flatMap((line) => {
-    const match = /^([a-z -]+): export CRAZYAGENT_TEST_NATIVE_AUTH_HOST = \S/.exec(line);
-    return match ? match[1].trim().split(/\s+/) : [];
-  }));
-  for (const target of ["test", "test-rust-selected"]) {
-    const start = lines.findIndex((line) => line.startsWith(`${target}:`) && !line.includes(" export "));
-    assert(start >= 0, target);
-    const end = lines.findIndex((line, index) => index > start && !line.startsWith("\t"));
-    const tests = lines.slice(start + 1, end).filter((line) => /\bcargo test\b/.test(line));
-    assert(tests.length > 0, target);
-    for (const line of tests) assert(exported.has(target) || line.includes("CRAZYAGENT_TEST_NATIVE_AUTH_HOST="), `${target}: ${line.trim()}`);
-  }
-});
-
 test("Rust tests make their temp folders under the canonical /tmp, which also exists on Linux CI, never under /private/tmp", async () => {
   const root = new URL("../../", import.meta.url);
   const found = [];
-  for (const base of ["crates", "apps/desktop/src-tauri/src", "apps/desktop/src-tauri/tests"]) {
+  for (const base of ["crates", "apps"]) {
     for (const name of await readdir(new URL(base, root), { recursive: true })) {
       if (!name.endsWith(".rs")) continue;
       const text = await readFile(new URL(`${base}/${name}`, root), "utf8");
@@ -390,167 +349,6 @@ test("macOS release signing keeps the certificate in a job keychain under RUNNER
 });
 
 /**
- * Reads one test exclusion list of the CI workflow's top-level env.
- * Inputs: the workflow text and the list's name. Output: the set of excluded target names,
- * from the key's own line and every following line indented deeper than the key.
- */
-function excluded(text, name) {
-  const lines = text.split("\n");
-  const start = lines.findIndex((line) => line.startsWith(`  ${name}:`));
-  assert(start >= 0, `no ${name} in the CI env`);
-  const end = lines.findIndex((line, index) => index > start && line.length - line.trimStart().length <= 2);
-  return new Set([lines[start].slice(lines[start].indexOf(":") + 1), ...lines.slice(start + 1, end)].join(" ").split(/\s+/).filter((word) => word && word !== ">-"));
-}
-
-test("every Rust test target that needs the staged RCLI host is left out of CI and the test farm, which stage none", async () => {
-  const ci = await workflow("ci.yml");
-  const farm = await workflow("tests.yml");
-  const root = new URL("../../", import.meta.url);
-  let needing = 0;
-  for (const [folder, text, list] of [
-    ["crates/crazyagent/tests/", ci, "ENGINE_TESTS_EXCLUDE"], ["apps/desktop/src-tauri/tests/", ci, "DESKTOP_TESTS_EXCLUDE"],
-    ["crates/crazyagent/tests/", farm, "FARM_ENGINE_EXCLUDE"], ["apps/desktop/src-tauri/tests/", farm, "FARM_DESKTOP_EXCLUDE"],
-  ]) {
-    const skipped = excluded(text, list);
-    for (const name of (await readdir(new URL(folder, root))).filter((name) => name.endsWith(".rs"))) {
-      if (!(await readFile(new URL(folder + name, root), "utf8")).includes("CRAZYAGENT_RCLI")) continue;
-      needing += 1;
-      assert(skipped.has(name.slice(0, -3)), `${folder}${name} reads CRAZYAGENT_RCLI but is not in ${list}`);
-    }
-  }
-  assert(needing > 1, "the check found the tests that need the RCLI host");
-});
-
-/**
- * Finds the functions in one Rust test file that read `name`: one entry per function, holding
- * its test row when it is a plain unindented `fn` or `async fn` under a test attribute, else
- * no row, so the read counts for the whole target. Inputs: the file text and the name.
- * Output: the entries, in file order.
- */
-function readersOf(text, name) {
-  const readers = new Map();
-  for (const { index } of text.matchAll(new RegExp(name, "g"))) {
-    const before = text.slice(0, index);
-    const fn = [...before.matchAll(/^([ \t]*)([^\n]*?)\bfn (\w+)\s*[(<]/gm)].at(-1);
-    const plain = fn !== undefined && fn[1] === "" && (fn[2] === "" || fn[2] === "async ");
-    const row = plain && /#\[(?:tokio::)?test[^\]\n]*\]\s*$/.test(before.slice(0, fn.index)) ? fn[3] : undefined;
-    readers.set(fn === undefined ? -1 : fn.index, { row });
-  }
-  assert(readers.size <= text.split(name).length - 1);
-  return [...readers.values()];
-}
-
-/**
- * Names the test targets a file under crates/crazyagent/tests/ belongs to: its own target for
- * a top-level file, else every top-level target that declares the module folder it sits in.
- * Inputs: the path relative to that folder and the top-level files' texts by target. Output:
- * the target names.
- */
-function targetsOf(path, tops) {
-  const parts = path.split(/[\\/]/);
-  if (parts.length === 1) return [path.slice(0, -3)];
-  const module = new RegExp(`^\\s*(?:pub\\s+)?mod ${parts[0]};`, "m");
-  return [...tops].filter(([, text]) => module.test(text)).map(([target]) => target);
-}
-
-test("the srt guard credits a read to a test row only when it sits in that row's own unindented fn, and counts readers, not mentions (#499 F1)", () => {
-  const row = "#[test]\nfn a() {\n    let srt = std::env::var_os(\"CRAZYAGENT_SRT\").expect(\"CRAZYAGENT_SRT\");\n}\n";
-  assert.deepEqual(readersOf(row, "CRAZYAGENT_SRT"), [{ row: "a" }], "two mentions in one row are one reader");
-  assert.deepEqual(readersOf("#[tokio::test(flavor = \"multi_thread\")]\nasync fn b() {\n    CRAZYAGENT_SRT;\n}\n", "CRAZYAGENT_SRT"), [{ row: "b" }]);
-  for (const [label, helper] of [
-    ["an impl helper", "struct Fixture;\nimpl Fixture {\n    fn srt() {\n        CRAZYAGENT_SRT;\n    }\n}\n"],
-    ["a pub helper", "pub fn srt() {\n    CRAZYAGENT_SRT;\n}\n"],
-    ["a pub(crate) helper", "pub(crate) fn srt() {\n    CRAZYAGENT_SRT;\n}\n"],
-    ["a const helper", "const fn srt() {\n    CRAZYAGENT_SRT;\n}\n"],
-    ["a row inside a module", "mod inner {\n    #[test]\n    fn c() {\n        CRAZYAGENT_SRT;\n    }\n}\n"],
-  ]) {
-    assert.deepEqual(readersOf(`#[test]\nfn a() {}\n${helper}`, "CRAZYAGENT_SRT"), [{ row: undefined }], `${label} after a row counts for the whole target`);
-  }
-  const tops = new Map([["e2e_add_existing", "mod e2e_support;\n"], ["onboarding", "#![cfg(unix)]\n\nmod research_support;\n"], ["harness_catalog_owner", "fn a() {}\n"]]);
-  assert.deepEqual(targetsOf("e2e_support/mod.rs", tops), ["e2e_add_existing"], "a support module counts for every target that declares it");
-  assert.deepEqual(targetsOf("research_support/fixtures/mod.rs", tops), ["onboarding"]);
-  assert.deepEqual(targetsOf("harness_catalog_owner.rs", tops), ["harness_catalog_owner"]);
-  assert.deepEqual(targetsOf("orphan/mod.rs", tops), [], "a module no target declares names none, which the guard refuses");
-});
-
-test("every Rust test that reads the leader-verified srt path is left out of CI and the test farm, which set no CRAZYAGENT_SRT", async () => {
-  const lists = [[await workflow("ci.yml"), "ENGINE_TESTS_EXCLUDE"], [await workflow("tests.yml"), "FARM_ENGINE_EXCLUDE"]];
-  const folder = new URL("../../crates/crazyagent/tests/", import.meta.url);
-  const names = (await readdir(folder, { recursive: true })).filter((name) => name.endsWith(".rs"));
-  const texts = new Map();
-  for (const name of names) texts.set(name, await readFile(new URL(name.replaceAll("\\", "/"), folder), "utf8"));
-  const tops = new Map([...texts].filter(([name]) => !/[\\/]/.test(name)).map(([name, text]) => [name.slice(0, -3), text]));
-  let readers = 0;
-  for (const [name, text] of texts) {
-    const targets = targetsOf(name, tops);
-    for (const reader of readersOf(text, "CRAZYAGENT_SRT")) {
-      readers += 1;
-      assert(targets.length > 0, `${name} reads CRAZYAGENT_SRT in a module no test target declares`);
-      const nested = /[\\/]/.test(name);
-      for (const target of targets) {
-        const row = reader.row === undefined || nested ? undefined : `${target}/${reader.row}`;
-        for (const [workflowText, list] of lists) {
-          const skipped = excluded(workflowText, list);
-          assert(skipped.has(target) || (row !== undefined && skipped.has(row)), `${name} reads CRAZYAGENT_SRT ${row ? `in ${row}` : `outside a test row, so the whole ${target} target`} but is not in ${list}`);
-        }
-      }
-    }
-  }
-  assert(readers >= 2, "the check found both functions that read CRAZYAGENT_SRT, qualification_boundary's row and worker_engine_boundary's");
-});
-
-test("every engine and desktop row or target CI or the test farm leaves out, for all jobs or one, names a real test, so no exclusion goes stale", async () => {
-  const ci = await workflow("ci.yml");
-  const farm = await workflow("tests.yml");
-  const jobs = block(ci, 0, "jobs").join("\n");
-  const job = (name) => block(jobs, 2, name).join("\n").replace(/^ {4}/gm, "");
-  const root = new URL("../../", import.meta.url);
-  const source = async (path) => readFile(new URL(path, root), "utf8");
-  const library = async (folder) => {
-    const texts = [];
-    for (const name of await readdir(new URL(folder, root), { recursive: true })) {
-      if (name.endsWith(".rs")) texts.push(await source(folder + name));
-    }
-    return texts;
-  };
-  const crates = [
-    ["crates/crazyagent/", ["ENGINE_TESTS_EXCLUDE", ci], ["PLATFORM_TESTS_EXCLUDE", job("macos")], ["PLATFORM_TESTS_EXCLUDE", job("linux")], ["FARM_ENGINE_EXCLUDE", farm]],
-    ["apps/desktop/src-tauri/", ["DESKTOP_TESTS_EXCLUDE", ci], ["FARM_DESKTOP_EXCLUDE", farm]],
-  ];
-  let rows = 0;
-  for (const [crate, ...lists] of crates) {
-    const texts = await library(`${crate}src/`);
-    for (const [list, text] of lists) {
-      for (const entry of excluded(text, list)) {
-        if (entry.includes("::")) {
-          const row = entry.split("::").at(-1);
-          assert(texts.some((text) => text.includes(`fn ${row}(`)), `${list} ${entry} is no library row of ${crate}`);
-          rows += 1;
-          continue;
-        }
-        const [target, row] = entry.split("/");
-        const file = await source(`${crate}tests/${target}.rs`).catch(() => assert.fail(`${list} ${entry} names no target ${crate}tests/${target}.rs`));
-        assert(row === undefined || file.includes(`fn ${row}(`), `${list} ${entry} is no row of ${crate}tests/${target}.rs`);
-        rows += row === undefined ? 0 : 1;
-      }
-    }
-  }
-  assert(rows > 20, "the check found the excluded rows");
-});
-
-test("every live Rust test target, named *_live, is left out of CI and the test farm, which have no live accounts, harnesses or local models", async () => {
-  const folder = new URL("../../crates/crazyagent/tests/", import.meta.url);
-  const live = (await readdir(folder)).filter((name) => name.endsWith("_live.rs")).map((name) => name.slice(0, -3));
-  assert(live.includes("codex_bridge_live"), "the check found the live targets");
-  for (const [file, list] of [["ci.yml", "ENGINE_TESTS_EXCLUDE"], ["tests.yml", "FARM_ENGINE_EXCLUDE"]]) {
-    const skipped = excluded(await workflow(file), list);
-    for (const name of live) {
-      assert(skipped.has(name), `crates/crazyagent/tests/${name}.rs is a live target but is not in ${file} ${list}`);
-    }
-  }
-});
-
-/**
  * Lists the matrix entries of one job, read from its `include:` list in block form: an entry
  * starts with `- key: value` at 10-space indent and goes on with `key: value` at 12.
  * Inputs: the workflow text and the job name. Output: one object of strings per entry.
@@ -574,6 +372,18 @@ function matrixEntries(workflowText, job) {
 const FARM_OS = Object.freeze(["linux", "macos", "windows"]);
 
 /**
+ * Reads one list of a workflow's top-level env. Inputs: the workflow text and the list's name.
+ * Output: its words, from the key's own line and every following line indented deeper.
+ */
+function envList(text, name) {
+  const lines = text.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`  ${name}:`));
+  assert(start >= 0, `no ${name} in the workflow env`);
+  const end = lines.findIndex((line, index) => index > start && line.length - line.trimStart().length <= 2);
+  return new Set([lines[start].slice(lines[start].indexOf(":") + 1), ...lines.slice(start + 1, end)].join(" ").split(/\s+/).filter((word) => word && word !== ">-"));
+}
+
+/**
  * Lists the matrix entries of one test farm job kind across its per-OS jobs, `<kind>-<os>`.
  * Inputs: the workflow text and the kind, build or rust. Output: the entries, Linux first.
  */
@@ -589,7 +399,7 @@ test("the test farm runs on a pushed integration batch or on demand, never for a
   assert.deepEqual(block(farm, 0, "permissions").filter(Boolean), ["permissions:", "  contents: read"]);
   assert.doesNotMatch(farm, /^ {4}permissions:/m, "no job widens the token");
   const jobs = jobsOf(farm).map(({ name }) => name);
-  assert.deepEqual(jobs, [...FARM_OS.map((os) => `build-${os}`), ...FARM_OS.map((os) => `rust-${os}`), "windows-standard-user", "rust-model-servers", "node", "typecheck", "report"]);
+  assert.deepEqual(jobs, [...FARM_OS.map((os) => `build-${os}`), ...FARM_OS.map((os) => `rust-${os}`), "node", "typecheck", "report"]);
   for (const job of jobs) {
     const [first] = steps(farm, job);
     assert(first.startsWith("      - name: Refuse a runner that is not GitHub-hosted\n"), job);
@@ -601,7 +411,7 @@ test("the test farm runs on a pushed integration batch or on demand, never for a
 test("the test farm keeps one Rust cache per OS and lockfile, saved only from master, and no other cache, so it fits the free 10 GB beside ci.yml (DEC-191)", async () => {
   const farm = await workflow("tests.yml");
   const texts = [farm, ...(await localActions()).map(({ text }) => text)];
-  assert.deepEqual(texts.join("\n").split("\n").filter((line) => /uses: (Swatinem\/rust-cache|actions\/cache(\/[a-z]+)?)@|^\s+cache(-dependency-path)?:/.test(line)).map((line) => line.trim()), ["uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9", "- uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"]);
+  assert.deepEqual(texts.join("\n").split("\n").filter((line) => /uses: (Swatinem\/rust-cache|actions\/cache(\/[a-z]+)?)@|^\s+cache(-dependency-path)?:/.test(line)).map((line) => line.trim()), ["- uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0"]);
   const archive = actionSteps(await farmAction("rust-archive"));
   const cache = archive.find((step) => step.includes("Swatinem/rust-cache@"));
   assert.deepEqual(cache.split("\n").slice(1).map((line) => line.trim()), ["with:", "prefix-key: farm", "shared-key: ${{ inputs.os }}", "add-job-id-key: false", "add-rust-environment-hash-key: false", "cache-bin: false", "save-if: ${{ github.ref == 'refs/heads/master' }}"]);
@@ -625,7 +435,7 @@ test("every test farm part is one matrix entry that uploads one JUnit report, ev
     }
   }
   const parts = [...rust.map((entry) => `${entry.os}-rust-${entry.part}`), ...node.map((entry) => `${entry.os}-node-${entry.part}`), "linux-bun-1", ...[...jobs.matchAll(/^ {10}name: farm-junit-([a-z0-9-]+)$/gm)].map((match) => match[1])];
-  assert.deepEqual([...excluded(farm, "FARM_PARTS")].sort(), parts.sort(), "the report expects exactly the parts the matrices run");
+  assert.deepEqual([...envList(farm, "FARM_PARTS")].sort(), parts.sort(), "the report expects exactly the parts the matrices run");
   const report = (all, label, name) => {
     const keep = all.findIndex((step) => /^ *- name: Keep a JUnit report for this part\n *if: always\(\)\n/.test(step));
     assert(keep >= 0 && all[keep].includes('if [ ! -s "$FARM_JUNIT" ]; then'), `${label} writes a failing report when none was written`);
@@ -731,7 +541,7 @@ test("the test farm installs tmux only from pinned, checked sources: the Linux t
   assert(farm.includes(`  TMUX_VERSION: "${pinned}"\n`), "the Linux build and the release script pin one tmux version");
 });
 
-test("the macOS Rust shards select Xcode 26.3 after tmux is built and check that the git the engine finds, through xcrun with a cleared environment, meets the landing floor in landing/git.rs, since the runner's default Xcode 16.4 git is older (DEC-191)", async () => {
+test("the macOS Rust shards select Xcode 26.3 after tmux is built and check that the git the engine finds, through xcrun with a cleared environment, meets the landing floor of 2.40, since the runner's default Xcode 16.4 git is older (DEC-191)", async () => {
   const farm = await workflow("tests.yml");
   const all = steps(farm, "rust-macos");
   const at = all.findIndex((step) => step.startsWith("      - name: Select Xcode 26.3, whose git the engine runs\n"));
@@ -739,8 +549,7 @@ test("the macOS Rust shards select Xcode 26.3 after tmux is built and check that
   const select = all[at];
   assert(select.includes("          sudo xcode-select -s /Applications/Xcode_26.3.app\n"));
   assert(select.includes('          git="$(env -i PATH=/usr/bin:/bin /usr/bin/xcrun --find git)"\n'), "found the way setup_git finds it");
-  const source = await readFile(new URL("../../crates/crazyagent/src/landing/git.rs", import.meta.url), "utf8");
-  const [, major, minor] = source.match(/^const VERSION_MIN: \(u32, u32\) = \((\d+), (\d+)\);$/m);
+  const [major, minor] = [2, 40];
   assert(select.includes(`          (( major > ${major} || (major == ${major} && minor >= ${minor}) )) || {`), "the check uses the engine's own floor");
   for (const os of ["linux", "windows"]) assert(!steps(farm, `rust-${os}`).some((step) => step.includes("xcode-select")), `${os} selects no Xcode`);
 });
@@ -753,13 +562,13 @@ test("the test farm macOS build gets the hosted job's 330-minute budget and two 
   assert(!/--exclude|exclude=/.test(archive), "the archive step leaves no crate out on any OS");
   assert(archive.includes("export CARGO_BUILD_JOBS=2"));
   assert(archive.includes("sysctl -n vm.swapusage"));
-  assert(archive.includes('cargo nextest archive --workspace ${FARM_ENGINE_FEATURES:+--features "$FARM_ENGINE_FEATURES"} --locked --offline'));
+  assert(archive.includes('cargo nextest archive --workspace --locked --offline'));
   assert.equal((farm + action).match(/--exclude /g), null, "no crate is left out of any archive");
   const size = actionSteps(action).find((step) => step.startsWith("    - name: Show the free disk, the target and the archive size\n"));
   assert(size.includes("hw.memsize") && size.includes("free -g"), "every build prints its CPUs and memory");
 });
 
-test("every test farm node part installs what its rows run, tmux, the locked crates and the PDF Chrome, from the same pinned steps as the Rust jobs, and stops before the job limit so its JUnit is kept (DEC-191)", async () => {
+test("every test farm node part installs what its rows run, tmux, and the locked crates, from the same pinned steps as the Rust jobs, and stops before the job limit so its JUnit is kept (DEC-191)", async () => {
   const farm = await workflow("tests.yml");
   const build = actionSteps(await farmAction("rust-archive"));
   const shard = actionSteps(await farmAction("rust-shard"));
@@ -773,10 +582,6 @@ test("every test farm node part installs what its rows run, tmux, the locked cra
     assert(at >= 0 && at < run, `${name} runs before the node suites`);
     assert.equal(stepBody(node[at]), stepBody(source[named(source, name)]), `${name} is the same step as in the Rust jobs`);
   }
-  const shell = node[named(node, "Install the pinned Chrome headless shell for the PDF rows")];
-  assert(shell.includes('echo "$HEADLESS_SHA256  $work/headless.zip" | shasum -a 256 -c -'));
-  assert(shell.includes('echo "CRAZYAGENT_PDF_CHROME=$shell" >> "$GITHUB_ENV"'));
-  for (const entry of matrixEntries(farm, "node")) assert.match(entry.headless_sha256, /^[0-9a-f]{64}$/, JSON.stringify(entry));
   const job = Number(block(block(farm, 0, "jobs").join("\n"), 2, "node").find((line) => line.startsWith("    timeout-minutes: ")).split(": ")[1]);
   const step = Number(node[run].match(/^ {8}timeout-minutes: (\d+)$/m)[1]);
   assert(step + 10 <= job, `the node run stops at ${step} min, leaving the JUnit steps time before the ${job}-min job limit`);
@@ -1443,7 +1248,7 @@ test("the secret and runner guards read every job of every workflow file, matrix
   }
   assert.deepEqual(exposed, ["release.yml:build"], "only the release build reads a secret or binds an environment");
   const actions = await localActions();
-  assert.deepEqual(actions.map(({ name }) => name), ["model-servers", "rust-archive", "rust-shard"], "the guard reads every local action");
+  assert.deepEqual(actions.map(({ name }) => name), ["rust-archive", "rust-shard"], "the guard reads every local action");
   for (const { name, text } of actions) assert.deepEqual(actionSecretLines(text), [], `.github/actions/${name} reads no secret and nothing YAML hides`);
   const composite = (line) => ["name: x", "description: x", "runs:", "  using: composite", "  steps:", line, "      shell: bash", ""].join("\n");
   assert.deepEqual(actionSecretLines(composite("    - run: echo ok")), []);

@@ -176,6 +176,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::BranchesOutput::from),
             )
         }
+        "agent_desk.repository" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::RepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_repository(p0)
+                    .map(agent_desk::RepositoryOutput::from),
+            )
+        }
+        "agent_desk.create_repository" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<agent_desk::CreateRepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_create_repository(p0, p1, p2, p3)
+                    .map(agent_desk::CreateRepositoryOutput::from),
+            )
+        }
         "agent_desk.commit_owner_files" => {
             let (p0, p1) =
                 crate::wire::call_input::<agent_desk::CommitOwnerFilesInput>(input)?.into_parts();
@@ -304,6 +319,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "agents.branches" => {
             let (p0,) = crate::wire::call_input::<agents::BranchesInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_branches(p0).map(agents::BranchesOutput::from))
+        }
+        "agents.repository" => {
+            let (p0,) = crate::wire::call_input::<agents::RepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_repository(p0)
+                    .map(agents::RepositoryOutput::from),
+            )
+        }
+        "agents.create_repository" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<agents::CreateRepositoryInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_create_repository(p0, p1, p2, p3)
+                    .map(agents::CreateRepositoryOutput::from),
+            )
         }
         "agents.commit_owner_files" => {
             let (p0, p1) =
@@ -559,6 +589,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "fs.move_home" => {
             let (p0,) = crate::wire::call_input::<fs::MoveHomeInput>(input)?.into_parts();
             crate::wire::call_output(host.fs_move_home(p0).map(fs::MoveHomeOutput::from))
+        }
+        "fs.end_home_move" => {
+            let (p0,) = crate::wire::call_input::<fs::EndHomeMoveInput>(input)?.into_parts();
+            crate::wire::call_output(host.fs_end_home_move(p0).map(fs::EndHomeMoveOutput::from))
         }
         "harness.list" => {
             crate::wire::call_input::<harness::ListInput>(input)?.into_parts();
@@ -1031,6 +1065,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<programs::PinInput>(input)?.into_parts();
             crate::wire::call_output(host.programs_pin(p0).map(programs::PinOutput::from))
         }
+        "project_policy.choices" => {
+            let (p0,) =
+                crate::wire::call_input::<project_policy::ChoicesInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.project_policy_choices(p0)
+                    .map(project_policy::ChoicesOutput::from),
+            )
+        }
         "project_policy.get" => {
             let (p0,) = crate::wire::call_input::<project_policy::GetInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1102,6 +1144,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.projects_move_project(p0, p1)
                     .map(projects::MoveProjectOutput::from),
+            )
+        }
+        "projects.end_move" => {
+            let (p0,) = crate::wire::call_input::<projects::EndMoveInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_end_move(p0)
+                    .map(projects::EndMoveOutput::from),
             )
         }
         "projects.move_home" => {
@@ -1412,6 +1461,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.undo" => Some(&super::agent_desk::UNDO),
         "agent_desk.update" => Some(&super::agent_desk::UPDATE),
         "agent_desk.branches" => Some(&super::agent_desk::BRANCHES),
+        "agent_desk.repository" => Some(&super::agent_desk::REPOSITORY),
+        "agent_desk.create_repository" => Some(&super::agent_desk::CREATE_REPOSITORY),
         "agent_desk.commit_owner_files" => Some(&super::agent_desk::COMMIT_OWNER_FILES),
         "agent_desk.finished" => Some(&super::agent_desk::FINISHED),
         "agent_desk.remove" => Some(&super::agent_desk::REMOVE),
@@ -1436,6 +1487,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.undo" => Some(&super::agents::UNDO),
         "agents.update" => Some(&super::agents::UPDATE),
         "agents.branches" => Some(&super::agents::BRANCHES),
+        "agents.repository" => Some(&super::agents::REPOSITORY),
+        "agents.create_repository" => Some(&super::agents::CREATE_REPOSITORY),
         "agents.commit_owner_files" => Some(&super::agents::COMMIT_OWNER_FILES),
         "agents.finished" => Some(&super::agents::FINISHED),
         "agents.remove" => Some(&super::agents::REMOVE),
@@ -1476,6 +1529,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "fs.watch_home" => Some(&super::fs::WATCH_HOME),
         "fs.move_project" => Some(&super::fs::MOVE_PROJECT),
         "fs.move_home" => Some(&super::fs::MOVE_HOME),
+        "fs.end_home_move" => Some(&super::fs::END_HOME_MOVE),
         "harness.list" => Some(&super::harness::LIST),
         "harness.versions" => Some(&super::harness::VERSIONS),
         "harness.find" => Some(&super::harness::FIND),
@@ -1553,6 +1607,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),
         "programs.pin" => Some(&super::programs::PIN),
+        "project_policy.choices" => Some(&super::project_policy::CHOICES),
         "project_policy.get" => Some(&super::project_policy::GET),
         "project_policy.save" => Some(&super::project_policy::SAVE),
         "project_policy.instruction_file" => Some(&super::project_policy::INSTRUCTION_FILE),
@@ -1566,6 +1621,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.adopt" => Some(&super::projects::ADOPT),
         "projects.remove" => Some(&super::projects::REMOVE),
         "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
+        "projects.end_move" => Some(&super::projects::END_MOVE),
         "projects.move_home" => Some(&super::projects::MOVE_HOME),
         "projects.roadmap" => Some(&super::projects::ROADMAP),
         "projects.roadmap_accept" => Some(&super::projects::ROADMAP_ACCEPT),

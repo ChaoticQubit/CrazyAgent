@@ -7,7 +7,8 @@ use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, ChangedFile, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, Landing, LandingMode, LeftoverList, Serve,
+    CleanupSettings, Diff, DiffFile, DiffStatus, Landing, LandingMode, LeftoverList, Repository,
+    Serve,
 };
 use sdk::generated::agents;
 
@@ -235,6 +236,36 @@ impl Serve for AgentDesk {
         check::project(&project)?;
         let found = agents::branches(host, project)?;
         Ok(BranchList { items: found.items })
+    }
+
+    fn repository(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+    ) -> Result<Repository, Refusal> {
+        check::project(&project)?;
+        let found = agents::repository(host, project)?;
+        Ok(Repository {
+            state: found.state,
+            files: found.files,
+            commit: found.commit,
+            left_out: found.left_out,
+            digest: found.digest,
+        })
+    }
+
+    fn create_repository(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        commit: alloc::vec::Vec<String>,
+        left_out: alloc::vec::Vec<String>,
+        digest: String,
+    ) -> Result<Accepted, Refusal> {
+        check::project(&project)?;
+        agents::create_repository(host, project, commit, left_out, digest).map(accepted)
     }
 
     fn commit_owner_files(

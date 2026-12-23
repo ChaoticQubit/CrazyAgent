@@ -20,7 +20,7 @@ function shard(args, extra = {}) {
     const bin = join(root, "bin");
     mkdirSync(bin);
     const record = join(root, "record");
-    writeFileSync(join(bin, "cargo"), `printf '%s\\n' "$@" > "${record}"\nprintf '%s\\n' "$CRAZYAGENT_TEST_NATIVE_AUTH_HOST" >> "${record}"\nprintf '%s\\n' "$CRAZYAGENT_FARM_REAL_STORE" >> "${record}"\n`);
+    writeFileSync(join(bin, "cargo"), `printf '%s\\n' "$@" > "${record}"\nprintf '%s\\n' "$CRAZYAGENT_FARM_REAL_STORE" >> "${record}"\n`);
     chmodSync(join(bin, "cargo"), 0o755);
     const archive = join(root, "farm-linux.tar.zst");
     writeFileSync(archive, "");
@@ -28,8 +28,6 @@ function shard(args, extra = {}) {
       PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
       GITHUB_WORKSPACE: "/work/repo",
       NEXTEST_PROFILE: "farm",
-      FARM_ENGINE_EXCLUDE: "agents_live",
-      FARM_DESKTOP_EXCLUDE: "",
       ...extra,
     };
     const run = spawnSync("bash", [SCRIPT, ...args.map((arg) => arg.replace("ARCHIVE", archive))], { cwd: REPO, env, encoding: "utf8" });
@@ -39,13 +37,13 @@ function shard(args, extra = {}) {
     } catch {
       lines = [];
     }
-    return { status: run.status, stderr: run.stderr + run.stdout, args: lines.slice(0, -2), host: lines.at(-2), store: lines.at(-1) };
+    return { status: run.status, stderr: run.stderr + run.stdout, args: lines.slice(0, -1), store: lines.at(-1) };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-test("a shard extracts the archive over the checkout, runs its slice under the farm filter, names the archived engine as the native-auth host and sets the farm real-store flag", () => {
+test("a shard extracts the archive over the checkout, runs every row of its slice and sets the farm real-store flag", () => {
   const run = shard(["ARCHIVE", "2", "4"]);
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(run.args.slice(0, 2), ["nextest", "run"]);
@@ -54,8 +52,7 @@ test("a shard extracts the archive over the checkout, runs its slice under the f
   assert.equal(flag("--extract-to"), "/work/repo");
   assert.ok(run.args.includes("--extract-overwrite"));
   assert.equal(flag("--partition"), "slice:2/4");
-  assert.equal(flag("-E"), "not (binary_id(=crazyagent::agents_live))");
-  assert.equal(run.host, "/work/repo/target/debug/crazyagent");
+  assert.ok(!run.args.includes("-E"));
   assert.equal(run.store, "1");
 });
 
@@ -66,7 +63,6 @@ test("a shard refuses a bad k/N, a missing archive or another nextest profile be
     [["ARCHIVE", "x", "4"], {}, /no k\/N/],
     [["/nowhere/farm.tar.zst", "1", "4"], {}, /no test archive/],
     [["ARCHIVE", "1", "4"], { NEXTEST_PROFILE: "default" }, /NEXTEST_PROFILE must be farm/],
-    [["ARCHIVE", "1", "4"], { FARM_ENGINE_EXCLUDE: "a/b/c" }, /exclusion/],
   ]) {
     const run = shard(args, extra);
     assert.notEqual(run.status, 0, `${args} ${JSON.stringify(extra)}`);
