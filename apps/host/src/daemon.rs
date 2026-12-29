@@ -229,7 +229,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         let editor = dispatch.editor_host();
         #[cfg(unix)]
-        editor.at_start(|name| std::env::var_os(name));
+        editor.at_start();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         let installs = dispatch.installs();

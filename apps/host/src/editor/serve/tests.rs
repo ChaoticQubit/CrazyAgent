@@ -148,7 +148,22 @@ fn saving_another_access_level_stops_the_running_editor() {
 }
 
 #[test]
-fn a_host_on_another_state_root_never_downloads_by_itself() {
+fn only_the_accounts_default_state_root_is_fetched_for_unasked() {
+    let home = Path::new("/Users/someone");
+    let default = home.join("Library/Application Support/CrazyAgent/host");
+    assert!(is_default_root(&default, home));
+    for other in [
+        home.join("CrazyAgent/project/.scratch/host"),
+        home.join("Library/Application Support/CrazyAgent"),
+        default.join("demo"),
+        PathBuf::from("/private/tmp/state"),
+    ] {
+        assert!(!is_default_root(&other, home), "{}", other.display());
+    }
+}
+
+#[test]
+fn a_host_on_a_test_root_starts_no_download() {
     let held = tempfile::tempdir().unwrap();
     let pin = Pin {
         version: "1.0.0".into(),
@@ -156,16 +171,7 @@ fn a_host_on_another_state_root_never_downloads_by_itself() {
         sha256: "0".repeat(64),
         bytes: 1,
     };
-    let host = EditorHost::with(held.path(), Ok(pin), Timing::default());
-    let home = account_home().unwrap();
-    let real = home.clone().into_os_string();
-    assert!(!host.at_start(|name| (name == "HOME").then(|| real.clone())));
-    let own = EditorHost::with(
-        &home.join("nowhere-the-test-writes"),
-        Err("editor_build_unsupported_platform"),
-        Timing::default(),
-    );
-    assert!(!own.at_start(|name| (name == "HOME").then(|| real.clone())));
-    let moved = OsString::from(held.path());
-    assert!(!host.at_start(|name| (name == "HOME").then(|| moved.clone())));
+    let host = EditorHost::with(held.path(), Ok(pin.clone()), Timing::default());
+    assert!(!host.at_start());
+    assert_eq!(host.builds.state(&pin), State::Missing);
 }

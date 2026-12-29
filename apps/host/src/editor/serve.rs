@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -156,19 +155,15 @@ impl EditorHost {
     }
 
     /// The host's start: ends what an earlier host left, and fetches the build nobody has
-    /// asked for yet, only for this account's own state root, so a host on any other never
-    /// downloads, and not soon after a failure. Input: the host's environment. Output: true
-    /// when a fetch started.
-    pub fn at_start(&self, var: impl Fn(&str) -> Option<OsString>) -> bool {
+    /// asked for yet, only for this account's default state root, so a host on any other
+    /// never downloads, and not soon after a failure. Output: true when a fetch started.
+    pub fn at_start(&self) -> bool {
         self.servers.sweep_left();
         let Ok(pin) = self.pin.clone() else {
             return false;
         };
         cfg!(target_os = "macos")
-            && var("XDG_DATA_HOME").is_none()
-            && account_home().is_some_and(|home| {
-                self.state.starts_with(&home) && var("HOME").is_some_and(|given| home == given)
-            })
+            && account_home().is_some_and(|home| is_default_root(&self.state, &home))
             && !self.builds.backing_off()
             && self.builds.ensure(pin)
     }
@@ -184,6 +179,13 @@ impl Drop for EditorHost {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// Whether a state root is the one this account's home gives when nothing moves it, whatever
+/// the host's environment says.
+fn is_default_root(state: &Path, home: &Path) -> bool {
+    let account = |name: &str| (name == "HOME").then(|| home.as_os_str().to_owned());
+    kernel_processes::host_root::host_data_root_from(account).is_some_and(|root| state == root)
 }
 
 /// The home folder this account's record names, which a changed `HOME` does not change.
