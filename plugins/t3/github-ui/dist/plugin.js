@@ -1318,6 +1318,7 @@ const SENTENCES                                      = {
   github_repo_name_invalid: "Use only letters, digits, dots, dashes and underscores in the name.",
   github_repo_name_unsupported: "That name isn't supported. Choose another one.",
   github_repo_name_taken: "A repository with that name is already there. Choose another name.",
+  github_repo_maybe_ours: "A repository with that name is there, and this publish may have made it. Check on GitHub.",
   github_repo_description_invalid: "The description is too long or has characters GitHub can't take.",
   github_repo_create_refused: "GitHub refused to create the repository. Check that you may create one under that account.",
   github_repo_not_found: "GitHub no longer shows that repository to your account.",
@@ -1340,7 +1341,8 @@ const SENTENCES                                      = {
   github_publish_shallow_clone: "This project has only part of its history. Fetch the rest, then check again.",
   github_publish_nested_repository: "A folder inside this project is its own git repository. Leave it out or remove its .git, then check again.",
   github_publish_detached: "The project isn't on a branch. Switch to a branch, then check again.",
-  github_publish_head_moved: "The branch moved since it was shown. Check again.",
+  github_publish_head_moved: "The project changed since it was shown, so nothing was sent. Check again.",
+  github_publish_files_not_seen: "Not every file could be read before you approved. Look at the list again, then approve.",
   github_publish_older_private_files: "Older commits hold files of this app's own that weren't shown. Check again.",
   github_publish_secret_found: "These files look like they hold secrets, so nothing was published.",
   github_publish_secret_in_history: "The secret is already in a commit. Remove it from the history, then check again.",
@@ -1364,6 +1366,8 @@ const SENTENCES                                      = {
   github_publish_origin_invalid: "The repository's address couldn't be saved in the project.",
   github_publish_left_empty: "You discarded the publish. The empty repository is still on GitHub.",
   github_publish_left_maybe: "You discarded the publish. A repository may still be on GitHub.",
+  github_publish_left_pushed: "You discarded the publish after your files were sent. They are on GitHub.",
+  github_publish_left_maybe_pushed: "You discarded the publish. Your files may already be on GitHub.",
   github_rules_busy: "The rules are still being changed. Wait a moment, then try again.",
   github_rules_not_published: "Publish this project from its Overview first.",
   github_rule_is_a_file: "That rule is a file written when the project is published.",
@@ -1638,13 +1642,15 @@ function inProgress(project        , open      , shown         )                
   return stopped(project, shown);
 }
 
+function leftBehind(stopped               , name        )         {
+  if (stopped === "github_publish_left_pushed") return `Your files are on GitHub in ${name}. Delete it there if you don't want it.`;
+  if (stopped === "github_publish_left_maybe_pushed") return `${name} may hold your files. Check on GitHub, and delete it if you don't want it.`;
+  if (stopped === "github_publish_left_maybe") return `${name} may be on GitHub. Check there, and delete it if you don't want it.`;
+  return `The empty repository ${name} is still on GitHub. Delete it there if you don't want it.`;
+}
+
 async function unpublished(host      , project        , shown         )                           {
-  const left = shown.left === null ? [] : [notice(
-    shown.stopped === "github_publish_left_maybe"
-      ? `${clean(shown.left)} may be on GitHub. Check there, and delete it if you don't want it.`
-      : `The empty repository ${clean(shown.left)} is still on GitHub. Delete it there if you don't want it.`,
-    "warning",
-  )];
+  const left = shown.left === null ? [] : [notice(leftBehind(shown.stopped, clean(shown.left)), "warning")];
   const offer = await prompt(host, project);
   if (!offer.ok || !offer.value) return [...left, row(press("Publish to GitHub", "open", project, "quiet"))];
   return [

@@ -209,6 +209,11 @@ test("discarding asks first and names what stays on GitHub", async () => {
   assert.deepEqual(sent(plugin, "github.publish_discard"), [{ project: PROJECT }]);
   const left = await open({ "github.publish": ok({ ...empty, left: "acme/shop", stopped: "github_publish_left_maybe" }) });
   assert.match(words(left.desktop), /acme\/shop may be on GitHub/u);
+  const pushed = await open({ "github.publish": ok({ ...empty, left: "acme/shop", stopped: "github_publish_left_pushed" }) });
+  assert.match(words(pushed.desktop), /Your files are on GitHub in acme\/shop/u);
+  const maybe = await open({ "github.publish": ok({ ...empty, left: "acme/shop", stopped: "github_publish_left_maybe_pushed" }) });
+  assert.match(words(maybe.desktop), /acme\/shop may hold your files/u);
+  for (const each of [left, pushed, maybe]) assert.doesNotMatch(words(each.desktop), /empty repository/u);
 });
 
 test("every code a publish can stop on has its own sentence", async () => {

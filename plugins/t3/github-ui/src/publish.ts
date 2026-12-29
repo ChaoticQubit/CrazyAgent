@@ -196,13 +196,16 @@ function inProgress(project: string, open: Open, shown: Publish): readonly Tree[
   return stopped(project, shown);
 }
 
+/** What a discarded publish left on GitHub. Inputs: why it stopped and the repository's name. */
+function leftBehind(stopped: string | null, name: string): string {
+  if (stopped === "github_publish_left_pushed") return `Your files are on GitHub in ${name}. Delete it there if you don't want it.`;
+  if (stopped === "github_publish_left_maybe_pushed") return `${name} may hold your files. Check on GitHub, and delete it if you don't want it.`;
+  if (stopped === "github_publish_left_maybe") return `${name} may be on GitHub. Check there, and delete it if you don't want it.`;
+  return `The empty repository ${name} is still on GitHub. Delete it there if you don't want it.`;
+}
+
 async function unpublished(host: Host, project: string, shown: Publish): Promise<readonly Tree[]> {
-  const left = shown.left === null ? [] : [notice(
-    shown.stopped === "github_publish_left_maybe"
-      ? `${clean(shown.left)} may be on GitHub. Check there, and delete it if you don't want it.`
-      : `The empty repository ${clean(shown.left)} is still on GitHub. Delete it there if you don't want it.`,
-    "warning",
-  )];
+  const left = shown.left === null ? [] : [notice(leftBehind(shown.stopped, clean(shown.left)), "warning")];
   const offer = await prompt(host, project);
   if (!offer.ok || !offer.value) return [...left, row(press("Publish to GitHub", "open", project, "quiet"))];
   return [
