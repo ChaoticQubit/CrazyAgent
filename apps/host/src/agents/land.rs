@@ -291,7 +291,7 @@ impl AgentCaps {
         if unchanged {
             return Err(rejected("agents_nothing_to_accept"));
         }
-        let landing = Self::landing_of(held, &record.project);
+        let landing = Self::landing_of(held, &record.project)?;
         let chosen = landing.branch.is_some();
         let target = landing.branch.unwrap_or_else(|| record.target.clone());
         let old = Self::tip(&git, &target, chosen).map_err(failed)?;
@@ -452,7 +452,7 @@ impl AgentCaps {
             return Err(rejected("agents_still_running"));
         }
         let git = self.git(&record.root);
-        let branch = Self::landing_of(held, &record.project)
+        let branch = Self::landing_of(held, &record.project)?
             .branch
             .unwrap_or_else(|| record.target.clone());
         let target = git.id(&Verb::BranchCommit { branch }).map_err(failed)?;

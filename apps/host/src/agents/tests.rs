@@ -206,6 +206,13 @@ impl Case {
             .expect("executable");
     }
 
+    /// The folder the agent records and the saved landing choices are in.
+    pub(super) fn records_folder(&self) -> PathBuf {
+        layout_of(&self.env)
+            .state_root()
+            .join(super::RECORDS_FOLDER)
+    }
+
     /// The provider a restarted host would build.
     pub(crate) fn restarted(&self) -> AgentCaps {
         provider(&self.env, &self.bin, &self.project, &self.accounts)

@@ -966,7 +966,7 @@ impl agents::Provide for AgentCaps {
 
     fn landing(&self, _: &'static str, project: String) -> Result<Landing, Refusal> {
         self.project_root(&project)?;
-        Ok(Self::landing_of(&self.held(), &project))
+        Self::landing_of(&self.held(), &project)
     }
 
     fn save_landing(
@@ -1146,7 +1146,7 @@ impl AgentCaps {
         let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
-        let (base, target) = match Self::landing_of(held, &project).branch {
+        let (base, target) = match Self::landing_of(held, &project)?.branch {
             Some(branch) => {
                 let tip = Verb::BranchCommit {
                     branch: branch.clone(),
