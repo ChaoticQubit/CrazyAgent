@@ -200,7 +200,17 @@ fn body(app: &App, width: u16, theme: &Theme, glyphs: &Glyphs) -> Vec<Line<'stat
         main.extend(names.map(|name| Line::raw(plain(name))));
     } else if matches!(&app.route, Route::Settings { area } if area == TERMINAL_AREA) {
         main.extend(app.terminal_lines(main_cells, theme, glyphs));
-    } else if main.is_empty() {
+    } else if let Some(name) = app.switched.away(&app.route) {
+        let words = format!("The plugin \"{}\" is switched off.", plain(name));
+        main.extend(paragraphs(&words, Role::Warning, main_cells, theme));
+        let mark = if app.focused() == Some(Item::AppPlugins) {
+            FOCUS_MARK.to_string()
+        } else {
+            String::new()
+        };
+        let link = format!("{mark}Open App plugins");
+        main.push(styled(link, Role::Accent, theme));
+    } else if main.is_empty() && !app.placed_anywhere() {
         main.push(styled(
             "This page comes in a later build.",
             Role::Muted,

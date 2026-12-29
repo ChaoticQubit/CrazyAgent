@@ -66,6 +66,13 @@ impl App {
         let Some(page) = self.hidden() else {
             return Found::default();
         };
+        let agents_off = |project: &str| {
+            let route = Route::Project {
+                id: project.to_owned(),
+                tab: AGENTS_TAB.into(),
+            };
+            self.switched.away(&route).is_some()
+        };
         let asked: String = query.chars().take(QUERY_MAX).collect();
         let current = query_of(page) == Some(asked.as_str());
         let nodes = &page.shown.page().nodes;
@@ -93,7 +100,7 @@ impl App {
                 let Some((project, id)) = agent.split_once(':') else {
                     continue;
                 };
-                if !is_id(project) || !is_id(id) {
+                if !is_id(project) || !is_id(id) || agents_off(project) {
                     continue;
                 }
                 let Some(rank) = rank(query, name) else {
@@ -115,6 +122,7 @@ impl App {
             } else if action.id.starts_with("open:file:")
                 && current
                 && let Route::Project { id, .. } = &self.route
+                && !agents_off(id)
             {
                 files.push(Target {
                     label: name.to_owned(),

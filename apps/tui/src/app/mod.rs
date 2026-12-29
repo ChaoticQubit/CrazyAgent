@@ -12,6 +12,7 @@ pub mod places;
 pub mod route;
 pub mod run;
 pub mod screen;
+mod switched;
 pub mod terminal_area;
 pub mod view;
 
@@ -66,6 +67,8 @@ pub enum Effect {
     },
     /// Keep the terminal app's choices.
     Keep(Prefs),
+    /// Read the plugins' states and hand [`App::switched`] the list.
+    ReadSwitches,
     /// Leave the app.
     Quit,
 }
@@ -94,7 +97,12 @@ pub enum Item {
     Tab(String),
     Area(String),
     Choice(terminal_area::Choice),
-    Page { page: u64, stop: Stop },
+    /// The link a switched-off page leaves to the plugins' switches.
+    AppPlugins,
+    Page {
+        page: u64,
+        stop: Stop,
+    },
 }
 
 pub(crate) struct Instance {
@@ -123,11 +131,13 @@ pub(crate) struct Instance {
 struct Asked {
     focus: Vec<Item>,
     go: Option<Route>,
+    switches: bool,
 }
 
 /// The whole client.
 pub struct App {
     pub(crate) places: Places,
+    switched: switched::Switched,
     pub(crate) route: Route,
     pub(crate) pages: Vec<Instance>,
     leaving: Vec<Instance>,
@@ -183,6 +193,7 @@ impl App {
     /// the module source of a plugin by name, the arrow glyphs and the time.
     pub fn with_bundles(places: Places, bundles: Bundles, arrows: Arrows, now: Instant) -> Self {
         let mut app = Self {
+            switched: switched::Switched::new(places.clone()),
             places,
             leaving: Vec::new(),
             bundles,
@@ -230,7 +241,7 @@ impl App {
     pub fn go(&mut self, route: Route, now: Instant) {
         self.route = match route {
             Route::Settings { area } => Route::Settings {
-                area: self.places.open_area(&area),
+                area: self.switched.all().open_area(&area),
             },
             other => other,
         };
@@ -239,6 +250,7 @@ impl App {
         self.follow = true;
         self.focus = None;
         self.sync(now);
+        self.read_switches();
     }
 
     fn wanted(&self) -> Vec<(Place, Option<String>)> {
@@ -422,7 +434,11 @@ impl App {
     /// Runs the acts of pages the owner has left, then releases them.
     fn pump_leaving(&mut self, now: Instant) {
         for mut page in std::mem::take(&mut self.leaving) {
-            self.pump_page(&mut page, now, &mut Vec::new(), &mut Asked::default());
+            let mut asked = Asked::default();
+            self.pump_page(&mut page, now, &mut Vec::new(), &mut asked);
+            if asked.switches {
+                self.read_switches();
+            }
             if page.running == Some(Phase::Act) {
                 self.leaving.push(page);
                 continue;
@@ -449,6 +465,9 @@ impl App {
         if let Some(item) = asking.filter(|_| !in_use) {
             self.focus = Some(item);
             self.follow = true;
+        }
+        if asked.switches {
+            self.read_switches();
         }
         if let Some(route) = asked.go {
             self.go(route, now);
@@ -506,6 +525,7 @@ impl App {
                 }
             }
             Pump::Acted => {
+                asked.switches = true;
                 page.running = None;
                 page.acted = true;
                 page.dirty = true;

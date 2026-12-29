@@ -140,8 +140,13 @@ impl App {
             ));
         }
         all.push(place("New project".into(), Pick::NewProject));
+        let reachable = |target: &Target| match &target.pick {
+            Pick::Open(route) => self.switched.lists(Some(route)),
+            _ => self.switched.lists(None),
+        };
         let mut ranked: Vec<(u8, Target)> = all
             .into_iter()
+            .filter(reachable)
             .filter_map(|target| rank(&open.query, &target.label).map(|rank| (rank, target)))
             .collect();
         ranked.sort_by_key(|(rank, _)| *rank);
