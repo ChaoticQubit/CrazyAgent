@@ -1382,7 +1382,16 @@ return { limitsSection, limitsAct };
 
 const __m6 = (() => {
 const { money, setMoney } = __m2;
-const { button, el, row, stack, text } = __m0;
+const { el, stack, text } = __m0;
+const OPTIONS                                             = {
+  main_number: [["dollars", "Dollars"], ["tokens", "Tokens"]],
+  prices: [["bundled", "Bundled"], ["off", "Off"]],
+  project_limits: [["hidden", "Hidden"], ["shown", "Shown"]],
+  spend_confirm: [["confirm_each", "Confirm each"], ["one_click", "One click"], ["off", "Off"]],
+  all_limited: [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]],
+  resets_source: [["off", "Don't read"], ["through_claude_code", "Through Claude Code"], ["as_claude_code", "As Claude Code"]],
+};
+
 let refusedSave = "";
 
 async function stored(host      )                                {
@@ -1390,23 +1399,27 @@ async function stored(host      )                                {
   return read.ok ? read.value : null;
 }
 
-function choice(field       , label        , options                   , value        , help = "")       {
-  const picks = options.map(([option, words]) => option === value
-    ? el({ kind: "status_chip", text: words, tone: "accent" })
-    : button(words, `money:${field}:${option}`));
-  return stack(text(label), row(...picks), ...(help === "" ? [] : [text(help, "muted")]));
+function segmented(id        , label        , options                   , value        , action        )       {
+  const choices = options.map(([option, words]) => ({ value: option, label: words }));
+  const selected = Math.max(0, options.findIndex(([option]) => option === value));
+  return el({ kind: "segmented", id, label, choices, selected, change: { id: action, inputs: [id] } });
+}
+
+function choice(field       , label        , value        , help = "")       {
+  const control = segmented(field, label, OPTIONS[field], value, `money:${field}`);
+  return help === "" ? control : stack(control, text(help, "muted"));
 }
 
 function saveNotice()         {
   return refusedSave === "" ? [] : [el({ kind: "notice", text: refusedSave, tone: "danger" })];
 }
 
-async function save(host      , id        )                {
-  const [, field = "", value = ""] = id.split(":");
+async function save(host      , field        , value        )                {
+  if (!Object.hasOwn(OPTIONS, field) || !OPTIONS[field         ].some(([option]) => option === value)) return;
   const saved = await setMoney(host, field, value);
   refusedSave = saved.ok ? "" : "Couldn't save that choice.";
 }
-return { stored, choice, saveNotice, save };
+return { stored, segmented, choice, saveNotice, save };
 })();
 
 const __m7 = (() => {
@@ -1414,7 +1427,7 @@ const { accounts, projectUsage, usageTable } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { pickProject, projectFilter } = __m4;
 const { limitsAct, limitsSection } = __m5;
-const { choice, saveNotice, stored } = __m6;
+const { choice, saveNotice, segmented, stored } = __m6;
 const ACCOUNTS_PER_READ = 32;
 const ACCOUNT_READS = 4;
 const BARS_MAX = 64;
@@ -1424,9 +1437,6 @@ const DAY_MS = 86_400_000;
 
 const RANGES                    = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
 const DAYS_BACK                                   = { today: 0, "7d": 6, "30d": 29 };
-const MAIN                    = [["dollars", "Dollars"], ["tokens", "Tokens"]];
-const PRICES                    = [["bundled", "Bundled"], ["off", "Off"]];
-const LIMITS                    = [["hidden", "Hidden"], ["shown", "Shown"]];
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
@@ -1548,22 +1558,22 @@ async function metricsPage(host      , kept        )                            
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
-  const picks = RANGES.map(([value, label]) => value === range
-    ? el({ kind: "status_chip", text: label, tone: "accent" })
-    : button(label, `range:${value}`));
-  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), row(...picks), ...filter];
+  const priced = settings !== null && settings.prices !== "off";
+  const choices = row(
+    segmented("range", "Range", RANGES, range, "range:pick"),
+    ...(settings === null ? [] : [choice("prices", "Prices", settings.prices)]),
+    ...(settings === null || !priced ? [] : [choice("main_number", "Main number", settings.main_number)]),
+  );
+  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), choices, ...filter];
   if (settings === null || !usage.ok || all === null) {
     return { ...asked, tree: stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry")) };
   }
-  const priced = settings.prices !== "off";
   const inDollars = priced && settings.main_number === "dollars";
   const accountWide = project === null || settings.project_limits === "shown";
   const split = project === null ? await byProject(host, since, usage.value, listed, cut, priced) : [];
   return { ...asked, tree: stack(
     ...head,
-    ...(priced ? [choice("main_number", "Main number", MAIN, settings.main_number)] : []),
-    choice("prices", "Prices", PRICES, settings.prices),
-    ...(project === null ? [] : [choice("project_limits", "Account limits here", LIMITS, settings.project_limits)]),
+    ...(project === null ? [] : [choice("project_limits", "Account limits here", settings.project_limits)]),
     ...saveNotice(),
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
@@ -1573,9 +1583,9 @@ async function metricsPage(host      , kept        )                            
 }
 
 async function metricsAct(host      , id        , inputs                                   )                {
-  const [verb, first = ""] = id.split(":");
+  const [verb] = id.split(":");
   if (verb === "project") pickProject(String(inputs.project ?? ""));
-  else if (verb === "range") range = first;
+  else if (verb === "range" && RANGES.some(([value]) => value === inputs.range)) range = String(inputs.range);
   await limitsAct(host, id, inputs);
 }
 return { metricsPage, metricsAct };
@@ -1584,12 +1594,6 @@ return { metricsPage, metricsAct };
 const __m8 = (() => {
 const { button, el, heading, stack, text } = __m0;
 const { choice, saveNotice, stored } = __m6;
-const CONFIRM                    = [["confirm_each", "Confirm each"], ["one_click", "One click"], ["off", "Off"]];
-const ALL_LIMITED                    = [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]];
-const SOURCES                    = [
-  ["off", "Don't read"], ["through_claude_code", "Through Claude Code"], ["as_claude_code", "As Claude Code"],
-];
-
 const CONFIRM_HELP                                   = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
   one_click: "A free reset is used as soon as you click.",
@@ -1619,9 +1623,9 @@ async function spendPage(host      )                {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    choice("spend_confirm", "Spend confirmation", CONFIRM, settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
-    choice("all_limited", "When every pool account is limited", ALL_LIMITED, settings.all_limited, limitedHelp),
-    choice("resets_source", "Claude free resets", SOURCES, settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    choice("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
+    choice("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
+    choice("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
     ...saveNotice(),
   );
 }
@@ -1642,7 +1646,8 @@ async function render(host      , input             )                       {
 }
 
 async function act(host      , action                                                                             )                {
-  if (action.id.startsWith("money:")) await save(host, action.id);
+  const [verb, field = ""] = action.id.split(":");
+  if (verb === "money") await save(host, field, String(action.inputs[field] ?? ""));
   else await metricsAct(host, action.id, action.inputs);
 }
 

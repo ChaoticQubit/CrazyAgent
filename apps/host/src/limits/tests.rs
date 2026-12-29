@@ -11,6 +11,7 @@ use kernel_security::secret::Zeroizing;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::model_rows::record::{RunSource, record_output};
 use crate::model_rows::{ModelRows, record_sign_in};
 use sdk::generated::model_rows::{AccountRow, Provide, Window as RowWindow};
 
@@ -349,6 +350,47 @@ fn a_reading_a_running_agent_stored_tells_the_pages() {
     observe(&host.db(), account, &reading).unwrap();
     assert!(poller.step(Duration::from_secs(5)).is_none());
     assert_eq!(host.told(), 1);
+}
+
+#[test]
+fn usage_a_run_wrote_tells_the_pages_once_per_look() {
+    let host = Host::new();
+    let account = host.account("claude");
+    host.db()
+        .execute("UPDATE model_accounts SET signed_in=0", [])
+        .unwrap();
+    let mut poller = host.poller("", "");
+    let spent = |tokens: u64| {
+        let line = json!({"type": "result", "session_id": "s1", "modelUsage": {
+            "claude-opus-4": {"inputTokens": tokens, "outputTokens": 1, "costUSD": 0.01},
+            "claude-haiku-4": {"inputTokens": tokens, "outputTokens": 1, "costUSD": 0.01},
+        }});
+        let run = RunSource {
+            account: account as u64,
+            project: "demo",
+            run: "agent-1",
+            model: None,
+        };
+        record_output(
+            &host.db(),
+            FAR_MS,
+            &run,
+            format!("{line}\n{line}\n").as_bytes(),
+        )
+        .unwrap();
+    };
+    let mut told = |at: u64| {
+        assert!(poller.step(Duration::from_secs(at)).is_none());
+        host.told()
+    };
+    assert_eq!(told(0), 0);
+    spent(10);
+    assert_eq!(told(5), 1);
+    assert_eq!(told(10), 1);
+    spent(10);
+    assert_eq!(told(15), 1);
+    spent(20);
+    assert_eq!(told(20), 2);
 }
 
 #[test]
