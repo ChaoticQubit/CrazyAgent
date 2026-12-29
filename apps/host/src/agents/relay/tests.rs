@@ -1012,3 +1012,314 @@ fn a_port_something_listens_on_is_never_shared() {
         assert_eq!(refused.kind(), std::io::ErrorKind::AddrInUse, "{address}");
     }
 }
+
+fn refused(raw: &[u8]) -> Option<u16> {
+    read_request(&mut Cursor::new(raw.to_vec())).err()
+}
+
+fn head_with(headers: &str) -> Vec<u8> {
+    format!("GET /v1 HTTP/1.1\r\n{headers}\r\n").into_bytes()
+}
+
+#[test]
+fn a_head_line_and_a_whole_head_hold_their_byte_limits() {
+    let line = |length: usize| head_with(&format!("x-a: {}\r\n", "v".repeat(length - 7)));
+    assert_eq!(refused(&line(LINE_BYTES_MAX as usize)), None);
+    assert_eq!(refused(&line(LINE_BYTES_MAX as usize + 1)), Some(431));
+    let whole = |last: usize| {
+        let mut headers = String::new();
+        for _ in 0..3 {
+            headers.push_str(&format!("x-a: {}\r\n", "v".repeat(16_000)));
+        }
+        headers.push_str(&format!("x-b: {}\r\n", "v".repeat(16_000)));
+        let used = "GET /v1 HTTP/1.1\r\n".len() + headers.len() + "\r\n".len();
+        headers.push_str(&format!("x-c: {}\r\n", "v".repeat(last - used - 7)));
+        head_with(&headers)
+    };
+    assert_eq!(refused(&whole(HEADER_BYTES_MAX)), None);
+    assert_eq!(refused(&whole(HEADER_BYTES_MAX + 1)), Some(431));
+    assert_eq!(refused(b""), Some(431));
+    assert_eq!(refused(b"GET /v1 HTTP/1.1\r\n"), Some(431));
+    assert_eq!(refused(b"GET /v1 HTTP/1.1"), Some(431));
+}
+
+#[test]
+fn a_head_is_refused_by_the_first_rule_it_breaks() {
+    for (raw, status) in [
+        (&b"PUT  /v1 HTTP/2\r\n"[..], 400),
+        (b"PUT /v1 HTTP/2\r\n", 505),
+        (b"PUT v1 HTTP/1.1\r\n", 405),
+        (b"GET v1 HTTP/1.1\r\n", 400),
+        (b"GET /a\"b HTTP/1.1\r\n", 400),
+        (b"GET /a#b HTTP/1.1\r\n", 400),
+        (b"GET /a\\b HTTP/1.1\r\n", 400),
+        (b"get /v1 HTTP/1.1\r\n", 405),
+        (b"\xff /v1 HTTP/1.1\r\n", 400),
+        (b"GET /v1 HTTP/1.1\r\nno-colon\r\n", 400),
+        (b"GET /v1 HTTP/1.1\r\n: x\r\n", 400),
+        (b"GET /v1 HTTP/1.1\r\nx: a\x01b\r\n", 400),
+        (b"GET /v1 HTTP/1.1\r\nx: a\xc2\x85b\r\n", 400),
+    ] {
+        assert_eq!(
+            refused(raw),
+            Some(status),
+            "{}",
+            String::from_utf8_lossy(raw)
+        );
+    }
+    let long = |length: usize| format!("GET /{} HTTP/1.0\r\n\r\n", "a".repeat(length - 1));
+    assert_eq!(refused(long(TARGET_BYTES_MAX).as_bytes()), None);
+    assert_eq!(refused(long(TARGET_BYTES_MAX + 1).as_bytes()), Some(400));
+    let many = |count: usize| head_with(&"x-a: v\r\n".repeat(count));
+    assert_eq!(refused(&many(HEADERS_MAX)), None);
+    assert_eq!(refused(&many(HEADERS_MAX + 1)), Some(400));
+    let kept = read_head(&mut Cursor::new(
+        b"GET /v1 HTTP/1.1\nX-Up:  a:b \r\r\n\n".to_vec(),
+    ))
+    .unwrap();
+    assert_eq!(kept.headers, [("x-up".to_owned(), "a:b".to_owned())]);
+}
+
+#[test]
+fn a_body_is_read_as_the_first_framing_header_says() {
+    let body = |raw: &str| {
+        read_request(&mut Cursor::new(
+            format!("POST /v1 HTTP/1.1\r\n{raw}").into_bytes(),
+        ))
+        .map(|incoming| incoming.body)
+    };
+    assert_eq!(body("Content-Length: +2\r\n\r\nabc"), Ok(b"ab".to_vec()));
+    assert_eq!(
+        body("Content-Length: 2\r\nContent-Length: 3\r\n\r\nabc"),
+        Ok(b"ab".to_vec())
+    );
+    assert_eq!(body("Content-Length: x\r\n\r\n"), Err(400));
+    assert_eq!(body("Content-Length: -1\r\n\r\n"), Err(400));
+    assert_eq!(body("Content-Length: 3\r\n\r\nab"), Err(400));
+    assert_eq!(body("\r\nignored"), Ok(Vec::new()));
+    let chunked = |raw: &str| body(&format!("Transfer-Encoding: CHUNKED\r\n\r\n{raw}"));
+    assert_eq!(
+        chunked("+2 ;x\r\nab\r\n0\r\nx-t: 1\r\n\r\n"),
+        Ok(b"ab".to_vec())
+    );
+    assert_eq!(chunked("2\r\nab\r\n"), Err(431));
+    assert_eq!(chunked("2\r\na"), Err(400));
+    assert_eq!(chunked("2\r\nabc\r\n0\r\n\r\n"), Err(400));
+    assert_eq!(chunked("zz\r\n"), Err(400));
+    assert_eq!(chunked("\r\n"), Err(400));
+    assert_eq!(chunked("0\r\n"), Err(431));
+    assert_eq!(chunked("1\r\na\r\n4000000\r\n"), Err(413));
+    assert_eq!(
+        body("Transfer-Encoding: identity\r\nContent-Length: 2\r\n\r\nab"),
+        Err(501)
+    );
+}
+
+#[test]
+fn the_token_is_looked_for_in_x_api_key_then_bearer_then_x_goog_api_key() {
+    let token = RelayToken::mint().unwrap();
+    let right = token.as_str();
+    let found = |headers: &[(&str, String)]| {
+        authorized(
+            &Incoming {
+                method: "GET".into(),
+                target: "/".into(),
+                headers: headers
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                    .collect(),
+                body: Vec::new(),
+            },
+            &token,
+        )
+    };
+    let bearer = ("authorization", format!("Bearer {right}"));
+    let api = ("x-api-key", right.to_owned());
+    let goog = ("x-goog-api-key", right.to_owned());
+    assert_eq!(
+        found(&[goog.clone(), bearer.clone(), api.clone()]),
+        Some(KeyHeader::XApiKey)
+    );
+    assert_eq!(found(&[goog.clone(), bearer]), Some(KeyHeader::Bearer));
+    assert_eq!(
+        found(&[("x-api-key", "no".to_owned()), goog]),
+        Some(KeyHeader::XGoogApiKey)
+    );
+    assert_eq!(
+        found(&[("x-api-key", "no".to_owned()), api]),
+        Some(KeyHeader::XApiKey)
+    );
+    for wrong in [
+        ("authorization", format!("bearer {right}")),
+        ("authorization", right.to_owned()),
+        ("x-api-key", format!("Bearer {right}")),
+        ("x-api-key", format!("{right}0")),
+        ("cookie", right.to_owned()),
+    ] {
+        assert_eq!(found(&[wrong.clone()]), None, "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_target_stays_inside_the_base_path_through_every_decoding() {
+    let base = upstream("https://api.example.test/v1").unwrap();
+    let root = upstream("https://api.example.test").unwrap();
+    for inside in [
+        "/v1",
+        "/v1/",
+        "/v1?x=/..",
+        "/v1/a..b",
+        "/v1/...",
+        "/v1/%zz%2",
+        "/v1/%25252541",
+    ] {
+        assert_eq!(confined(inside, &base), Ok(()), "{inside}");
+    }
+    for outside in [
+        "/v10",
+        "/v1%2fa",
+        "/",
+        "/V1",
+        "/v1/a\\..",
+        "/v1/..",
+        "/v1/%2525252541",
+    ] {
+        assert_eq!(confined(outside, &base), Err(404), "{outside}");
+    }
+    assert_eq!(confined("/anything", &root), Ok(()));
+    assert_eq!(confined("/a/../b", &root), Err(404));
+    let deep = |length: usize| upstream(&format!("https://a.test/{}", "a".repeat(length - 1)));
+    assert!(deep(TARGET_BYTES_MAX / 2).is_ok());
+    assert!(deep(TARGET_BYTES_MAX / 2 + 1).is_err());
+}
+
+/// What the harness is sent for a provider reply, and how the relaying ended.
+fn relayed(reply: &[u8]) -> (Result<(), u16>, String) {
+    let listener = kernel_processes::spawn_gate::bind_tcp_std(("127.0.0.1", 0)).unwrap();
+    let mut near =
+        kernel_processes::spawn_gate::connect_tcp_std(listener.local_addr().unwrap()).unwrap();
+    let (mut far, _) = kernel_processes::spawn_gate::accept_tcp_std(&listener).unwrap();
+    let outcome = relay_reply(&mut Cursor::new(reply.to_vec()), &mut far);
+    drop(far);
+    let mut sent = String::new();
+    near.read_to_string(&mut sent).unwrap();
+    (outcome, sent)
+}
+
+#[test]
+fn a_reply_loses_interim_answers_and_the_headers_of_one_connection() {
+    let (outcome, sent) = relayed(
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/2 201\r\nContent-Type:  t \r\nTransfer-Encoding: chunked\r\nCONNECTION: keep-alive\r\nbad name: x\r\n\r\nbody",
+    );
+    assert_eq!(outcome, Ok(()));
+    assert_eq!(
+        sent,
+        "HTTP/1.1 201 Relay\r\nContent-Type:  t \r\nConnection: close\r\n\r\nbody"
+    );
+    let many = format!(
+        "HTTP/1.1 200 OK\r\n{}\r\n",
+        "x-a: v\r\n".repeat(HEADERS_MAX + 5)
+    );
+    assert_eq!(
+        relayed(many.as_bytes()).1.matches("x-a: v").count(),
+        HEADERS_MAX
+    );
+    for broken in [
+        "",
+        "HTTP/1.1 200 OK\r\n",
+        "HTTP/1.1 200 OK\r\nno-colon\r\n\r\n",
+        "HTTP/1.1 99 X\r\n\r\n",
+        "HTTP/1.1 600 X\r\n\r\n",
+        "HTTP/1.1  200\r\n\r\n",
+        "ICY 200 OK\r\n\r\n",
+        "HTTP/1.1 100 Continue\r\n\r\n",
+    ] {
+        assert_eq!(
+            relayed(broken.as_bytes()),
+            (Err(502), String::new()),
+            "{broken:?}"
+        );
+    }
+    let interim = "HTTP/1.1 100 Continue\r\n\r\n".repeat(HEADER_BYTES_MAX / 25 + 1);
+    assert_eq!(
+        relayed(format!("{interim}HTTP/1.1 200 OK\r\n\r\n").as_bytes()).0,
+        Err(502)
+    );
+}
+
+#[test]
+fn a_caller_is_turned_away_when_every_slot_holds_the_token() {
+    let (release, released) = mpsc::channel::<()>();
+    let provider = Provider::start(move |_, stream| {
+        let _ = released.recv_timeout(WAIT);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    });
+    let relay = Relay::start(&provider.origin(), Arc::new(key())).unwrap();
+    let head = format!(
+        "POST /v1 HTTP/1.1\r\nx-api-key: {}\r\nContent-Length: 1\r\n\r\n",
+        relay.token()
+    );
+    let held: Vec<TcpStream> = (0..CONNECTIONS_MAX)
+        .map(|_| {
+            let mut stream =
+                kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", relay.port())).unwrap();
+            stream.write_all(head.as_bytes()).unwrap();
+            stream
+        })
+        .collect();
+    let deadline = Instant::now() + WAIT;
+    while relay
+        .shared
+        .open()
+        .iter()
+        .filter(|open| open.authorized)
+        .count()
+        < CONNECTIONS_MAX
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let mut extra =
+        kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", relay.port())).unwrap();
+    extra.set_read_timeout(Some(WAIT)).unwrap();
+    let mut reply = String::new();
+    extra.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 503 Relay\r\n"), "{reply}");
+    assert!(
+        reply.ends_with("{\"error\":\"agents_key_relay_503\"}"),
+        "{reply}"
+    );
+    drop((held, release));
+}
+
+#[test]
+fn curl_is_started_with_no_setting_of_its_own_or_of_the_user() {
+    let command = upstream_command(&upstream("http://127.0.0.1:9").unwrap());
+    let args: Vec<&OsStr> = command.get_args().collect();
+    assert_eq!(
+        args,
+        [
+            "-q",
+            "--silent",
+            "--no-buffer",
+            "--include",
+            "--globoff",
+            "--proto",
+            "=http",
+            "--max-redirs",
+            "0",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "1800",
+            "--config",
+            "-"
+        ]
+    );
+    assert_eq!(command.get_program(), "/usr/bin/curl");
+    assert_eq!(command.get_current_dir(), Some(Path::new("/")));
+    assert_eq!(
+        command.get_envs().collect::<Vec<_>>(),
+        [(OsStr::new("PATH"), Some(OsStr::new("/usr/bin:/bin")))]
+    );
+}
