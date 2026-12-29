@@ -118,6 +118,7 @@ pub(crate) fn spawn(
     state_root: &Path,
     agents: Arc<dyn Agents>,
     serving: &Arc<Serving>,
+    switches: &HostSwitches,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let opened = store::open(state_root)
         .map_err(|error| error.0)
@@ -129,7 +130,7 @@ pub(crate) fn spawn(
         .inspect_err(|error| eprintln!("host_workflow_runner_unavailable {error}"))
         .ok()?;
     let serving = Arc::clone(serving);
-    let switches = HostSwitches::load(&db);
+    let switches = switches.clone();
     let db = Mutex::new(db);
     Some(tokio::task::spawn_blocking(move || {
         loop {

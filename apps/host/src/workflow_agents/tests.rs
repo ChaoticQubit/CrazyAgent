@@ -29,6 +29,7 @@ use crate::poll_support::poll_until;
 use crate::sdk_storage::StorageCaps;
 use crate::serving::{self, Serving};
 use crate::store;
+use crate::switches::HostSwitches;
 
 const WAIT: Duration = Duration::from_secs(120);
 
@@ -575,7 +576,9 @@ fn the_spawned_runner_works_until_the_host_stops() {
         .expect("a runtime");
     let working = {
         let _inside = runtime.enter();
-        spawn(&rig.root, fake.clone(), &rig.serving).expect("the runner")
+        let db = crate::store::open(&rig.root).expect("a store");
+        let switches = HostSwitches::load(&db);
+        spawn(&rig.root, fake.clone(), &rig.serving, &switches).expect("the runner")
     };
     let started = poll_until(Instant::now() + WAIT, || {
         fake.started.load(Ordering::SeqCst) == 1

@@ -148,3 +148,18 @@ fn a_store_that_will_not_load_reads_every_plugin_off() {
 fn an_off_set_naming_an_unknown_plugin_trips_the_assert() {
     HostSwitches::from_off(["stranger".to_owned()].into());
 }
+
+/// A read set replaced by a later one is replaced for every holder of the switches.
+#[test]
+fn a_reload_reaches_every_holder_of_the_switches() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    let switches = HostSwitches::load(&db);
+    let held = switches.clone();
+    write(&db, "code:github", false);
+    assert!(held.is_on("github"));
+    switches.reload(&db);
+    assert!(!held.is_on("github"));
+    switches.reload(&Connection::open_in_memory().unwrap());
+    assert!(!held.is_on("projects"));
+}

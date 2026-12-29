@@ -757,7 +757,11 @@ fn run(mut poller: Poller, start: Duration, every: Duration) {
 /// Starts the limit polls on a thread of their own, which ends when the host stops. Inputs:
 /// the state folder and the serving flag. Output: the thread, or none when the store cannot
 /// be opened, which is printed.
-pub(crate) fn spawn(state_root: &Path, serving: &Arc<Serving>) -> Option<JoinHandle<()>> {
+pub(crate) fn spawn(
+    state_root: &Path,
+    serving: &Arc<Serving>,
+    switches: &HostSwitches,
+) -> Option<JoinHandle<()>> {
     let source = Source {
         state_root: state_root.to_path_buf(),
         endpoints: Endpoints::providers(),
@@ -765,6 +769,10 @@ pub(crate) fn spawn(state_root: &Path, serving: &Arc<Serving>) -> Option<JoinHan
         serving: Arc::clone(serving),
     };
     Poller::open(source)
+        .map(|poller| Poller {
+            switches: switches.clone(),
+            ..poller
+        })
         .and_then(|poller| {
             std::thread::Builder::new()
                 .name("host-limits".to_owned())

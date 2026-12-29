@@ -106,11 +106,12 @@ pub(crate) fn spawn(
     state_root: &Path,
     agents: Arc<AgentCaps>,
     serving: &Arc<Serving>,
+    switches: &HostSwitches,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let mut db = store::open(state_root)
         .inspect_err(|error| eprintln!("host_agent_watcher_unavailable {}", error.0))
         .ok()?;
-    let switches = HostSwitches::load(&db);
+    let switches = switches.clone();
     let serving = Arc::clone(serving);
     let mut watcher = Watcher::new(&agents);
     Some(tokio::task::spawn_blocking(move || {
@@ -225,7 +226,8 @@ mod tests {
         let _stops = Stops(Arc::clone(&serving));
         let working = {
             let _inside = runtime.enter();
-            spawn(&case.state_root(), Arc::clone(&agents), &serving).expect("watching")
+            let switches = HostSwitches::load(&observer);
+            spawn(&case.state_root(), Arc::clone(&agents), &serving, &switches).expect("watching")
         };
         release(&case, &agent);
         let heard = poll_until(Instant::now() + PATIENCE, || told(&observer) > 0);
