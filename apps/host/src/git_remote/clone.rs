@@ -39,14 +39,13 @@ const TOO_LARGE: &str = "github_clone_too_large";
 
 /// Whether a word is an owner or a repository name that is also a safe folder name.
 pub(crate) fn plain(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= NAME_BYTES_MAX
-        && !word.starts_with(['.', '-'])
-        && !word.ends_with('.')
-        && !word.ends_with(".git")
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    let sized = (1..=NAME_BYTES_MAX).contains(&word.len());
+    let spelled = word
+        .bytes()
+        .all(|byte| matches!(byte, b'.' | b'_' | b'-') || byte.is_ascii_alphanumeric());
+    let hidden_or_flag = word.starts_with(['.', '-']);
+    let suffixed = word.strip_suffix('.').or(word.strip_suffix(".git"));
+    sized && spelled && !hidden_or_flag && suffixed.is_none()
 }
 
 fn taken(path: &Path) -> bool {
@@ -188,26 +187,24 @@ pub(super) fn oversize(
     limits: super::Limits,
     give_up: &dyn Fn() -> Option<&'static str>,
 ) -> Option<&'static str> {
-    let (mut bytes, mut files) = (0_u64, 0_u64);
-    let mut folders = vec![folder.to_path_buf()];
-    while let Some(folder) = folders.pop() {
-        let Ok(entries) = std::fs::read_dir(folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if let Some(code) = give_up() {
-                return Some(code);
+    let mut waiting = vec![folder.to_owned()];
+    let mut seen = Held::default();
+    while let Some(next) = waiting.pop() {
+        for entry in std::fs::read_dir(next).into_iter().flatten().flatten() {
+            let reason = give_up();
+            if reason.is_some() {
+                return reason;
             }
             let Ok(found) = entry.metadata() else {
                 continue;
             };
-            files += 1;
             if found.is_dir() {
-                folders.push(entry.path());
+                waiting.push(entry.path());
+                seen.count(0);
             } else {
-                bytes = bytes.saturating_add(found.len());
+                seen.count(found.len());
             }
-            if bytes > limits.bytes || files > limits.files {
+            if seen.bytes > limits.bytes || seen.entries > limits.files {
                 return Some(TOO_LARGE);
             }
         }
@@ -215,72 +212,93 @@ pub(super) fn oversize(
     None
 }
 
+/// What a walk has found so far.
+#[derive(Default)]
+struct Held {
+    entries: u64,
+    bytes: u64,
+}
+
+impl Held {
+    fn count(&mut self, size: u64) {
+        self.entries += 1;
+        self.bytes = self.bytes.saturating_add(size);
+    }
+}
+
 /// Checks the config a clone wrote: its one origin address is the one cloned and it holds
 /// no `credential.` key, so the helper stayed out of the project. git lists the keys, so a
 /// name in any case compares alike.
-fn verify_config(
+pub(super) fn verify_config(
     git: &[OsString],
     empty: &Path,
     config: &Path,
     address: &url::Url,
 ) -> Result<(), &'static str> {
-    let found = std::fs::symlink_metadata(config).map_err(|_| FAILED)?;
-    if !found.is_file() || found.len() > READ_BYTES_MAX {
+    let readable = std::fs::symlink_metadata(config)
+        .is_ok_and(|found| found.is_file() && found.len() <= READ_BYTES_MAX);
+    if !readable {
         return Err(FAILED);
     }
-    let mut list = command::git(git, empty, address.scheme());
-    list.args(["config", "--file"])
-        .arg(config)
-        .args(["--no-includes", "-z", "--list"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let listed = kernel_processes::spawn_gate::output(&mut list).map_err(|_| FAILED)?;
-    if !listed.status.success() {
-        return Err(FAILED);
-    }
-    let mut origins = 0_usize;
-    for entry in listed.stdout.split(|byte| *byte == 0) {
-        let (key, value) = match entry.iter().position(|byte| *byte == b'\n') {
-            Some(at) => (&entry[..at], &entry[at + 1..]),
-            None => (entry, &entry[entry.len()..]),
-        };
+    let listing = list_config(command::git(git, empty, address.scheme()), config)?;
+    let entries = listing.split(|byte| *byte == 0).map(|entry| {
+        let mut halves = entry.splitn(2, |byte| *byte == b'\n');
+        let key = halves.next().unwrap_or_default();
+        (key, halves.next().unwrap_or_default())
+    });
+    let mut origins = Vec::new();
+    for (key, value) in entries {
         if key.starts_with(b"credential.") {
             return Err(FAILED);
         }
         if key == b"remote.origin.url" {
-            if value != address.as_str().as_bytes() {
-                return Err(FAILED);
-            }
-            origins += 1;
+            origins.push(value);
         }
     }
-    (origins == 1).then_some(()).ok_or(FAILED)
+    let only_the_cloned = origins == [address.as_str().as_bytes()];
+    only_the_cloned.then_some(()).ok_or(FAILED)
+}
+
+/// Every key and value of one config file as git reads it, without its includes.
+fn list_config(mut git: std::process::Command, config: &Path) -> Result<Vec<u8>, &'static str> {
+    git.arg("config").arg("--file").arg(config);
+    git.args(["--no-includes", "-z", "--list"]);
+    git.stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
+    match kernel_processes::spawn_gate::output(&mut git) {
+        Ok(listed) if listed.status.success() => Ok(listed.stdout),
+        _ => Err(FAILED),
+    }
 }
 
 /// Renames the finished clone into place, replacing nothing.
-fn place(from: &Path, to: &Path) -> Result<(), &'static str> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    let renamed = rustix::fs::renameat_with(
-        rustix::fs::CWD,
-        from,
-        rustix::fs::CWD,
-        to,
-        rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .map_err(std::io::Error::from);
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    let renamed = std::fs::rename(from, to);
-    renamed.map_err(|_| if taken(to) { TAKEN } else { FAILED })
+pub(super) fn place(from: &Path, to: &Path) -> Result<(), &'static str> {
+    rename_to_new(from, to).map_err(|_| if taken(to) { TAKEN } else { FAILED })
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_to_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rename_to_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::rename(from, to)
 }
 
 /// Creates a folder only this user can open.
 pub(super) fn private_folder(path: &Path) -> std::io::Result<()> {
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir(path)
+    }
 }
 
 /// One clone's hidden folder and its record. Dropping it removes both; a folder that will

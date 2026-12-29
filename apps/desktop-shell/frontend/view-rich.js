@@ -50,9 +50,11 @@ export function el(tag, key, cls, parts = {}) {
 }
 
 function linkHost(href, text) {
-  if (pluginHref(href) === null) return linkTargetHost(text, href);
-  const { hostname } = new URL(href);
-  return hostname === text.trim().toLowerCase() ? null : hostname;
+  if (pluginHref(href) !== null) {
+    const target = new URL(href).hostname;
+    return text.trim().toLowerCase() === target ? null : target;
+  }
+  return linkTargetHost(text, href);
 }
 
 function inlineText(nodes) {

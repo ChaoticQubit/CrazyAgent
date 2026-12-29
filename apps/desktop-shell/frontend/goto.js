@@ -4,15 +4,21 @@ export const QUERY_MAX = 100;
 function rank(query, label) {
   const wanted = query.trim().toLowerCase();
   const text = label.toLowerCase();
-  if (wanted === "" || text.startsWith(wanted)) return 0;
+  if (text.startsWith(wanted)) return 0;
   if (text.includes(wanted)) return 1;
-  let at = 0;
-  for (const letter of wanted.replace(/\s+/gu, "")) {
-    at = text.indexOf(letter, at);
-    if (at < 0) return null;
-    at += 1;
+  return scattered(wanted, text) ? 2 : null;
+}
+
+/** Whether a text holds the query's characters, spaces aside, one after another. */
+function scattered(wanted, text) {
+  let from = 0;
+  for (const letter of wanted) {
+    if (letter.trim() === "") continue;
+    const found = text.indexOf(letter, from);
+    if (found === -1) return false;
+    from = found + 1;
   }
-  return 2;
+  return true;
 }
 
 /** The best matches for a query: a prefix first, then text that contains it, then text with
@@ -20,12 +26,9 @@ function rank(query, label) {
  * with a label, and the query. Output: the matching targets. */
 export function matchTargets(targets, query) {
   const asked = query.slice(0, QUERY_MAX);
-  return targets
-    .map((target, index) => ({ target, index, rank: rank(asked, target.label) }))
-    .filter((item) => item.rank !== null)
-    .sort((left, right) => left.rank - right.rank || left.index - right.index)
-    .slice(0, ROWS_MAX)
-    .map((item) => item.target);
+  const ranks = [[], [], []];
+  for (const target of targets) ranks[rank(asked, target.label)]?.push(target);
+  return ranks.flat().slice(0, ROWS_MAX);
 }
 
 /** The projects a drawn sidebar page lists, read from its navigation rows. Input: the page,

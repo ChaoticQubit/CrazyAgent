@@ -96,11 +96,11 @@ pub(super) fn inside(at: BorrowedFd<'_>, name: &str) -> Result<Option<OwnedFd>, 
 
 /// The folder `name` inside `at`, made when nothing is there.
 pub(super) fn made(at: BorrowedFd<'_>, name: &str) -> Result<OwnedFd, &'static str> {
-    match rustix::fs::mkdirat(at, name, Mode::from_raw_mode(0o755)) {
-        Ok(()) | Err(Errno::EXIST) => {}
-        Err(_) => return Err(NOT_PLAIN),
+    let usual = Mode::from_raw_mode(0o755);
+    match rustix::fs::mkdirat(at, name, usual) {
+        Err(error) if error != Errno::EXIST => Err(NOT_PLAIN),
+        _ => inside(at, name).and_then(|folder| folder.ok_or(NOT_PLAIN)),
     }
-    inside(at, name)?.ok_or(NOT_PLAIN)
 }
 
 pub(super) fn exists(at: BorrowedFd<'_>, name: &str) -> bool {
@@ -144,11 +144,11 @@ pub(super) fn new_file(at: BorrowedFd<'_>, name: &str) -> Result<File, &'static 
 /// The file at a name, open to read, or none when nothing is there. A link is a refusal and
 /// a pipe does not block.
 pub(super) fn open_plain(at: BorrowedFd<'_>, name: &str) -> Result<Option<File>, &'static str> {
-    match rustix::fs::openat(at, name, READ, Mode::empty()) {
-        Ok(found) => Ok(Some(File::from(found))),
-        Err(Errno::NOENT) => Ok(None),
-        Err(_) => Err(NOT_PLAIN),
+    let opened = rustix::fs::openat(at, name, READ, Mode::empty()).map(File::from);
+    if let Err(Errno::NOENT) = opened {
+        return Ok(None);
     }
+    opened.map(Some).map_err(|_| NOT_PLAIN)
 }
 
 /// Whether some folder of the project holds a pipe or device where git opens a file while it
@@ -223,15 +223,18 @@ fn replace(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static 
 
 /// The plain file at a path of the host's own, open to read. A link is none.
 pub(super) fn plain_file(path: &Path) -> Option<File> {
-    let file = File::from(rustix::fs::open(path, READ, Mode::empty()).ok()?);
-    file.metadata().ok()?.is_file().then_some(file)
+    let opened = rustix::fs::open(path, READ, Mode::empty()).map(File::from);
+    let regular = |file: &File| file.metadata().is_ok_and(|found| found.is_file());
+    opened.ok().filter(regular)
 }
 
 /// Sixteen random hex digits.
 pub(super) fn random() -> Result<String, &'static str> {
-    let mut bytes = [0_u8; 8];
-    getrandom::fill(&mut bytes).map_err(|_| FAILED)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    let mut drawn = [0_u8; 8];
+    match getrandom::fill(&mut drawn) {
+        Ok(()) => Ok(format!("{:016x}", u64::from_be_bytes(drawn))),
+        Err(_) => Err(FAILED),
+    }
 }
 
 /// A project's own git folder: the branch HEAD names and the commit it is at, if any.
@@ -339,12 +342,12 @@ pub(super) fn keep_pack(
     rustix::fs::fsync(&packs).map_err(|_| FAILED)
 }
 
-fn object_id(text: &str) -> Result<String, &'static str> {
-    if text.len() == 64 {
-        return Err(UNSUPPORTED);
+pub(super) fn object_id(text: &str) -> Result<String, &'static str> {
+    match text.len() {
+        40 if text.bytes().all(|byte| byte.is_ascii_hexdigit()) => Ok(text.into()),
+        64 => Err(UNSUPPORTED),
+        _ => Err(NOT_PLAIN),
     }
-    let plain = text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    plain.then(|| text.to_owned()).ok_or(NOT_PLAIN)
 }
 
 /// The folder that holds a branch's ref and the ref's file name. Inputs: the git folder,

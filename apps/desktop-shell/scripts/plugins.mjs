@@ -13,10 +13,10 @@ const LINE_COMMENT = /^[ \t]*\/\/.*\n/gmu;
 
 /** The UI plugins: every folder below plugins/t3 that has a `src/plugin.ts`. Output: names. */
 export function pluginNames() {
-  return readdirSync(PLUGINS_DIR, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && existsSync(join(PLUGINS_DIR, entry.name, "src/plugin.ts")))
-    .map((entry) => entry.name)
-    .sort();
+  const holdsPlugin = (name) => existsSync(join(PLUGINS_DIR, name, "src/plugin.ts"));
+  const entries = readdirSync(PLUGINS_DIR, { withFileTypes: true });
+  const folders = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+  return folders.filter(holdsPlugin).sort();
 }
 
 /** The `{a, b as c}` names of an import or export list, as `[source, local]` pairs. */

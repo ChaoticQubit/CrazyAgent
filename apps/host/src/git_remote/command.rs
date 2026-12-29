@@ -19,41 +19,48 @@ const GONE_TIME: Duration = Duration::from_secs(5);
 /// The variables the credential helper needs to reach the Linux desktop's secret store.
 const SESSION_BUS: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
 
+/// What every git here is told, whoever runs the host.
+const TOLD: [(&str, &str); 5] = [
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+    ("GIT_ATTR_NOSYSTEM", "1"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ASKPASS", ""),
+];
+
 /// Starts a git command with a cleared environment, an empty private home and no system or
 /// global configuration. Inputs: the words that start git, the empty home and the one
 /// protocol it may use. Output: the command, without arguments of its own.
 pub(super) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
-    let (program, first) = git.split_first().expect("git is started by a program");
+    let [program, leading @ ..] = git else {
+        unreachable!("git is started by a program");
+    };
     let mut command = Command::new(program);
+    command.env_clear().envs(TOLD).args(leading);
+    for name in ["HOME", "XDG_CONFIG_HOME"] {
+        command.env(name, home);
+    }
     command
-        .args(first)
-        .env_clear()
-        .env("HOME", home)
-        .env("XDG_CONFIG_HOME", home)
         .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_ASKPASS", "")
         .env("GIT_ALLOW_PROTOCOL", scheme)
         .current_dir(home);
-    #[cfg(not(windows))]
-    command.env("PATH", "/usr/bin:/bin");
-    #[cfg(windows)]
-    for name in ["PATH", "SystemRoot"] {
-        if let Some(value) = std::env::var_os(name) {
-            command.env(name, value);
-        }
+    if cfg!(windows) {
+        inherit(&mut command, ["PATH", "SystemRoot"]);
+    } else {
+        command.env("PATH", "/usr/bin:/bin");
     }
     if cfg!(target_os = "linux") {
-        for name in SESSION_BUS {
-            if let Some(value) = std::env::var_os(name) {
-                command.env(name, value);
-            }
-        }
+        inherit(&mut command, SESSION_BUS);
     }
     command
+}
+
+/// Passes on those of the named variables the host has.
+fn inherit(command: &mut Command, names: [&str; 2]) {
+    let held = names
+        .into_iter()
+        .filter_map(|name| Some(name).zip(std::env::var_os(name)));
+    command.envs(held);
 }
 
 /// Adds the settings of a git that reaches the network: `helper` is the only credential
@@ -83,9 +90,12 @@ pub(super) fn reach(command: &mut Command, helper: &str, none: &Path, scheme: &s
 /// Starts a program that reads nothing and leads a process group of its own. Input: the
 /// command, its output already set. Output: the child, or none.
 pub(super) fn start(command: &mut Command) -> Option<Child> {
-    command.stdin(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
+    {
+        use std::os::unix::process::CommandExt as _;
+        command.process_group(0);
+    }
+    command.stderr(Stdio::null()).stdin(Stdio::null());
     spawn_gate::spawn(command).ok()
 }
 
@@ -116,12 +126,13 @@ pub(super) fn wait(
 
 #[cfg(unix)]
 fn end_tree(child: &Child) {
-    let group = i32::try_from(child.id())
-        .ok()
-        .and_then(rustix::process::Pid::from_raw)
-        .expect("a child has a process id");
-    assert!(group.as_raw_nonzero().get() > 1);
-    let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    use rustix::process::{Pid, Signal, kill_process_group};
+    let number = i32::try_from(child.id()).unwrap_or_default();
+    let Some(leader) = Pid::from_raw(number) else {
+        unreachable!("a child has a process id");
+    };
+    assert!(number > 1);
+    let _gone_already = kill_process_group(leader, Signal::KILL);
 }
 
 #[cfg(windows)]

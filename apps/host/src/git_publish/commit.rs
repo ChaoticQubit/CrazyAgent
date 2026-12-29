@@ -489,10 +489,11 @@ impl<'a> Lock<'a> {
     }
 
     pub(super) fn fill(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
-        self.file
-            .write_all(bytes)
-            .and_then(|()| self.file.sync_all())
-            .map_err(|_| FAILED)
+        let durable = |file: &mut File| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        };
+        durable(&mut self.file).map_err(|_| FAILED)
     }
 
     pub(super) fn put(mut self, leaf: &str) -> Result<(), &'static str> {

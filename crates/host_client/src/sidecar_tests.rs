@@ -366,3 +366,27 @@ fn a_client_started_host_runs_in_its_own_folder() {
     let (command, _) = Sidecar::apart(&program);
     assert_eq!(command.get_current_dir(), program.parent());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_background_host_is_told_so_and_leads_a_group_of_its_own() {
+    let shell = Sidecar::background(Path::new("/bin/sh"));
+    assert_eq!(shell.get_args().collect::<Vec<_>>(), [super::BACKGROUND]);
+    let mut command = Sidecar::background(Path::new("/usr/bin/yes"));
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let group = std::process::Command::new("/bin/ps")
+        .args(["-o", "pgid=", "-p", &child.id().to_string()])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&group.stdout).trim(),
+        child.id().to_string()
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+}

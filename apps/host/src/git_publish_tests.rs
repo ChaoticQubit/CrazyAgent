@@ -23,6 +23,8 @@ mod ignored;
 mod interrupted;
 #[path = "git_publish_tests/kept.rs"]
 mod kept;
+#[path = "git_publish_tests/pieces.rs"]
+mod pieces;
 #[path = "git_publish_tests/scanned.rs"]
 mod scanned;
 #[path = "git_publish_tests/unseen.rs"]

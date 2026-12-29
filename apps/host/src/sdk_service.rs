@@ -71,18 +71,12 @@ pub(crate) static HOOKS: Hooks = Hooks {
 };
 
 fn private_folder(path: &Path) -> Result<(), ServiceError> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    let made = builder.create(path);
-    match made.is_ok() && is_private_folder(path) {
-        true => Ok(()),
-        false => Err(ServiceError(format!(
-            "{}: not a private folder",
-            path.display()
-        ))),
+    let made = crate::layout::private_dirs().recursive(true).create(path);
+    if made.is_ok() && is_private_folder(path) {
+        return Ok(());
     }
+    let shown = path.display();
+    Err(ServiceError(format!("{shown}: not a private folder")))
 }
 
 fn is_private_folder(path: &Path) -> bool {
@@ -170,5 +164,28 @@ impl service::Provide for ServiceCaps<'_> {
 
     fn uninstall(&self, _: &'static str) -> Result<(), Refusal> {
         Err(failed("cap_provider_absent"))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod folder_tests {
+    #[test]
+    fn a_log_folder_is_made_private_with_its_parents_and_a_shared_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().expect("a folder");
+        let folder = temp.path().join("a/b");
+        super::private_folder(&folder).expect("made");
+        super::private_folder(&folder).expect("there");
+        for made in [temp.path().join("a"), folder.clone()] {
+            let mode = std::fs::metadata(made).expect("there").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o750)).expect("shared");
+        let refused = super::private_folder(&folder).expect_err("shared");
+        assert!(
+            refused.0.ends_with(": not a private folder"),
+            "{}",
+            refused.0
+        );
     }
 }

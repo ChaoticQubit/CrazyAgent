@@ -489,3 +489,14 @@ fn no_command_output_carries_a_token_or_session() {
         }
     });
 }
+
+#[test]
+fn a_bundle_name_is_one_to_sixty_four_of_its_letters() {
+    for name in ["a", "t3-9", "-", &"p".repeat(64)] {
+        assert!(super::is_plugin_name(name), "{name}");
+    }
+    let long = "p".repeat(65);
+    for name in ["", "A", "a_b", "a.b", "a/b", "é", "a ", &long] {
+        assert!(!super::is_plugin_name(name), "{name:?}");
+    }
+}

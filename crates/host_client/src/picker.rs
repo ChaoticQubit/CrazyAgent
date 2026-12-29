@@ -127,37 +127,41 @@ pub fn choose(title: Title) -> Result<Option<String>, &'static str> {
     if let Some(file) = std::env::var_os(SCRIPTED) {
         return scripted(std::path::Path::new(&file));
     }
-    let mut child = dialog(title)
-        .ok_or(FAILED)?
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| FAILED)?;
-    let deadline = Instant::now() + DIALOG_WAIT;
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|_| FAILED)? {
-            break status;
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    };
-    if !status.success() {
+    answer_of(dialog(title).ok_or(FAILED)?, DIALOG_WAIT)
+}
+
+/// Runs a dialog program and reads the path it prints, giving it at most `wait`.
+fn answer_of(mut command: Command, wait: Duration) -> Result<Option<String>, &'static str> {
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.stdout(Stdio::piped()).spawn().map_err(|_| FAILED)?;
+    let ended_well = ended_within(&mut child, wait)?;
+    if !ended_well {
         return Ok(None);
     }
+    let printed = child.stdout.take().ok_or(FAILED)?;
     let mut written = Vec::new();
-    child
-        .stdout
-        .take()
-        .ok_or(FAILED)?
-        .take(PATH_BYTES_MAX)
-        .read_to_end(&mut written)
-        .map_err(|_| FAILED)?;
-    path_of(written)
+    match printed.take(PATH_BYTES_MAX).read_to_end(&mut written) {
+        Ok(_) => path_of(written),
+        Err(_) => Err(FAILED),
+    }
+}
+
+/// Waits for a dialog to end, killing one left open past `wait`.
+/// Output: whether it ended by itself and well.
+fn ended_within(child: &mut std::process::Child, wait: Duration) -> Result<bool, &'static str> {
+    const LOOK: Duration = Duration::from_millis(100);
+    let opened = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status.success()),
+            Ok(None) if opened.elapsed() < wait => std::thread::sleep(LOOK),
+            Ok(None) => break,
+            Err(_) => return Err(FAILED),
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(false)
 }
 
 #[cfg(test)]
@@ -184,5 +188,36 @@ mod tests {
         assert_eq!(path_of(b"/".to_vec()), Ok(Some("/".to_owned())));
         assert_eq!(path_of(Vec::new()), Ok(None));
         assert_eq!(path_of(vec![0xff]), Err(FAILED));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dialog_program_is_read_only_when_it_ends_well_and_in_time() {
+        let answered = |script: &str, wait| {
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", script]);
+            answer_of(shell, wait)
+        };
+        let soon = Duration::from_secs(20);
+        assert_eq!(answered("echo /a/b", soon), Ok(Some("/a/b".to_owned())));
+        assert_eq!(
+            answered("read x; echo /a/$?", soon),
+            Ok(Some("/a/1".to_owned()))
+        );
+        assert_eq!(answered("echo /a/b; exit 1", soon), Ok(None));
+        let started = Instant::now();
+        assert_eq!(
+            answered("exec sleep 30", Duration::from_millis(100)),
+            Ok(None)
+        );
+        assert!(started.elapsed() < soon);
+        assert_eq!(
+            answer_of(Command::new("/no/such/program"), soon),
+            Err(FAILED)
+        );
+        assert_eq!(
+            answered("printf '/%05000d' 0", soon).map(|path| path.map(|path| path.len())),
+            Ok(Some(usize::try_from(PATH_BYTES_MAX).unwrap()))
+        );
     }
 }
