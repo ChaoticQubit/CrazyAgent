@@ -387,3 +387,63 @@ fn a_secret_header_reaches_a_loopback_server_and_never_argv_env_or_logs() {
     assert_eq!(refused, Err(StoreError::code("net_header_duplicate")));
     assert!(!format!("{refused:?}").contains(LOOPBACK_MARKER));
 }
+
+#[expect(clippy::disallowed_methods, reason = "a test fixture")]
+#[test]
+fn a_redirect_is_answered_and_never_followed() {
+    use std::io::{Read, Write};
+    let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let second = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    second.set_nonblocking(true).unwrap();
+    let from = first.local_addr().unwrap().port();
+    let to = second.local_addr().unwrap().port();
+    let serving = std::thread::spawn(move || {
+        let (mut stream, _) = first.accept().unwrap();
+        let mut request = [0; 4096];
+        let read = stream.read(&mut request).unwrap();
+        assert!(read > 0);
+        write!(
+            stream,
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{to}/\r\n\
+             Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+    let listed: &'static str = Box::leak(format!("127.0.0.1:{from}").into_boxed_str());
+    let hosts: &'static [&'static str] = Box::leak(Box::new([listed]));
+    let table: &'static [(&str, &[&str])] = Box::leak(Box::new([("github", hosts)]));
+    let egress = Curl::with_hosts(table);
+    let scopes = Scopes::new(&[("github", "github")]).unwrap();
+    let handles = Mutex::new(Handles::new());
+    let secrets = Secrets::for_request(
+        &Unopened,
+        "dev.crazyagent.e0123456789ab",
+        &scopes,
+        &handles,
+        None,
+    );
+    let rules = CaptureRules::new(&[]).unwrap();
+    let reply = Requests::new(&secrets, &egress, &rules)
+        .request(
+            "github",
+            Request {
+                method: Method::Get,
+                url: format!("http://127.0.0.1:{from}/"),
+                headers: Vec::new(),
+                bearer: None,
+                form: Vec::new(),
+                secret_form: Vec::new(),
+                secret_headers: Vec::new(),
+                json: None,
+                reply_headers: Vec::new(),
+                capture: Vec::new(),
+            },
+        )
+        .unwrap();
+    serving.join().unwrap();
+    assert_eq!(reply.status, 302);
+    assert_eq!(
+        second.accept().map(drop).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
