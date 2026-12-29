@@ -348,6 +348,9 @@ pub(crate) fn add(
     }
     rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
     rules::keys(&draft.keys, draft.url.is_some())?;
+    if let Some(url) = draft.url.as_deref().filter(|_| !draft.keys.is_empty()) {
+        rules::keyed(url)?;
+    }
     let key = format!("{KEY}{id}");
     if store.get(&key)?.is_some() {
         return Err(refused("mcp_name_taken"));
@@ -387,6 +390,9 @@ pub(crate) fn change(
     }
     rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
     rules::keys(&draft.keys, draft.url.is_some())?;
+    if let Some(url) = draft.url.as_deref().filter(|_| !draft.keys.is_empty()) {
+        rules::keyed(url)?;
+    }
     let form = Form {
         runs: draft.runs,
         url: draft.url,

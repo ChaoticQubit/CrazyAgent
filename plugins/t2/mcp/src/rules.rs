@@ -2,6 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
+use sdk::address::{Leads, leads};
 
 /// Names the app and Claude Code keep for their own servers.
 const RESERVED: [&str; 4] = [
@@ -211,8 +212,11 @@ fn full_path(program: &str) -> bool {
             && bytes[2] == b'\\')
 }
 
-/// An https address, or a plain http one of this computer, with no user or password in it.
-fn address(url: &str) -> Result<(), Refusal> {
+/// The parts of an address as written: whether it is https, its host without brackets,
+/// whether it was in brackets and its port.
+type Parts<'a> = (bool, &'a str, bool, Option<&'a str>);
+
+fn parts(url: &str) -> Result<Parts<'_>, Refusal> {
     let invalid = || refused("mcp_url_invalid");
     if url.len() > URL_BYTES_MAX || url.contains(['\\', ' ']) {
         return Err(invalid());
@@ -245,6 +249,13 @@ fn address(url: &str) -> Result<(), Refusal> {
     if !named || port.is_some_and(|port| port.parse::<u16>().is_err()) {
         return Err(invalid());
     }
+    Ok((secure, host, bracketed, port))
+}
+
+/// An https address, or a plain http one of this computer, with no user or password in it.
+fn address(url: &str) -> Result<(), Refusal> {
+    let (secure, host, _, port) = parts(url)?;
+    let invalid = || refused("mcp_url_invalid");
     if !secure && !this_computer(host) {
         return Err(invalid());
     }
@@ -253,6 +264,31 @@ fn address(url: &str) -> Result<(), Refusal> {
             .and_then(|port| port.parse().ok())
             .is_some_and(port_kept)
     {
+        return Err(refused("mcp_port_reserved"));
+    }
+    Ok(())
+}
+
+/// Checks an address that keys are sent to, which [`form`] took. Every launch holds it to
+/// this rule, so one it would leave out is refused: a part after `#`, a dot after the name, a
+/// number not written as four decimal parts or standing for another, one no server is at, or
+/// a port that is kept on this computer or a private network.
+pub(crate) fn keyed(url: &str) -> Result<(), Refusal> {
+    let unkeyed = || refused("mcp_url_unkeyed");
+    let (secure, host, bracketed, port) = parts(url)?;
+    let digits = port.is_none_or(|port| port.bytes().all(|byte| byte.is_ascii_digit()));
+    if url.contains('#') || !digits {
+        return Err(unkeyed());
+    }
+    let port = port.and_then(|port| port.parse().ok());
+    let port: u16 = port.unwrap_or(if secure { 443 } else { 80 });
+    let near = match leads(host, bracketed) {
+        Leads::Nowhere => return Err(unkeyed()),
+        Leads::Near => true,
+        Leads::Name => host.eq_ignore_ascii_case("localhost"),
+        Leads::Public => false,
+    };
+    if near && port_kept(port) {
         return Err(refused("mcp_port_reserved"));
     }
     Ok(())
