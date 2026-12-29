@@ -5,6 +5,7 @@ import { createGoTo, goToTargets, listedProjects } from "./goto.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
+import { createPresses } from "./press.js";
 import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { createSections } from "./sections.js";
@@ -68,6 +69,7 @@ export function createFrame(env) {
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
   const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => refreshInert() });
+  const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show });
 
   /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
    * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
@@ -131,6 +133,7 @@ export function createFrame(env) {
   function unconfirmed(plugin) {
     plugin.stale = true;
     plugin.pressed = null;
+    presses.drop(plugin);
     doubt(plugin, true);
   }
 
@@ -167,8 +170,10 @@ export function createFrame(env) {
       plugin.dirty = true;
       return;
     }
+    if (state.kind === "drawn" && presses.wait(plugin, state)) return;
     plugin.last = state;
     if (state.kind === "stopped") plugin.picks.clear();
+    if (state.kind === "stopped") presses.drop(plugin);
     if (state.kind === "stopped") ask.drop(plugin);
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
@@ -181,6 +186,7 @@ export function createFrame(env) {
       dwell(plugin);
     }
     memory.write(plugin.key, state.reply.keep);
+    presses.send(plugin);
     flush(plugin);
     startNewProject();
     if (from !== null) follow(state.reply.go, from);
@@ -282,6 +288,7 @@ export function createFrame(env) {
   function release(entry) {
     const plugin = entry.plugin;
     plugin.users.delete(entry);
+    presses.drop(plugin);
     if (plugin.users.size === 0 && plugin.picks.size === 0) retire(plugin);
   }
 
@@ -314,16 +321,18 @@ export function createFrame(env) {
     const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null, warning: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
-      act: (id, inputs, pick = false) => {
-        if (entry.plugin.quiet && !pick) return false;
+      act: (id, inputs, pick = false, offered = null) => {
+        if ((entry.plugin.quiet || presses.late()) && !pick) return false;
         const hash = hashForAction(id);
         if (hash !== null) {
           goHash(hash);
           return true;
         }
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
+        const from = formatRoute(route);
+        if (!pick && presses.hold(entry.plugin, { id, inputs, offered, from })) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
-        if (started) entry.plugin.pressed = formatRoute(route);
+        if (started) entry.plugin.pressed = from;
         const holds = !started && pick && entry.plugin.last?.kind === "drawn";
         if (holds) holdPick(entry.plugin, id, inputs);
         else if (!started) flush(entry.plugin);
