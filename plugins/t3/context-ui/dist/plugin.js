@@ -897,6 +897,16 @@ function instructionFile(
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
 
+const SHELL             = {
+  name: "project_policy.shell",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function shell(host      , project        )                                 {
+  return call(host, SHELL, { project }, (value) => value                 );
+}
+
 const README             = {
   name: "project_policy.readme",
   tier: "kernel",
@@ -906,7 +916,7 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, README, readme };
 })();
 
 const __m7 = (() => {

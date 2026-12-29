@@ -158,6 +158,7 @@ fn main() {
             owner_answer,
             owner_choose,
             terminal_commands::terminal_open,
+            terminal_commands::terminal_plan,
             terminal_commands::terminal_place,
             terminal_commands::terminal_ask,
             terminal_commands::terminal_close,

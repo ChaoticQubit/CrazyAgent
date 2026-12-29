@@ -6844,6 +6844,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.shell (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_shell(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        self.caller.call(
+            &project_policy::SHELL,
+            project,
+            |project| project_policy::check_shell_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .shell(self.caller.plugin(), project)
+            },
+            project_policy::check_shell_output,
+        )
+    }
+
     /// Calls project_policy.readme (project_policy.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(

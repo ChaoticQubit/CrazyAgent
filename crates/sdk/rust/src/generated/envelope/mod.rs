@@ -1467,6 +1467,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(project_policy::InstructionFileOutput::from),
             )
         }
+        "project_policy.shell" => {
+            let (p0,) = crate::wire::call_input::<project_policy::ShellInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.project_policy_shell(p0)
+                    .map(project_policy::ShellOutput::from),
+            )
+        }
         "project_policy.readme" => {
             let (p0,) = crate::wire::call_input::<project_policy::ReadmeInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2166,6 +2173,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "project_policy.save" => Some(&super::project_policy::SAVE),
         "project_policy.save_full_access" => Some(&super::project_policy::SAVE_FULL_ACCESS),
         "project_policy.instruction_file" => Some(&super::project_policy::INSTRUCTION_FILE),
+        "project_policy.shell" => Some(&super::project_policy::SHELL),
         "project_policy.readme" => Some(&super::project_policy::README),
         "project_rows.page" => Some(&super::project_rows::PAGE),
         "projects.list" => Some(&super::projects::LIST),

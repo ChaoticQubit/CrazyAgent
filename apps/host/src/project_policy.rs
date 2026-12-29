@@ -516,6 +516,11 @@ impl project_policy::Provide for PolicyCaps<'_> {
         )?))
     }
 
+    fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {
+        project_folder(self.storage, self.state, &project)?;
+        Ok(crate::layout::shell_unserved().map(str::to_owned))
+    }
+
     fn get(
         &self,
         _: &'static str,

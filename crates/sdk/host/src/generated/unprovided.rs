@@ -861,6 +861,14 @@ impl project_policy::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn shell(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal> {
+        Err(unprovided())
+    }
+
     fn readme(
         &self,
         _caller: &'static str,

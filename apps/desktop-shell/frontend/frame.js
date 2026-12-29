@@ -316,6 +316,11 @@ export function createFrame(env) {
         }
         copyForAction(id, doc, entry.note);
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
+        if (env.terminals?.run(place.plugin, id, {
+          ask: (plan) => ask.open(plan, entry.plugin),
+          say: (words) => { entry.note.textContent = words; entry.note.scrollIntoView?.({ block: "nearest" }); },
+          go: (project) => goHash(hashForAction(`go:project:terminals:${project}`)),
+        })) return true;
         const from = formatRoute(route);
         if (!pick && presses.hold(entry.plugin, { id, inputs, offered, from, at: now() })) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;

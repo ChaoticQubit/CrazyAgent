@@ -1232,6 +1232,12 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<project_policy::InstructionFile, Refusal>;
 
+    /// Calls project_policy.shell (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_shell(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
     /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(
         &self,
