@@ -2,7 +2,7 @@ use crate::agents::reach::Reach;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::ports::{PROXY_PORTS, REMOTES_MAX};
-use sdk::launch::{Bundle, FolderId, Hook, Runs, Section, Server, Skill, ToolOff};
+use sdk::launch::{Bundle, FolderId, Hook, Key, Runs, Section, Server, Skill, ToolOff};
 
 use super::*;
 use crate::layout::HostLayout;
@@ -132,7 +132,10 @@ fn words_that_do_not_name_one_empty_list_are_refused() {
 #[test]
 fn a_server_that_needs_a_key_is_left_out_and_the_list_holds_names_only() {
     let keyed = Server {
-        secrets: vec!["TOKEN_NAME".to_owned()],
+        secrets: vec![Key {
+            name: "TOKEN_NAME".to_owned(),
+            kept: None,
+        }],
         ..command("vault")
     };
     let given = Servers::of(None, &[command("notes"), keyed]);

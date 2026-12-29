@@ -86,8 +86,9 @@ pub(super) const ACTIONS: &[Action] = actions![
     "folders.keep_found" "Copy skills from your other coding tools"
         "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "mcp.approve" "Approve an MCP server"
-        "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Approving an address on this computer opens that port to everything the agent runs. With no project named, every project gets it."
-        ["id" "Server", "runs" "Command and arguments", "url" "Address", "project" "Project"];
+        "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents that use this server can read its keys. Approving an address on this computer opens that port to everything the agent runs. With no project named, every project gets it."
+        ["id" "Server", "runs" "Command and arguments", "url" "Address", "keys" "Keys it is given",
+         "project" "Project"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
