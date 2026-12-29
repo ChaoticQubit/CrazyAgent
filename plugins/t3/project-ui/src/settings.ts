@@ -4,6 +4,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { accessAct, accessSection } from "./access.ts";
 import { foldersAct, foldersSection } from "./folders.ts";
 import { generalAct, generalSection } from "./general.ts";
+import { moveAct, moveSection } from "./move.ts";
 import { nameSection, renameAct } from "./name.ts";
 import { poolSection, savePoolChoice } from "./pool.ts";
 import { refreshAct, refreshSection } from "./refresh.ts";
@@ -26,8 +27,11 @@ const SECTIONS: readonly Section[] = [
   {
     page: "settings",
     label: "General",
-    draw: async (host, project) => stack(await nameSection(host, project), await generalSection(host, project)),
-    act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs) : generalAct(host, project, id, inputs),
+    draw: async (host, project) =>
+      stack(await nameSection(host, project), await generalSection(host, project), await moveSection(host, project)),
+    act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs)
+      : id === "move-project" || id === "copy-project" ? moveAct(host, project, id)
+      : generalAct(host, project, id, inputs),
   },
   { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
   {

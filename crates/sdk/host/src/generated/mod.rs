@@ -7463,6 +7463,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.placed_outside (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_placed_outside(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        self.caller.call(
+            &project_policy::PLACED_OUTSIDE,
+            project,
+            |project| project_policy::check_placed_outside_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .placed_outside(self.caller.plugin(), project)
+            },
+            project_policy::check_placed_outside_output,
+        )
+    }
+
     /// Calls project_policy.readme (project_policy.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(

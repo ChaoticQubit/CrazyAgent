@@ -1354,6 +1354,12 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
 
+    /// Calls project_policy.placed_outside (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_placed_outside(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<bool, Refusal>;
+
     /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(
         &self,

@@ -9,6 +9,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.list": listed("Alpha"),
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
   "projects.rename": ok(null),
+  "project_policy.placed_outside": ok(false),
   "agent_desk.landing": ok({ branch: null, mode: "squash" }),
   ...fixtures,
 });

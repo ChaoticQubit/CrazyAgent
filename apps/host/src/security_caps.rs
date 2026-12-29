@@ -503,6 +503,10 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn placed_outside(&self, _: &'static str, _: String) -> Result<bool, Refusal> {
+        Err(absent())
+    }
+
     fn shell(&self, _: &'static str, _: String) -> Result<Option<String>, Refusal> {
         Err(absent())
     }

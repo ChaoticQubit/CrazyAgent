@@ -611,6 +611,15 @@ impl project_policy::Provide for PolicyCaps<'_> {
         )?))
     }
 
+    fn placed_outside(&self, _: &'static str, project: String) -> Result<bool, Refusal> {
+        let folder = project_folder(self.storage, self.state, &project)?;
+        let home = home::home(self.state)
+            .map_err(|_| failed("fs_home_unreadable"))?
+            .ok_or_else(|| rejected("fs_home_unset"))?;
+        let home = paths::canonical(&home).map_err(|_| rejected("fs_home_unset"))?;
+        Ok(!folder.starts_with(home))
+    }
+
     fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {
         project_folder(self.storage, self.state, &project)?;
         Ok(crate::layout::shell_unserved().map(str::to_owned))

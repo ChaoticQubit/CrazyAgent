@@ -910,6 +910,16 @@ function shell(host      , project        )                                 {
   return call(host, SHELL, { project }, (value) => value                 );
 }
 
+const PLACED_OUTSIDE             = {
+  name: "project_policy.placed_outside",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function placedOutside(host      , project        )                           {
+  return call(host, PLACED_OUTSIDE, { project }, (value) => value           );
+}
+
 const README             = {
   name: "project_policy.readme",
   tier: "kernel",
@@ -919,7 +929,7 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, README, readme };
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, README, readme };
 })();
 
 const __m7 = (() => {

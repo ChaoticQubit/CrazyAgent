@@ -2,7 +2,7 @@ use super::{Step, landed, record};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN};
 use crate::daemon::dispatch::tests::over;
-use crate::daemon::dispatch::{Dispatch, Picking};
+use crate::daemon::dispatch::{Dispatch, Phase, Picking};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use kernel_storage::fs_home::add;
@@ -104,6 +104,18 @@ impl Rig {
 
     fn pick(&self, picking: Picking, value: &str) -> Value {
         serde_json::from_slice(&self.dispatch.pick(picking, value)).unwrap()
+    }
+
+    /// Whether the project's page is told it is kept outside the projects folder.
+    fn outside(&self) -> String {
+        let reply = self.dispatch.call(
+            "project-ui",
+            Phase::Render,
+            "project_policy.placed_outside",
+            br#"{"project":"p1"}"#,
+            None,
+        );
+        String::from_utf8(reply).unwrap()
     }
 
     fn plan(&self) -> Value {
@@ -234,6 +246,7 @@ fn a_move_keeps_every_file_and_a_copy_leaves_the_original_as_it_was() {
         assert_eq!(plan["target"], target.to_str().unwrap());
         assert_eq!(plan["can_move"], true);
         assert_eq!(plan["can_copy"], true);
+        assert!(rig.outside().contains("true"), "{}", rig.outside());
         assert_eq!(rig.move_it(way), json!({ "done": true }));
         assert_eq!(rig.folder(), Ok(target.clone()));
         assert_eq!(files(&target), before);
@@ -242,6 +255,7 @@ fn a_move_keeps_every_file_and_a_copy_leaves_the_original_as_it_was() {
         } else {
             assert!(!rig.kept.exists());
         }
+        assert!(rig.outside().contains("false"), "{}", rig.outside());
         assert_eq!(rig.plan()["refused"], "projects_move_inside");
     }
 }

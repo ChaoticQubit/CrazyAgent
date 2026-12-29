@@ -35,6 +35,11 @@ capability project_policy.shell(project: text) -> option<text>
   needs: project_policy.read
   access: read
   words: "Read your project's access level, network and toolchain choices"
+capability project_policy.placed_outside(project: text) -> bool
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "See whether a project's folder is outside your projects folder"
 type Readme { name: text, text: bytes, cut: bool }
 capability project_policy.readme(project: text) -> option<Readme>
   tier: kernel
