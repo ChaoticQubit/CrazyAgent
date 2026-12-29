@@ -88,6 +88,19 @@ pub fn clean_absolute(path: &Path) -> bool {
         })
 }
 
+/// Tells whether a path can be kept out by name: absolute, of plain parts, UTF-8 with no NUL,
+/// at most [`PATH_BYTES_MAX`] bytes. Unlike [`clean_absolute`] it takes quotes, backslashes and
+/// newlines, so its text goes into a profile only as
+/// [`crate::profile::seatbelt::seatbelt_string`] writes it. Input: the path. Output: the answer.
+pub fn named_absolute(path: &Path) -> bool {
+    path.is_absolute()
+        && path.as_os_str().len() <= PATH_BYTES_MAX
+        && path
+            .components()
+            .all(|component| !matches!(component, Component::CurDir | Component::ParentDir))
+        && path.to_str().is_some_and(|text| !text.contains('\0'))
+}
+
 /// Tells whether a Windows path is absolute and plain: a drive prefix such as `C:` (never a
 /// UNC, verbatim or device prefix), then folder names joined by `\`, as
 /// [`windows_clean_text`] checks. Input: the path. Output: true when plain.

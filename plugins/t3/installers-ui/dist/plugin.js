@@ -724,20 +724,100 @@ return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KIN
 })();
 
 const __m7 = (() => {
-const { queued } = __m3;
+const { last, queued } = __m3;
 const { run, status } = __m6;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { job, jobLines, marker, refusalWords } = __m4;
+const { job, jobLines, refusalWords } = __m4;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);
 
-async function card(host      , one      , waiting                          )                {
-  const found = one.id === STATUS_ONLY ? null : await job(host, one.id, waiting ?? []);
+const STALL_MS = 20 * 60 * 1000;
+const ALREADY_UNDER_WAY = "installer_queued";
+const CAUSES                              = new Map([
+  ["install_uv_missing", " because uv isn't installed"],
+  ["install_installer_missing", " because Node.js isn't installed"],
+]);
+
+const asked = new Map                ();
+let recalled = false;
+let progressed = Date.now();
+let drawing = false;
+
+const endedAt = (ended                                      )         => String(ended?.ended_ms ?? "");
+
+function recall(kept                    )       {
+  if (recalled) return;
+  recalled = true;
+  progressed = Date.now();
+  let rows         ;
+  try {
+    rows = JSON.parse(kept ?? "[]");
+  } catch {
+    return;
+  }
+  if (!Array.isArray(rows)) return;
+  for (const one of rows) {
+    if (Array.isArray(one) && typeof one[0] === "string" && typeof one[1] === "string") asked.set(one[0], one[1]);
+  }
+}
+
+function held()         {
+  return asked.size === 0 ? "" : JSON.stringify([...asked]);
+}
+
+function forgetInstalls()       {
+  drawing = false;
+}
+
+function keepDrawing()       {
+  drawing = true;
+}
+
+const installing = ()          => drawing;
+
+async function ask(host      , ids                   )                                {
+  const before = new Map                ();
+  for (const id of ids) {
+    const read = await last(host, id);
+    before.set(id, endedAt(read.ok ? read.value : null));
+  }
+  return (id) => {
+    asked.set(id, before.get(id) ?? "");
+    progressed = Date.now();
+  };
+}
+
+function follow(id        , found     , present         )      {
+  const before = asked.get(id);
+  if (before === undefined) return found;
+  if (present || endedAt(found.ended) !== before) {
+    asked.delete(id);
+    progressed = Date.now();
+    return found;
+  }
+  return found.state === "idle" ? { state: "installing", ended: found.ended } : found;
+}
+
+function failedWords(name        , code               )         {
+  return `Couldn't install ${name}${CAUSES.get(code ?? "") ?? ""}.`;
+}
+
+function stallLines(names                   , onward        )         {
+  const first = names[0];
+  if (first === undefined) progressed = Date.now();
+  if (first === undefined || Date.now() - progressed <= STALL_MS) return [];
+  return [text(`${first} is taking longer than usual${onward}.`, "warning")];
+}
+
+async function card(host      , one      , waiting                          )                 {
   const present = one.path !== null;
-  const offer = !present && one.installable && one.id !== STATUS_ONLY && waiting !== null && found?.state === "idle";
-  return el(
+  const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
+  const busy = !present && found !== null && found.state !== "idle";
+  const missing = !present && one.installable && one.id !== STATUS_ONLY;
+  const failed = missing && !busy && found?.ended?.ok === false;
+  const tree = el(
     { kind: "card", action: null },
     row(heading(toolName(one.id)), el({
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
@@ -749,37 +829,53 @@ async function card(host      , one      , waiting                          )   
       ]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
-    ...(found === null ? [] : jobLines(found)),
-    ...(offer ? [button(`Install ${toolName(one.id)}`, `tool:${one.id}`)] : []),
+    ...(busy ? jobLines(found) : []),
+    ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
   );
+  return { tree, busy: busy ? toolName(one.id) : null, missing, failed };
 }
 
-async function toolSection(host      )                {
+async function toolSection(host      , onward = "")                {
   const read = await status(host);
   if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
   const waiting = await queued(host);
-  const cards         = [];
+  const cards          = [];
   for (const one of read.value.filter((tool) => actionable(tool.id))) {
     cards.push(await card(host, one, waiting.ok ? waiting.value : null));
   }
-  return stack(heading("Tools"), ...cards);
+  const busy = cards.flatMap((one) => (one.busy === null ? [] : [one.busy]));
+  if (busy.length > 0) keepDrawing();
+  const offer = waiting.ok && busy.length === 0 && cards.some((one) => one.missing);
+  return stack(
+    heading("Tools"),
+    ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : []),
+    ...stallLines(busy, onward),
+    ...cards.map((one) => one.tree),
+  );
 }
 
-async function installTool(host      , id        )                  {
-  const keep = await marker(host, [id]);
-  const done = await run(host, id);
-  if (!done.ok) return refusalWords(done.refusal);
-  keep();
-  return "";
+async function installTool(host      , _id        )                  {
+  const read = await status(host);
+  if (!read.ok) return "Couldn't check tools.";
+  const ids = read.value
+    .filter((one) => one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
+    .map((one) => one.id);
+  const accepted = await ask(host, ids);
+  let note = "";
+  for (const id of ids) {
+    const done = await run(host, id);
+    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(id);
+    else note ||= refusalWords(done.refusal);
+  }
+  return note;
 }
-return { toolName, toolSection, installTool };
+return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool };
 })();
 
 const __m8 = (() => {
 const { saveSettings, settings } = __m3;
-const { button, el, heading, stack, text } = __m0;
-const { refusalWords } = __m4;
-const SAVED = "Settings saved.";
+const { el, heading, stack, text } = __m0;
+const UNSAVED = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
 
 const FIELDS                                                                                           = [
   { id: "mode", label: "Harness updates", choices: [["check_and_update", "Check and update"], ["check_only", "Check only"], ["off", "Off"]] },
@@ -787,6 +883,8 @@ const FIELDS                                                                    
   { id: "online", label: "Newer versions of self-updating installs", choices: [["on", "Look them up on the vendor's site"], ["off", "Don't look them up"]] },
   { id: "install", label: "Install from the app", choices: [["on", "Offer Install for harnesses that are not installed"], ["off", "Don't offer Install"]] },
 ];
+
+let problem = "";
 
 async function updateSection(host      )                {
   const read = await settings(host);
@@ -797,26 +895,28 @@ async function updateSection(host      )                {
       kind: "segmented", id, label,
       choices: choices.map(([value, words]) => ({ value, label: words })),
       selected: Math.max(0, choices.findIndex(([value]) => value === read.value[id])),
+      change: { id: `save:${id}`, inputs: FIELDS.map((field) => field.id) },
     })),
-    button("Save", "save", FIELDS.map((field) => field.id)),
+    ...(problem === "" ? [] : [text(problem, "warning")]),
   );
 }
 
-async function save(host      , inputs                                     )                  {
+async function save(host      , inputs                                     )                {
   if (!FIELDS.every(({ id, choices }) => choices.some(([value]) => value === inputs[id]))) {
-    return "Couldn't save the setting.";
+    problem = UNSAVED;
+    return;
   }
   const next = { mode: inputs.mode, when: inputs.when, online: inputs.online, install: inputs.install }                  ;
   const done = await saveSettings(host, next);
-  return done.ok ? SAVED : refusalWords(done.refusal);
+  problem = done.ok ? "" : UNSAVED;
 }
-return { SAVED, updateSection, save };
+return { updateSection, save };
 })();
 
 const { button, clean, heading, reply, stack, text } = __m0;
 const { harnessAct, harnessSection } = __m5;
 const { installTool, toolSection } = __m7;
-const { SAVED, save, updateSection } = __m8;
+const { save, updateSection } = __m8;
 
 const KINDS = [
   "harness.HarnessPathChosen",
@@ -833,7 +933,7 @@ async function render(host      , _input             )                       {
   return reply(stack(
     heading("Harnesses"),
     button("Check again", "check"),
-    ...(note === "" ? [] : [text(clean(note), note === SAVED ? "success" : "warning")]),
+    ...(note === "" ? [] : [text(clean(note), "warning")]),
     await harnessSection(host),
     await toolSection(host),
     await updateSection(host),
@@ -842,7 +942,7 @@ async function render(host      , _input             )                       {
 
 async function act(host      , action                                                                                )                {
   const inputs = action.inputs ?? {};
-  if (action.id === "save") note = await save(host, inputs);
+  if (action.id.startsWith("save:")) await save(host, inputs);
   else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else note = await harnessAct(host, action.id, inputs);
 }

@@ -219,6 +219,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             Some(agents) => dispatch.with_agents(Arc::clone(agents)),
             None => dispatch,
         };
+        let left = dispatch::LeftKeys::read(layout.state_root());
+        std::thread::spawn(move || left.clear());
         let installs = dispatch.installs();
         let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();

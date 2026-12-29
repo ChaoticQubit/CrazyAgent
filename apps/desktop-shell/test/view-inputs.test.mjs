@@ -89,13 +89,39 @@ test("a select draws its choices as options and holds the selected one", () => {
 });
 
 test("a segmented control draws a radio group of typed buttons with the selected one checked", () => {
-  const node = drawn(select(["a", "c"], 1, "segmented"));
-  assert.deepEqual([node.tag, node.cls, node.attrs.role, node.attrs["aria-label"], node.on], ["div", "segmented", "radiogroup", "Pick", "arrows"]);
+  const node = drawn(select(["a", "c"], 1, "segmented")).kids[1];
+  assert.deepEqual([node.tag, node.cls, node.attrs.role, node.on], ["div", "segmented", "radiogroup", "arrows"]);
   assert.deepEqual(node.kids.map((kid) => [kid.attrs.type, kid.attrs.role, kid.attrs["aria-checked"], kid.attrs.tabindex, kid.on]), [
     ["button", "radio", "false", "-1", "pick"],
     ["button", "radio", "true", "0", "pick"],
   ]);
   assert.deepEqual(node.kids[0].arg, { id: "pick", value: "a" });
+});
+
+test("a segmented control shows its name above its choices and is named by it once", () => {
+  const node = drawn(select(["a", "c"], 1, "segmented"));
+  const [name, group] = node.kids;
+  assert.deepEqual([node.cls, name.tag, name.cls, name.text], ["segmented-field", "span", "label", "Pick"]);
+  assert.equal(group.attrs["aria-labelledby"], name.attrs.id);
+  assert.equal("aria-label" in group.attrs, false);
+});
+
+test("a segmented control whose name the page just printed draws no second copy", () => {
+  const choice = select(["a"], 0, "segmented");
+  const said = (words) => ({ kind: "heading", text: words });
+  const page = (words, ...between) => view(checked([
+    { component: { kind: "stack", direction: "column", gap: 1 }, children: [1, 2] },
+    { component: said(words) },
+    { component: { kind: "stack", direction: "column", gap: 1 }, children: [...between.map((_, i) => 4 + i), 3] },
+    { component: choice },
+    ...between.map((component) => ({ component })),
+  ]));
+  const group = (tree) => find(tree, (node) => node.cls === "segmented");
+  const names = (tree) => all(tree).filter((node) => node.cls === "label").length;
+  assert.deepEqual([names(page("Pick")), group(page("Pick")).attrs["aria-label"]], [0, "Pick"]);
+  assert.equal("aria-labelledby" in group(page("Pick")).attrs, false);
+  assert.equal(names(page("Other")), 1);
+  assert.equal(names(page("Pick", text)), 1);
 });
 
 test("a switch draws a labelled switch button holding its word", () => {

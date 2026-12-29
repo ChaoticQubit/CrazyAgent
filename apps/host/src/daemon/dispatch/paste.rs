@@ -1,4 +1,5 @@
-use super::Dispatch;
+use super::model_keys::Deferred;
+use super::{Dispatch, secrets_of};
 use crate::github_worker;
 use crate::security_caps::{SecretsCaps, absent};
 use bus_gateway::Confirmed;
@@ -18,6 +19,7 @@ const KEY_MISSING: &str = "secret_owner_entry_missing";
 pub(super) struct Turn {
     paste: Cell<Option<OwnerEntry>>,
     asked: Cell<Option<&'static str>>,
+    pub(super) keys: Deferred,
     /// Set for a call of [`STORED_AFTER_COMMIT`]: whether it carried a paste.
     later: Cell<Option<bool>>,
     wanted: Cell<Option<(&'static str, String)>>,
@@ -65,7 +67,11 @@ impl secrets::Provide for Asking<'_, '_> {
             }
             None => {}
         }
-        let put = self.inner.put_from_owner(caller, name);
+        let put = self
+            .turn
+            .keys
+            .put(caller, &name)
+            .unwrap_or_else(|| self.inner.put_from_owner(caller, name));
         if matches!(&put, Err(Refusal::Rejected { code } | Refusal::Failed { code }) if code == KEY_MISSING)
         {
             self.turn.asked.set(Some(caller));
@@ -76,14 +82,22 @@ impl secrets::Provide for Asking<'_, '_> {
     fn find(&self, caller: &'static str, name: String) -> Result<Option<Secret>, Refusal> {
         match self.turn.later.get() {
             Some(_) => Err(absent()),
-            None => self.inner.find(caller, name),
+            None => self
+                .turn
+                .keys
+                .find(caller, &name)
+                .unwrap_or_else(|| self.inner.find(caller, name)),
         }
     }
 
     fn forget(&self, caller: &'static str, secret: Secret) -> Result<(), Refusal> {
         match self.turn.later.get() {
             Some(_) => Err(absent()),
-            None => self.inner.forget(caller, secret),
+            None => self
+                .turn
+                .keys
+                .forget()
+                .unwrap_or_else(|| self.inner.forget(caller, secret)),
         }
     }
 }
@@ -122,7 +136,7 @@ impl Dispatch {
             return super::reply(Err(busy), true);
         }
         turn.later.set(Some(entry.is_some()));
-        let secrets = self.secrets(entry);
+        let secrets = secrets_of(&self.security, entry);
         let (reply, committed) = self.write(plugin, capability, input, confirmed, turn);
         let Some((caller, name)) = turn.wanted.take().filter(|_| committed) else {
             return reply;

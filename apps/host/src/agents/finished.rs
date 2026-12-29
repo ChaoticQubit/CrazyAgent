@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::land::remove_real_folder;
 use super::records::State;
-use super::{AgentCaps, Held, failed, now_ms, rejected};
+use super::{AgentCaps, Held, failed, kept, now_ms, rejected};
 
 /// The file of the cleanup choice, beside the records and never read as one.
 const CLEANUP_FILE: &str = "cleanup.settings";
@@ -73,9 +73,11 @@ impl AgentCaps {
             if record.state == State::Accepted
                 && record.accepted_at_ms <= before
                 && Self::worktree(record).exists()
-                && let Err(code) = self.remove_copy(record)
             {
-                eprintln!("agents_cleanup_failed id={} code={code}", record.id);
+                match self.remove_copy(record) {
+                    Ok(()) => kept::forget(self.layout.state_root(), &record.id),
+                    Err(code) => eprintln!("agents_cleanup_failed id={} code={code}", record.id),
+                }
             }
         }
     }

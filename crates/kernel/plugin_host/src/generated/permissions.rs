@@ -2914,7 +2914,9 @@ pub const BUNDLED_GRANTS: [BundledGrant; 25] = [
         tier: Tier::T3,
         permissions: &[
             "agent_desk.confirm",
+            "agent_desk.events",
             "agent_desk.read",
+            "agent_desk.write",
             "model.events",
             "model.read",
             "model.write",
@@ -2924,6 +2926,8 @@ pub const BUNDLED_GRANTS: [BundledGrant; 25] = [
             "projects.read",
             "projects.remove",
             "projects.write",
+            "questions.events",
+            "questions.read",
         ],
         essential: false,
         capabilities: &[],
