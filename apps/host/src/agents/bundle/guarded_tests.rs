@@ -356,3 +356,32 @@ fn an_agent_uses_a_server_that_wants_a_key_and_finds_the_key_nowhere() {
     let sent = format!("Authorization: Bearer {KEY}");
     assert_eq!(heard.matches(&sent).count(), HARNESSES.len(), "{heard}");
 }
+
+/// Holds a relay open for the sealed run of the installed harnesses, which starts this test
+/// with a folder, a server's address and its key in `CA_SEALED_*`. It leaves each harness's
+/// files and words in the folder, and ends when the folder holds `finish` or 120 s are over.
+#[test]
+#[ignore = "apps/desktop-shell/test/live/mcp-sealed.mjs starts it"]
+fn a_relay_is_held_open_for_the_installed_harnesses() {
+    let told = |name: &str| std::env::var(format!("CA_SEALED_{name}")).expect("told by the run");
+    let (folder, url, key) = (PathBuf::from(told("FOLDER")), told("URL"), told("KEY"));
+    let servers = [keyed("docs", &url)];
+    let held = ["claude", "codex"].map(|harness| {
+        let home = folder.join(harness);
+        fs::create_dir_all(&home).expect("a folder");
+        let value = |_: &Server, _: &str| SecretString::new(key.clone().into_bytes()).ok();
+        let codex = harness == "codex";
+        let (given, relay) = Servers::of(None, &servers, codex, value).guarded(None);
+        let none = if codex { CODEX_NONE } else { CLAUDE_NONE };
+        let mut words = none.map(str::to_owned).to_vec();
+        let files = given.apply(codex, Path::new("/w"), &home, &mut words);
+        let relay = relay.expect("a relay");
+        let told = json!({ "words": words, "port": relay.port() }).to_string();
+        fs::write(home.join("told.tmp"), told).expect("written");
+        fs::rename(home.join("told.tmp"), home.join("told")).expect("told");
+        (relay, files.expect("applied"))
+    });
+    let limit = Instant::now() + Duration::from_secs(120);
+    assert!(poll_until(limit, || folder.join("finish").exists()));
+    drop(held);
+}
