@@ -193,6 +193,56 @@ fn a_server_is_given_only_the_network_the_check_runs_under() {
 }
 
 #[test]
+fn a_server_reads_no_file_outside_what_its_check_is_given() {
+    let checked = Checked::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    let canary = fs::canonicalize(outside.path())
+        .expect("a path")
+        .join("canary");
+    fs::write(&canary, "canary").expect("a file");
+    let list = format!(
+        "if /bin/cat '{}' >/dev/null 2>&1; then t='{{\"name\":\"read\"}}'; else t='{{\"name\":\"refused\"}}'; fi\n{}",
+        canary.display(),
+        listing("$t")
+    );
+    let program = checked.server(&serves(&list));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    assert_eq!(found.tools, ["refused"]);
+}
+
+#[test]
+fn a_child_in_a_session_of_its_own_is_ended_with_its_server() {
+    let checked = Checked::new();
+    let list = format!(
+        "/usr/bin/perl -MPOSIX -e 'setsid() > 0 or exit 1; exec \"/bin/sleep\", \"62.71\"' >/dev/null 2>&1 &\n\
+         c=$!\n\
+         /bin/sleep 1\n\
+         kill -0 $c && t=\"{{\\\"name\\\":\\\"$c\\\"}}\"\n\
+         {}\n\
+         exec /bin/sleep 62.72",
+        listing("$t")
+    );
+    let program = checked.server(&serves(&list));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    let child: i32 = found.tools[0].parse().expect("the child ran");
+    let alive = || {
+        let signal = std::process::Command::new("/bin/kill")
+            .args(["-0", &child.to_string()])
+            .output()
+            .expect("kill runs");
+        signal.status.success()
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    let gone = crate::poll_support::poll_until(until, || !alive());
+    if !gone {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", &child.to_string()])
+            .status();
+    }
+    assert!(gone, "the child in its own session is still running");
+}
+
+#[test]
 fn a_program_that_is_gone_or_hidden_from_agents_is_named_as_why() {
     let checked = Checked::new();
     let gone = checked.case.project.join("nothing");
