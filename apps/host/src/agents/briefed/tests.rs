@@ -30,7 +30,13 @@ done\n\
 while read -r line; do printf 'got %s\\n' \"$line\"; done\n";
 
 const CODEX: &str = "#!/bin/sh\n\
-echo BEGIN; /bin/cat \"$CODEX_HOME/config.toml\"; /bin/cat \"$CODEX_HOME/AGENTS.md\"; echo END\n\
+echo BEGIN\n\
+prev=\n\
+for word in \"$@\"; do\n\
+  [ \"$prev\" = -c ] && case $word in developer_instructions=*) printf '%s\\n' \"$word\" | /usr/bin/tee \"$CODEX_HOME/told\";; esac\n\
+  prev=$word\n\
+done\n\
+/bin/cat \"$CODEX_HOME/AGENTS.md\"; echo END\n\
 while read -r line; do :; done\n";
 
 #[derive(Clone)]
@@ -153,8 +159,9 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
         .expect("started");
     case.printed(&agent, "END");
     let home = case.agent_homes().pop().expect("a home");
-    let config = fs::read_to_string(home.join("config.toml")).expect("config");
-    let table: toml::Table = toml::from_str(&config).expect("toml");
+    assert!(!home.join("config.toml").exists());
+    let told = fs::read_to_string(home.join("told")).expect("told in a word");
+    let table: toml::Table = toml::from_str(&told).expect("toml");
     let set = table["developer_instructions"].as_str().expect("set");
     let owner = fs::read_to_string(home.join("AGENTS.md")).expect("owner");
     assert_eq!(owner, "# Owner\n\nSay \"hi\" \u{7f}\\ once.\n");
@@ -163,6 +170,25 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
         false => "",
     };
     assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}{listed}"));
+}
+
+#[test]
+fn instructions_too_long_for_one_word_are_refused_and_never_cut() {
+    let home = tempfile::tempdir().expect("a folder");
+    let told = Given {
+        set: "x".repeat(WORD_BYTES_MAX),
+        owner: "mine".to_owned(),
+        added: String::new(),
+        listed: String::new(),
+    };
+    let mut words = vec!["app-server".to_owned()];
+    let refused = told.hand_over(true, home.path(), &mut words);
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::ArgumentListTooLong)
+    );
+    assert_eq!(words, ["app-server"]);
+    assert!(!home.path().join("AGENTS.md").exists());
 }
 
 #[cfg(target_os = "macos")]

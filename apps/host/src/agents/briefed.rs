@@ -67,9 +67,11 @@ impl Given {
     }
 
     /// Puts the text where the harness reads it, by its own mechanism: Claude Code gets one
-    /// file appended to its system prompt, Codex gets the set as its developer instructions
-    /// and the owner's text as its home's `AGENTS.md`. Inputs: whether it is Codex, the
-    /// agent's home and the launch words. Output: nothing, or the refusal of a write.
+    /// file appended to its system prompt, Codex gets the set as the developer instructions
+    /// a `-c` word sets, which a project's settings cannot replace, and the owner's text as
+    /// its home's `AGENTS.md`. Inputs: whether it is Codex, the agent's home and the launch
+    /// words. Output: nothing, or the refusal of a write; `ArgumentListTooLong` for
+    /// instructions past [`WORD_BYTES_MAX`], which are never cut.
     pub(super) fn hand_over(
         &self,
         codex: bool,
@@ -87,8 +89,15 @@ impl Given {
             return Ok(());
         }
         let set = format!("{}{}", self.set, self.added);
-        let config = format!("developer_instructions = {}\n", toml_text(&set));
-        std::fs::write(home.join("config.toml"), config)?;
+        let setting = format!("developer_instructions={}", toml_text(&set));
+        if setting.len() > WORD_BYTES_MAX {
+            return Err(std::io::ErrorKind::ArgumentListTooLong.into());
+        }
+        let server = words
+            .iter()
+            .rposition(|word| word == CODEX_SERVER_WORD)
+            .ok_or(std::io::ErrorKind::InvalidData)?;
+        words.splice(server..server, ["-c".to_owned(), setting]);
         if !self.owner.is_empty() {
             std::fs::write(home.join("AGENTS.md"), &self.owner)?;
         }
@@ -136,6 +145,13 @@ impl Given {
         Ok(format!("{block}\n{text}"))
     }
 }
+
+/// The most bytes of one launch word: Linux takes 128 KiB in one argument, and Windows
+/// 32,767 characters in the whole command line.
+pub(super) const WORD_BYTES_MAX: usize = if cfg!(windows) { 30_000 } else { 131_000 };
+
+/// The word every Codex launch's app server words start with.
+const CODEX_SERVER_WORD: &str = "app-server";
 
 /// The most bytes kept of what one agent was given; past it the record starts again from the
 /// set and the owner's current text.

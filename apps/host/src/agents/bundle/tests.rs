@@ -52,7 +52,7 @@ fn a_launch_without_an_ask_channel_still_gets_the_plugins_servers() {
 
     let mut claude = words(&["--mcp-config", "{\"mcpServers\":{}}", "--model", "m"]);
     given
-        .apply(false, home.path(), &mut claude)
+        .apply(false, Path::new("/w"), home.path(), &mut claude)
         .expect("claude");
     let file = home.path().join("crazyagent-mcp.json");
     assert_eq!(
@@ -63,23 +63,28 @@ fn a_launch_without_an_ask_channel_still_gets_the_plugins_servers() {
     assert_eq!(named["mcpServers"]["notes"]["args"][1], "a \"b\"\nc\u{7f}");
     assert_eq!(named["mcpServers"]["docs"]["type"], "http");
 
-    let config = home.path().join("config.toml");
-    std::fs::write(&config, "developer_instructions = \"set\"\n").expect("written");
     let mut codex = words(&["-c", "a=1", "-c", "mcp_servers={}", "app-server"]);
-    given.apply(true, home.path(), &mut codex).expect("codex");
-    assert_eq!(codex, words(&["-c", "a=1", "app-server"]));
-    let read: toml::Table =
-        toml::from_str(&std::fs::read_to_string(&config).expect("read")).expect("toml");
-    assert_eq!(read["developer_instructions"].as_str(), Some("set"));
+    given
+        .apply(true, Path::new("/w \"x\""), home.path(), &mut codex)
+        .expect("applied");
+    assert_eq!(codex.len(), 5);
+    assert!(!home.path().join("config.toml").exists());
+    let read: toml::Table = toml::from_str(&codex[3]).expect("toml");
     let notes = &read["mcp_servers"]["notes"];
     assert_eq!(notes["command"].as_str(), Some("/usr/bin/notes"));
     assert_eq!(notes["args"][1].as_str(), Some("a \"b\"\nc\u{7f}"));
-    assert_eq!(
-        read["mcp_servers"]["docs"]["url"].as_str(),
-        Some("https://docs.example/mcp")
-    );
+    assert_eq!(notes["cwd"].as_str(), Some("/w \"x\""));
+    assert_eq!(notes["enabled"].as_bool(), Some(true));
+    assert_eq!(notes["disabled_tools"].as_array().map(Vec::len), Some(0));
+    assert_eq!(notes["env_vars"].as_array().map(Vec::len), Some(0));
+    assert_eq!(notes["startup_timeout_sec"].as_integer(), Some(60));
+    assert_eq!(notes["tool_timeout_sec"].as_integer(), Some(600));
+    let docs = &read["mcp_servers"]["docs"];
+    assert_eq!(docs["url"].as_str(), Some("https://docs.example/mcp"));
+    assert_eq!(docs["enabled"].as_bool(), Some(true));
+    assert!(docs.get("cwd").is_none() && docs.get("env_vars").is_none());
     #[cfg(unix)]
-    assert_eq!((mode(&file), mode(&config)), (0o600, 0o600));
+    assert_eq!(mode(&file), 0o600);
 }
 
 #[test]
@@ -94,7 +99,8 @@ fn a_launch_with_no_server_keeps_its_words_and_writes_nothing() {
             "mcp_servers={}",
         ]);
         let before = kept.clone();
-        none.apply(codex, home.path(), &mut kept).expect("applied");
+        none.apply(codex, Path::new("/w"), home.path(), &mut kept)
+            .expect("applied");
         assert_eq!(kept, before);
     }
     assert_eq!(std::fs::read_dir(home.path()).expect("read").count(), 0);
@@ -109,7 +115,7 @@ fn words_that_do_not_name_one_empty_list_are_refused() {
         let twice = [CLAUDE_NONE, CLAUDE_NONE, CODEX_NONE, CODEX_NONE].concat();
         for mut bad in [words(&[]), words(&["mcp_servers={}"]), words(&twice)] {
             assert_eq!(
-                given.apply(codex, home.path(), &mut bad),
+                given.apply(codex, Path::new("/w"), home.path(), &mut bad),
                 Err(Unapplied::Unnamed)
             );
         }
@@ -131,7 +137,7 @@ fn a_server_that_needs_a_key_is_left_out_and_the_list_holds_names_only() {
     let home = tempfile::tempdir().expect("a folder");
     let mut claude = words(&CLAUDE_NONE);
     given
-        .apply(false, home.path(), &mut claude)
+        .apply(false, Path::new("/w"), home.path(), &mut claude)
         .expect("claude");
     let file = std::fs::read_to_string(home.path().join("crazyagent-mcp.json")).expect("read");
     assert!(!file.contains("vault") && !file.contains("TOKEN_NAME"));
@@ -211,7 +217,12 @@ mod launched {
     while read -r line; do :; done\n";
 
     const CODEX: &str = "#!/bin/sh\n\
-    /bin/cat \"$CODEX_HOME/config.toml\" > seen.part; /bin/mv seen.part seen\n\
+    prev=\n\
+    for word in \"$@\"; do\n\
+      [ \"$prev\" = -c ] && case $word in developer_instructions=*|mcp_servers=*) printf '%s\\n' \"$word\";; esac\n\
+      prev=$word\n\
+    done > seen.part\n\
+    /bin/mv seen.part seen\n\
     while read -r line; do :; done\n";
 
     struct Plugged;

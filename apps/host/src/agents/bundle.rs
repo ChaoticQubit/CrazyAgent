@@ -1,4 +1,5 @@
 //! The one writer of the servers a launch gives an agent and of the words that name them.
+//! Codex is named them by `-c` words, which a project's `.codex/config.toml` cannot replace.
 
 use std::collections::HashSet;
 use std::io::{self, Write};
@@ -25,8 +26,9 @@ const NAME_BYTES_MAX: usize = 64;
 /// The file in a Claude Code agent's home its servers are named from.
 const CLAUDE_SERVERS: &str = "crazyagent-mcp.json";
 
-/// The Codex settings file in an agent's home.
-const CODEX_CONFIG: &str = "config.toml";
+/// The seconds a plugin's server has to start, and one call of it to answer, under Codex.
+const START_SECONDS: u64 = 60;
+const CALL_SECONDS: u64 = 600;
 
 /// The word each harness's launch names an empty server list with, after its flag.
 const CLAUDE_NONE: [&str; 2] = ["--mcp-config", "{\"mcpServers\":{}}"];
@@ -80,7 +82,7 @@ pub(super) struct Entry {
     pub(super) tools: Vec<String>,
     /// Its value under Claude Code's `mcpServers`.
     pub(super) claude: Value,
-    /// The lines of its Codex `mcp_servers` table.
+    /// The `key = value` lines of its Codex `mcp_servers` table.
     pub(super) codex: String,
 }
 
@@ -92,7 +94,7 @@ impl Entry {
                 (
                     json!({ "command": program, "args": args }),
                     format!(
-                        "command = {}\nargs = [{}]\n",
+                        "command = {}\nargs = [{}]\nenv_vars = []\n",
                         toml_text(program),
                         words.join(", ")
                     ),
@@ -107,7 +109,9 @@ impl Entry {
             name: server.name.clone(),
             tools: Vec::new(),
             claude,
-            codex,
+            codex: format!(
+                "{codex}startup_timeout_sec = {START_SECONDS}\ntool_timeout_sec = {CALL_SECONDS}\n"
+            ),
         }
     }
 }
@@ -161,16 +165,17 @@ impl Servers {
         }
     }
 
-    /// Names the servers to the harness in files only the owner's account reads: Claude
-    /// Code's word for its empty list becomes a file's path, and Codex's setting of an empty
-    /// list goes, its servers added to its settings file. Inputs: whether it is Codex, the
-    /// agent's home and the launch words. Output: nothing, with no server nothing is
-    /// changed, or why not.
+    /// Names the servers to the harness: Claude Code's word for its empty list becomes the
+    /// path of a file only the owner's account reads, and Codex's setting of an empty list
+    /// becomes one that holds them. Inputs: whether it is Codex, the agent's worktree and
+    /// home and the launch words. Output: nothing, with no server nothing is changed, or why
+    /// not.
     pub(super) fn apply(
         &self,
         codex: bool,
+        folder: &Path,
         home: &Path,
-        words: &mut Vec<String>,
+        words: &mut [String],
     ) -> Result<(), Unapplied> {
         if self.given.is_empty() {
             return Ok(());
@@ -181,9 +186,8 @@ impl Servers {
             return Err(Unapplied::Unnamed);
         };
         if codex {
-            self.settings(&home.join(CODEX_CONFIG))
-                .map_err(|_| Unapplied::Unwritten)?;
-            words.drain(at..at + 2);
+            let folder = folder.to_str().ok_or(Unapplied::Unwritten)?;
+            words[at + 1] = self.codex_setting(folder);
             return Ok(());
         }
         let file = home.join(CLAUDE_SERVERS);
@@ -198,17 +202,28 @@ impl Servers {
         Ok(())
     }
 
-    /// Adds each server's table after what the settings file already holds.
-    fn settings(&self, file: &Path) -> io::Result<()> {
-        let mut text = match std::fs::read_to_string(file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => return Err(error),
-        };
-        for entry in &self.given {
-            text.push_str(&format!("\n[mcp_servers.{}]\n{}", entry.name, entry.codex));
-        }
-        private(file, &text)
+    /// The `mcp_servers` setting that holds every server, each with the keys a project could
+    /// otherwise set for it: that it is on, where it runs and which of its tools it has.
+    fn codex_setting(&self, folder: &str) -> String {
+        let tables: Vec<String> = self
+            .given
+            .iter()
+            .map(|entry| {
+                let mut pairs: Vec<String> = entry.codex.lines().map(str::to_owned).collect();
+                pairs.push("enabled = true".to_owned());
+                if entry.claude.get("url").is_none() {
+                    pairs.push(format!("cwd = {}", toml_text(folder)));
+                }
+                pairs.push("disabled_tools = []".to_owned());
+                if !entry.tools.is_empty() {
+                    let tools: Vec<String> =
+                        entry.tools.iter().map(|tool| toml_text(tool)).collect();
+                    pairs.push(format!("enabled_tools = [{}]", tools.join(", ")));
+                }
+                format!("{} = {{ {} }}", entry.name, pairs.join(", "))
+            })
+            .collect();
+        format!("mcp_servers={{ {} }}", tables.join(", "))
     }
 }
 

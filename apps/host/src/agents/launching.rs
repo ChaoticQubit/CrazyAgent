@@ -278,7 +278,12 @@ impl AgentCaps {
             Some(channel) => paths.reaching(channel.socket()),
             None => paths,
         };
-        let unwritten = |_| failed("agents_given_unwritten");
+        let unwritten = |error: std::io::Error| {
+            failed(match error.kind() {
+                std::io::ErrorKind::ArgumentListTooLong => "agents_instructions_too_long",
+                _ => "agents_given_unwritten",
+            })
+        };
         if let Some(given) = &mut given {
             given.add(&added.sections, servers.listed());
             given
@@ -286,7 +291,7 @@ impl AgentCaps {
                 .map_err(unwritten)?;
         }
         servers
-            .apply(codex, &leaves.home, &mut argv)
+            .apply(codex, &worktree, &leaves.home, &mut argv)
             .map_err(|unapplied| match unapplied {
                 bundle::Unapplied::Unnamed => failed("agents_channel_unnamed"),
                 bundle::Unapplied::Unwritten => failed("agents_given_unwritten"),
