@@ -117,7 +117,8 @@ fn set_home(db: &mut Connection, state_root: &Path, path: &str) -> Result<(), &'
     tx.commit().map_err(|_| crate::session::STORE_FAILED)
 }
 
-fn new_folder(db: &Connection, name: &str) -> Result<(), &'static str> {
+/// Makes one new folder in the saved projects home. Output: its path.
+fn new_folder(db: &Connection, name: &str) -> Result<PathBuf, &'static str> {
     if !folder_name(name) {
         return Err("home_folder_name");
     }
@@ -128,10 +129,12 @@ fn new_folder(db: &Connection, name: &str) -> Result<(), &'static str> {
     let saved = home::home(db)
         .map_err(|_| crate::session::STORE_FAILED)?
         .ok_or("projects_home_unset")?;
-    std::fs::create_dir(saved.join(name)).map_err(|error| match error.kind() {
+    let folder = saved.join(name);
+    std::fs::create_dir(&folder).map_err(|error| match error.kind() {
         std::io::ErrorKind::AlreadyExists => "home_folder_exists",
         _ => "home_folder_failed",
-    })
+    })?;
+    Ok(folder)
 }
 
 /// Ends a home move still on record, as a host start does, so a new one can be planned.
@@ -199,6 +202,17 @@ fn plan_move(
 }
 
 impl Dispatch {
+    /// Gives a folder this host has just made its empty first commit. A failure leaves the
+    /// folder plain, and the owner is asked for the commit as for any other folder.
+    fn start_repository(&self, folder: &Path) {
+        #[cfg(unix)]
+        if let Some(agents) = &self.agents
+            && let Err(refusal) = agents.start_repository(folder)
+        {
+            eprintln!("home_folder_commit_failed {refusal:?}");
+        }
+    }
+
     /// Copies a picked folder into the projects folder on a thread of its own, so a large
     /// copy holds neither the store nor the request. Input: the picked path. Output:
     /// `{"done":true,"folder":".."}`, with `"copying":true` while it still runs, or the
@@ -324,7 +338,10 @@ impl Dispatch {
                 unreachable!("answered above")
             }
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),
-            Picking::NewFolder => new_folder(&db, value).map(|()| None),
+            Picking::NewFolder => new_folder(&db, value).map(|folder| {
+                self.start_repository(&folder);
+                None
+            }),
             Picking::DropMove => {
                 *moving = None;
                 move_home::drop_unstarted(&db, &self.state_root)
