@@ -89,15 +89,25 @@ fn a_held_or_refused_page_leaves_the_places_listed_and_usable() {
 
 #[test]
 fn a_hostile_name_reaches_the_terminal_without_its_controls() {
-    let mut client = in_ledger(Host {
-        task: Some("cart\u{1b}]52;c;eA==\u{7}\u{202e}evil".into()),
-        paths: Some(vec!["cart\u{1b}[2J\u{202e}.rs".into()]),
+    let hostile = "cart\u{1b}]52;c;eA==\u{7}\u{202e}evil";
+    let named = |path: &str| Host {
+        task: Some(hostile.into()),
+        paths: Some(vec![path.into()]),
         ..Host::default()
-    });
-    client.type_in("cart");
-    let shown = client.text(90, 40);
-    for refused in ['\u{1b}', '\u{7}', '\u{202e}'] {
-        assert!(!shown.contains(refused), "{refused:?}");
+    };
+    for (path, rows) in [
+        ("src/cart.rs", &["Agent in Ledger", "cart.rs  File"][..]),
+        ("cart\u{1b}[2J\u{202e}.rs", &[][..]),
+    ] {
+        let mut client = in_ledger(named(path));
+        client.type_in("cart");
+        let shown = client.text(90, 40);
+        for row in rows {
+            assert!(shown.contains(row), "{row}: {shown}");
+        }
+        for refused in ['\u{1b}', '\u{7}', '\u{202e}'] {
+            assert!(!shown.contains(refused), "{refused:?}");
+        }
     }
 }
 

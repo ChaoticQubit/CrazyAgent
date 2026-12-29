@@ -41,13 +41,7 @@ fn a_later_build_of_the_helper_leaves_the_file_a_row_starts_in_place() {
     use std::os::unix::fs::MetadataExt;
     let given = host_binary();
     let before = std::fs::metadata(given).unwrap().ino();
-    let built = Command::new(std::env::var_os("CARGO").expect("cargo sets CARGO for a test"))
-        .args(["build", "-p", "crazyagent-host", "--bin", "crazyagent-host"])
-        .args(["--locked", "--offline", "--target-dir"])
-        .arg(target_root().join("host-under-test"))
-        .status()
-        .unwrap();
-    assert!(built.success());
+    build_host(&target_root());
     let after = std::fs::metadata(given).map(|meta| meta.ino()).ok();
     assert_eq!(after, Some(before), "{}", given.display());
 }
