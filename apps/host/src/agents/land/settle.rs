@@ -367,6 +367,9 @@ impl AgentCaps {
         let root = noted.list.root.clone();
         let git = self.git(&root);
         let record = noted.list.record.clone();
+        if let Ok(swap) = Swap::open(&noted.list) {
+            swap.unlock_head();
+        }
         let done = noted.list.stage != Stage::Open || moved(&git, &noted.list)?;
         let why = if done {
             self.finished_change(held, &git, noted)?;

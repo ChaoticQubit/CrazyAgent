@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use landing::Verb;
 use landing::diff::{RawChange, Status};
@@ -22,6 +23,10 @@ pub(super) const UNWRITTEN: &str = "agents_landing_write_failed";
 
 const FOLDER_UNSAFE: &str = "agents_project_folder_unsafe";
 const LOCK: &[u8] = b"index.lock";
+const HEAD_LOCK: &[u8] = b"HEAD.lock";
+
+/// The most time between the two locks git makes to move the branch a project is on.
+const ONE_MOVE: Duration = Duration::from_secs(1);
 const KEPT_NAMES_MAX: usize = 100;
 
 /// What a finished or undone change left of the owner's files.
@@ -611,6 +616,40 @@ impl<'a> Swap<'a> {
         let names: BTreeSet<&[u8]> = names.split(|byte| *byte == 0).collect();
         let mut entries = self.list.entries.iter();
         entries.any(|entry| names.contains(entry.path.0.as_slice()))
+    }
+
+    /// Whether a file git made for the branch holds the change's commit, and when it was made.
+    fn branch_file(&self, name: &str) -> Option<SystemTime> {
+        let file = self.git.file(name.as_bytes()).ok().flatten()?;
+        let made = file.metadata().ok()?.created().ok()?;
+        let mut text = String::new();
+        file.take(128).read_to_string(&mut text).ok()?;
+        (Some(text.trim_end()) == self.list.new.as_deref()).then_some(made)
+    }
+
+    /// Removes the lock on HEAD that the change's git left when it was ended with the host
+    /// while it moved the branch, since no git can commit while it is there. It is that one
+    /// when it is empty, as git makes it, and was made with the branch's own lock, which
+    /// holds the change's commit or has become the branch. Only for a change a stopped host
+    /// left: that git no longer runs.
+    pub(super) fn unlock_head(&self) {
+        let branch = format!("refs/heads/{}", self.list.branch);
+        let locked = self.branch_file(&format!("{branch}.lock"));
+        let Some(moved) = locked.or_else(|| self.branch_file(&branch)) else {
+            return;
+        };
+        let head = self.git.file(HEAD_LOCK).ok().flatten();
+        let head = head.and_then(|file| file.metadata().ok());
+        let made = head.filter(|found| found.len() == 0);
+        let Some(made) = made.and_then(|found| found.created().ok()) else {
+            return;
+        };
+        let apart = made
+            .duration_since(moved)
+            .unwrap_or_else(|before| before.duration());
+        if apart <= ONE_MOVE {
+            let _ = self.git.remove_own(HEAD_LOCK);
+        }
     }
 
     /// Removes the locks the change left: its own index lock and a branch lock that holds
