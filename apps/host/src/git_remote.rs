@@ -96,6 +96,8 @@ pub struct GitRemote<'a, 's> {
     setup: Setup,
     installs: &'a Installs,
     stopping: &'a dyn Fn() -> bool,
+    job: String,
+    home_moving: bool,
 }
 
 impl<'a, 's> GitRemote<'a, 's> {
@@ -125,7 +127,25 @@ impl<'a, 's> GitRemote<'a, 's> {
             setup,
             installs,
             stopping,
+            job: String::new(),
+            home_moving: false,
         }
+    }
+
+    /// Names the job a clone runs for, so a clone put in place can be told to it after a
+    /// stop. Input: the job's id. Output: the provider.
+    #[must_use]
+    pub(crate) fn for_job(mut self, job: &str) -> Self {
+        job.clone_into(&mut self.job);
+        self
+    }
+
+    /// Refuses clones while a move of the projects folder is on record. Input: whether one
+    /// is. Output: the provider.
+    #[must_use]
+    pub(crate) fn while_home_moves(mut self, moving: bool) -> Self {
+        self.home_moving = moving;
+        self
     }
 }
 
@@ -174,6 +194,25 @@ impl git_remote::Provide for GitRemote<'_, '_> {
 /// the state root. Output: nothing.
 pub(crate) fn sweep_at_start(state_root: &Path) {
     clone::sweep(&state_root.join(RECORDS));
+}
+
+/// The clone a host put in place and has not yet recorded as done. Input: the state root.
+/// Output: its job and folder, or none.
+pub(crate) fn placed(state_root: &Path) -> Option<(String, String)> {
+    clone::placed(&state_root.join(RECORDS))
+}
+
+/// Drops what was written down about the clone put in place, once its end is recorded.
+/// Input: the state root.
+pub(crate) fn forget_placed(state_root: &Path) {
+    let _ = std::fs::remove_file(clone::placing_record(&state_root.join(RECORDS)));
+}
+
+/// Ends every process this host started and every group one of them leads. Sessions that
+/// left the host's process tree, as a tmux server does, are not touched.
+#[cfg(unix)]
+pub(crate) fn end_started() {
+    command::end_descendants(std::process::id());
 }
 
 /// Waits, for a bounded time, until no counted work is left, so a clone has ended its git

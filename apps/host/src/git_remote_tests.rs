@@ -203,8 +203,13 @@ fn a_start_removes_only_the_folders_a_clone_recorded() {
     let linked = home.join(".crazyagent-cloning-22cc");
     symlink(&mine, &linked).unwrap();
     record("22cc", &linked);
+    let placing = records.with_extension("placing");
+    let unrenamed = format!("clone.1\0{}\0{}", mine.display(), mine.display());
+    std::fs::write(&placing, unrenamed).unwrap();
 
     sweep(&records);
+
+    assert!(!placing.exists(), "a clone never renamed is not in place");
 
     assert!(!left.exists());
     assert!(planted.join("repo").is_dir());

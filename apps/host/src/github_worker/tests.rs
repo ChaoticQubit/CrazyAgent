@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+use crate::daemon::dispatch::Picking;
+#[cfg(target_os = "macos")]
 use crate::git_remote::Setup;
 #[cfg(target_os = "macos")]
 use kernel_processes::spawn_gate;
@@ -861,6 +863,25 @@ fn a_running_job_holds_no_read_of_the_store() {
     });
 }
 
+#[test]
+fn how_a_job_ended_is_written_once_the_store_lets_it() {
+    let rig = rig(&[DEVICE_STARTED]);
+    rig.act("github.sign_in");
+    rig.items.hung.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| rig.pass());
+        rig.entered.lock().unwrap().recv().unwrap();
+        let other = store::open(rig.root.path()).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        rig.items.hung.store(false, Ordering::SeqCst);
+        rig.release.send(()).unwrap();
+        assert!(rig.serving.wait(Duration::from_millis(800)));
+        other.execute_batch("COMMIT").unwrap();
+        running.join().unwrap();
+    });
+    assert_eq!(rig.status()["state"], "waiting", "{}", rig.status());
+}
+
 #[cfg(not(target_os = "linux"))]
 #[test]
 fn a_page_lists_repositories_and_a_clone_over_a_folder_or_left_running_says_so() {
@@ -909,6 +930,64 @@ fn a_page_lists_repositories_and_a_clone_over_a_folder_or_left_running_says_so()
     rig.pass();
     assert_eq!(cloned()["code"], "github_clone_stopped");
     assert_eq!(rig.times().len(), sent, "a stopped clone is not run again");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_clone_and_a_move_of_the_projects_folder_refuse_each_other() {
+    let mut rig = rig(&[DEVICE_STARTED, GRANTED, USER, FOUND]);
+    let agents = crate::agents::tests::Case::new();
+    rig.dispatch = rig.dispatch.with_agents(Arc::new(agents.restarted()));
+    rig.worker = rig.worker.cloning_with(Box::new(|state_root, home| {
+        let mut setup = Setup::github(state_root, home);
+        setup.git = Box::new(|| None);
+        setup
+    }));
+    let root = rig.root.path().canonicalize().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let next = elsewhere.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("home")).unwrap();
+    rig.act("github.sign_in");
+    rig.drive(5_000, 30_000);
+    assert_eq!(rig.status()["state"], "signed_in");
+    let mut db = store::open(rig.root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    kernel_storage::fs_home::home::set_home(&tx, &root.join("home")).unwrap();
+    tx.commit().unwrap();
+    let pick = |rig: &Rig, to: &Path| {
+        let reply = rig.dispatch.pick(Picking::MoveHome, to.to_str().unwrap());
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    let planned = pick(&rig, &next);
+    let input = serde_json::json!({ "target": planned["pick"] }).to_string();
+    let moved = |rig: &Rig| {
+        let confirmed = Some(owner_confirmed("projects.move_home"));
+        let reply = rig.dispatch.call(
+            "settings-ui",
+            Phase::Act,
+            "projects.move_home",
+            input.as_bytes(),
+            confirmed,
+        );
+        String::from_utf8(reply).unwrap()
+    };
+    let input_to_clone = br#"{"full_name":"octocat/hello"}"#;
+    let confirmed = Some(owner_confirmed("github.clone"));
+    rig.dispatch
+        .call(PAGE, Phase::Act, "github.clone", input_to_clone, confirmed);
+
+    let refused = moved(&rig);
+    assert!(refused.contains("home_clone_running"), "{refused}");
+    rig.pass();
+    assert_eq!(clone_status(&rig)["code"], "home_move_in_progress");
+    let done = moved(&rig);
+    assert!(!done.contains("refus"), "{done}");
+
+    let confirmed = Some(owner_confirmed("github.clone"));
+    rig.dispatch
+        .call(PAGE, Phase::Act, "github.clone", input_to_clone, confirmed);
+    let last = tempfile::tempdir().unwrap();
+    assert_eq!(pick(&rig, last.path())["refused"], "home_clone_running");
 }
 
 #[cfg(target_os = "macos")]
@@ -976,9 +1055,11 @@ fn serve_repositories(root: PathBuf) -> (url::Url, Arc<Mutex<Vec<String>>>) {
     (web, passwords)
 }
 
+/// A signed-in rig whose projects folder is `home`, cloning `octocat/hello` from a server on
+/// this computer, with one clone queued. Output: the rig, its folder and the passwords the
+/// server was given.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_page_clones_a_repository_through_the_worker_with_the_kept_token() {
+fn queued_clone() -> (Rig, PathBuf, Arc<Mutex<Vec<String>>>) {
     let mut rig = rig(&[DEVICE_STARTED, GRANTED, USER, FOUND]);
     let root = rig.root.path().canonicalize().unwrap();
     let (work, bare) = (root.join("work"), root.join("served/octocat/hello.git"));
@@ -1018,12 +1099,24 @@ fn a_page_clones_a_repository_through_the_worker_with_the_kept_token() {
     let confirmed = Some(owner_confirmed("github.clone"));
     rig.dispatch
         .call(PAGE, Phase::Act, "github.clone", input, confirmed);
-    rig.pass();
+    (rig, root, passwords)
+}
 
+#[cfg(target_os = "macos")]
+fn clone_status(rig: &Rig) -> Value {
     let reply = rig
         .dispatch
         .call(PAGE, Phase::Render, "github.clone_status", b"{}", None);
-    let status = serde_json::from_slice::<Value>(&reply).unwrap()["output"].clone();
+    serde_json::from_slice::<Value>(&reply).unwrap()["output"].clone()
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_page_clones_a_repository_through_the_worker_with_the_kept_token() {
+    let (rig, root, passwords) = queued_clone();
+    rig.pass();
+
+    let status = clone_status(&rig);
     assert_eq!(status["state"], "done", "{status}");
     let cloned = root.join("home/hello");
     assert_eq!(status["folder"], cloned.to_str().unwrap());
@@ -1032,4 +1125,23 @@ fn a_page_clones_a_repository_through_the_worker_with_the_kept_token() {
     let config = std::fs::read_to_string(cloned.join(".git/config")).unwrap();
     assert!(!config.contains("gho_") && !config.contains("credential"));
     assert!(!passwords.lock().unwrap().is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_clone_put_in_place_by_a_host_that_stopped_before_recording_it_is_done() {
+    let (rig, root, _) = queued_clone();
+    let work = super::write(&rig.worker.parts(), &github::TAKE, |host| {
+        GITHUB.take(host, super::HOST_CALLER, 60_000)
+    });
+    let work = work.expect("a take").expect("a clone");
+    rig.worker.run(work).expect("the clone runs");
+    assert_eq!(clone_status(&rig)["state"], "running");
+    crate::git_remote::sweep_at_start(rig.root.path());
+
+    rig.pass();
+
+    let status = clone_status(&rig);
+    assert_eq!(status["state"], "done", "{status}");
+    assert_eq!(status["folder"], root.join("home/hello").to_str().unwrap());
 }

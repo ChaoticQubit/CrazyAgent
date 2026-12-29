@@ -334,10 +334,9 @@ pub(crate) fn forget(kernel: &mut dyn Kernel) -> Result<(), Refusal> {
 fn drop_pages_from(kernel: &mut dyn Kernel, first: u32) -> Result<(), Refusal> {
     for page in first..=PAGES_MAX {
         let key = page_key(page);
-        if kernel.get(&key)?.is_none() {
-            break;
+        if kernel.get(&key)?.is_some() {
+            kernel.remove(&key)?;
         }
-        kernel.remove(&key)?;
     }
     Ok(())
 }

@@ -324,6 +324,19 @@ fn a_git_that_fails_is_told_apart_from_a_lost_network_and_a_rate_limit() {
 }
 
 #[test]
+fn signing_out_removes_every_page_past_one_never_read() {
+    let mut fake = signed_in();
+    for page in [2, PAGES_MAX] {
+        load(&mut fake, page).unwrap();
+        answers(&mut fake, 200, PAGE_ONE);
+        pass(&mut fake).unwrap();
+    }
+    assert!(fake.rows.contains_key("repos/2") && !fake.rows.contains_key("repos/1"));
+    forget(&mut fake).unwrap();
+    assert!(!fake.rows.keys().any(|key| key.starts_with("repos/")));
+}
+
+#[test]
 fn a_clone_left_running_is_stopped_at_the_next_take_and_not_run_again() {
     let mut fake = signed_in();
     start_clone(&mut fake, "octocat/hello").unwrap();
