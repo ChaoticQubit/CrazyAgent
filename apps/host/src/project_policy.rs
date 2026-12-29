@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 
 mod choices;
 mod files;
+mod shared;
+#[cfg(all(test, target_os = "macos"))]
+mod shared_tests;
 #[cfg(test)]
 mod tests;
 
