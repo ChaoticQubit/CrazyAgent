@@ -351,7 +351,6 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./places.js",
                 "./route.js",
                 "./settings.js",
-                "./switched.js",
                 "./terminal-settings.js",
                 "./theme.js",
             ]
@@ -407,6 +406,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./route.js",
                 "./sections.js",
                 "./settings.js",
+                "./switched.js",
                 "./terminal-settings.js",
                 "./theme.js",
                 "./terminals.js",
