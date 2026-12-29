@@ -160,6 +160,10 @@ const REFUSALS = [
   ["terminal_limit", /Too many terminals/u, "Try again", null],
   ["agents_copy_missing", /copy of the project is gone/u, "Try again", null],
   ["agents_project_missing", /folder is missing/u, "Try again", null],
+  ["agents_copy_nested_repository", /another Git repository inside it/u, "Try again", null],
+  ["agents_copy_runs_programs", /middle of a rebase or cherry-pick/u, "Try again", null],
+  ["agents_copy_still_written", /Restart this computer/u, "Try again", null],
+  ["agents_copy_unsafe", /can't make safe for Full access/u, "Try again", null],
   ["odd_code", /could not open \(odd_code\)/u, "Try again", null],
 ];
 
