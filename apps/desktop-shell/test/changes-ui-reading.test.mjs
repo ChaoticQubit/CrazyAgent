@@ -47,14 +47,17 @@ test("a change that takes long to read says so, looks again and is no error", as
   assert.equal(ticks(whole), false);
 });
 
-test("a file of the list opens its lines", async () => {
+test("a file of the list opens its lines, also the one the next part starts with", async () => {
   const plugin = await loadPlugin("changes-ui", host({
-    "agent_desk.changes": listed([0, 2]), "agent_desk.diff": ({ after }) => lines(after === 2 ? 1 : 0),
+    "agent_desk.changes": listed([0, 1, 3]), "agent_desk.diff": ({ after }) => lines(after === 3 ? 2 : after),
   }));
   const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
-  for (const { page } of [desktop, tui]) assert.ok(actions(page).includes("part:2"));
-  await plugin.act("part:2");
-  assert.ok(texts((await render(plugin)).page).includes("new 1"));
+  for (const { page } of [desktop, tui]) {
+    const offered = actions(page);
+    assert.ok(["file:0", "file:1", "file:3", "part:1"].every((id) => offered.includes(id)), offered.join(" "));
+  }
+  await plugin.act("file:3");
+  assert.ok(texts((await render(plugin)).page).includes("new 2"));
 });
 
 test("newer changes are looked for by reading the change anew, never a kept part", async () => {

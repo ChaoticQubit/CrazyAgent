@@ -214,7 +214,7 @@ export async function act(
     pick(verb === "show" ? page.shown.id : id);
     page.note = "";
     page.problem = "";
-  } else if (verb === "part") {
+  } else if (verb === "part" || verb === "file") {
     const refusal = await turn(host, page.shown, Number(id));
     page.problem = refusal === null ? "" : words(refusal);
   } else if (verb === "older" || verb === "newer") {

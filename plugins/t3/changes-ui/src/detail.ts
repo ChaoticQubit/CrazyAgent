@@ -31,7 +31,7 @@ function files(paging: Paging, refusal: Refusal | null): Tree {
     : [el(
       { kind: "table", columns: [{ label: "Change" }, { label: "File" }], rows: found.map((file) => ({
         cells: [STATUS[file.status] ?? clean(file.status), clean(file.path)],
-        action: file.part == null ? null : { id: `part:${file.part}` },
+        action: file.part == null ? null : { id: `file:${file.part}` },
       })) },
     ), text(`${total} changed ${total === 1 ? "file" : "files"}`, "muted")];
   return stack(
