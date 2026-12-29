@@ -2,6 +2,7 @@ mod parts;
 mod words;
 
 use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
+use crate::host_version;
 use crate::picker::Title;
 use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
@@ -25,6 +26,9 @@ fn shown_rows(rows: Vec<(&'static str, String)>) -> Value {
         .map(|(label, value)| json!([label, value]))
         .collect()
 }
+
+/// The capability whose sheet counts the host's running work.
+const RESTART_ENGINE: &str = "update.restart_engine";
 
 /// The capability whose words name a request for a key.
 const PUT_KEY: &str = "secrets.put_from_owner";
@@ -198,6 +202,13 @@ impl Session {
             }
             Want::Confirm | Want::Folder { .. } => self.rows(action, &sent_input).await,
         };
+        let mut sheet = sheet;
+        if capability == RESTART_ENGINE
+            && let Ok(endpoint) = &self.host
+            && let Some(running) = host_version::running_work(endpoint).await
+        {
+            sheet.say("Running work that ends", running.to_string());
+        }
         let mut shows_all = !sheet.unnamed;
         let mut change = action.change;
         if capability == FULL_ACCESS {

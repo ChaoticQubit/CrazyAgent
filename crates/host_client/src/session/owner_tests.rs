@@ -316,6 +316,23 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
     });
 }
 
+#[test]
+fn the_sheet_for_an_engine_restart_says_how_much_running_work_ends() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("version") => Reply::Say(r#"{"version":"2.5.0","build":"a","agents":2}"#),
+            _ => confirming(request),
+        })
+        .await;
+        let session = stub.session();
+        let answer = ask_of(&session, "update.restart_engine", json!({})).await;
+        assert_eq!(
+            answer["ask"]["rows"],
+            json!([["Running work that ends", "2"]])
+        );
+    });
+}
+
 /// Every capability the shell can raise a sheet for.
 fn askable() -> BTreeSet<&'static str> {
     let folders = [

@@ -50,6 +50,28 @@ fn a_real_idle_host_of_another_build_is_replaced_by_this_builds() {
 }
 
 #[test]
+fn a_restart_stops_a_real_host_of_this_build_before_starting_another() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let (old, link) = start_in(host_binary(), &home);
+    let Link::Serving(endpoint) = &link else {
+        panic!("the host serves");
+    };
+    let endpoint = endpoint.clone();
+    assert_eq!(block_on(running_work(&endpoint)), Some(0));
+    let (new, link) = restart(old, &endpoint, DESKTOP_SLOT, || {
+        assert_eq!(block_on(look(&endpoint)), Found::Gone);
+        start_in(host_binary(), &home)
+    });
+    let Link::Serving(now) = link else {
+        panic!("the new host serves");
+    };
+    assert_eq!(block_on(look(&now)), Found::Same);
+    let new = new.expect("a host was started");
+    block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
+}
+
+#[test]
 fn a_real_host_stopped_for_the_owner_exits_with_success_so_no_service_starts_it_again() {
     for slot in [DESKTOP_SLOT, TERMINAL_SLOT] {
         stopped_by(slot);
