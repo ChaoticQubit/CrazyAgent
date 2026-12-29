@@ -51,6 +51,27 @@ pub(crate) fn host_binary() -> &'static Path {
     })
 }
 
+/// Ends a background host once this test process is gone, however it went: a shell waits on
+/// a pipe this process holds, and then ends that pid if it still names a host under test.
+#[cfg(unix)]
+pub(crate) fn ends_with_the_test(sidecar: &Sidecar) {
+    static WATCHERS: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
+    let Some(child) = sidecar.child.as_ref() else {
+        return;
+    };
+    let watcher = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "read -r _; /bin/ps -o command= -p \"$1\" | /usr/bin/grep -q host-under-test && kill \"$1\"",
+            "watcher",
+            &child.id().to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    WATCHERS.lock().unwrap().push(watcher);
+}
+
 pub(crate) fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
     BTreeMap::from([
         ("HOME", base.to_path_buf()),
@@ -60,8 +81,9 @@ pub(crate) fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
     ])
 }
 
+/// A real host that also ends when its starter's end of its input closes.
 fn host_over(base: &Path) -> Command {
-    let mut command = Command::new(host_binary());
+    let mut command = Sidecar::owned(host_binary());
     command.envs(fixture_env(base));
     command
 }
@@ -109,6 +131,12 @@ fn serving_line() -> String {
     record_of(&std::env::temp_dir().join("host.sock"))
 }
 
+/// Waits for the end of the input the starter holds, and then ends this stand-in.
+fn until_let_go() -> ! {
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
+    std::process::exit(0);
+}
+
 #[test]
 fn stand_in_host() {
     use std::io::Write;
@@ -129,9 +157,7 @@ fn stand_in_host() {
         }
         "relative" => {
             writeln!(err, "{}", record_of(Path::new("relative.sock"))).unwrap();
-            loop {
-                std::thread::park();
-            }
+            until_let_go();
         }
         "non_utf8" => {
             err.write_all(b"noise \xff\xfe bytes\n").unwrap();
@@ -145,9 +171,7 @@ fn stand_in_host() {
                 let _ = never.recv_timeout(Duration::from_millis(150));
             }
             writeln!(err, "{}", serving_line()).unwrap();
-            loop {
-                std::thread::park();
-            }
+            until_let_go();
         }
         other => panic!("unknown stand-in mode {other}"),
     }
@@ -195,7 +219,7 @@ fn a_host_that_closes_stderr_but_keeps_running_does_not_hang_the_start() {
     let (done, outcome) = mpsc::channel();
     std::thread::spawn(move || {
         let mut command = Command::new("sh");
-        command.args(["-c", "exec 2>&-; exec tail -f /dev/null"]);
+        command.args(["-c", "exec 2>&-; exec cat"]);
         let _ = done.send(Sidecar::launch(command).map(|_| ()));
     });
     let result = outcome
@@ -244,6 +268,7 @@ fn a_background_host_outlives_its_sidecar_and_logs_to_its_state_root() {
     command.envs(fixture_env(base.path()));
     let mut first = Sidecar::launch(command).unwrap();
     first.outlives = true;
+    ends_with_the_test(&first);
     let pid = first.child.as_ref().unwrap().id().to_string();
     let endpoint = first.endpoint().to_path_buf();
     drop(first);
@@ -342,9 +367,11 @@ fn a_serving_line_after_the_deadline_is_not_accepted() {
 #[test]
 fn a_pending_host_is_stopped_when_dropped() {
     use std::io::Read;
-    let mut command = Command::new("tail");
-    command.args(["-f", "/dev/null"]).stdout(Stdio::piped());
+    let (input, _held) = io::pipe().unwrap();
+    let mut command = Command::new("cat");
+    command.stdin(input).stdout(Stdio::piped());
     let mut child = command.spawn().unwrap();
+    drop(command);
     let mut out = child.stdout.take().unwrap();
     drop(Pending(Some(child)));
     let mut rest = Vec::new();
@@ -372,13 +399,7 @@ fn a_client_started_host_runs_in_its_own_folder() {
 fn a_background_host_is_told_so_and_leads_a_group_of_its_own() {
     let shell = Sidecar::background(Path::new("/bin/sh"));
     assert_eq!(shell.get_args().collect::<Vec<_>>(), [super::BACKGROUND]);
-    let mut command = Sidecar::background(Path::new("/usr/bin/yes"));
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = grouped_stand_in();
     let group = std::process::Command::new("/bin/ps")
         .args(["-o", "pgid=", "-p", &child.id().to_string()])
         .output()
@@ -389,4 +410,31 @@ fn a_background_host_is_told_so_and_leads_a_group_of_its_own() {
     );
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+/// A program started as a background host is. It stops writing once its unread output is
+/// full, and ends when nothing holds the other end, however the test ends.
+#[cfg(unix)]
+fn grouped_stand_in() -> std::process::Child {
+    Sidecar::background(Path::new("/usr/bin/yes"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_group_rows_program_ends_once_the_test_lets_go_of_its_pipes() {
+    let mut child = grouped_stand_in();
+    let pid = child.id().to_string();
+    drop((child.stdin.take(), child.stdout.take()));
+    let (ended, told) = mpsc::channel();
+    std::thread::spawn(move || ended.send(child.wait().map(|_| ())));
+    let by_itself = told.recv_timeout(Duration::from_secs(10)).is_ok();
+    if !by_itself {
+        Command::new("kill").arg(&pid).status().unwrap();
+    }
+    assert!(by_itself, "a test cut short would leave pid {pid} running");
 }

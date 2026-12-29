@@ -32,7 +32,7 @@ done
 got=$(/usr/bin/plutil -extract mcpServers.docs.env.API_KEY raw -o - "$file")
 [ "$got" = 'pk"a\b-canary-4711' ] && /usr/bin/stat -f %Lp "$file" > seen.part
 /bin/mv seen.part seen
-while [ ! -f finish ]; do /bin/sleep 0.2; done
+n=0; while [ ! -f finish ] && [ $n -lt 600 ]; do /bin/sleep 0.2; n=$((n+1)); done
 "#;
 
 /// The same for Codex, whose value is in its home's `config.toml`.
@@ -41,7 +41,7 @@ printf '%s\n' "$@" > words
 file="$CODEX_HOME/config.toml"
 /usr/bin/grep -qxF 'API_KEY = "pk\"a\\b-canary-4711"' "$file" && /usr/bin/stat -f %Lp "$file" > seen.part
 /bin/mv seen.part seen
-while [ ! -f finish ]; do /bin/sleep 0.2; done
+n=0; while [ ! -f finish ] && [ $n -lt 600 ]; do /bin/sleep 0.2; n=$((n+1)); done
 "#;
 
 /// The files under a folder that hold the value in any spelling.

@@ -1007,7 +1007,7 @@ exec cat > typed
 const HELD: &str = r#"#!/bin/sh
 stty raw -echo
 printf '\033[?2004h'
-while [ ! -f release ]; do sleep 0.05; done
+n=0; while [ ! -f release ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done
 printf 'bypass permissions on\r\n'
 exec cat > typed
 "#;
