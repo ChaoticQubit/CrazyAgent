@@ -8,9 +8,9 @@ export const UNSENT = "That press wasn't sent: the page took too long. Press aga
 export const PRESS_MS = 5_000;
 
 /** Gets the owner's answers to what a plugin's call asks. Inputs: the ask sheet, the session,
- * the placement table, at, which gives the open address, now, and changed, which runs when the
- * folder dialog opens or closes. Output: answered and picking. */
-export function createAnswers({ ask, session, places, at, now, changed }) {
+ * the placement table, at, which gives the open address, now, changed, which runs when the
+ * folder dialog opens or closes, and claim, which gives the press that just started an act, once. Output: answered and picking. */
+export function createAnswers({ ask, session, places, at, now, changed, claim }) {
   let picking = false;
 
   /** Shows the sheet for one ask, named for the screen that asked. Inputs: the plugin, the
@@ -27,8 +27,7 @@ export function createAnswers({ ask, session, places, at, now, changed }) {
    * second look, whose sheet then shows the picked folder. Inputs: the plugin and the ask.
    * Output: the owner's choice. */
   async function folder(plugin, request) {
-    const press = plugin.press;
-    plugin.press = null;
+    const press = claim(plugin);
     const just = press !== null && press.handle === plugin.handle && press.route === at()
       && now() - press.at <= PRESS_MS;
     if (!just || picking || ask.active()) return { approve: false };

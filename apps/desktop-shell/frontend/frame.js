@@ -77,7 +77,7 @@ export function createFrame(env) {
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
   const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => { refreshInert(); live.sync(); }, typed: (text) => live.typed(text) });
   const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show, now, unsent: (plugin) => doubt(plugin, UNSENT) });
-  const answers = createAnswers({ ask, session: env.session, places, at: () => formatRoute(route), now, changed: () => refreshInert() });
+  const answers = createAnswers({ ask, session: env.session, places, at: () => formatRoute(route), now, changed: () => refreshInert(), claim: presses.claim });
 
   function drawEntry(entry, state) {
     try {
@@ -118,7 +118,7 @@ export function createFrame(env) {
    * once the host answers, since only the host knows whether the change landed. */
   function unconfirmed(plugin) {
     plugin.stale = true;
-    plugin.pressed = null;
+    presses.takeOrigin(plugin);
     presses.drop(plugin);
     doubt(plugin, UNCERTAIN);
   }
@@ -168,11 +168,8 @@ export function createFrame(env) {
     for (const entry of plugin.users) drawEntry(entry, state);
     if (state.kind === "stopped" && plugin.users.size === 0) retire(plugin);
     if (state.kind !== "drawn") return;
-    const from = plugin.acted ? plugin.pressed : null;
-    if (plugin.acted) {
-      plugin.pressed = null;
-      dwell(plugin);
-    }
+    const from = plugin.acted ? presses.takeOrigin(plugin) : null;
+    if (plugin.acted) dwell(plugin);
     memory.write(plugin.key, state.reply.keep);
     presses.send(plugin);
     flush(plugin);
@@ -211,9 +208,8 @@ export function createFrame(env) {
     plugin.dirty = false;
     plugin.missed = new Set();
     plugin.acted = false;
-    plugin.pressed = null;
+    presses.reset(plugin);
     plugin.picks = new Map();
-    plugin.press = null;
     plugin.quiet = false;
     plugin.frozen = false;
     plugin.handle = openPlugin({
@@ -230,7 +226,7 @@ export function createFrame(env) {
       settled: () => {
         switched.refresh();
         plugin.acted = true;
-        plugin.press = null;
+        presses.claim(plugin);
         plugin.dirty ||= !plugin.stale;
         if (sendPick(plugin)) return;
         if (plugin.users.size === 0) retire(plugin);
@@ -503,7 +499,7 @@ export function createFrame(env) {
     else if (!live.choose(target)) env.location.hash = formatRoute(target.route);
   }
 
-  const live = createGoToLive({ document: doc, places, plugins, route: () => route, matches, entryFor, release, goTo, terminals: env.terminals, listed, go: goHash });
+  const live = createGoToLive({ document: doc, places, running: () => plugins.values(), route: () => route, matches, entryFor, release, goTo, terminals: env.terminals, listed, go: goHash });
 
   const actions = {
     "go-to": () => overlays.length === 0 && goTo.open(listed()),
