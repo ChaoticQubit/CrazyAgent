@@ -1,8 +1,11 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use kernel_security::error::StoreError;
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
+use kernel_security::store::{SecretRef, Store};
 use serde_json::{Value, json};
 
 use super::tests::{MemoryStore, over};
@@ -22,10 +25,15 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        let store = Arc::new(MemoryStore::default());
+        Self::over(Arc::clone(&store) as _, store)
+    }
+
+    /// A rig whose dispatch keeps keys through `opened`, which holds them in `store`.
+    fn over(opened: Arc<dyn Store>, store: Arc<MemoryStore>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let dispatch = over(root.path(), bundled_grants(), &Arc::new(Serving::new()));
-        let store = Arc::new(MemoryStore::default());
-        dispatch.security.use_store(Arc::clone(&store) as _);
+        dispatch.security.use_store(opened);
         let rig = Self {
             root,
             dispatch,
@@ -161,10 +169,41 @@ fn a_key_under_16_characters_is_saved_for_a_command_and_refused_for_an_address()
     assert_eq!(rig.saved(), true);
 }
 
+#[derive(Default)]
+struct Read {
+    kept: Arc<MemoryStore>,
+    times: AtomicUsize,
+}
+
+impl Store for Read {
+    fn put(
+        &self,
+        service: &str,
+        account: &str,
+        secret: &SecretString,
+    ) -> Result<SecretRef, StoreError> {
+        self.kept.put(service, account, secret)
+    }
+
+    fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        self.times.fetch_add(1, Ordering::SeqCst);
+        self.kept.get(found)
+    }
+
+    fn delete(&self, found: &SecretRef) -> Result<(), StoreError> {
+        self.kept.delete(found)
+    }
+
+    fn git_credential_helper(&self, found: &SecretRef, host: &str) -> Result<String, StoreError> {
+        self.kept.git_credential_helper(found, host)
+    }
+}
+
 #[test]
-fn a_short_key_saved_before_the_rule_is_marked_on_its_server_when_the_host_starts() {
+fn a_start_reads_no_stored_key() {
     const URL: &str = "https://docs.example/mcp";
-    let rig = Rig::new();
+    let read = Arc::new(Read::default());
+    let rig = Rig::over(Arc::clone(&read) as _, Arc::clone(&read.kept));
     rig.done("mcp.remove", &json!({ "id": "docs" }));
     let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
     rig.done(
@@ -172,19 +211,10 @@ fn a_short_key_saved_before_the_rule_is_marked_on_its_server_when_the_host_start
         &json!({ "id": "docs", "project": null, "draft": draft }),
     );
     rig.pasted(URL, "1234567890123456");
-    let short = || {
-        rig.call("mcp.servers", &json!({ "project": null }))["output"][0]["keys"][0]["short"]
-            .clone()
-    };
-    rig.dispatch.measure_keys();
-    assert_eq!(short(), false);
-    for value in rig.store.0.lock().unwrap().values_mut() {
-        value.truncate(value.len() - 8);
-    }
-    rig.dispatch.measure_keys();
-    assert_eq!(short(), true);
-    rig.pasted(URL, "1234567890123456");
-    assert_eq!(short(), false);
+    assert_eq!(rig.saved(), true);
+    let before = read.times.load(Ordering::SeqCst);
+    rig.dispatch.mcp_at_start();
+    assert_eq!(read.times.load(Ordering::SeqCst), before);
 }
 
 #[test]
