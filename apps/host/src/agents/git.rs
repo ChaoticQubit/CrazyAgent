@@ -436,13 +436,19 @@ impl OwnerIndex {
         }
     }
 
-    /// Puts the private index in place of the owner's. Output: done, or
-    /// `agents_index_write_failed`.
-    pub(crate) fn install(mut self) -> Result<(), &'static str> {
+    /// Writes the private index into the lock beside the owner's, which stays as it was.
+    /// Output: done, or `agents_index_write_failed`.
+    pub(crate) fn stage(&mut self) -> Result<(), &'static str> {
         const FAILED: &str = "agents_index_write_failed";
         let bytes = fs::read(self.folder.join("index")).map_err(|_| FAILED)?;
         self.lock.write_all(&bytes).map_err(|_| FAILED)?;
-        self.lock.sync_all().map_err(|_| FAILED)?;
+        self.lock.sync_all().map_err(|_| FAILED)
+    }
+
+    /// Puts the staged index in place of the owner's. Output: done, or
+    /// `agents_index_write_failed`.
+    pub(crate) fn install(mut self) -> Result<(), &'static str> {
+        const FAILED: &str = "agents_index_write_failed";
         let git = self.root.join(".git");
         fs::rename(git.join("index.lock"), git.join("index")).map_err(|_| FAILED)?;
         self.held = false;

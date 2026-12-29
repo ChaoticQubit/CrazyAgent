@@ -10,8 +10,10 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, SEQ, failed, now_ms, rejected};
+use before::Before;
 use in_the_way::Tracked;
 
+mod before;
 mod in_the_way;
 
 /// The most bytes of the first task line a commit message quotes.
@@ -159,8 +161,8 @@ impl AgentCaps {
 
     /// Moves the project's files and then its branch from `old` to `new`, keeping the
     /// owner's uncommitted files and refusing, before any file is written, when the change
-    /// would overwrite one, ignored files included. A branch that will not move puts the
-    /// files back.
+    /// would overwrite one, ignored files included. A switch of files or a branch move that
+    /// fails leaves the files, the index and the branch as they were.
     fn land(
         git: &Git<'_>,
         branch: &str,
@@ -169,34 +171,41 @@ impl AgentCaps {
         why: Why,
         id: &str,
     ) -> Result<(), &'static str> {
-        let owner = Self::owner_index(git, branch)?;
+        let mut owner = Self::owner_index(git, branch)?;
         let lease = owner.lease();
         git.no_programs(&lease)?;
         git.run(&Verb::Refresh {
             lease: lease.clone(),
         })?;
         in_the_way::clear(git, git.root, old, new, Tracked::OwnersIndex)?;
-        let switch = |from: &str, to: &str| Verb::SwitchFiles {
-            lease: Some(lease.clone()),
-            from: from.to_owned(),
-            to: to.to_owned(),
-        };
-        if git.run(&switch(old, new))?.code != 0 {
-            return Err("agents_your_files_in_the_way");
+        let before = Before::take(git, git.root, old, new)?;
+        let landed = (|| {
+            let switched = git.run(&Verb::SwitchFiles {
+                lease: Some(lease.clone()),
+                from: old.to_owned(),
+                to: new.to_owned(),
+            })?;
+            if switched.code != 0 {
+                return Err("agents_your_files_in_the_way");
+            }
+            owner.stage()?;
+            let moved = git.run(&Verb::MoveBranch {
+                branch: branch.to_owned(),
+                new: new.to_owned(),
+                old: old.to_owned(),
+                why,
+                id: change_id(id),
+                identity: git.owner_identity()?,
+            })?;
+            if moved.code != 0 {
+                return Err("agents_branch_moved");
+            }
+            Ok(())
+        })();
+        match landed {
+            Ok(()) => owner.install(),
+            Err(why) => Err(before.put_back(why)),
         }
-        let moved = git.run(&Verb::MoveBranch {
-            branch: branch.to_owned(),
-            new: new.to_owned(),
-            old: old.to_owned(),
-            why,
-            id: change_id(id),
-            identity: git.owner_identity()?,
-        })?;
-        if moved.code != 0 {
-            git.output(&switch(new, old))?;
-            return Err("agents_branch_moved");
-        }
-        owner.install()
     }
 
     /// Moves a branch's files and ref from `old` to `new` when the project has it checked
@@ -508,12 +517,13 @@ impl AgentCaps {
         git.worktrees_folder().map_err(failed)?;
         let branch = git.current_branch().map_err(failed)?;
         let head = git.id(&Verb::Head).map_err(failed)?;
-        let owner = Self::owner_index(&git, &branch).map_err(failed)?;
+        let mut owner = Self::owner_index(&git, &branch).map_err(failed)?;
         let (commit, tree) =
             Self::snapshot(&git, &owner.lease(), &head, message).map_err(failed)?;
         if git.tree_of(&head).map_err(failed)? == tree {
             return Err(rejected("agents_nothing_to_commit"));
         }
+        owner.stage().map_err(failed)?;
         git.output(&Verb::MoveBranch {
             branch,
             new: commit.clone(),

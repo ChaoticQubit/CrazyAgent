@@ -240,3 +240,67 @@ fn the_owners_own_big_files_commit_and_a_merge_keeps_a_big_uncommitted_change() 
     );
     assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
 }
+
+/// A project with a folder git cannot write into and an agent that changed a file before it,
+/// added one inside it, turned a file into a folder and added a link.
+fn half_writable() -> (Case, Agent) {
+    let case = Case::new();
+    fs::create_dir(case.project.join("locked")).expect("a folder");
+    fs::write(case.project.join("locked/old.txt"), "old\n").expect("a file");
+    fs::write(case.project.join("turns"), "a file\n").expect("a file");
+    git(&case.project, &["add", "-A"]);
+    git(&case.project, &["commit", "-qm", "folders"]);
+    let agent = ready(&case);
+    let copy = case.worktree(&agent);
+    fs::write(copy.join("kept.txt"), "changed\n").expect("changed");
+    fs::write(copy.join("locked/new.txt"), "new\n").expect("added");
+    fs::remove_file(copy.join("turns")).expect("removed");
+    fs::create_dir(copy.join("turns")).expect("a folder");
+    fs::write(copy.join("turns/inner.txt"), "inner\n").expect("added");
+    fs::create_dir(copy.join("fresh")).expect("a folder");
+    fs::write(copy.join("fresh/file.txt"), "fresh\n").expect("added");
+    symlink("kept.txt", copy.join("zz-link")).expect("a link");
+    (case, agent)
+}
+
+fn lock(case: &Case, mode: u32) {
+    fs::set_permissions(
+        case.project.join("locked"),
+        fs::Permissions::from_mode(mode),
+    )
+    .expect("mode");
+}
+
+#[test]
+fn a_write_that_fails_part_way_leaves_the_project_as_it_was() {
+    let (case, agent) = half_writable();
+    let head = git(&case.project, &["rev-parse", "HEAD"]);
+    let before = on_disk(&case.project);
+    let tree = page(&case, &agent, 0).tree;
+    lock(&case, 0o555);
+    let refused = accept(&case, &agent, tree.clone());
+    lock(&case, 0o755);
+    assert_eq!(refused, Err(failed("agents_your_files_in_the_way")));
+    assert_eq!(on_disk(&case.project), before);
+    assert!(!case.project.join("fresh").exists());
+    assert_eq!(git(&case.project, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+    accept(&case, &agent, tree).expect("accepted once it can be written");
+    assert_eq!(on_disk(&case.project), on_disk(&case.worktree(&agent)));
+}
+
+#[test]
+fn a_branch_that_cannot_move_after_the_files_did_leaves_the_project_as_it_was() {
+    let (case, agent) = half_writable();
+    let before = on_disk(&case.project);
+    let tree = page(&case, &agent, 0).tree;
+    let held = case.project.join(".git/refs/heads/main.lock");
+    fs::write(&held, "").expect("a held branch");
+    assert_eq!(
+        accept(&case, &agent, tree),
+        Err(failed("agents_branch_moved"))
+    );
+    fs::remove_file(held).expect("released");
+    assert_eq!(on_disk(&case.project), before);
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+}
