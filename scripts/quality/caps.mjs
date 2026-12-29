@@ -122,6 +122,7 @@ export const GENERATED = new Map([
   ["plugins/t3/installers-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/first-run-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/terminals-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/ide-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
 ]);
 
 /**

@@ -59,6 +59,7 @@ fn name(plugin: &str) -> &str {
         "project-ui" => "Project pages",
         "projects" => "Projects",
         "projects-ui" => "Project list",
+        "ide-ui" => "IDE page",
         "questions-ui" => "Questions page",
         "settings-ui" => "Settings pages",
         "terminals-ui" => "Terminals page",
