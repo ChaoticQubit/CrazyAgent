@@ -592,6 +592,7 @@ fn host_page(title: &str, component: Component) -> CheckedPage {
             Node {
                 component: Component::Dialog {
                     title: title.to_owned(),
+                    close: None,
                 },
                 children: vec![1],
                 width: None,

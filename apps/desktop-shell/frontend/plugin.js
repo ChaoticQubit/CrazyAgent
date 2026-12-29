@@ -79,20 +79,24 @@ function plainInputs(inputs) {
   return Object.fromEntries(entries);
 }
 
-/** A dialog under the title holding one component, checked, or null when the title does
- * not pass. Inputs: the title and the component. Output: the checked page or null. */
+/** A heading of the title over one component, checked, or null when the title does not
+ * pass. Inputs: the title and the component. Output: the checked page or null. */
 function hostPage(title, component) {
   const verdict = checkReply({
     page: {
       root: 0,
-      nodes: [{ component: { kind: "dialog", title }, children: [1] }, { component }],
+      nodes: [
+        { component: { kind: "stack", direction: "column", gap: 2 }, children: [1, 2] },
+        { component: { kind: "heading", text: title } },
+        { component },
+      ],
     },
     kinds: [],
   });
   return verdict.ok ? verdict.reply.page : null;
 }
 
-/** The title the host draws for a plugin: its own when the checker passes it in a dialog,
+/** The title the host draws for a plugin: its own when the checker passes it in a heading,
  * else the fixed host title. Input: the title. Output: the title to draw. */
 export function pluginTitle(title) {
   const drawable = title.length > 0 && hostPage(title, { kind: "loading", text: "Loading" }) !== null;

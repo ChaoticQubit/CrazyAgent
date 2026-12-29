@@ -1533,7 +1533,7 @@ function confirmDelete(held       , list                 )       {
     ? `${name} and its saved key are removed from CrazyAgent.`
     : `${name} is removed from CrazyAgent.`;
   return el(
-    { kind: "dialog", title: `Delete ${name}?` },
+    { kind: "dialog", title: `Delete ${name}?`, close: "delete-no" },
     stack(
       text(removed),
       ...(effect === "" ? [] : [text(effect)]),
@@ -1570,7 +1570,7 @@ function details(held       , list                 , signing                 )  
     ? [row(button("Check again", "check")), ...(checkLine === "" ? [] : [text(checkLine)])]
     : [];
   return el(
-    { kind: "drawer", title: clean(account.label) },
+    { kind: "drawer", title: clean(account.label), close: "close" },
     stack(
       hint(clean(`${providerName(held)}. ${set?.method_label ?? ""}`)),
       form(`form-${id}`, "Rename account", "rename", [id], field(id, "Name", account.label)),
@@ -2011,7 +2011,7 @@ function confirmDelete(pool      )       {
   const name = clean(pool.name);
   const projects = `${count} ${count === 1 ? "project" : "projects"}`;
   return el(
-    { kind: "dialog", title: `Delete ${name}?` },
+    { kind: "dialog", title: `Delete ${name}?`, close: "delete-no" },
     stack(
       text(count === 0 ? "Its accounts stay in your list. Only the pool goes away."
         : `Used by ${projects}. ${count === 1 ? "It" : "They"} will have no pool until you pick one. Its accounts stay in your list.`),

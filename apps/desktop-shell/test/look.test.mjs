@@ -99,3 +99,17 @@ test("buttons weigh as in 2.4.4, and menus, segmented choices and filled splits 
   assert.match(css, /\.segmented button\[aria-checked="true"\] \{ background: var\(--accent-soft\); color: var\(--accent-text\);/u);
   assert.match(css, /@media \(max-width: 1100px\) \{[^@]*\.ui-split\.ui-fill[^@]*flex-basis: auto !important;/u);
 });
+
+const rule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]]/gu, "\\$&")} \\{([^}]*)\\}`, "u").exec(css)?.[1] ?? "";
+const layer = (name) => Number(new RegExp(`--z-${name}:\\s*(\\d+);`, "u").exec(css)?.[1]);
+
+test("nothing a page draws can cover the frame's overlays or the owner's sheet", () => {
+  assert.match(rule(".frame"), /isolation: isolate;/u);
+  assert.match(rule(".ask-backdrop"), /z-index: var\(--z-ask\);/u);
+  assert.ok(["sticky", "drawer", "dialog", "menu"].every((name) => layer(name) < layer("ask")));
+  assert.match(rule(".ask-panel"), /border: 2px solid var\(--primary\);/u);
+});
+
+test("a focused page dialog wears no ring, so only the owner's sheet has a vermilion edge", () => {
+  assert.match(rule(".dialog:focus, .drawer:focus"), /outline: none;/u);
+});

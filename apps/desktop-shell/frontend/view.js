@@ -88,13 +88,19 @@ function kv(key, component) {
   });
 }
 
-function overlay(key, kind, title, kids) {
-  return h("section", key, kind, {
-    attrs: { role: "dialog", "aria-label": title },
+/** A dialog or drawer as a modal over the page: the backdrop, which names the action id
+ * that Esc and a press on it run, or none, and the titled panel holding the children. */
+function overlay(key, component, kids) {
+  const { kind, title } = component;
+  const panel = h("section", "panel", kind, {
+    attrs: { role: "dialog", "aria-modal": "true", "aria-label": title, tabindex: "-1" },
     kids: [
       h("div", "head", "dialog-head", { kids: [h("h2", "title", "", { text: title })] }),
       h("div", "body", "dialog-body", { kids }),
     ],
+  });
+  return h("div", key, `page-overlay page-${kind}`, {
+    on: "overlay", arg: { close: component.close ?? null }, kids: [panel],
   });
 }
 
@@ -182,7 +188,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "switch": return toggle(key, component, scope);
     case "tabs": return tabs(key, component, kids);
     case "form": return form(key, component, kids);
-    case "dialog": case "drawer": return overlay(key, component.kind, component.title, kids);
+    case "dialog": case "drawer": return overlay(key, component, kids);
     case "menu": case "fold": return folded(component, kids, budget.folds);
     case "heading": return h("h3", key, "ui-heading", { text: component.text });
     case "text": return h("p", key, textClass(component.tone), { text: component.text });
