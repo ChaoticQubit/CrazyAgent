@@ -328,6 +328,7 @@ pub struct Places {
     app_folder: Option<PathBuf>,
     projects: Option<Vec<PathBuf>>,
     last_good: Vec<PathBuf>,
+    read_from: Option<Option<PathBuf>>,
     seed: FindingSeed,
 }
 
@@ -347,6 +348,7 @@ impl PartialEq for Places {
             app_folder,
             projects,
             last_good,
+            read_from,
             seed,
         } = self;
         *folders == other.folders
@@ -359,6 +361,7 @@ impl PartialEq for Places {
             && *app_folder == other.app_folder
             && *projects == other.projects
             && *last_good == other.last_good
+            && *read_from == other.read_from
             && *seed == other.seed
     }
 }
