@@ -2,6 +2,7 @@ use super::mask::Mask;
 use super::place::{Outside, Place};
 use super::request::{Incoming, read_body, read_head_of};
 use super::servers::{Behind, Guarded, SERVER_REQUESTS_MAX, ServerRelay};
+use crate::poll_support::poll_until;
 use kernel_processes::spawn_gate::{accept_tcp_std, bind_tcp_std, connect_tcp_std};
 use kernel_security::secret::SecretString;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -126,12 +127,8 @@ fn header<'a>(incoming: &'a Incoming, name: &str) -> Vec<&'a str> {
     named.map(|(_, value)| value.as_str()).collect()
 }
 
-fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let end = Instant::now() + WAIT;
-    while !done() {
-        assert!(Instant::now() < end, "{what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+fn until(what: &str, done: impl FnMut() -> bool) {
+    assert!(poll_until(Instant::now() + WAIT, done), "{what}");
 }
 
 #[test]
@@ -270,17 +267,18 @@ fn a_key_a_server_echoes_is_covered_in_the_body_and_dropped_from_the_head() {
 
 #[test]
 fn a_key_that_arrives_in_pieces_is_covered() {
-    let web = Web::new(|_, stream| {
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
-        for piece in ["data: ", &PLAIN_KEY[..5], &PLAIN_KEY[5..], "\n\n"] {
-            let _ = stream.write_all(piece.as_bytes());
-            std::thread::sleep(Duration::from_millis(30));
-        }
-    });
-    let relay = relay(&web.url("/mcp"));
-    let said = whole(ask(&relay, "GET /docs", &token(&relay, "docs"), "", ""));
-    let covered = "*".repeat(PLAIN_KEY.len());
-    assert!(said.ends_with(&format!("data: {covered}\n\n")), "{said}");
+    let mask = Mask::of([secret(PLAIN_KEY)].iter()).expect("a mask");
+    for at in 1..PLAIN_KEY.len() {
+        let (first, second) = PLAIN_KEY.split_at(at);
+        let mut body = b"data: "
+            .chain(first.as_bytes())
+            .chain(second.as_bytes())
+            .chain(&b"\n\n"[..]);
+        let mut out = Vec::new();
+        mask.pour(&mut body, &mut out, usize::MAX);
+        let covered = "*".repeat(PLAIN_KEY.len());
+        assert_eq!(out, format!("data: {covered}\n\n").as_bytes(), "{at}");
+    }
 }
 
 #[test]
@@ -483,7 +481,7 @@ fn secure(folder: &std::path::Path, name: &str) -> (u16, std::path::PathBuf, std
     let port = free.local_addr().expect("an address").port();
     drop(free);
     let mut child = Command::new("openssl")
-        .args(["s_server", "-quiet", "-naccept", "1", "-accept"])
+        .args(["s_server", "-naccept", "1", "-accept"])
         .arg(format!("127.0.0.1:{port}"))
         .arg("-cert")
         .arg(&cert)
@@ -498,7 +496,13 @@ fn secure(folder: &std::path::Path, name: &str) -> (u16, std::path::PathBuf, std
     let _ = input.write_all(reply("200 OK", "over tls").as_bytes());
     let _ = input.flush();
     std::mem::forget(input);
-    std::thread::sleep(Duration::from_millis(400));
+    let mut said = Vec::new();
+    let output = child.stdout.as_mut().expect("its output");
+    while !said.ends_with(b"ACCEPT") {
+        let mut byte = [0];
+        output.read_exact(&mut byte).expect("a server that listens");
+        said.push(byte[0]);
+    }
     (port, cert, child)
 }
 

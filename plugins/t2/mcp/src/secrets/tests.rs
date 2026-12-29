@@ -161,6 +161,21 @@ fn a_key_of_an_address_is_kept_for_exactly_that_address() {
 }
 
 #[test]
+fn two_servers_at_one_address_keep_a_key_each() {
+    let mut store = Kept::default();
+    let kept = ["docs", "wiki"].map(|id| {
+        add(&mut store, id, None, reached(&["Authorization"])).expect("added");
+        let name = begin(&mut store, id, "Authorization", ADDRESS).expect("readied");
+        stored(&mut store, id, &name).expect("stored");
+        name
+    });
+    assert_ne!(kept[0], kept[1], "one value never takes the other's place");
+    forget(&mut store, "docs", "Authorization").expect("forgotten");
+    let again = begin(&mut store, "wiki", "Authorization", ADDRESS).expect("readied");
+    assert_eq!(again, kept[1]);
+}
+
+#[test]
 fn a_key_of_an_address_never_takes_a_header_of_the_request_itself() {
     let mut store = Kept::default();
     for name in [
