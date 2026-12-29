@@ -1,11 +1,13 @@
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
+#import <QuartzCore/CATransaction.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 #include <string.h>
 
 /** Loaded into the debug shell by `app.mjs`: the app never activates or shows a window.
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
- * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.views` the
+ * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.views` the
  * windows and their native views, `.close`. Each answers in `.out`. */
 
 static void replace(Class type, SEL name, IMP with) {
@@ -101,6 +103,73 @@ static NSArray *windows(void) {
     return found;
 }
 
+/** The first native terminal view shown under a view, or nothing. */
+static NSView *terminalIn(NSView *view) {
+    if ([NSStringFromClass(view.class) isEqualToString:@"CrazyAgentNativeTerminalView"] && !view.isHiddenOrHasHiddenAncestor) return view;
+    for (NSView *child in view.subviews) {
+        NSView *found = terminalIn(child);
+        if (found) return found;
+    }
+    return nil;
+}
+
+/** Presses the keys of a text on the terminal view itself, a return by its own key code, and
+ * answers whether a view was there. The app is not brought forward. */
+static NSNumber *typeKeys(WKWebView *web, NSString *text) {
+    NSView *view = terminalIn(web.window.contentView);
+    if (!view) return @NO;
+    [web.window makeFirstResponder:view];
+    for (NSUInteger at = 0; at < text.length; at++) {
+        NSString *one = [text substringWithRange:NSMakeRange(at, 1)];
+        unsigned short code = [one isEqualToString:@"\r"] ? 36 : 0;
+        NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:web.window.windowNumber
+            context:nil characters:one charactersIgnoringModifiers:one isARepeat:NO keyCode:code];
+        [view keyDown:event];
+    }
+    return @YES;
+}
+
+/** Writes a picture of the app's own window, the native views included, and answers the red,
+ * green and blue of the terminal near its lower right corner, or nothing with no terminal. The
+ * window stays behind every other one and is all but clear for the one capture, which the
+ * picture then undoes, so its colours are coarse. */
+static NSString *windowPicture(WKWebView *web, NSString *path) {
+    CGImageRef (*capture)(CGRect, uint32_t, uint32_t, uint32_t) = dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    NSView *view = terminalIn(web.window.contentView);
+    if (!capture || !view) return nil;
+    NSWindow *window = web.window;
+    window.alphaValue = 0.05;
+    [(id)NSClassFromString(@"CATransaction") flush];
+    CGImageRef image = capture(CGRectNull, 1 << 3, (uint32_t)window.windowNumber, 1);
+    window.alphaValue = 0;
+    if (!image) return nil;
+    size_t wide = CGImageGetWidth(image), high = CGImageGetHeight(image);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef draw = CGBitmapContextCreate(NULL, wide, high, 8, wide * 4, space, (uint32_t)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    CGContextDrawImage(draw, CGRectMake(0, 0, wide, high), image);
+    CGImageRelease(image);
+    uint8_t *bytes = CGBitmapContextGetData(draw);
+    for (size_t at = 0; at < wide * high * 4; at += 4) {
+        unsigned alpha = bytes[at + 3];
+        for (int part = 0; part < 3; part++) bytes[at + part] = alpha ? (uint8_t)MIN(255, bytes[at + part] * 255 / alpha) : 0;
+        bytes[at + 3] = 255;
+    }
+    NSRect box = [view convertRect:view.bounds toView:nil];
+    CGFloat scale = wide / window.frame.size.width;
+    size_t x = (size_t)((NSMaxX(box) - 12) * scale);
+    size_t y = (size_t)((window.frame.size.height - NSMinY(box) - 12) * scale);
+    uint8_t *point = bytes + (MIN(y, high - 1) * wide + MIN(x, wide - 1)) * 4;
+    NSString *colour = [NSString stringWithFormat:@"%d %d %d", point[0], point[1], point[2]];
+    CGImageRef clear = CGBitmapContextCreateImage(draw);
+    NSBitmapImageRep *shot = [[NSBitmapImageRep alloc] initWithCGImage:clear];
+    CGImageRelease(clear);
+    CGContextRelease(draw);
+    [[shot representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+    return colour;
+}
+
 static void run(NSString *folder, NSString *file, WKWebView *web) {
     NSString *path = [folder stringByAppendingPathComponent:file];
     NSString *stem = file.stringByDeletingPathExtension;
@@ -119,6 +188,10 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
         }];
     } else if ([file.pathExtension isEqualToString:@"views"]) {
         answer(folder, stem, windows(), nil);
+    } else if ([file.pathExtension isEqualToString:@"type"]) {
+        answer(folder, stem, typeKeys(web, text), nil);
+    } else if ([file.pathExtension isEqualToString:@"picture"]) {
+        answer(folder, stem, windowPicture(web, text), nil);
     } else if ([file.pathExtension isEqualToString:@"size"]) {
         NSArray<NSString *> *size = [text componentsSeparatedByString:@" "];
         [web.window setContentSize:NSMakeSize(size[0].doubleValue, size[1].doubleValue)];
@@ -160,7 +233,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });
