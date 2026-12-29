@@ -332,3 +332,6 @@ pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyph
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

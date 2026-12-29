@@ -1038,3 +1038,21 @@ fn markdown_with_joined_characters_is_cut_to_the_width_and_draws() {
         assert!(drawn.iter().all(|line| line.width() <= budget), "{budget}");
     }
 }
+
+#[test]
+fn a_toned_text_keeps_its_colour_on_every_line() {
+    let toned = Component::Text {
+        text: "one\ntwo".to_owned(),
+        tone: Tone::Warning,
+    };
+    let page = Page {
+        nodes: vec![node(toned, Vec::new())],
+        root: 0,
+    };
+    let theme = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
+    let drawn = lines(&page, 0, 1, wide(), &theme, &UNICODE);
+    assert_eq!(plain_rows(&drawn), ["one", "two"]);
+    for line in &drawn {
+        assert_eq!(line.spans[0].style, theme.warning);
+    }
+}
