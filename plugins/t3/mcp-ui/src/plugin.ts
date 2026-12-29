@@ -1,6 +1,6 @@
 import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { add, approve, change, remove, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import { add, approve, change, forgetSecret, remove, saveSecret, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
@@ -30,6 +30,8 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_key_limit: "A server can have up to 16 keys.",
   mcp_url_keys: "A server by URL can't be given keys yet.",
   mcp_key_missing: "This key was removed.",
+  owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
+  paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",
 };
 
@@ -117,6 +119,15 @@ async function saving(host: Host, open: Form, inputs: Readonly<Record<string, st
   if (report(done)) form = null;
 }
 
+async function savingKey(host: Host, id: string, name: string): Promise<void> {
+  const server = await found(host, id);
+  if (server?.runs === undefined || server.runs === null) {
+    problem = CHANGED;
+    return;
+  }
+  report(await saveSecret(host, id, name, server.runs.join(" ")));
+}
+
 function report(done: Result<null>): boolean {
   if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
   return done.ok;
@@ -139,6 +150,8 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
   if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "save-key") await savingKey(host, first, second);
+  if (verb === "forget-key") report(await forgetSecret(host, first, second));
   if (verb === "remove") removing = first;
   if (verb === "remove-no") removing = null;
   if (verb === "remove-yes") {

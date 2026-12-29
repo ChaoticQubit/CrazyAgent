@@ -321,6 +321,31 @@ function approve(
   );
 }
 
+const SAVE_SECRET             = {
+  name: "mcp.save_secret",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function saveSecret(
+  host      ,
+  id        ,
+  name        ,
+  reaches        ,
+)                        {
+  return call(host, SAVE_SECRET, { id, name, reaches }, () => null);
+}
+
+const FORGET_SECRET             = {
+  name: "mcp.forget_secret",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function forgetSecret(host      , id        , name        )                        {
+  return call(host, FORGET_SECRET, { id, name }, () => null);
+}
+
 const MCP_EVENT_KINDS = ["McpChanged"]         ;
 
 function decodeMcpEvent(kind        , body      )                  {
@@ -331,7 +356,7 @@ function decodeMcpEvent(kind        , body      )                  {
       return null;
   }
 }
-return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, MCP_EVENT_KINDS, decodeMcpEvent };
+return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, SAVE_SECRET, saveSecret, FORGET_SECRET, forgetSecret, MCP_EVENT_KINDS, decodeMcpEvent };
 })();
 
 const __m3 = (() => {
@@ -839,6 +864,20 @@ function toggle(server        , here               )                  {
   })];
 }
 
+function keys(server        , owned         )                  {
+  if (server.keys.length === 0) return [];
+  return [
+    ...server.keys.map((key) => row(
+      text(clean(key.name), "normal"),
+      el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
+      ...(owned ? [button(key.saved ? "Replace key" : "Save key", `save-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
+      ...(owned && key.saved ? [button("Forget", `forget-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
+    )),
+    ...(server.keys.every((key) => key.saved)
+      ? [] : [text("Agents don't get this server until every key is saved.", "muted")]),
+  ];
+}
+
 function card(server        , here               , name         )       {
   if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
   const waiting = server.state === "needs_approval";
@@ -854,6 +893,7 @@ function card(server        , here               , name         )       {
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here, name),
+      ...keys(server, owned),
       ...(LOOPBACK.test(server.url ?? "")
         ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
@@ -865,7 +905,7 @@ return { card };
 })();
 
 const { button, clean, el, heading, reply, row, stack, text } = __m0;
-const { add, approve, change, remove, servers, setOn } = __m2;
+const { add, approve, change, forgetSecret, remove, saveSecret, servers, setOn } = __m2;
 const { list: projects } = __m3;
 const { drafted, formTree } = __m4;
 const { card } = __m5;
@@ -891,6 +931,8 @@ const SENTENCES                                   = {
   mcp_key_limit: "A server can have up to 16 keys.",
   mcp_url_keys: "A server by URL can't be given keys yet.",
   mcp_key_missing: "This key was removed.",
+  owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
+  paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",
 };
 
@@ -974,6 +1016,15 @@ async function saving(host      , open      , inputs                            
   if (report(done)) form = null;
 }
 
+async function savingKey(host      , id        , name        )                {
+  const server = await found(host, id);
+  if (server?.runs === undefined || server.runs === null) {
+    problem = CHANGED;
+    return;
+  }
+  report(await saveSecret(host, id, name, server.runs.join(" ")));
+}
+
 function report(done              )          {
   if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
   return done.ok;
@@ -994,6 +1045,8 @@ async function act(host      , press                                            
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
   if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "save-key") await savingKey(host, first, second);
+  if (verb === "forget-key") report(await forgetSecret(host, first, second));
   if (verb === "remove") removing = first;
   if (verb === "remove-no") removing = null;
   if (verb === "remove-yes") {

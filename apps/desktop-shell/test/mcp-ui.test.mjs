@@ -221,3 +221,22 @@ test("Settings names the project a server is for", async () => {
   const unread = await served([command({ project: "p1" })], { "projects.list": refused("offline") });
   assert.ok(texts((await unread.render(settings)).page).includes("One project"));
 });
+
+test("a key shows whether its value is saved, and is saved and forgotten from the card", async () => {
+  const keys = [{ name: "API_KEY", saved: false }, { name: "other-key", saved: true }];
+  const plugin = await served([command({ keys })], { "mcp.save_secret": ok(null), "mcp.forget_secret": ok(null) });
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    for (const word of ["API_KEY", "Not saved", "other-key", "Key saved", "Agents don't get this server until every key is saved."]) {
+      assert.ok(texts(reply.page).includes(word), word);
+    }
+  }
+  const offered = actions(desktop.page);
+  assert.ok(offered.includes("save-key:docs:API_KEY") && !offered.includes("forget-key:docs:API_KEY"));
+  await plugin.act("save-key:docs:API_KEY");
+  await plugin.act("forget-key:docs:other-key");
+  assert.deepEqual(writes(plugin), [
+    ["mcp.save_secret", { id: "docs", name: "API_KEY", reaches: "/usr/local/bin/docs --root /srv/my docs" }],
+    ["mcp.forget_secret", { id: "docs", name: "other-key" }],
+  ]);
+});

@@ -36,6 +36,22 @@ function toggle(server: Server, here: string | null): readonly Tree[] {
   })];
 }
 
+/** One row per key a command server is given: whether its value is saved, and what the owner
+ * can do with it. */
+function keys(server: Server, owned: boolean): readonly Tree[] {
+  if (server.keys.length === 0) return [];
+  return [
+    ...server.keys.map((key) => row(
+      text(clean(key.name), "normal"),
+      el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
+      ...(owned ? [button(key.saved ? "Replace key" : "Save key", `save-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
+      ...(owned && key.saved ? [button("Forget", `forget-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
+    )),
+    ...(server.keys.every((key) => key.saved)
+      ? [] : [text("Agents don't get this server until every key is saved.", "muted")]),
+  ];
+}
+
 /** One server's card: what it runs or where it is, whether agents get it, and what the owner
  * can do with it. A server for every project is changed and removed in Settings only.
  * Inputs: the server, the project looked at, none in Settings, and the name of the server's
@@ -55,6 +71,7 @@ export function card(server: Server, here: string | null, name?: string): Tree {
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here, name),
+      ...keys(server, owned),
       ...(LOOPBACK.test(server.url ?? "")
         ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
