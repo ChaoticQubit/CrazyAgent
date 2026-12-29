@@ -257,7 +257,7 @@ impl Editor {
     /// Carries the owner's answer to the call of a ticket on. An editor the call would end with
     /// files that may be unsaved is asked about first, in the app's own dialog. Inputs: the
     /// ticket, whether they approved and what gives the call its answer. Output: the page's
-    /// answer.
+    /// answer, `owner_ask_gone` for a second yes while the first is still carried out.
     pub async fn settle<Settled>(
         &self,
         ticket: u64,
@@ -270,7 +270,11 @@ impl Editor {
         #[cfg(target_os = "macos")]
         {
             let may = |change| async move { self.may_change(&change).await };
-            self.held.settle(ticket, approve, may, settle).await
+            let answer = self.held.settle(ticket, approve, may, settle).await;
+            answer.unwrap_or_else(|| {
+                let refused = json!({ "kind": "failed", "code": "owner_ask_gone" });
+                json!({ "reply": { "refused": refused }, "uncertain": false })
+            })
         }
         #[cfg(not(target_os = "macos"))]
         {

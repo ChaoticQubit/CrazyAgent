@@ -44,12 +44,19 @@ pub(super) fn change_of(capability: &str, input: &Value) -> Option<Change> {
     }
 }
 
+/// A call on the owner's sheet that would end an editor, and whether their yes to it is
+/// being carried out.
+struct Note {
+    change: Change,
+    approved: bool,
+}
+
 /// The calls on the owner's sheet that would end an editor, by the sheet's ticket.
 #[derive(Default)]
-pub(super) struct Held(Mutex<BTreeMap<u64, Change>>);
+pub(super) struct Held(Mutex<BTreeMap<u64, Note>>);
 
 impl Held {
-    fn held(&self) -> MutexGuard<'_, BTreeMap<u64, Change>> {
+    fn held(&self) -> MutexGuard<'_, BTreeMap<u64, Note>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -71,32 +78,43 @@ impl Held {
         };
         let mut held = self.held();
         held.retain(|ticket, _| open(*ticket));
-        held.insert(ticket, change);
+        let note = Note {
+            change,
+            approved: false,
+        };
+        held.insert(ticket, note);
     }
 
     /// Carries the owner's answer to the call of a ticket on, and forgets the call once it has
-    /// been answered. Inputs: the ticket, whether they
-    /// approved, what says whether a change that would end an editor may go on, and what gives
-    /// the call its answer. Output: what the call answered.
+    /// been answered. Inputs: the ticket, whether they approved, what says whether a change
+    /// that would end an editor may go on, and what gives the call its answer. Output: what the
+    /// call answered, none for a second yes while the first is still carried out.
     pub(super) async fn settle<May, Settled>(
         &self,
         ticket: u64,
         approve: bool,
         may: impl FnOnce(Change) -> May,
         settle: impl FnOnce(bool) -> Settled,
-    ) -> Settled::Output
+    ) -> Option<Settled::Output>
     where
         May: Future<Output = bool>,
         Settled: Future,
     {
-        let change = approve.then(|| self.held().get(&ticket).cloned()).flatten();
+        let change = match self.held().get_mut(&ticket) {
+            Some(note) if approve && note.approved => return None,
+            Some(note) if approve => {
+                note.approved = true;
+                Some(note.change.clone())
+            }
+            _ => None,
+        };
         let approve = match change {
             Some(change) => may(change).await,
             None => approve,
         };
         let answer = settle(approve).await;
         self.held().remove(&ticket);
-        answer
+        Some(answer)
     }
 }
 
@@ -223,7 +241,7 @@ mod tests {
         };
         let done = held.settle(ticket, approve, may, std::future::ready);
         let done = tauri::async_runtime::block_on(done);
-        (asked, done)
+        (asked, done.expect("answered"))
     }
 
     #[test]
@@ -272,5 +290,59 @@ mod tests {
         }
         assert_eq!(held.held().len(), 2);
         assert_eq!(answer(&held, 1, true, false), (Some(gone("p1")), false));
+    }
+
+    #[test]
+    fn a_second_yes_is_refused_while_the_first_is_carried_out() {
+        for yes in [false, true] {
+            let held = Held::default();
+            let remove = json!({"project": "p1"});
+            held.note("projects.remove", &remove, &sheet(1), |_| true);
+            let sent = Mutex::new(Vec::new());
+            let send = |approve| {
+                sent.lock().unwrap().push(approve);
+                std::future::ready(())
+            };
+            let again = || async {
+                let second = held.settle(1, true, |_| async { panic!("asked twice") }, send);
+                assert_eq!(second.await, None);
+            };
+            let first = held.settle(
+                1,
+                true,
+                |_| async {
+                    again().await;
+                    yes
+                },
+                |approve| async move {
+                    again().await;
+                    send(approve).await;
+                },
+            );
+            tauri::async_runtime::block_on(first).expect("the first answer goes on");
+            assert_eq!(*sent.lock().unwrap(), [yes]);
+        }
+    }
+
+    #[test]
+    fn a_no_ends_a_call_even_while_the_owner_is_asked_about_its_editor() {
+        let held = Held::default();
+        held.note(
+            "projects.remove",
+            &json!({"project": "p1"}),
+            &sheet(1),
+            |_| true,
+        );
+        let declined = || held.settle(1, false, |_| async { panic!("asked") }, std::future::ready);
+        let first = held.settle(
+            1,
+            true,
+            |_| async {
+                assert_eq!(declined().await, Some(false));
+                true
+            },
+            std::future::ready,
+        );
+        assert_eq!(tauri::async_runtime::block_on(first), Some(true));
     }
 }
