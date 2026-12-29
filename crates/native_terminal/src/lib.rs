@@ -12,6 +12,8 @@ mod keymap;
 mod pane;
 #[cfg(all(target_os = "macos", feature = "native-webdriver"))]
 pub mod probe;
+#[cfg(target_os = "macos")]
+pub mod quit;
 mod render;
 mod screen;
 pub mod style;
@@ -20,6 +22,8 @@ mod table;
 mod view;
 #[cfg(target_os = "macos")]
 mod view_text;
+#[cfg(target_os = "macos")]
+pub mod webview;
 #[cfg(windows)]
 mod windows;
 
