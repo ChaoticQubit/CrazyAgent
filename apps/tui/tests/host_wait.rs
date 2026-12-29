@@ -50,3 +50,10 @@ async fn the_client_fails_when_the_host_is_silent_past_the_exchange_limit() {
         Link::Failed("exchange_timed_out".to_owned())
     );
 }
+
+#[test]
+fn what_another_program_said_is_printed_as_one_plain_line() {
+    let said = "no\u{1b}]0;owned\u{7} host\r\nleft \u{202e}now";
+    let line = Link::Failed(said.to_owned()).status_line();
+    assert_eq!(line, "tui_connect_failed no]0;owned host left now");
+}

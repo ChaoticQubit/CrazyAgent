@@ -12,6 +12,7 @@ use host_client::session::{Session, TERMINAL_SLOT, Timing};
 use host_client::sidecar::{self, Sidecar};
 use kernel_processes::host_root;
 
+use crate::app::screen::plain;
 use crate::prefs;
 
 /// What the client prints for its help form and for any other argument.
@@ -41,11 +42,11 @@ pub enum Link {
 
 impl Link {
     /// Spells the link as the one line the client prints. Output: `tui_connected` with the
-    /// reply length, or `tui_connect_failed` with the reason.
+    /// reply length, or `tui_connect_failed` with the reason, its control characters left out.
     pub fn status_line(&self) -> String {
         match self {
             Link::Connected { reply_bytes } => format!("tui_connected reply_bytes={reply_bytes}"),
-            Link::Failed(reason) => format!("tui_connect_failed {reason}"),
+            Link::Failed(reason) => format!("tui_connect_failed {}", plain(reason)),
         }
     }
 }
@@ -119,7 +120,6 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let endpoint = match started {
         sidecar::Link::Serving(endpoint) => endpoint,
         sidecar::Link::Failed(reason) => {
-            let reason = reason.replace(['\r', '\n'], " ");
             eprintln!("{}", Link::Failed(reason).status_line());
             return ExitCode::FAILURE;
         }
