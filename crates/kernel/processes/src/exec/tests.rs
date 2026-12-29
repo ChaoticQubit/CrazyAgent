@@ -846,9 +846,9 @@ fn a_terminal_run_is_its_childs_controlling_terminal_and_takes_a_new_size() {
     assert_eq!(runs.resize(owner, id, 24, SIZE_MAX + 1), Err(SIZE_INVALID));
     assert_eq!(runs.resize(Owner(2), id, 30, 90), Err(RUN_UNKNOWN));
     runs.resize(owner, id, 30, 90).expect("resized");
-    seen("resized");
     runs.write(owner, id, b"hello\r").expect("written");
     let all = seen("got hello");
+    assert!(all.contains("resized"), "{all:?}");
     assert!(all.contains("30 90"), "{all:?}");
     runs.stop(owner, id).expect("stopped");
 }
