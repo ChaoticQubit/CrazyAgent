@@ -27,6 +27,16 @@ interface agent-desk-types {
     merge,
   }
 
+  enum graph-state {
+    off,
+    unsupported,
+    not-installed,
+    waiting,
+    building,
+    ready,
+    failed,
+  }
+
   enum diff-status {
     added,
     deleted,
@@ -115,6 +125,13 @@ interface agent-desk-types {
     mode: landing-mode,
   }
 
+  record graph {
+    state: graph-state,
+    built-ms: option<u64>,
+    commit: option<string>,
+    reason: option<string>,
+  }
+
   record leftover-list {
     items: list<string>,
     more: bool,
@@ -190,6 +207,7 @@ interface agent-desk {
     cleanup-settings,
     diff as agent-desk-diff,
     given-text,
+    graph as agent-desk-graph,
     landing as agent-desk-landing,
     leftover-list,
     repository as agent-desk-repository,
@@ -251,6 +269,10 @@ interface agent-desk {
   landing: func(project: string) -> result<agent-desk-landing, refusal>;
 
   save-landing: func(project: string, landing: agent-desk-landing) -> result<_, refusal>;
+
+  graph: func(project: string) -> result<agent-desk-graph, refusal>;
+
+  save-graph: func(project: string, on: bool) -> result<_, refusal>;
 
   cleanup: func() -> result<cleanup-settings, refusal>;
 

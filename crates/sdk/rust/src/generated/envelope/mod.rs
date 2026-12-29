@@ -264,6 +264,18 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::SaveLandingOutput::from),
             )
         }
+        "agent_desk.graph" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::GraphInput>(input)?.into_parts();
+            crate::wire::call_output(host.agent_desk_graph(p0).map(agent_desk::GraphOutput::from))
+        }
+        "agent_desk.save_graph" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::SaveGraphInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_save_graph(p0, p1)
+                    .map(agent_desk::SaveGraphOutput::from),
+            )
+        }
         "agent_desk.cleanup" => {
             crate::wire::call_input::<agent_desk::CleanupInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2246,6 +2258,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.remove" => Some(&super::agent_desk::REMOVE),
         "agent_desk.landing" => Some(&super::agent_desk::LANDING),
         "agent_desk.save_landing" => Some(&super::agent_desk::SAVE_LANDING),
+        "agent_desk.graph" => Some(&super::agent_desk::GRAPH),
+        "agent_desk.save_graph" => Some(&super::agent_desk::SAVE_GRAPH),
         "agent_desk.cleanup" => Some(&super::agent_desk::CLEANUP),
         "agent_desk.save_cleanup" => Some(&super::agent_desk::SAVE_CLEANUP),
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),

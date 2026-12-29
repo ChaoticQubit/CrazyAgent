@@ -8,7 +8,8 @@ use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Activity, ActivityList, Agent, AgentCount, AgentCounts, AgentList, AgentOutput,
     BranchList, ChangeList, ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge,
-    DiffLink, DiffStatus, GivenText, Landing, LandingMode, LeftoverList, Repository, Serve,
+    DiffLink, DiffStatus, GivenText, Graph, GraphState, Landing, LandingMode, LeftoverList,
+    Repository, Serve,
 };
 use sdk::generated::agents;
 
@@ -105,6 +106,18 @@ const fn mode_in(from: CleanupMode) -> agents::CleanupMode {
         CleanupMode::AfterDays => agents::CleanupMode::AfterDays,
         CleanupMode::OnceLanded => agents::CleanupMode::OnceLanded,
         CleanupMode::Manual => agents::CleanupMode::Manual,
+    }
+}
+
+const fn graph_state(from: agents::GraphState) -> GraphState {
+    match from {
+        agents::GraphState::Off => GraphState::Off,
+        agents::GraphState::Unsupported => GraphState::Unsupported,
+        agents::GraphState::NotInstalled => GraphState::NotInstalled,
+        agents::GraphState::Waiting => GraphState::Waiting,
+        agents::GraphState::Building => GraphState::Building,
+        agents::GraphState::Ready => GraphState::Ready,
+        agents::GraphState::Failed => GraphState::Failed,
     }
 }
 
@@ -448,6 +461,33 @@ impl Serve for AgentDesk {
                 mode,
             },
         )
+    }
+
+    fn graph(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+    ) -> Result<Graph, Refusal> {
+        check::project(&project)?;
+        let found = agents::graph(host, project)?;
+        Ok(Graph {
+            state: graph_state(found.state),
+            built_ms: found.built_ms,
+            commit: found.commit,
+            reason: found.reason,
+        })
+    }
+
+    fn save_graph(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        on: bool,
+    ) -> Result<(), Refusal> {
+        check::project(&project)?;
+        agents::save_graph(host, project, on)
     }
 
     fn cleanup(&self, host: &dyn sdk::Host, _: &'static str) -> Result<CleanupSettings, Refusal> {

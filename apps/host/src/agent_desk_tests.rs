@@ -371,6 +371,11 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         let done = agent_desk::activity(h, p(), 3).expect("reads");
         assert_eq!((done.items[0].kind.as_str(), done.more), ("started", true));
         let _ = agent_desk::landing(h, p()).expect("reads");
+        let graph = agent_desk::graph(h, p()).expect("reads");
+        assert_eq!(graph.state, agent_desk::GraphState::Failed);
+        assert_eq!((graph.built_ms, graph.commit), (Some(5), Some(text("abc"))));
+        assert_eq!(graph.reason, Some(text("graph_build_failed")));
+        let _ = agent_desk::save_graph(h, p(), false);
         let saved = agent_desk::cleanup(h).expect("reads");
         assert_eq!(saved.days, 3);
         let _ = agent_desk::save_cleanup(h, saved);
@@ -399,6 +404,8 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "finished p1 2",
             "activity p1 3",
             "landing p1",
+            "graph p1",
+            "save_graph p1 false",
             "cleanup",
             "save_cleanup Manual 3",
             "leftovers p1 5",
