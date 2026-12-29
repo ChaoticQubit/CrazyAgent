@@ -63,15 +63,12 @@ try {
   await press("Skip for now", ".frame-main", "Add an account");
   signIn();
   await press("New project", ".frame-main", "Create project");
-  await app.page(`document.querySelector(".frame-main input").focus(); return null`);
+  await until("the name focused", () => app.page(`return document.activeElement?.tagName === "INPUT"`));
   await app.send("key", "Test");
-  await press("Create project", ".frame-main", "asks you to confirm");
-  await press("Confirm", ".ask-panel", "Created Test");
-  await press("Make the first commit", ".frame-main", "Confirm");
-  await settled(app);
-  await app.tap("Confirm", ".ask-panel");
-  await until("the first commit", async () => !(await sees("Make the first commit")));
-  await press("Open project", ".frame-main", "Quick info");
+  await app.send("key", "\r");
+  await until("the folder's sheet after Enter", () => sees("asks you to confirm"));
+  await press("Confirm", ".ask-panel", "git repository");
+  await press("Confirm", ".ask-panel", "Quick info");
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
 

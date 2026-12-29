@@ -52,8 +52,8 @@ try {
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Shells");
   await press("Create project", ".frame-main", "asks you to confirm");
-  await press("Confirm", ".ask-panel", "Created Shells");
-  await press("Open project", ".frame-main", "Quick info");
+  await press("Confirm", ".ask-panel", "git repository");
+  await press("Confirm", ".ask-panel", "Quick info");
   await press("Terminals", undefined, "New shell");
   await press("New shell", ".frame-main", "Close terminal");
   const views = async () => (await app.send("views", "")).flatMap((window) => window.views)

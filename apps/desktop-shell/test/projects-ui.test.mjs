@@ -97,64 +97,120 @@ const creation = (more = {}) => ({
   "projects.home": ok({ set: true, readable: true }),
   "owner.set_projects_folder": ok({}),
   "model.pools": ok({ pools: [{ id: "pool-1", name: "Work", members: [], projects: [], strategy: null, fallback_allowed: true }] }),
-  "agent_desk.repository": ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" }),
+  "agent_desk.repository": ok({ state: "no_repository", files: 0, commit: [], left_out: [], digest: "d1" }),
+  "agent_desk.create_repository": ok({ accepted: true }),
   "owner.new_project_folder": ok({}),
   "projects.adopt": ({ folder }) => ok({ id: "site-1", name: folder, repository_count: 0 }),
   "projects.save_setup": ok(null),
   "model.save_pool": ok(null),
-  "workflow.runs": ok({ runs: [], more: false }),
-  "workflow.recovery": ok({ runs: [] }),
-  "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: ["market_research"], pool: null }),
+  "workflow.start": ok("9"),
   ...more,
 });
+const KINDS_ON = ["market_research", "competitor_research", "design_research"];
 const FILLED = {
   name: " site ", about: "A site", tech: "Rust\n\n TypeScript ", "platform-website": "true",
-  "research-market_research": "true", pool: "pool-1",
+  "research-market_research": "true", "research-competitor_research": "true", "research-design_research": "true",
+  pool: "pool-1",
 };
-const writes = (plugin) => plugin.calls.map(([name]) => name)
-  .filter((name) => name === "owner.new_project_folder" || name === "projects.adopt" || name === "projects.save_setup");
+const STEPS = ["owner.new_project_folder", "projects.adopt", "projects.save_setup", "model.save_pool", "agent_desk.create_repository", "workflow.start"];
+const writes = (plugin) => plugin.calls.map(([name]) => name).filter((name) => STEPS.includes(name));
+const OPEN = "go:project:overview:site-1";
+const opened = async (more, filled = FILLED) => {
+  const plugin = await loadPlugin("projects-ui", creation(more));
+  await plugin.act("new:open");
+  await plugin.act("new:create", filled);
+  return { plugin, drawn: await plugin.render({ page: "projects" }) };
+};
+const form = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "form");
 
-test("New project makes the folder, adds it, saves its setup and offers its Overview", async () => {
+test("New project is one form: name focused, the first pool picked and three research kinds on", async () => {
   const plugin = await loadPlugin("projects-ui", creation());
   await plugin.act("new:open");
   const { desktop, tui } = await plugin.renderBoth({ page: "projects" });
   for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("New project"));
-  assert.deepEqual(actions(desktop.page), ["new:create", "new:cancel"]);
-  await plugin.act("new:create", FILLED);
-  assert.deepEqual(writes(plugin), ["owner.new_project_folder", "projects.adopt", "projects.save_setup"]);
-  assert.deepEqual(plugin.calls.find(([name]) => name === "projects.save_setup"), ["projects.save_setup", { project: "site-1", setup: {
-    about: "A site", tech_stack: ["Rust", "TypeScript"], platforms: ["website"],
-    research: ["market_research"], pool: "pool-1",
-  } }]);
-  assert.deepEqual(plugin.calls.find(([name]) => name === "model.save_pool")[1].pool.projects, ["site-1"], "the chosen pool takes the project");
-  const done = (await plugin.render({ page: "projects" })).page;
-  assert.ok(texts(done).includes("Created site"));
-  assert.deepEqual(actions(done), ["run:research:site-1", "run:planning:site-1", "go:project:overview:site-1", "new:cancel"]);
+  const parts = desktop.page.nodes.map((node) => node.component);
+  assert.equal(parts.find((part) => part.kind === "field" && part.id === "name").focus, true);
+  assert.deepEqual(parts.filter((part) => part.kind === "switch" && part.on).map((part) => part.id), KINDS_ON.map((kind) => `research-${kind}`));
+  const pool = parts.find((part) => part.kind === "select");
+  assert.deepEqual([pool.choices.map((choice) => choice.label), pool.selected], [["Work", "Choose later"], 0]);
+  assert.equal(form(desktop.page).submit.id, "new:create");
+  assert.ok(texts(desktop.page).some((line) => line.includes("spends your accounts' tokens")));
 });
 
-test("a create that failed after the folder goes on without making it again", async () => {
+test("one press on Create makes the project, commits, starts research once and opens it", async () => {
+  const { plugin, drawn } = await opened({});
+  assert.deepEqual(writes(plugin), STEPS);
+  assert.deepEqual(plugin.calls.find(([name]) => name === "projects.save_setup"), ["projects.save_setup", { project: "site-1", setup: {
+    about: "A site", tech_stack: ["Rust", "TypeScript"], platforms: ["website"], research: KINDS_ON, pool: "pool-1",
+  } }]);
+  assert.deepEqual(plugin.calls.find(([name]) => name === "model.save_pool")[1].pool.projects, ["site-1"]);
+  const [, started] = plugin.calls.find(([name]) => name === "workflow.start");
+  assert.equal(started.workflow, "research");
+  assert.equal(drawn.go, OPEN);
+  assert.ok(!texts(drawn.page).some((line) => line.startsWith("Did not run")));
+  assert.equal((await plugin.render({ page: "projects" })).go, undefined, "it opens once");
+});
+
+test("research left off, or no pool chosen, starts nothing that spends tokens", async () => {
+  const off = { name: "site", pool: "pool-1" };
+  const none = await opened({}, off);
+  assert.ok(!writes(none.plugin).includes("workflow.start"));
+  assert.equal(none.drawn.go, OPEN);
+  assert.ok(!texts(none.drawn.page).some((line) => line.startsWith("Did not run")));
+  const later = await opened({}, { ...FILLED, pool: ":default" });
+  assert.ok(!writes(later.plugin).includes("workflow.start") && !writes(later.plugin).includes("model.save_pool"));
+  assert.ok(texts(later.drawn.page).includes("Did not run: research."));
+  assert.equal(later.drawn.go, OPEN);
+});
+
+test("a declined or failed later step still opens the project and says what did not run", async () => {
+  const commit = await opened({ "agent_desk.create_repository": refused("owner_declined") });
+  assert.ok(!writes(commit.plugin).includes("workflow.start"));
+  assert.ok(texts(commit.drawn.page).includes("Did not run: the first commit and research."));
+  assert.equal(commit.drawn.go, OPEN);
+  const research = await opened({ "workflow.start": refused("owner_declined") });
+  assert.ok(texts(research.drawn.page).includes("Did not run: research."));
+  assert.equal(research.drawn.go, OPEN);
+  const pool = await opened({ "model.save_pool": refused("offline") });
+  assert.ok(!writes(pool.plugin).includes("workflow.start"));
+  assert.equal(pool.drawn.go, OPEN);
+  for (const each of [commit, research, pool]) assert.ok(actions(each.drawn.page).includes(OPEN), "a client that ignores go has the button");
+});
+
+test("a second press never makes a second project", async () => {
+  const twice = await loadPlugin("projects-ui", creation());
+  await twice.act("new:open");
+  await Promise.all([twice.act("new:create", FILLED), twice.act("new:create", FILLED)]);
+  assert.deepEqual(writes(twice), STEPS);
   let saves = 0;
-  const plugin = await loadPlugin("projects-ui", creation({
-    "projects.save_setup": () => (saves++ === 0 ? refused("tech_stack_too_long") : ok(null)),
-  }));
-  await plugin.act("new:open");
-  await plugin.act("new:create", FILLED);
-  assert.ok(texts((await plugin.render({ page: "projects" })).page).includes("Pick at most 32 tech stack items."));
-  await plugin.act("new:create", FILLED);
-  assert.deepEqual(writes(plugin), [
-    "owner.new_project_folder", "projects.adopt", "projects.save_setup", "projects.adopt", "projects.save_setup",
-  ]);
+  const { plugin, drawn } = await opened({ "projects.save_setup": () => (saves++ === 0 ? refused("tech_stack_too_long") : ok(null)) });
+  assert.equal(drawn.go, undefined);
+  assert.ok(texts(drawn.page).includes("site was added, but its details weren't saved. Pick at most 32 tech stack items."));
+  assert.ok(actions(drawn.page).includes(OPEN));
+  await plugin.act("new:create", { ...FILLED, name: "other" });
+  assert.equal(writes(plugin).filter((name) => name === "projects.adopt").length, 1);
+  assert.equal(writes(plugin).filter((name) => name === "owner.new_project_folder").length, 1);
+  assert.equal((await plugin.render({ page: "projects" })).go, OPEN);
 });
 
 test("a declined sheet and a taken name add nothing", async () => {
   for (const code of ["owner_declined", "home_folder_exists"]) {
-    const plugin = await loadPlugin("projects-ui", creation({ "owner.new_project_folder": refused(code) }));
-    await plugin.act("new:open");
-    await plugin.act("new:create", FILLED);
+    const { plugin, drawn } = await opened({ "owner.new_project_folder": refused(code) });
     assert.deepEqual(writes(plugin), ["owner.new_project_folder"]);
-    const lines = texts((await plugin.render({ page: "projects" })).page);
-    assert.equal(lines.some((line) => line.startsWith("Your projects folder already has")), code === "home_folder_exists");
+    assert.equal(drawn.go, undefined);
+    assert.equal(texts(drawn.page).some((line) => line.startsWith("Your projects folder already has")), code === "home_folder_exists");
   }
+});
+
+test("with no pool the page says to create one first and goes there", async () => {
+  const { plugin, drawn } = await (async () => {
+    const plugin = await loadPlugin("projects-ui", creation({ "model.pools": ok({ pools: [] }) }));
+    await plugin.act("new:open");
+    return { plugin, drawn: await plugin.render({ page: "projects" }) };
+  })();
+  assert.ok(texts(drawn.page).some((line) => line.startsWith("Create a pool first")));
+  assert.ok(actions(drawn.page).includes("go:settings:pools"));
+  assert.ok(!writes(plugin).includes("model.save_pool"));
 });
 
 test("without a projects folder New project says to choose one", async () => {
@@ -171,6 +227,7 @@ const view = (run, project, workflow, paused = null) => ({
 });
 const setup = (research) => ({ about: "", tech_stack: [], platforms: [], research, pool: null });
 const workflows = (more = {}) => ({
+  "agent_desk.repository": ok({ state: "ready", files: 1, commit: [], left_out: [], digest: "d" }),
   "workflow.runs": ok({ runs: [{ run: "1", gaps: 0 }, { run: "2", gaps: 0 }, { run: "3", gaps: 0 }], more: false }),
   "workflow.status": ({ run }) => ok(view(run, run === "2" ? "other" : "p1", run === "3" ? "planning" : "research", run === "3" ? "x" : null)),
   "workflow.recovery": ok({ runs: [] }),
@@ -250,15 +307,6 @@ test("Cancel, Retry and Dismiss name their run, and a refusal is said unless the
   assert.equal(plugin.calls.length, before);
 });
 
-test("the page after New project offers to start the new project's research", async () => {
-  const plugin = await loadPlugin("projects-ui", { ...creation(), ...workflows({ "workflow.runs": ok({ runs: [], more: false }), "workflow.start": ok("4") }) });
-  await plugin.act("new:open");
-  await plugin.act("new:create", FILLED);
-  const { page, kinds } = await plugin.render({ page: "projects" });
-  assert.ok(actions(page).some((id) => id.startsWith("run:research:")));
-  assert.ok(kinds.includes("workflow.WorkflowRunStarted"));
-});
-
 const HOME_PAGE = { page: "projects" };
 
 test("an existing folder is added where it is, and a copy still running is added when it is there", async () => {
@@ -290,18 +338,19 @@ test("a refused folder says why and adds nothing", async () => {
   assert.ok(!plugin.calls.some(([name]) => name === "projects.adopt"));
 });
 
-test("a new project's plain folder offers its first commit and asks for it", async () => {
-  const plugin = await loadPlugin("projects-ui", creation({
+test("an opened project with no commit says so, offers it and says research is not running", async () => {
+  const plugin = await loadPlugin("projects-ui", workflows({
+    "workflow.runs": ok({ runs: [], more: false }),
     "agent_desk.repository": ok({ state: "no_repository", files: 0, commit: [], left_out: [], digest: "d0" }),
     "agent_desk.create_repository": refused("agents_repository_failed"),
   }));
-  await plugin.act("new:open");
-  await plugin.render({ page: "projects" });
-  await plugin.act("new:create", FILLED);
-  const page = (await plugin.render({ page: "projects" })).page;
-  assert.ok(texts(page).includes("The first commit will be empty."));
-  assert.ok(actions(page).includes("new:git"));
-  await plugin.act("new:git");
-  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository", { project: "site-1", commit: [], left_out: [], digest: "d0" }]);
-  assert.ok(texts((await plugin.render({ page: "projects" })).page).some((line) => line.startsWith("Couldn't make the first commit.")));
+  const { desktop, tui } = await plugin.renderBoth(RUNS);
+  for (const drawn of [desktop, tui]) {
+    assert.ok(texts(drawn.page).includes("The first commit will be empty."));
+    assert.ok(texts(drawn.page).includes("Research is not running."));
+  }
+  assert.deepEqual(actions(desktop.page), ["run:git:p1", "run:research:p1", "run:planning:p1"]);
+  await plugin.act("run:git:p1");
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository", { project: "p1", commit: [], left_out: [], digest: "d0" }]);
+  assert.ok(texts((await plugin.render(RUNS)).page).some((line) => line.startsWith("Couldn't make the first commit.")));
 });

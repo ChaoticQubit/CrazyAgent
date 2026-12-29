@@ -1,6 +1,6 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
+import { createRepository, repository } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { adopt, home, saveSetup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { assignPool } from "../../project-ui/src/pool.ts";
@@ -8,7 +8,8 @@ import { actionable, button, clean, el, heading, row, stack, text } from "../../
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
-import { runsSection } from "./runs.ts";
+import { startInput } from "./runs.ts";
+import { start } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 
 const RESEARCH: readonly { readonly value: string; readonly label: string }[] = [
   { value: "market_research", label: "Market research" },
@@ -17,7 +18,8 @@ const RESEARCH: readonly { readonly value: string; readonly label: string }[] = 
   { value: "front_end_design", label: "Front-end design" },
   { value: "tech_stack_research", label: "Tech stack research" },
 ];
-const NO_POOL = ":default";
+const POOL_LATER = ":default";
+const RESEARCH_ON: readonly string[] = ["market_research", "competitor_research", "design_research"];
 const INPUTS: readonly string[] = [
   "name", "about", "tech",
   ...PLATFORMS.map((each) => `platform-${each.value}`),
@@ -43,47 +45,67 @@ type Draft = {
   readonly pool: string;
 };
 
-const EMPTY: Draft = { name: "", about: "", tech: "", platforms: [], research: [], pool: "" };
+const EMPTY: Draft = { name: "", about: "", tech: "", platforms: [], research: RESEARCH_ON, pool: "" };
+
+type Added = { readonly id: string; readonly name: string };
 
 type Flow =
   | { readonly step: "closed" }
-  | { readonly step: "form"; readonly draft: Draft; readonly made: string | null; readonly note: string }
-  | { readonly step: "created"; readonly id: string; readonly name: string; readonly note: string };
+  | { readonly step: "form"; readonly draft: Draft; readonly made: string | null; readonly added: Added | null; readonly note: string }
+  | { readonly step: "creating" }
+  | { readonly step: "created"; readonly id: string; readonly name: string; readonly missed: readonly string[]; readonly note: string; readonly open: boolean };
 
 let flow: Flow = { step: "closed" };
 
 /** Whether New project is showing its form or its result in place of the project list. */
 export const creating = (): boolean => flow.step !== "closed";
 
-async function poolChoice(host: Host, chosen: string): Promise<Tree[]> {
+const openAction = (id: string): string => `go:project:overview:${id}`;
+
+async function poolFields(host: Host, chosen: string): Promise<{ readonly above: Tree[]; readonly within: Tree[] }> {
   const listed = await pools(host);
-  if (!listed.ok || listed.value.pools.length === 0) return [];
-  const choices = [
-    { value: NO_POOL, label: "Default" },
-    ...listed.value.pools.filter((pool) => actionable(pool.id)).map((pool) => ({ value: pool.id, label: clean(pool.name) })),
-  ];
+  if (!listed.ok) return { above: [text("Couldn't read your pools, so research won't start.", "warning")], within: [] };
+  const offered = listed.value.pools.filter((pool) => actionable(pool.id));
+  if (offered.length === 0) {
+    return {
+      above: [
+        text("Create a pool first: agents and research can't start without one.", "warning"),
+        row(button("Create a pool", "go:settings:pools")),
+      ],
+      within: [],
+    };
+  }
+  const choices = [...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) })), { value: POOL_LATER, label: "Choose later" }];
   const selected = Math.max(0, choices.findIndex((each) => each.value === chosen));
-  return [
-    heading("Which accounts should this project use?"),
-    el({ kind: "select", id: "pool", label: "Account pool", choices, selected }),
-  ];
+  return {
+    above: [],
+    within: [heading("Which accounts should this project use?"), el({ kind: "select", id: "pool", label: "Account pool", choices, selected })],
+  };
 }
 
-/** The New project page: the form, or what was created with the way to it. While no projects
- * folder is set it says to choose one. Input: the bound host. Output: the tree. */
-export async function createPage(host: Host): Promise<Tree> {
+const sentence = (missed: readonly string[]): string => `Did not run: ${missed.join(" and ")}.`;
+
+/** The New project page: one form, a note while it works, or what was created with the way to
+ * it. While no projects folder is set it says to choose one. Input: the bound host. Output:
+ * the tree, and the `go` that opens a created project, given once. */
+export async function createPage(host: Host): Promise<{ readonly tree: Tree; readonly go: string | null }> {
   if (flow.step === "created") {
-    return stack(
-      heading(clean(`Created ${flow.name}`)),
-      ...(flow.note === "" ? [] : [el({ kind: "notice", text: flow.note, tone: "warning" })]),
-      ...await gitStep(host, flow.id, "new:git"),
-      await runsSection(host, flow.id),
-      row(
-        ...(actionable(flow.id) ? [button("Open project", `go:project:overview:${flow.id}`)] : []),
-        button("Back to projects", "new:cancel"),
-      ),
+    const { id, name, missed, note, open } = flow;
+    flow = { ...flow, open: false };
+    const tree = stack(
+      heading(clean(`Created ${name}`)),
+      ...[note, missed.length === 0 ? "" : sentence(missed)].filter((each) => each !== "")
+        .map((each) => el({ kind: "notice", text: each, tone: "warning" })),
+      row(...(actionable(id) ? [button("Open project", openAction(id))] : []), button("Back to projects", "new:cancel")),
     );
+    return { tree, go: open && actionable(id) ? openAction(id) : null };
   }
+  return { tree: await formPage(host), go: null };
+}
+
+async function formPage(host: Host): Promise<Tree> {
+  if (flow.step !== "form") return stack(heading("New project"), text("Creating your project.", "muted"));
+  const { draft, note, added } = flow;
   const status = await home(host);
   const cancel = button("Cancel", "new:cancel");
   if (!status.ok) return stack(el({ kind: "load_error", text: "Couldn't read your projects folder." }), button("Try again", "retry"), cancel);
@@ -91,26 +113,30 @@ export async function createPage(host: Host): Promise<Tree> {
     return stack(
       heading("New project"),
       text("Choose your projects folder first."),
-      ...(flow.step === "form" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : []),
+      ...(note !== "" ? [el({ kind: "notice", text: note, tone: "warning" })] : []),
       row(button("Choose folder", "new:folder"), cancel),
     );
   }
-  if (flow.step !== "form") return stack(cancel);
-  const { draft, note } = flow;
-  const pool = await poolChoice(host, draft.pool);
+  const pool = await poolFields(host, draft.pool);
+  const inputs = pool.within.length > 0 ? [...INPUTS, "pool"] : INPUTS;
   return stack(
     heading("New project"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    el({ kind: "field", id: "name", label: "Name", value: clean(draft.name), multiline: false }),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(draft.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(draft.tech), multiline: true }),
-    text("Platforms", "muted"),
-    ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
-    heading("What should agents start on?"),
-    text("Your picks are saved with the project. You can start research once it is created.", "muted"),
-    ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
-    ...pool,
-    row(button("Create project", "new:create", pool.length > 0 ? [...INPUTS, "pool"] : INPUTS), cancel),
+    ...pool.above,
+    el(
+      { kind: "form", id: "new-project", label: "Create project", submit: { id: "new:create", inputs: [...inputs] } },
+      heading("Basics"),
+      el({ kind: "field", id: "name", label: "Name", value: clean(draft.name), multiline: false, focus: true }),
+      el({ kind: "field", id: "about", label: "What is it about?", value: prose(draft.about), multiline: true }),
+      el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(draft.tech), multiline: true }),
+      text("Platforms", "muted"),
+      ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
+      heading("What should agents start on?"),
+      text("Research left on starts when you press Create project and spends your accounts' tokens.", "muted"),
+      ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
+      ...pool.within,
+    ),
+    row(cancel, ...(added !== null && actionable(added.id) ? [button("Open project", openAction(added.id))] : [])),
   );
 }
 
@@ -122,9 +148,11 @@ function drafted(inputs: Readonly<Record<string, string>>): Draft {
     tech: inputs.tech ?? "",
     platforms: PLATFORMS.filter((each) => on("platform", each)).map((each) => each.value),
     research: RESEARCH.filter((each) => on("research", each)).map((each) => each.value),
-    pool: inputs.pool === undefined || inputs.pool === NO_POOL ? "" : inputs.pool,
+    pool: inputs.pool ?? "",
   };
 }
+
+const chosenPool = (draft: Draft): string | null => (draft.pool === "" || draft.pool === POOL_LATER ? null : draft.pool);
 
 function fields(draft: Draft): SetupFields {
   return {
@@ -132,7 +160,7 @@ function fields(draft: Draft): SetupFields {
     tech_stack: draft.tech.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
     platforms: PLATFORMS.filter((each) => draft.platforms.includes(each.value)).map((each) => each.value),
     research: [...draft.research],
-    pool: draft.pool === "" ? null : draft.pool,
+    pool: chosenPool(draft),
   };
 }
 
@@ -142,34 +170,59 @@ function problem(what: string, refusal: Refusal): string {
   return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]! : clean(`${what} (${code})`);
 }
 
-async function create(host: Host, draft: Draft, made: string | null): Promise<Flow> {
-  const back = (note: string, folder: string | null): Flow => ({ step: "form", draft, made: folder, note });
-  if (draft.name === "") return back("Give the project a name.", made);
-  if (made !== draft.name) {
-    const folder = await host.call("owner.new_project_folder", { name: draft.name });
-    if (!("ok" in folder)) return back(problem("Couldn't make the project's folder.", folder.refused), made);
-  }
-  const added = await adopt(host, draft.name);
-  if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
-  const saved = await saveSetup(host, added.value.id, fields(draft));
-  if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
-  if (draft.pool !== "") {
-    const pooled = await assignPool(host, added.value.id, draft.pool);
-    if (!pooled.ok) return back(problem("The project was added, but its pool wasn't saved.", pooled.refusal), draft.name);
-  }
-  return { step: "created", id: added.value.id, name: added.value.name, note: "" };
+async function firstCommit(host: Host, project: string): Promise<boolean> {
+  const read = await repository(host, project);
+  if (!read.ok) return false;
+  const { state, commit, left_out, digest } = read.value;
+  return state === "ready" || (await createRepository(host, project, commit, left_out, digest)).ok;
 }
 
-/** Opens, closes or submits New project. A submit makes the folder through the frame's own
- * sheet, adds it as a project and saves its setup; after a failed step a second submit under
- * the same name goes on from there. Inputs: the bound host, the action id and the named
- * inputs. Output: none. */
+async function finish(host: Host, draft: Draft, project: Added): Promise<Flow> {
+  const pool = chosenPool(draft);
+  const pooled = pool === null ? null : await assignPool(host, project.id, pool);
+  const note = pooled === null || pooled.ok ? "" : problem("The project was added, but its pool wasn't saved.", pooled.refusal);
+  const committed = await firstCommit(host, project.id);
+  const wanted = draft.research.length > 0;
+  const researched = wanted && committed && pooled !== null && pooled.ok
+    && (await start(host, project.id, "research", startInput(draft.research))).ok;
+  const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
+  return { step: "created", id: project.id, name: project.name, missed, note, open: true };
+}
+
+async function create(host: Host, draft: Draft, made: string | null, added: Added | null): Promise<Flow> {
+  const back = (note: string, folder: string | null, held: Added | null): Flow =>
+    ({ step: "form", draft, made: folder, added: held, note });
+  let project = added;
+  if (project === null) {
+    if (draft.name === "") return back("Give the project a name.", made, null);
+    if (made !== draft.name) {
+      const folder = await host.call("owner.new_project_folder", { name: draft.name });
+      if (!("ok" in folder)) return back(problem("Couldn't make the project's folder.", folder.refused), made, null);
+    }
+    const adopted = await adopt(host, draft.name);
+    if (!adopted.ok) return back(problem("Couldn't add the project.", adopted.refusal), draft.name, null);
+    project = { id: adopted.value.id, name: adopted.value.name };
+  }
+  const saved = await saveSetup(host, project.id, fields(draft));
+  if (!saved.ok) {
+    const why = problem("", saved.refusal);
+    return back(clean(`${project.name} was added, but its details weren't saved. ${why}`.trim()), made, project);
+  }
+  return finish(host, draft, project);
+}
+
+/** Opens, closes or submits New project. One submit makes the folder through the frame's own
+ * sheet, adds it as a project, saves its setup, puts it in the chosen pool, asks for its
+ * first commit and starts the research left on. The first submit that adds the project is
+ * the only one that can: later ones go on with it. Inputs: the bound host, the action id and
+ * the named inputs. Output: none. */
 export async function createAct(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
-  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
+  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
-  else if (id === "new:git" && flow.step === "created") {
-    const refusal = await makeCommit(host, flow.id);
-    flow = { ...flow, note: refusal === null ? "" : problem("Couldn't make the first commit.", refusal) };
-  } else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
+  else if (id === "new:create" && flow.step === "form") {
+    const { made, added } = flow;
+    flow = { step: "creating" };
+    flow = await create(host, drafted(inputs), made, added);
+  }
 }

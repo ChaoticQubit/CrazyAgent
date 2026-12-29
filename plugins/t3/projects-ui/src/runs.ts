@@ -1,6 +1,7 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { setup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { cancel, dismiss, recovery, retry, runs, start, status } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
+import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, utf8 } from "../../project-ui/src/common.ts";
@@ -19,7 +20,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
 };
 const RESEARCH_FIELD = 0;
 const LIST_VALUE = 3;
-const ACT = /^run:(research|planning|cancel|retry|dismiss):(.+)$/u;
+const ACT = /^run:(git|research|planning|cancel|retry|dismiss):(.+)$/u;
 
 let problem: { readonly project: string; readonly text: string } | null = null;
 let shown = "";
@@ -50,7 +51,8 @@ const line = (name: string, state: string, tone: "accent" | "warning", ...button
 
 /** The research and planning of one project: the runs still open, over at most 64 runs, each
  * with Cancel, the failed ones with their reason, Retry where it can be and Dismiss, and the
- * buttons that start the kinds with no run open. Inputs: the bound host and the project id.
+ * buttons that start the kinds with no run open, saying that picked research is not running.
+ * A project with no commit gets that step first. Inputs: the bound host and the project id.
  * Output: the section. */
 export async function runsSection(host: Host, project: string): Promise<Tree> {
   shown = project;
@@ -59,6 +61,7 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
   const picked = await setup(host, project);
   const stuck = failed.ok ? failed.value.runs : [];
   const lines: Tree[] = [];
+  const git = actionable(project) ? await gitStep(host, project, `run:git:${project}`) : [];
   const open = new Set(stuck.map((each) => each.workflow));
   for (const item of listed.ok ? listed.value.runs : []) {
     if (stuck.some((each) => each.run === item.run)) continue;
@@ -81,6 +84,7 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
   const starts: Tree[] = [];
   if (known && actionable(project)) {
     if (!open.has("research") && picked.ok && picked.value.research.length > 0) {
+      lines.push(text("Research is not running.", "muted"));
       starts.push(button("Start research", `run:research:${project}`));
     }
     if (!open.has("planning")) starts.push(button("Plan roadmap now", `run:planning:${project}`));
@@ -89,7 +93,8 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
-  return lines.length === 0 && note.length === 0 ? stack() : stack(heading("Research and planning"), ...note, ...lines);
+  const section = lines.length === 0 && note.length === 0 ? [] : [heading("Research and planning"), ...note, ...lines];
+  return stack(...git, ...section);
 }
 
 function said(what: string, refusal: Refusal): string {
@@ -103,12 +108,18 @@ async function started(host: Host, project: string, workflow: "research" | "plan
   return picked.ok ? start(host, project, workflow, startInput(picked.value.research)) : picked;
 }
 
-/** Starts, cancels, retries or dismisses a run, the frame asking the owner first. A refusal
+/** Makes the first commit, or starts, cancels, retries or dismisses a run, the frame asking the owner first. A refusal
  * other than the owner declining is kept for the section to say. Inputs: the bound host and
  * the action id. Output: none. */
 export async function runAct(host: Host, id: string): Promise<void> {
   const [, verb, rest] = ACT.exec(id) ?? [];
   if (verb === undefined || rest === undefined) return;
+  if (verb === "git") {
+    const refusal = await makeCommit(host, rest);
+    problem = refusal === null || codeOf(refusal) === "owner_declined" ? null
+      : { project: rest, text: said("Couldn't make the first commit.", refusal) };
+    return;
+  }
   let done;
   let what = "Couldn't start it.";
   if (verb === "research" || verb === "planning") {

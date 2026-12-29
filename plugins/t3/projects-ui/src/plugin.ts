@@ -54,7 +54,10 @@ async function grid(host: Host): Promise<Tree> {
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
-  if (creating()) return reply(await createPage(host), [...KINDS, ...RUN_KINDS]);
+  if (creating()) {
+    const { tree, go } = await createPage(host);
+    return reply(tree, KINDS, go === null ? {} : { go });
+  }
   return reply(adding() ? existingPage() : await grid(host), KINDS);
 }
 
