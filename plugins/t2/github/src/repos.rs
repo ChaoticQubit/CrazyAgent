@@ -152,7 +152,7 @@ pub(crate) fn rejected(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
-fn signed_in(kernel: &dyn Kernel) -> Result<String, Refusal> {
+pub(crate) fn signed_in(kernel: &dyn Kernel) -> Result<String, Refusal> {
     account::account(kernel)?
         .map(|account| account.login)
         .ok_or_else(|| rejected(NOT_SIGNED_IN))

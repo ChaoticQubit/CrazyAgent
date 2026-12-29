@@ -5,7 +5,11 @@ extern crate alloc;
 
 mod account;
 mod create;
+#[cfg(test)]
+mod fake;
 mod ignore;
+mod owners;
+mod prompt;
 mod publish;
 mod repos;
 
@@ -152,7 +156,8 @@ impl Serve for Github {
     /// Serves github.sign_out. Output: nothing, or the kernel's refusal.
     fn sign_out(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
         account::sign_out(&mut Live(host))?;
-        repos::forget(&mut Live(host))
+        repos::forget(&mut Live(host))?;
+        owners::forget(&mut Live(host))
     }
 
     /// Serves github.repos. Input: the page. Output: the list as last read.
@@ -195,14 +200,14 @@ impl Serve for Github {
         repos::clone_status(&Live(host))
     }
 
-    /// Serves github.owners. Output: the refusal of [`answer`].
-    fn owners(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<OwnerList, Refusal> {
-        answer(&[])
+    /// Serves github.owners. Output: the accounts as last read.
+    fn owners(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<OwnerList, Refusal> {
+        owners::owners(&Live(host))
     }
 
-    /// Serves github.owners_load. Output: the refusal of [`answer`].
-    fn owners_load(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
-        answer(&[])
+    /// Serves github.owners_load. Output: nothing once their read is queued.
+    fn owners_load(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        owners::load(&mut Live(host))
     }
 
     /// Serves github.publish_start. Inputs: the project and the plan. Output: nothing once
@@ -324,35 +329,38 @@ impl Serve for Github {
         publish::discard(&mut Live(host), &project)
     }
 
-    /// Serves github.prompt. Output: the refusal of [`answer`].
+    /// Serves github.prompt. Input: the project. Output: whether to offer publishing it.
     fn prompt(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<bool, Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        prompt::prompt(&Live(host), &project)
     }
 
-    /// Serves github.prompt_load. Output: the refusal of [`answer`].
+    /// Serves github.prompt_load. Input: the project. Output: nothing once the look is queued.
     fn prompt_load(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        prompt::load(&mut Live(host), &project)
     }
 
-    /// Serves github.answer_prompt. Output: the refusal of [`answer`].
+    /// Serves github.answer_prompt. Inputs: the project and the answer. Output: nothing.
     fn answer_prompt(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
-        _answer: PromptAnswer,
+        answer: PromptAnswer,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        prompt::answer(&mut Live(host), &project, answer)
     }
 
     /// Serves github.defaults. Output: the refusal of [`answer`].
@@ -424,6 +432,12 @@ impl Serve for Github {
         if let Some(work) = repos::take(&mut kernel)? {
             return Ok(Some(work));
         }
+        if let Some(work) = owners::take(&mut kernel)? {
+            return Ok(Some(work));
+        }
+        if let Some(work) = prompt::take(&mut kernel, now_ms)? {
+            return Ok(Some(work));
+        }
         publish::take(&mut kernel, now_ms)
     }
 
@@ -443,6 +457,8 @@ impl Serve for Github {
         ])?;
         match work.job.as_str() {
             job if repos::owns(job) => repos::run(&mut Live(host), work),
+            job if owners::owns(job) => owners::run(&mut Live(host), work),
+            job if prompt::owns(job) => prompt::run(&mut Live(host), work),
             job if publish::owns(job) => publish::run(&mut Live(host), work),
             _ => account::run(&mut Live(host), work),
         }
@@ -465,6 +481,8 @@ impl Serve for Github {
         ])?;
         match ended.job.as_str() {
             job if repos::owns(job) => repos::finish(&mut Live(host), ended),
+            job if owners::owns(job) => owners::finish(&mut Live(host), ended),
+            job if prompt::owns(job) => prompt::finish(&mut Live(host), ended),
             job if publish::owns(job) => publish::finish(&mut Live(host), ended),
             _ => account::finish(&mut Live(host), ended),
         }

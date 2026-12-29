@@ -221,7 +221,7 @@ fn paths_key(project: &str) -> String {
     format!("publish.paths/{project}")
 }
 
-fn flag(value: &Json, name: &str) -> bool {
+pub(crate) fn flag(value: &Json, name: &str) -> bool {
     value.field(name).and_then(Json::as_bool) == Some(true)
 }
 
@@ -229,7 +229,7 @@ fn small(value: &Json, name: &str) -> u32 {
     u32::try_from(number_of(value, name)).unwrap_or(u32::MAX)
 }
 
-fn texts(value: &Json, name: &str) -> Vec<String> {
+pub(crate) fn texts(value: &Json, name: &str) -> Vec<String> {
     let items = value.field(name).and_then(Json::items);
     items
         .into_iter()
@@ -377,36 +377,53 @@ impl Row {
     }
 }
 
-fn queue(kernel: &dyn Kernel) -> Result<Vec<String>, Refusal> {
-    let value = stored(kernel, QUEUE_KEY)?.unwrap_or_else(Json::null);
+/// The projects that wait in a queue. Inputs: the kernel and the queue's key.
+pub(crate) fn queue(kernel: &dyn Kernel, key: &str) -> Result<Vec<String>, Refusal> {
+    let value = stored(kernel, key)?.unwrap_or_else(Json::null);
     Ok(texts(&value, "projects"))
 }
 
-fn save_queue(kernel: &mut dyn Kernel, projects: &[String]) -> Result<(), Refusal> {
+fn save_queue(kernel: &mut dyn Kernel, key: &str, projects: &[String]) -> Result<(), Refusal> {
     let projects = Json::list(projects.iter().map(|project| Json::text(project)));
-    kernel.put(QUEUE_KEY, Json::object([("projects", projects)]).write())
+    kernel.put(key, Json::object([("projects", projects)]).write())
+}
+
+/// Puts a project in a queue once. Inputs: the kernel, the queue's key and the project.
+///
+/// # Errors
+///
+/// `github_publish_busy` for a full queue, or the kernel's refusal.
+pub(crate) fn queued(kernel: &mut dyn Kernel, key: &str, project: &str) -> Result<(), Refusal> {
+    let mut projects = queue(kernel, key)?;
+    if projects.iter().any(|queued| queued == project) {
+        return Ok(());
+    }
+    if projects.len() >= QUEUED_MAX {
+        return Err(rejected("github_publish_busy"));
+    }
+    projects.push(project.into());
+    save_queue(kernel, key, &projects)
+}
+
+/// Takes a project out of a queue. Inputs: the kernel, the queue's key and the project.
+pub(crate) fn unqueued(kernel: &mut dyn Kernel, key: &str, project: &str) -> Result<(), Refusal> {
+    let mut projects = queue(kernel, key)?;
+    projects.retain(|queued| queued != project);
+    save_queue(kernel, key, &projects)
 }
 
 /// Saves a publish whose next step is due and queues its project.
 fn due(kernel: &mut dyn Kernel, project: &str, mut row: Row) -> Result<(), Refusal> {
-    let mut projects = queue(kernel)?;
-    if !projects.iter().any(|queued| queued == project) {
-        if projects.len() >= QUEUED_MAX {
-            return Err(rejected("github_publish_busy"));
-        }
-        projects.push(project.into());
-        save_queue(kernel, &projects)?;
-    }
+    queued(kernel, QUEUE_KEY, project)?;
     row.attempt = row.attempt.saturating_add(1);
     row.phase = Phase::Queued;
     row.save(kernel, project)?;
     kernel.changed()
 }
 
-fn unqueued(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refusal> {
-    let mut projects = queue(kernel)?;
-    projects.retain(|queued| queued != project);
-    save_queue(kernel, &projects)
+/// Whether a project has a publish that was not discarded. Inputs: the kernel and the project.
+pub(crate) fn recorded(kernel: &dyn Kernel, project: &str) -> Result<bool, Refusal> {
+    Ok(Row::load(kernel, project)?.is_some_and(|row| row.step != Step::NotStarted))
 }
 
 /// Holds a project's id to what a storage key takes. Input: the id. Output: nothing, or
@@ -702,7 +719,7 @@ pub(crate) fn owns(id: &str) -> bool {
 /// and the publish waits as stopped, to be gone on with. Inputs: the kernel and the clock.
 /// Output: the job, none while nothing waits.
 pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>, Refusal> {
-    for project in queue(kernel)? {
+    for project in queue(kernel, QUEUE_KEY)? {
         let mut row = match Row::load(kernel, &project)? {
             Some(row) if row.phase == Phase::Queued => row,
             other => {
@@ -712,7 +729,7 @@ pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>,
                     row.save(kernel, &project)?;
                     kernel.changed()?;
                 }
-                unqueued(kernel, &project)?;
+                unqueued(kernel, QUEUE_KEY, &project)?;
                 continue;
             }
         };
@@ -775,7 +792,7 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
     if next {
         return due(kernel, &project, row);
     }
-    unqueued(kernel, &project)?;
+    unqueued(kernel, QUEUE_KEY, &project)?;
     row.save(kernel, &project)?;
     kernel.changed()
 }
