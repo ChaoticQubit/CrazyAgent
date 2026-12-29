@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installStandIn } from "./editor-stand-in.mjs";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, createLocally, dispose, home, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
 /** Opens a project's IDE tab in the real app over a stand-in editor, so nothing is downloaded:
@@ -41,21 +41,10 @@ try {
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
   await app.send("key", "Test");
-  const publish = await until("the publish switch", () => page(`
-    const found = [...document.querySelectorAll(".frame-main [role=switch]")]
-      .find((each) => (each.getAttribute("aria-label") ?? each.parentElement.innerText).includes("Publish this project"));
-    if (!found) return null;
-    found.scrollIntoView({ block: "center" });
-    const box = found.getBoundingClientRect();
-    return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + box.height / 2);`));
-  await app.send("mouse", `${publish} 0`);
-  await settled(app);
-  await app.tap("Create project", ".frame-main");
-  await until("the folder's sheet", () => sees("Make a new project folder"))
-    .catch(async (error) => { console.error(await text()); throw error; });
+  await createLocally(app);
+  await press("Create project", ".frame-main", "Make a new project folder");
   await press("Confirm", ".ask-panel", "Make this project a git repository");
-  await press("Confirm", ".ask-panel", "Open project");
-  await press("Open project", ".frame-main", "Quick info");
+  await press("Confirm", ".ask-panel", "Quick info");
   const project = await page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
   const tab = `#/project/${project}/ide`;

@@ -216,6 +216,22 @@ async function ready(shell, drive, shots) {
   return app;
 }
 
+/** Switches off every switch of the new project form that is on, so creating needs no
+ * account, pool or GitHub sign-in and opens the project at once. Input: the app. */
+export async function createLocally(app) {
+  for (;;) {
+    await settled(app);
+    const at = await app.page(`
+      const found = document.querySelector('.frame-main [role=switch][aria-checked="true"]');
+      if (found === null) return null;
+      found.scrollIntoView({ block: "center" });
+      const box = found.getBoundingClientRect();
+      return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + box.height / 2);`);
+    if (at === null) return;
+    await app.send("mouse", `${at} 0`);
+  }
+}
+
 /** Closes the window and waits for the app to end. Its host stays, so agents keep running.
  * Input: the app. */
 export async function close(app) {

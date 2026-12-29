@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, createLocally, dispose, home, settled, start, until } from "./harness.mjs";
 
 /** Shows in the real app that the chosen terminal size, colours, typing place and window theme
  * reach an open shell and survive a restart:
@@ -75,6 +75,8 @@ try {
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
   await app.send("key", "Test");
+  await createLocally(app);
+  await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "\r");
   await until("the folder's sheet", () => sees("Make a new project folder"));
   await press("Confirm", ".ask-panel", "Make this project a git repository");
