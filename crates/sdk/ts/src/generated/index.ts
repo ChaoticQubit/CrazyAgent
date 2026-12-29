@@ -105,6 +105,7 @@ export const CAPABILITIES: readonly Capability[] = [
   agent_desk.SAVE_CLEANUP,
   agent_desk.LEFTOVERS,
   agent_desk.REMOVE_LEFTOVER,
+  agent_desk.ACTIVITY,
   agents.START,
   agents.OPEN,
   agents.COUNTS,

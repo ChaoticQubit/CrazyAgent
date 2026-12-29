@@ -4,7 +4,7 @@ use bus_gateway::{AllOn, Confirms, Gateway, Grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
-    self, Accepted, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
+    self, Accepted, Activity, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
     ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing,
     LandingMode, LeftoverList,
 };
@@ -190,8 +190,16 @@ impl agents::Provide for Seen {
     fn finished(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
         self.list_of(format!("finished {p} {after}"))
     }
-    fn activity(&self, _: &'static str, _: String, _: u32) -> Result<ActivityList, Refusal> {
-        Err(absent())
+    fn activity(&self, _: &'static str, p: String, after: u32) -> Result<ActivityList, Refusal> {
+        self.note(format!("activity {p} {after}"));
+        let items = vec![Activity {
+            at_ms: 1,
+            agent: "ag-1".into(),
+            kind: "started".into(),
+            goal: "g".into(),
+            text: "t".into(),
+        }];
+        Ok(ActivityList { items, more: true })
     }
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("remove {id}"))
@@ -324,6 +332,8 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         let _ = agent_desk::update(h, id());
         let _ = agent_desk::branches(h, p());
         let _ = agent_desk::finished(h, p(), 2);
+        let done = agent_desk::activity(h, p(), 3).expect("reads");
+        assert_eq!((done.items[0].kind.as_str(), done.more), ("started", true));
         let _ = agent_desk::landing(h, p()).expect("reads");
         let saved = agent_desk::cleanup(h).expect("reads");
         assert_eq!(saved.days, 3);
@@ -351,6 +361,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "update ag-1",
             "branches p1",
             "finished p1 2",
+            "activity p1 3",
             "landing p1",
             "cleanup",
             "save_cleanup Manual 3",

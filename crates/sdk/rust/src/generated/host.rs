@@ -184,6 +184,13 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.activity (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agent_desk::ActivityList, Refusal>;
+
     /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_start(
         &self,

@@ -48,6 +48,19 @@ interface agent-desk-types {
     started-ms: u64,
   }
 
+  record activity {
+    at-ms: u64,
+    agent: string,
+    kind: string,
+    goal: string,
+    text: string,
+  }
+
+  record activity-list {
+    items: list<activity>,
+    more: bool,
+  }
+
   record agent-list {
     items: list<agent>,
     more: bool,
@@ -147,6 +160,7 @@ interface agent-desk {
   use sdk-types.{refusal};
   use agent-desk-types.{
     accepted,
+    activity-list,
     agent,
     agent-counts,
     agent-list,
@@ -223,6 +237,8 @@ interface agent-desk {
   leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+
+  activity: func(project: string, after: u32) -> result<activity-list, refusal>;
 }
 
 interface agents-types {

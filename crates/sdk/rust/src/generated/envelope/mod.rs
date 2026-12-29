@@ -283,6 +283,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::RemoveLeftoverOutput::from),
             )
         }
+        "agent_desk.activity" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::ActivityInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_activity(p0, p1)
+                    .map(agent_desk::ActivityOutput::from),
+            )
+        }
         "agents.start" => {
             let (p0, p1, p2) = crate::wire::call_input::<agents::StartInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_start(p0, p1, p2).map(agents::StartOutput::from))
@@ -1939,6 +1947,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.save_cleanup" => Some(&super::agent_desk::SAVE_CLEANUP),
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),
         "agent_desk.remove_leftover" => Some(&super::agent_desk::REMOVE_LEFTOVER),
+        "agent_desk.activity" => Some(&super::agent_desk::ACTIVITY),
         "agents.start" => Some(&super::agents::START),
         "agents.open" => Some(&super::agents::OPEN),
         "agents.counts" => Some(&super::agents::COUNTS),
