@@ -4,6 +4,7 @@ use crate::github_worker;
 use crate::sdk_folders;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::{HOST_STOPPING, Task};
+use crate::serving::Serving;
 use bus_gateway::{Confirmed, Gateway, Switches};
 use kernel_storage::fs_home::home::{self, PendingHome};
 use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
@@ -14,7 +15,7 @@ use sdk::generated::envelope::call_wire;
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::{PoisonError, mpsc};
+use std::sync::{Arc, PoisonError, mpsc};
 use std::time::Duration;
 
 /// The most bytes of a new folder's name.
@@ -122,6 +123,17 @@ fn set_home(db: &mut Connection, state_root: &Path, path: &str) -> Result<(), &'
 
 /// Makes one new folder in the saved projects home. Output: its path.
 fn new_folder(db: &Connection, name: &str) -> Result<PathBuf, &'static str> {
+    let folder = folder_for(db, name)?;
+    std::fs::create_dir(&folder).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => "home_folder_exists",
+        _ => "home_folder_failed",
+    })?;
+    Ok(folder)
+}
+
+/// Where a new folder of a name goes in the saved projects home, the name free of every
+/// folder kept in another place. Output: its path.
+fn folder_for(db: &Connection, name: &str) -> Result<PathBuf, &'static str> {
     if !folder_name(name) {
         return Err("home_folder_name");
     }
@@ -132,25 +144,18 @@ fn new_folder(db: &Connection, name: &str) -> Result<PathBuf, &'static str> {
     let saved = home::home(db)
         .map_err(|_| crate::session::STORE_FAILED)?
         .ok_or("projects_home_unset")?;
-    let folder = saved.join(name);
-    std::fs::create_dir(&folder).map_err(|error| match error.kind() {
-        std::io::ErrorKind::AlreadyExists => "home_folder_exists",
-        _ => "home_folder_failed",
-    })?;
-    Ok(folder)
+    Ok(saved.join(name))
 }
 
-/// Makes the demo project's folder in the projects folder, refused while a home move has
-/// folders in two places and when anything of that name is already there.
-fn new_demo_folder(db: &Connection) -> Result<(), &'static str> {
+/// Makes the demo project's folder in the projects folder, or finishes the one the app made
+/// before. Refused while a home move has folders in two places and when another folder of that
+/// name is already there.
+fn new_demo_folder(db: &mut Connection, serving: &Arc<Serving>) -> Result<(), &'static str> {
     if move_home::unfinished(db).map_err(|_| crate::session::STORE_FAILED)? {
         return Err("home_move_in_progress");
     }
-    new_folder(db, demo_seed::FOLDER)?;
-    let saved = home::home(db)
-        .map_err(|_| crate::session::STORE_FAILED)?
-        .ok_or("projects_home_unset")?;
-    demo_seed::write(&saved.join(demo_seed::FOLDER))
+    let folder = folder_for(db, demo_seed::FOLDER)?;
+    demo_seed::make(db, serving, &folder)
 }
 
 /// Ends a home move still on record, as a host start does, so a new one can be planned.
@@ -365,7 +370,7 @@ impl Dispatch {
                 self.start_repository(&folder);
                 None
             }),
-            Picking::NewDemoFolder => new_demo_folder(&db).map(|()| None),
+            Picking::NewDemoFolder => new_demo_folder(&mut db, &self.serving).map(|()| None),
             Picking::DropMove => {
                 *moving = None;
                 move_home::drop_unstarted(&db, &self.state_root)

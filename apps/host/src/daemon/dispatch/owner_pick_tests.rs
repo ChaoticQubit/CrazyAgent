@@ -148,7 +148,7 @@ fn a_folder_this_call_made_starts_with_one_empty_commit_and_an_older_one_gets_no
 }
 
 #[test]
-fn the_demo_folder_is_made_once_with_its_five_files() {
+fn the_demo_folder_is_made_once_with_its_five_files_and_never_in_an_owners_folder() {
     let rig = rig();
     assert_eq!(
         rig.pick(Picking::NewDemoFolder, ""),
@@ -170,6 +170,14 @@ fn the_demo_folder_is_made_once_with_its_five_files() {
     for file in files {
         assert!(demo.join(file).is_file(), "{file}");
     }
+    std::fs::write(demo.join("app.js"), "mine").unwrap();
+    assert_eq!(rig.pick(Picking::NewDemoFolder, ""), json!({"done": true}));
+    assert_eq!(
+        std::fs::read_to_string(demo.join("app.js")).unwrap(),
+        "mine"
+    );
+    std::fs::rename(&demo, rig.base.join("home/mine")).unwrap();
+    std::fs::create_dir(&demo).unwrap();
     std::fs::write(demo.join("app.js"), "mine").unwrap();
     assert_eq!(
         rig.pick(Picking::NewDemoFolder, ""),
