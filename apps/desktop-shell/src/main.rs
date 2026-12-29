@@ -50,9 +50,8 @@ async fn engine_start(updates: tauri::State<'_, Updates>) -> Result<(), String> 
 /// Output: `reply` and `uncertain`, as [`Session::call`].
 #[tauri::command]
 async fn host_call(
+    app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
-    updates: tauri::State<'_, Updates>,
-    editor: tauri::State<'_, editor_commands::Editor>,
     plugin: String,
     phase: String,
     capability: String,
@@ -64,8 +63,9 @@ async fn host_call(
         return Err("page_closed".to_owned());
     }
     let answer = session.call(&plugin, phase, &capability, &input).await;
+    let editor = app.state::<editor_commands::Editor>();
     let answer = editor.asked(&capability, &input, answer);
-    Ok(updates.answered(&capability, &input, answer))
+    Ok(app.state::<Updates>().answered(&capability, &input, answer))
 }
 
 /// Answers the owner's sheet for one held call, as [`Session::settle`].
