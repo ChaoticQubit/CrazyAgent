@@ -36,7 +36,7 @@ fn untrusted(folders: &[&Path]) -> Trust {
 }
 
 fn looked(working: &Path, checkout: &Path) -> Trust {
-    terminal_trust(working, checkout).expect("looked")
+    terminal_trust(working, checkout, true).expect("looked")
 }
 
 #[test]
@@ -137,7 +137,43 @@ fn a_folder_that_cannot_be_listed_counts() {
         fs::set_permissions(&project.checkout, fs::Permissions::from_mode(mode)).expect("mode");
     };
     mode(0o300);
-    let found = terminal_trust(&project.working, &project.checkout);
+    let found = terminal_trust(&project.working, &project.checkout, true);
     mode(0o700);
     assert_ne!(found.expect("looked"), Trust::Working);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_whose_entries_cannot_be_looked_up_counts() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let project = project();
+    let mode = |mode| {
+        fs::set_permissions(&project.checkout, fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    mode(0o600);
+    let found = terminal_trust(&project.checkout, &project.checkout, true);
+    mode(0o700);
+    assert_ne!(found.expect("looked"), Trust::Working);
+}
+
+#[test]
+fn a_launch_no_sandbox_can_hold_trusts_nothing() {
+    let project = project();
+    assert_eq!(
+        terminal_trust(&project.working, &project.checkout, false).expect("looked"),
+        untrusted(&[&project.working, &project.checkout])
+    );
+}
+
+#[test]
+fn a_working_folder_inside_a_settings_folder_is_not_trusted() {
+    let root = tempfile::tempdir().expect("scratch");
+    let repository = fs::canonicalize(root.path())
+        .expect("canonical")
+        .join(".Codex/worktrees/repo");
+    fs::create_dir_all(repository.join(".git")).expect("repository");
+    assert_eq!(
+        terminal_trust(&repository, &repository, true).expect("looked"),
+        untrusted(&[&repository, &repository])
+    );
 }

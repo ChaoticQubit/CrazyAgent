@@ -240,6 +240,11 @@ impl ProjectSandbox {
         text.push_str(&agent_files);
         let ignored = hfs_ignored_deny();
         text.push_str(&ignored);
+        let unread = self
+            .unread
+            .as_ref()
+            .map(|(name, kept)| unread_name_deny(name, kept));
+        text.push_str(unread.as_deref().unwrap_or_default());
         assert_eq!(
             text.matches("unix-socket").count(),
             2 * self.sockets.len() + self.served.len() + self.reached.len() + self.granted.len()
@@ -270,6 +275,7 @@ impl ProjectSandbox {
             last.push(agent_files);
         }
         last.push(ignored);
+        last.extend(unread);
         assert!(
             denies_follow_write_allows(&text, &last),
             "a read-only, root, fixed, shared or teammates' write deny must follow every write allow, since the last match wins"

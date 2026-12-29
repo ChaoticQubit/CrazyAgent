@@ -163,8 +163,9 @@ fn a_codex_session_runs_on_a_terminal_with_the_account_and_no_app_server() {
     assert!(all.contains("danger-full-access"), "{all}");
     assert!(all.contains("check_for_update_on_startup=false"), "{all}");
     assert!(!all.contains("app-server"), "{all}");
-    assert!(all.contains(r#"={trust_level="trusted"}}"#), "{all}");
-    assert!(!all.contains("untrusted"), "{all}");
+    let trusted = all.contains(r#"={trust_level="trusted"}}"#);
+    assert_eq!(trusted, cfg!(target_os = "macos"), "{all}");
+    assert_eq!(all.contains("untrusted"), !trusted, "{all}");
 }
 
 #[test]
@@ -174,6 +175,82 @@ fn a_codex_session_in_a_project_with_codex_settings_trusts_nothing() {
     let all = session_in(&case, "codex", "codex");
     assert!(all.contains(r#"={trust_level="untrusted"}"#), "{all}");
     assert!(!all.contains(r#"trust_level="trusted""#), "{all}");
+}
+
+/// A fake harness that says whether it can make `.codex` in its folder.
+#[cfg(target_os = "macos")]
+const SETTINGS_WRITER: &str = "#!/bin/sh\n\
+    mkdir .codex 2>/dev/null && echo settings-made || echo settings-refused\n\
+    read -r line\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_trusted_codex_launch_is_kept_from_the_settings_folder() {
+    for (harness, program, expected) in [
+        ("codex", "codex", "settings-refused"),
+        ("claude-code", "claude", "settings-made"),
+    ] {
+        let case = Case::new();
+        case.fake(program, SETTINGS_WRITER);
+        let id = opened(
+            &case,
+            Action::Session {
+                project: "p1".into(),
+                harness: harness.into(),
+                rows: 24,
+                cols: 80,
+            },
+        );
+        shown(&case, &id, expected);
+        case.caps.terminal(Action::Close { id }).expect("closed");
+    }
+}
+
+/// A fake Codex that changes a file and runs the git an agent in a linked copy may.
+#[cfg(target_os = "macos")]
+const CHANGER: &str = "#!/bin/sh\n\
+    cat sub/.codex/kept >/dev/null 2>&1 && echo seen || echo unread\n\
+    echo changed > kept.txt\n\
+    git status --short\n\
+    git add -A\n\
+    git checkout -q HEAD -- . ':!kept.txt'\n\
+    echo done-changing\n\
+    read -r line\n";
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_tracked_settings_folder_deeper_down_survives_the_agents_git_and_accept() {
+    let case = Case::new();
+    let kept = case.project.join("sub/.codex/kept");
+    fs::create_dir_all(kept.parent().expect("a folder")).expect("settings");
+    fs::write(&kept, "tracked\n").expect("a file");
+    git(&case.project, &["add", "-A"]);
+    git(&case.project, &["commit", "-qm", "settings"]);
+    case.fake("codex", CHANGER);
+    let id = opened(
+        &case,
+        Action::Session {
+            project: "p1".into(),
+            harness: "codex".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    assert!(shown(&case, &id, "done-changing").contains("unread"));
+    case.caps
+        .terminal(Action::Close { id: id.clone() })
+        .expect("closed");
+    let tree = case.caps.diff(PLUGIN, id.clone(), 0).expect("a diff").tree;
+    case.caps
+        .accept(PLUGIN, id, tree, String::new())
+        .expect("accepted");
+    assert_eq!(fs::read_to_string(&kept).expect("kept"), "tracked\n");
+    assert_eq!(
+        fs::read_to_string(case.project.join("kept.txt")).expect("landed"),
+        "changed\n"
+    );
+    assert_eq!(git(&case.project, &["ls-files", "sub"]), "sub/.codex/kept");
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
 }
 
 #[test]
@@ -346,6 +423,18 @@ fn a_full_access_shell_and_session_start_on_a_terminal_with_no_sandbox() {
     assert!(start.contains("on a terminal"), "{start}");
     typed(&case, &id, "hello\r");
     shown(&case, &id, "got hello");
+    case.caps.terminal(Action::Close { id }).expect("closed");
+    case.fake("codex", SCREEN);
+    let session = Action::Session {
+        project: "p1".into(),
+        harness: "codex".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let id = opened(&case, session);
+    let start = shown(&case, &id, "ready");
+    assert!(start.contains(r#"={trust_level="untrusted"}"#), "{start}");
+    assert!(!start.contains(r#"trust_level="trusted""#), "{start}");
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
