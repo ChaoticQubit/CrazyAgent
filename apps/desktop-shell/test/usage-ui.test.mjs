@@ -354,7 +354,7 @@ test("the range, the prices and the main number sit in one row and apply when pi
   const plugin = await loadPlugin("usage-ui", fixtures());
   const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
   for (const { page } of [desktop, tui]) {
-    assert.deepEqual(rowOf(page, "range"), ["range", "prices", "main_number"]);
+    assert.deepEqual(rowOf(page, "range"), ["range", "prices", "main_number", "project"]);
     assert.deepEqual(segment(page, "range").change, { id: "range:pick", inputs: ["range"] });
     assert.deepEqual(segment(page, "range").choices.map((choice) => choice.label), ["Today", "7 days", "30 days", "All"]);
     assert.equal(pickedIn(page, "range"), "7d");
@@ -392,7 +392,7 @@ test("drawing again keeps the picked range, the project and an open reset editor
 test("a refused read still offers the range", async () => {
   const plugin = await loadPlugin("usage-ui", fixtures({ "model.money": refused() }));
   const { page } = await plugin.render({ page: "metrics" });
-  assert.deepEqual(rowOf(page, "range"), ["range"]);
+  assert.deepEqual(rowOf(page, "range"), ["range", "project"]);
 });
 
 const limitRead = (id, changed = {}) => ({

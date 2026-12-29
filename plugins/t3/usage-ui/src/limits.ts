@@ -95,9 +95,11 @@ function accountCard(account: Account, read: LimitRead | undefined, now: number)
  * accounts, their reads or null when refused, and now. Output: the section. */
 export function limitsSection(all: readonly Account[], reads: readonly LimitRead[] | null, now: number): Tree[] {
   return [
-    heading("Account limits"),
+    row(
+      heading("Account limits"),
+      ...(reads === null || reads.length === 0 ? [] : [button("Check limits now", "check", [], { icon: "refresh-cw" })]),
+    ),
     ...(reads === null ? [text("Couldn't load when limits were last checked.", "muted")] : []),
-    ...(reads === null || reads.length === 0 ? [] : [row(button("Check limits now", "check", [], { icon: "refresh-cw" }))]),
     ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
     ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), now))),
   ];

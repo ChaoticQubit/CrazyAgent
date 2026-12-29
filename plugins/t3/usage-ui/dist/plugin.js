@@ -1452,9 +1452,11 @@ function accountCard(account         , read                       , now        )
 
 function limitsSection(all                    , reads                             , now        )         {
   return [
-    heading("Account limits"),
+    row(
+      heading("Account limits"),
+      ...(reads === null || reads.length === 0 ? [] : [button("Check limits now", "check", [], { icon: "refresh-cw" })]),
+    ),
     ...(reads === null ? [text("Couldn't load when limits were last checked.", "muted")] : []),
-    ...(reads === null || reads.length === 0 ? [] : [row(button("Check limits now", "check", [], { icon: "refresh-cw" }))]),
     ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
     ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), now))),
   ];
@@ -1502,7 +1504,7 @@ return { limitsSection, limitsAct };
 
 const __m6 = (() => {
 const { money, setMoney } = __m2;
-const { el, stack, text } = __m0;
+const { el } = __m0;
 const OPTIONS                                             = {
   main_number: [["dollars", "Dollars"], ["tokens", "Tokens"]],
   prices: [["bundled", "Bundled"], ["off", "Off"]],
@@ -1525,9 +1527,8 @@ function segmented(id        , label        , options                   , value 
   return el({ kind: "segmented", id, label, choices, selected, change: { id: action, inputs: [id] } });
 }
 
-function choice(field       , label        , value        , help = "")       {
-  const control = segmented(field, label, OPTIONS[field], value, `money:${field}`);
-  return help === "" ? control : stack(control, text(help, "muted"));
+function choice(field       , label        , value        )       {
+  return segmented(field, label, OPTIONS[field], value, `money:${field}`);
 }
 
 function saveNotice()         {
@@ -1556,6 +1557,7 @@ const VALUE_MAX = 4_294_967_295n;
 const DAY_MS = 86_400_000;
 
 const RANGES                    = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
+const SPAN                                   = { today: "Used today", "7d": "Used in the last 7 days", "30d": "Used in the last 30 days", all: "Used so far" };
 const DAYS_BACK                                   = { today: 0, "7d": 6, "30d": 29 };
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -1611,7 +1613,7 @@ function chart(rows                       , all                    , inDollars  
 }
 
 function table(usage            , all                    , priced         )       {
-  const columns = ["Account", "Model", "Input tokens, cache included", "Output tokens", ...(priced ? ["Cost"] : [])];
+  const columns = ["Account", "Model", "Input with cache", "Output tokens", ...(priced ? ["Cost"] : [])];
   return el({
     kind: "table",
     columns: columns.map((label) => ({ label })),
@@ -1636,8 +1638,11 @@ function usageSection(usage            , all                    , priced        
   const inDollars = dollarsAsked && (unpriced === 0n || unpriced < all_tokens);
   const cut = usage.more || usage.rows.length > ROWS_MAX;
   return [
-    heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
-    ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    el({ kind: "card" },
+      text(SPAN[range] ?? "Used", "muted"),
+      heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
+      ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    ),
     chart(usage.rows, all, inDollars),
     table(usage, all, priced),
     ...(cut ? [text("There are more rows than this page shows, so the total is partial.", "muted")] : []),
@@ -1684,8 +1689,9 @@ async function metricsPage(host      , kept        )                            
     segmented("range", "Range", RANGES, range, "range:pick"),
     ...(settings === null ? [] : [choice("prices", "Prices", settings.prices)]),
     ...(settings === null || !priced ? [] : [choice("main_number", "Main number", settings.main_number)]),
+    ...filter,
   );
-  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), choices, ...filter];
+  const head = [heading("Metrics"), choices];
   if (settings === null || !usage.ok || all === null) {
     return { ...asked, tree: stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry")) };
   }
@@ -1713,7 +1719,7 @@ return { metricsPage, metricsAct };
 })();
 
 const __m8 = (() => {
-const { button, el, heading, stack, text } = __m0;
+const { button, el, heading, list, listRow, stack, text } = __m0;
 const { choice, saveNotice, stored } = __m6;
 const CONFIRM_HELP                                   = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
@@ -1732,6 +1738,9 @@ const SOURCE_HELP                                   = {
   as_claude_code: `CrazyAgent asks Anthropic for free resets as Claude Code, the way Claude Code itself asks. ${TERMS}`,
 };
 
+const line = (field       , label        , value        , help = "")       =>
+  listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
+
 async function spendPage(host      )                {
   const settings = await stored(host);
   if (settings === null) {
@@ -1744,9 +1753,11 @@ async function spendPage(host      )                {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    choice("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
-    choice("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
-    choice("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    list(
+      line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
+      line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
+      line("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    ),
     ...saveNotice(),
   );
 }

@@ -509,13 +509,14 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row > :is(.field:has(> .textarea), .ui-table, .ui-list, .empty-state) { grid-column: 1 / -1; max-width: none; }
 .frame-main .ui-list-row > .switch-label { grid-column: 1 / -1; flex-direction: row-reverse; justify-content: space-between; }
 .frame-main .ui-card > :is(.ui-list, .ui-table) { margin: var(--space-1) calc(-1 * var(--space-4)) calc(-1 * var(--space-3)); width: auto; border-width: 1px 0 0; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.frame-main .ui-card > .ui-text:first-child + .ui-heading { font-size: 22px; line-height: 28px; font-variant-numeric: tabular-nums; }
 .frame-main .ui-card > .ui-row:first-child:has(> .icon:first-child) { flex-wrap: nowrap; }
 .frame-main .ui-row > .icon { flex: none; }
 .frame-main .ui-row > .ui-tone-muted + .icon { color: var(--text-2); }
 .frame-main .ui-card > .ui-row:first-child > .icon:first-child { box-sizing: content-box; padding: 6px; border-radius: var(--radius-control); background: var(--accent-soft); color: var(--accent-text); }
 .frame-main .ui-table { border: 1px solid var(--border); border-radius: var(--radius-panel); border-collapse: separate; border-spacing: 0; background: var(--surface); }
 .frame-main .ui-table th { font-size: var(--font-secondary); color: var(--text-3); }
-.frame-main .ui-table :is(th, td) { padding: 7px var(--space-3); }
+.frame-main .ui-table :is(th, td) { padding: 7px var(--space-3); white-space: normal; overflow-wrap: anywhere; }
 .frame-main .ui-table :is(th, td):first-child { padding-left: var(--space-4); }
 .frame-main .ui-table :is(th, td):last-child { padding-right: var(--space-4); }
 .frame-main .ui-table td { border-top: 1px solid var(--border); }
