@@ -11,7 +11,9 @@ use crate::rules::Rule;
 use crate::{defaults, owners, prompt, rules};
 
 /// Every verb a screen holding `github.publish` may call with no sheet of the owner's.
-const UNCONFIRMED: [(&str, fn(&mut Fake)); 11] = [
+type Call = (&'static str, fn(&mut Fake));
+
+const UNCONFIRMED: [Call; 11] = [
     ("owners_load", |fake| drop(owners::load(fake))),
     ("prompt_load", |fake| drop(prompt::load(fake, PROJECT))),
     ("answer_prompt", |fake| {
