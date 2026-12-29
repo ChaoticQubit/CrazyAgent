@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, passProfile, settled, start, until } from "./harness.mjs";
 
 /** Walks a project's Settings in the real app on a throwaway home: every section by its link in
  * the list and by its address, the back button, a choice that saves on the click, one by the
@@ -59,6 +59,7 @@ const current = () => app.page(`
 
 try {
   await app.page(`location.hash = "#/home"; return null`);
+  await passProfile(app);
   await press("Choose folder");
   await press("Skip for now");
   await press("Add project");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, passProfile, settled, start, until } from "./harness.mjs";
 
 /** Walks every screen of the real app on a throwaway home and keeps a picture of each, dark and
  * light, plus a narrow and a wide window, prints the frame's measured boxes and fails when the
@@ -72,6 +72,7 @@ try {
   await go("#/home");
   await shot("home-empty");
   await step("choosing the projects folder", async () => {
+    await passProfile(app);
     await press("Choose folder", ".frame-main");
   });
   await step("leaving the first run", () => press("Skip for now", ".frame-main"));

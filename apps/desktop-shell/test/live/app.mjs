@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, keepOffGitHub, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 
 /** Starts the real desktop shell and its host on a throwaway home, checks that the page runs
  * while nothing is asked of it, saves the pool order through
@@ -43,7 +43,7 @@ try {
   await app.shows(SAVED);
   await app.snapshot("reopened");
   await app.page(`location.hash = "#/home"; return null`);
-  await app.shows("Choose your projects folder");
+  await passProfile(app);
   const sees = async (words) => (await app.page(`return document.body.innerText`)).includes(words);
   const press = async (name, within, then) => {
     await settled(app);
