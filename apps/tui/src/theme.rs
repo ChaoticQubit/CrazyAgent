@@ -213,16 +213,15 @@ impl Theme {
     /// Returns the style for one role.
     /// Input: the role. Output: its style in this theme.
     pub fn style(&self, role: Role) -> Style {
-        let in_role_order = [
-            self.heading,
-            self.muted,
-            self.accent,
-            self.success,
-            self.warning,
-            self.error,
-            self.running,
-        ];
-        in_role_order[role as usize]
+        match role {
+            Role::Heading => self.heading,
+            Role::Muted => self.muted,
+            Role::Accent => self.accent,
+            Role::Success => self.success,
+            Role::Warning => self.warning,
+            Role::Error => self.error,
+            Role::Running => self.running,
+        }
     }
 
     fn painted<C: Copy>(palette: &Palette<C>, color: impl Fn(C) -> Color) -> Self {
