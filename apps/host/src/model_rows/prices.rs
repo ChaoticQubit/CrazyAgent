@@ -65,10 +65,10 @@ fn rates(model: &str) -> Option<&'static Rates> {
     (!version).then_some(found)
 }
 
-/// The tokens of one Codex call: fresh input, output, cache reads and cache writes.
+/// The tokens of one call: fresh input, output, cache reads and cache writes.
 pub(super) type Tokens = [u64; 4];
 
-/// The nanodollars of one call of an OpenAI model. Inputs: the model, the tokens of the
+/// The nanodollars of one call. Inputs: the model, the tokens of the
 /// whole prompt, which choose the tier, and the call's tokens. Output: the cost, 0 for a
 /// model the snapshot does not list.
 pub(super) fn cost_nanos(model: &str, prompt: u64, tokens: Tokens) -> u64 {
@@ -92,4 +92,12 @@ pub(super) fn cost_nanos(model: &str, prompt: u64, tokens: Tokens) -> u64 {
         .map(|(count, rate)| u128::from(*count) * u128::from(rate))
         .sum();
     u64::try_from(pico / 1000).unwrap_or(u64::MAX)
+}
+
+/// What the cache writes a Claude model keeps for one hour cost above the five minute rate
+/// [`cost_nanos`] charges every write, in nanodollars: they cost 1.6 times it. Inputs: the
+/// model, the tokens of the whole prompt and the one hour writes.
+pub(super) fn one_hour_nanos(model: &str, prompt: u64, one_hour: u64) -> u64 {
+    let written = cost_nanos(model, prompt, [0, 0, 0, one_hour]);
+    written / 5 * 3
 }

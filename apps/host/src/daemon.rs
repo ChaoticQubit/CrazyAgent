@@ -21,6 +21,7 @@ use crate::agents::host::{HostAccounts, HostProjects};
 #[cfg(unix)]
 use crate::agents::watch;
 use crate::gateway;
+use crate::github_worker;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::limits;
@@ -219,6 +220,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             None => dispatch,
         };
         let installs = dispatch.installs();
+        let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();
         let asked = Mutex::new(Some(asked));
         let requests =
@@ -270,6 +272,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         #[cfg(unix)]
         let polling = limits::spawn(layout.state_root(), &running);
+        github_worker::start(layout.state_root(), &running, security);
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
