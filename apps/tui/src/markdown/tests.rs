@@ -863,3 +863,87 @@ fn a_full_size_line_of_link_destinations_with_open_titles_or_deep_parens_draws_i
         assert!(drawn.iter().all(|(_, role)| *role == Role::Plain));
     }
 }
+
+fn drawn_at(text: &str, width: usize) -> Vec<String> {
+    render(text, width).iter().map(line_text).collect()
+}
+
+#[test]
+fn a_width_below_eight_is_taken_as_eight() {
+    assert_eq!(drawn_at("abcdefghij", 1), ["abcdefgh", "ij"]);
+}
+
+#[test]
+fn list_markers_nest_by_two_spaces_up_to_four_levels() {
+    for (indent, wanted) in [(0, 0), (1, 0), (2, 2), (3, 2), (5, 4), (8, 8), (11, 8)] {
+        let drawn = drawn_at(&format!("{}- x", " ".repeat(indent)), 40);
+        assert_eq!(drawn, [format!("{}- x", " ".repeat(wanted))], "{indent}");
+    }
+}
+
+#[test]
+fn a_continuation_hangs_under_the_text_but_never_past_half_the_width() {
+    assert_eq!(drawn_at("- abcdefghij", 8), ["- abcdef", "  ghij"]);
+    assert_eq!(
+        drawn_at("        - aaaa bbbb", 8),
+        ["       ", "    -", "    aaaa", "    bbbb"]
+    );
+}
+
+#[test]
+fn text_breaks_at_spaces_and_headings_and_code_break_anywhere() {
+    assert_eq!(drawn_at("aaaaaaa   bb", 8), ["aaaaaaa", "bb"]);
+    assert_eq!(drawn_at("# abcde fghij", 8), ["abcde fg", "hij"]);
+    assert_eq!(drawn_at("```\nab cdefghij\n```", 8), ["ab cdefg", "hij"]);
+    assert_eq!(drawn_at("` abcdefghij`", 8), [" abcdefg", "hij"]);
+}
+
+#[test]
+fn blank_lines_at_the_end_are_left_out() {
+    assert_eq!(drawn_at("a\n\nb\n\n\n", 20), ["a", "", "b"]);
+}
+
+#[test]
+fn three_or_more_of_one_rule_mark_draw_a_muted_rule() {
+    let rule = vec![("\u{2500}".repeat(9), Role::Muted)];
+    for text in ["---", "***", "___", "- - -", "  _ _ _ _"] {
+        assert_eq!(render(text, 9), [rule.clone()], "{text}");
+    }
+    for text in ["--", "**", "-*-", "___x"] {
+        assert_ne!(render(text, 9), [rule.clone()], "{text}");
+    }
+}
+
+#[test]
+fn a_heading_needs_one_to_six_marks_and_a_space() {
+    for (text, shown) in [("# T", "T"), ("###### T", "T"), ("## T ##", "T"), ("#", "")] {
+        assert_eq!(drawn_at(text, 20).join(""), shown, "{text}");
+    }
+    for text in ["####### T", "#T", "##T ##"] {
+        assert_eq!(drawn_at(text, 20), [text], "{text}");
+    }
+}
+
+#[test]
+fn a_numbered_item_has_at_most_four_digits_and_a_stop_or_bracket() {
+    for (text, shown) in [
+        ("    1234. x", "    1234. x"),
+        ("    7) x", "    7. x"),
+        ("    12345. x", "12345. x"),
+        ("    .  x", ".  x"),
+        ("    7: x", "7: x"),
+    ] {
+        assert_eq!(drawn_at(text, 20), [shown], "{text}");
+    }
+}
+
+#[test]
+fn every_kind_of_escape_string_is_removed_whole() {
+    for opener in [']', 'P', '_', '^'] {
+        for closer in ["\u{7}", "\u{1b}\\"] {
+            let text = format!("a\u{1b}{opener}0;x y{closer}b");
+            assert_eq!(sanitize(&text), "ab", "{opener}");
+        }
+    }
+    assert_eq!(sanitize("a\u{1b}[38;5;1mb\u{1b}Mc\u{1b}"), "abc");
+}
