@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::clone::{plain, private_folder};
 use super::{GitRemote, command};
+use crate::sdk_install::Task;
 
 /// The folder under the state root that holds the commits ready to push.
 pub(crate) const PUSHES: &str = "github-pushes";
@@ -121,7 +122,7 @@ pub(super) fn push(
     }
     let (address, host) = remote.address(owner, name).ok_or(NAME_INVALID)?;
     let git = (setup.git)().ok_or(NO_GIT)?;
-    let _running = remote.installs.begin().ok_or(STOPPED)?;
+    let _running = remote.installs.begin(Task::Pushes).ok_or(STOPPED)?;
     if (remote.stopping)() {
         return Err(STOPPED);
     }

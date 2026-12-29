@@ -707,7 +707,7 @@ fn a_running_install_is_counted_and_none_starts_once_the_host_stops() {
     let recipe = every_installer().remove(0);
     process::Provide::install(&caps, "installers", recipe.clone()).expect("ran");
     assert_eq!(installs.running(), 0);
-    let held = installs.begin().expect("open");
+    let held = installs.begin(Task::Installs).expect("open");
     let refuse = |running| match running {
         0 => Ok(()),
         _ => Err(Refusal::Failed {

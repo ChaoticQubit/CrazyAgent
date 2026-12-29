@@ -14,6 +14,7 @@ use super::held::{Held, Locked};
 use super::{FAILED, GitPublish, files, ignores};
 use crate::git_remote::plain;
 use crate::git_remote::push::{CONFIG, Making, PUSHES, branch_plain, commit_plain, store_of};
+use crate::sdk_install::Task;
 
 const INPUT_INVALID: &str = "github_publish_origin_invalid";
 const LOCKED: &str = "github_publish_config_locked";
@@ -112,7 +113,7 @@ pub(super) fn attach(
     }
     let address = format!("{WEB}{owner}/{name}.git");
     let project = Project::open(publish, project)?;
-    let _running = publish.installs.begin().ok_or(STOPPED)?;
+    let _running = publish.installs.begin(Task::Pushes).ok_or(STOPPED)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
     let git = repository.git.as_fd();
     let work = Work::new(publish, &project.path)?;
