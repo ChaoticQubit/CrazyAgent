@@ -93,10 +93,15 @@ pub trait Host {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<agent_desk::Accepted, Refusal>;
 
     /// Calls agent_desk.discard (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+    fn agent_desk_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls agent_desk.restore (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
@@ -246,10 +251,15 @@ pub trait Host {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<agents::Accepted, Refusal>;
 
     /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+    fn agents_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
@@ -478,6 +488,14 @@ pub trait Host {
         from: alloc::string::String,
         id: alloc::string::String,
     ) -> Result<bool, Refusal>;
+
+    /// Calls context.item (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<context::ItemText, Refusal>;
 
     /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_rows_texts(
@@ -1311,6 +1329,12 @@ pub trait Host {
         &self,
         project: alloc::string::String,
     ) -> Result<projects::Overview, Refusal>;
+
+    /// Calls projects.commands (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_commands(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::CommandList, Refusal>;
 
     /// Calls projects.overview_save (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview_save(

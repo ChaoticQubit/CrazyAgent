@@ -63,6 +63,12 @@ function same(left, right) {
   );
 }
 
+/** The words a control shows. A form is known by its submit button. Input: its view node. */
+function words(node) {
+  if (node.text !== null) return node.text;
+  return (node.on === "submit" ? node.kids.slice(-1) : node.kids).map(words).join("\n");
+}
+
 function setClass(element, node) {
   if (node.ns === null || node.ns === undefined) element.className = node.cls;
   else element.setAttribute("class", node.cls);
@@ -106,6 +112,7 @@ export function createMount(document, container, host) {
   const recs = new WeakMap();
   const menus = openMenus(document);
   const returns = [];
+  let before = new Map();
 
   function control(node) {
     return node.on !== null || CONTROL_TAGS.has(node.tag) || CONTROL_ROLES.has(node.attrs.role);
@@ -128,18 +135,34 @@ export function createMount(document, container, host) {
     draw();
   }
 
-  function act(arg) {
-    host.act(arg.id, collect(held, arg.inputs));
+  /** Runs a control's action, and lets the host ask later whether the page still offers it.
+   * Input: the control's node. */
+  function act(node) {
+    host.act(node.arg.id, collect(held, node.arg.inputs), false, () => offers(dialogs(root).at(-1) ?? root, node));
+  }
+
+  /** Whether the page the owner can reach holds the same control: its handler, action and
+   * words, with inputs the last redraw left as they were. Inputs: the record to look under and
+   * the control's node as it was pressed. Output: a boolean. */
+  function offers(rec, node) {
+    const { on, arg, attrs } = rec.node;
+    if (attrs.disabled !== undefined || attrs.hidden !== undefined) return false;
+    if (on === node.on && arg.id === node.arg.id && words(rec.node) === words(node)
+      && JSON.stringify(arg.inputs) === JSON.stringify(node.arg.inputs)) {
+      return arg.inputs.every((id) => !before.has(id) || before.get(id) === held.get(id)?.value);
+    }
+    return rec.kids.some((kid) => offers(kid, node));
   }
 
   /** A pick of the owner's: holds the value and runs the change action, if the value is new.
-   * A pick the frame refuses to send goes back. Inputs: the input id, the value, the action. */
+   * The host is told it is a pick, so it can hold one it cannot send yet. A pick the frame
+   * refuses goes back. Inputs: the input id, the value, the action. */
   function choose(id, value, change) {
     const was = held.get(id)?.value;
     invariant(was !== undefined, `${id} is a held input`);
     if (was === value) return;
     setHeld(id, value);
-    if (change === undefined || host.act(change.id, collect(held, change.inputs)) !== false) return;
+    if (change === undefined || host.act(change.id, collect(held, change.inputs), true) !== false) return;
     if (held.has(id)) setHeld(id, was);
   }
 
@@ -219,7 +242,7 @@ export function createMount(document, container, host) {
 
   function closer(rec, id) {
     const { on, arg, attrs } = rec.node;
-    if (on === "act" && arg.id === id && attrs.disabled === undefined) return arg;
+    if (on === "act" && arg.id === id && attrs.disabled === undefined) return rec.node;
     for (const kid of rec.kids) {
       const found = closer(kid, id);
       if (found !== null) return found;
@@ -332,7 +355,7 @@ export function createMount(document, container, host) {
     }
     switch (on) {
       case "retry": host.retry(); break;
-      case "act": case "row": case "submit": act(arg); break;
+      case "act": case "row": case "submit": act(rec.node); break;
       case "type": setHeld(arg.id, rec.element.value); break;
       case "menu":
         if (arg.values.includes(rec.element.value)) choose(arg.id, rec.element.value, arg.change);
@@ -470,11 +493,11 @@ export function createMount(document, container, host) {
   }
 
   /** The first drawn field that asks for focus and was not in the page before, or null. */
-  function asking(rec, before) {
+  function asking(rec) {
     const { on, arg } = rec.node;
     if (on === "type" && arg.focus === true && !before.has(arg.id)) return rec.element;
     for (const kid of rec.kids) {
-      const found = asking(kid, before);
+      const found = asking(kid);
       if (found !== null) return found;
     }
     return null;
@@ -484,10 +507,10 @@ export function createMount(document, container, host) {
     update(next) {
       tree = next;
       const typed = focused()?.rec.node;
-      const before = new Set(held.keys());
+      before = new Map([...held].map(([id, entry]) => [id, entry.value]));
       settle(tree, held, typed?.on === "type" ? typed.arg.id : undefined);
       draw();
-      if (!TYPING_TAGS.has(document.activeElement?.tagName)) asking(root, before)?.focus();
+      if (!TYPING_TAGS.has(document.activeElement?.tagName)) asking(root)?.focus();
     },
   };
 }

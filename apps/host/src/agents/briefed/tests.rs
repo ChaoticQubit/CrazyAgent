@@ -93,7 +93,15 @@ fn a_claude_launch_and_restart_get_the_set_then_the_owners_text() {
     let agent = case.start().expect("started");
     case.printed(&agent, "END");
     let given = kept(&case, &agent.id);
-    case.printed(&agent, &format!("BEGIN\n{given}END"));
+    let told = match given.split_once("\n## Given at launch\n") {
+        Some((told, listed)) => {
+            assert_eq!(listed, "\n- crazyagent-team: ask\n");
+            told
+        }
+        None => given.as_str(),
+    };
+    assert_eq!(given != told, cfg!(target_os = "macos"));
+    case.printed(&agent, &format!("BEGIN\n{told}END"));
     let landing = given.find("## How your work lands").expect("landing");
     assert!(landing < given.find("Use tabs.").expect("owner"));
 
@@ -150,7 +158,11 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
     let set = table["developer_instructions"].as_str().expect("set");
     let owner = fs::read_to_string(home.join("AGENTS.md")).expect("owner");
     assert_eq!(owner, "# Owner\n\nSay \"hi\" \u{7f}\\ once.\n");
-    assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}"));
+    let listed = match cfg!(target_os = "macos") {
+        true => "\n## Given at launch\n\n- crazyagent-team: ask\n",
+        false => "",
+    };
+    assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}{listed}"));
 }
 
 #[cfg(target_os = "macos")]

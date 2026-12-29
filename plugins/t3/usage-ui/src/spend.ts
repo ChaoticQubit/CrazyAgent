@@ -2,13 +2,6 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { button, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { choice, saveNotice, stored } from "./money.ts";
-import type { Option } from "./money.ts";
-
-const CONFIRM: readonly Option[] = [["confirm_each", "Confirm each"], ["one_click", "One click"], ["off", "Off"]];
-const ALL_LIMITED: readonly Option[] = [["notice", "Notice"], ["no_hint", "No hint"], ["auto_spend", "Spend on its own"]];
-const SOURCES: readonly Option[] = [
-  ["off", "Don't read"], ["through_claude_code", "Through Claude Code"], ["as_claude_code", "As Claude Code"],
-];
 
 const CONFIRM_HELP: Readonly<Record<string, string>> = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
@@ -40,9 +33,9 @@ export async function spendPage(host: Host): Promise<Tree> {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    choice("spend_confirm", "Spend confirmation", CONFIRM, settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
-    choice("all_limited", "When every pool account is limited", ALL_LIMITED, settings.all_limited, limitedHelp),
-    choice("resets_source", "Claude free resets", SOURCES, settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    choice("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
+    choice("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
+    choice("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
     ...saveNotice(),
   );
 }

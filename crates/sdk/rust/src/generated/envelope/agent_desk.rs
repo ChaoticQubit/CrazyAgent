@@ -508,13 +508,20 @@ impl core::convert::From<super::super::agent_desk::Diff> for DiffOutput {
 pub struct AcceptInput {
     pub id: alloc::string::String,
     pub tree: alloc::string::String,
+    pub message: alloc::string::String,
 }
 
 impl AcceptInput {
     /// Converts the envelope to the SDK inputs, each handle rebuilt from its kernel
     /// id for the bus to check against the caller. Output: the inputs in `.cap` order.
-    pub fn into_parts(self) -> (alloc::string::String, alloc::string::String) {
-        (self.id, self.tree)
+    pub fn into_parts(
+        self,
+    ) -> (
+        alloc::string::String,
+        alloc::string::String,
+        alloc::string::String,
+    ) {
+        (self.id, self.tree, self.message)
     }
 }
 
@@ -534,13 +541,14 @@ impl core::convert::From<super::super::agent_desk::Accepted> for AcceptOutput {
 #[serde(deny_unknown_fields)]
 pub struct DiscardInput {
     pub id: alloc::string::String,
+    pub tree: alloc::string::String,
 }
 
 impl DiscardInput {
     /// Converts the envelope to the SDK inputs, each handle rebuilt from its kernel
     /// id for the bus to check against the caller. Output: the inputs in `.cap` order.
-    pub fn into_parts(self) -> (alloc::string::String,) {
-        (self.id,)
+    pub fn into_parts(self) -> (alloc::string::String, alloc::string::String) {
+        (self.id, self.tree)
     }
 }
 

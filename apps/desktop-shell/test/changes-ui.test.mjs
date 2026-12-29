@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+import { view } from "../frontend/view.js";
 
 const target = { kind: "project", id: "p1" };
 const agent = (id, state) => ({
@@ -27,6 +28,11 @@ const fixtures = (over = {}) => ({
   ...over,
 });
 const draw = async (plugin) => (await plugin.render({ page: "changes", target })).page;
+async function acceptNow(plugin, id) {
+  await plugin.act(`accept:${id}`);
+  const box = (await draw(plugin)).nodes.map((node) => node.component).find((found) => found.kind === "field" && found.id.startsWith("message."));
+  await plugin.act(`send:${id}`, { [box.id]: box.value });
+}
 const forms = (page) => page.nodes.filter((node) => node.component.kind === "form").map((node) => node.component.submit.id);
 const offers = async (plugin, id) => {
   await plugin.act(`pick:${id}`);
@@ -68,13 +74,16 @@ test("accept, discard, restore, undo and update each call their own verb", async
     "agent_desk.restore": unit, "agent_desk.undo": unit, "agent_desk.update": unit,
   }));
   await draw(plugin);
+  const tree = "a".repeat(40);
+  const inputs = { accept: { id: "ag-1", tree, message: "agent: Task of ag-1" }, discard: { id: "ag-1", tree } };
   for (const verb of ["accept", "discard", "restore", "undo", "update"]) {
-    await plugin.act(`${verb}:ag-1`);
-    const sent = verb === "accept" ? { id: "ag-1", tree: "a".repeat(40) } : { id: "ag-1" };
+    if (verb === "accept") await acceptNow(plugin, "ag-1");
+    else await plugin.act(`${verb}:ag-1`);
+    const sent = inputs[verb] ?? { id: "ag-1" };
     assert.deepEqual(plugin.calls.filter(([name]) => name === `agent_desk.${verb}`).at(-1), [`agent_desk.${verb}`, sent]);
     await draw(plugin);
   }
-  await plugin.act("accept:ag-1");
+  await acceptNow(plugin, "ag-1");
   assert.ok(texts(await draw(plugin)).includes("Accepted as commit 01234567."));
 });
 
@@ -88,14 +97,14 @@ test("files in the way offer a commit, which commits then accepts", async () => 
     },
   }));
   await draw(plugin);
-  await plugin.act("accept:ag-1");
+  await acceptNow(plugin, "ag-1");
   assert.deepEqual(forms(await draw(plugin)), ["commit:ag-1"]);
   await plugin.act("commit:ag-1", { "commit.0": " " });
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.commit_owner_files"));
   await plugin.act("commit:ag-1", { "commit.0": "wip" });
   assert.deepEqual(plugin.calls.slice(-2), [
     ["agent_desk.commit_owner_files", { project: "p1", message: "wip" }],
-    ["agent_desk.accept", { id: "ag-1", tree: "a".repeat(40) }],
+    ["agent_desk.accept", { id: "ag-1", tree: "a".repeat(40), message: "agent: Task of ag-1" }],
   ]);
   assert.deepEqual(forms(await draw(plugin)), []);
 });
@@ -103,14 +112,13 @@ test("files in the way offer a commit, which commits then accepts", async () => 
 test("no sets, a refused read, refused files, a refused write and no project each show", async () => {
   const none = await loadPlugin("changes-ui", { "agent_desk.list": ok({ items: [], more: false }) });
   assert.ok(texts(await draw(none)).includes("No changes yet"));
-  await none.act("refresh");
   const down = await loadPlugin("changes-ui", { "agent_desk.list": refused() });
   assert.ok(texts(await draw(down)).includes("Couldn't load changes."));
   const half = await loadPlugin("changes-ui", fixtures({
     "agent_desk.changes": refused(), "agent_desk.accept": refused("agents_accept_conflict"),
   }));
   assert.ok(texts(await draw(half)).includes("Couldn't load the changed files."));
-  await half.act("accept:ag-1");
+  await acceptNow(half, "ag-1");
   assert.ok(texts(await draw(half)).includes("These changes conflict with your branch. Update from your branch first."));
   assert.ok(texts((await none.render({ page: "changes" })).page).includes("No project is open."));
 });
@@ -164,24 +172,168 @@ test("binary, renamed, mode, link and submodule files are named as such", async 
   }
 });
 
-test("a diff that moved between parts starts again and Accept never sends an unseen tree", async () => {
-  let tree = "a".repeat(40);
+const reply = async (plugin) => plugin.render({ page: "changes", target });
+const tick = async (plugin) => (await reply(plugin)).kinds.includes("clock.Tick");
+const sent = (plugin, verb) => plugin.calls.filter(([name]) => name === `agent_desk.${verb}`).map(([, input]) => input);
+const none = () => ok({ files: [], total: 0, cut: false });
+
+test("a finished agent appears on the event, with no press", async () => {
+  let held = [];
+  const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.list": () => ok({ items: held, more: false }) }));
+  const first = await reply(plugin);
+  assert.ok(first.kinds.includes("agent_desk.AgentsChanged"));
+  assert.ok(texts(first.page).includes("No changes yet"));
+  assert.ok(!actions(first.page).includes("refresh"));
+  held = [agent("ag-1", "finished")];
+  assert.ok(texts(await draw(plugin)).includes("Changes from Task of ag-1"));
+});
+
+test("the list sits beside the diff", async () => {
+  const plugin = await loadPlugin("changes-ui", fixtures());
+  const split = (await draw(plugin)).nodes.find((node) => node.component.kind === "split");
+  assert.deepEqual([split.component.direction, split.component.fill, split.children.length], ["row", true, 2]);
+});
+
+test("a set with no changed file is not listed, and a stopped one is asked once", async () => {
   const plugin = await loadPlugin("changes-ui", fixtures({
-    "agent_desk.diff": () => ok(part({ tree })),
+    "agent_desk.list": ok({ items: [agent("ag-0", "stopped"), agent("ag-1", "stopped")], more: false }),
+    "agent_desk.changes": ({ id }) => (id === "ag-0" ? none() : ok({ files: [file(0)], total: 1, cut: false })),
+  }));
+  const page = await draw(plugin);
+  assert.ok(!texts(page).includes("Task of ag-0"));
+  assert.ok(texts(page).includes("Changes from Task of ag-1"));
+  await draw(plugin);
+  assert.equal(sent(plugin, "changes").filter((input) => input.id === "ag-0").length, 1);
+});
+
+test("the page looks again by itself only while the shown agent, or an empty page, waits on one", async () => {
+  const quiet = await loadPlugin("changes-ui", fixtures({ "agent_desk.list": ok({ items: [agent("ag-1", "stopped")], more: false }) }));
+  assert.equal(await tick(quiet), false);
+  const busy = await loadPlugin("changes-ui", fixtures({ "agent_desk.list": ok({ items: [agent("ag-4", "running")], more: false }) }));
+  assert.equal(await tick(busy), true);
+  const beside = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.changes": ({ id }) => (id === "ag-4" ? none() : ok({ files: [file(0)], total: 1, cut: false })),
+  }));
+  assert.equal(await tick(beside), false);
+  const waiting = await loadPlugin("changes-ui", {
+    "agent_desk.list": ok({ items: [agent("ag-4", "running")], more: false }), "agent_desk.changes": none,
+  });
+  assert.equal(await tick(waiting), true);
+});
+
+test("newer changes are offered, and the diff being read stays until the owner takes them", async () => {
+  let tree = "a".repeat(40);
+  let line = "+.first";
+  let path = "src/f0.rs";
+  let items = [agent("ag-1", "running")];
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.list": () => ok({ items, more: false }),
+    "agent_desk.diff": () => ok(part({ tree, lines: rows("@.@@ -1,1 +1,1 @@", line) })),
+    "agent_desk.changes": () => ok({ files: [{ path, status: "modified" }], total: 1, cut: false }),
     "agent_desk.accept": refused("agents_changes_moved"),
   }));
+  const before = await draw(plugin);
+  tree = "b".repeat(40);
+  line = "+.second";
+  path = "src/new.rs";
+  items = [agent("ag-9", "running"), agent("ag-1", "running")];
+  const after = await draw(plugin);
+  assert.deepEqual(diffs(after), diffs(before));
+  assert.ok(texts(after).includes("Changes from Task of ag-1"));
+  assert.ok(texts(after).includes("Task of ag-9"));
+  assert.ok(texts(after).includes("src/f0.rs") && !texts(after).includes("src/new.rs"));
+  assert.ok(texts(after).includes("Newer changes are waiting"));
+  assert.equal(await tick(plugin), false);
+  assert.deepEqual(actions(after).filter((id) => /^(accept|discard|show)/u.test(id)), ["show"]);
+  await acceptNow(plugin, "ag-1");
+  assert.deepEqual(sent(plugin, "accept"), []);
+  await plugin.act("keep:ag-1", {});
+  assert.deepEqual(diffs(await draw(plugin)), diffs(before));
+  await plugin.act("show");
+  const shown = await draw(plugin);
+  assert.equal(diffs(shown)[0].lines[1].text, "second");
+  assert.ok(texts(shown).includes("src/new.rs"));
+  assert.ok(actions(shown).includes("accept:ag-1") && actions(shown).includes("discard:ag-1"));
+});
+
+/** Where the shell's view keeps the first diff: its key and those above it. */
+const keyed = (node, above = []) => {
+  const path = [...above, node.key];
+  if (node.cls.split(" ").includes("ui-diff")) return path.join("/");
+  return node.kids.map((kid) => keyed(kid, path)).find(Boolean);
+};
+
+test("the diff keeps its place in the view when newer changes come and when its agent stops", async () => {
+  let tree = "a".repeat(40);
+  let state = "running";
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.list": () => ok({ items: [agent("ag-1", state)], more: false }),
+    "agent_desk.diff": () => ok(part({ tree })),
+  }));
+  const first = keyed(view(await draw(plugin)));
+  assert.ok(first);
+  state = "stopped";
+  assert.equal(keyed(view(await draw(plugin))), first);
+  tree = "b".repeat(40);
+  assert.equal(keyed(view(await draw(plugin))), first);
+});
+
+test("a part turned after the files changed is not taken", async () => {
+  let tree = "a".repeat(40);
+  const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": () => ok(part({ tree })) }));
   await draw(plugin);
   tree = "b".repeat(40);
   await plugin.act("part:1");
   const redrawn = await draw(plugin);
   assert.ok(texts(redrawn).includes("Part 1 of 3, 2 changed files"));
-  assert.ok(texts(redrawn).includes("The agent's files changed, so the diff starts again from its first page."));
-  tree = "c".repeat(40);
-  await plugin.act("accept:ag-1");
-  assert.deepEqual(plugin.calls.filter(([name]) => name === "agent_desk.accept"), [
-    ["agent_desk.accept", { id: "ag-1", tree: "b".repeat(40) }],
-  ]);
-  assert.ok(texts(await draw(plugin)).includes("The agent's files changed since you read them. Read the new diff, then accept."));
+  assert.ok(texts(redrawn).includes("Newer changes are waiting"));
+});
+
+const MOVED = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+
+test("Discard is not sent when the files changed since they were read, and the newer ones are shown", async () => {
+  let tree = "a".repeat(40);
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": () => ok(part({ tree })), "agent_desk.discard": ok(null),
+  }));
+  await draw(plugin);
+  tree = "b".repeat(40);
+  await plugin.act("discard:ag-1");
+  assert.deepEqual(sent(plugin, "discard"), []);
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).includes(MOVED));
+  assert.ok(!texts(shown).includes("Newer changes are waiting"));
+  await plugin.act("discard:ag-1");
+  assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1", tree: "b".repeat(40) }]);
+});
+
+test("a Discard the host refuses shows the newer changes and says why", async () => {
+  let tree = "a".repeat(40);
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": () => ok(part({ tree })),
+    "agent_desk.discard": () => {
+      tree = "b".repeat(40);
+      return refused("agents_changes_moved");
+    },
+  }));
+  await draw(plugin);
+  await plugin.act("discard:ag-1");
+  assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1", tree: "a".repeat(40) }]);
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).includes(MOVED));
+  assert.deepEqual((await offers(plugin, "ag-1")).at(-1), "discard:ag-1");
+});
+
+test("a list that cannot be read for a moment keeps the diff open", async () => {
+  let down = false;
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.list": () => (down ? refused() : ok({ items, more: false })),
+  }));
+  const before = await draw(plugin);
+  down = true;
+  const after = await draw(plugin);
+  assert.deepEqual(diffs(after), diffs(before));
+  assert.ok(texts(after).includes("Couldn't load changes."));
 });
 
 test("a diff too large or unread offers no Accept", async () => {
@@ -193,7 +345,7 @@ test("a diff too large or unread offers no Accept", async () => {
   assert.ok(texts(await draw(large)).includes("These changes are too large to show in full, so they can't be accepted here."));
   const unread = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": refused() }));
   await draw(unread);
-  assert.deepEqual(await offers(unread, "ag-1"), ["update:ag-1", "discard:ag-1"]);
+  assert.deepEqual(await offers(unread, "ag-1"), ["update:ag-1"]);
   await unread.act("accept:ag-1");
   assert.ok(!unread.calls.some(([name]) => name === "agent_desk.accept"));
 });

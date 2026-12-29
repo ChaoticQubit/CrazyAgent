@@ -163,6 +163,13 @@ function split(key, component, kids) {
   });
 }
 
+/** Keeps the words of a heading or text as the last printed. Inputs: the draw's state and
+ * the node. Output: the node. */
+function printed(budget, node) {
+  budget.said = node.text;
+  return node;
+}
+
 function drawComponent(component, key, kids, scope, budget) {
   switch (component.kind) {
     case "stack": {
@@ -184,14 +191,14 @@ function drawComponent(component, key, kids, scope, budget) {
     case "button": return iconButton(key, component);
     case "field": return field(key, component, scope);
     case "select": return select(key, component, scope);
-    case "segmented": return segmented(key, component);
+    case "segmented": return segmented(key, component, scope, budget.said);
     case "switch": return toggle(key, component, scope);
     case "tabs": return tabs(key, component, kids);
     case "form": return form(key, component, kids);
     case "dialog": case "drawer": return overlay(key, component, kids);
     case "menu": case "fold": return folded(component, kids, budget.folds);
-    case "heading": return h("h3", key, "ui-heading", { text: component.text });
-    case "text": return h("p", key, textClass(component.tone), { text: component.text });
+    case "heading": return printed(budget, h("h3", key, "ui-heading", { text: component.text }));
+    case "text": return printed(budget, h("p", key, textClass(component.tone), { text: component.text }));
     case "status_chip": {
       const tone = badgeTone(component.tone);
       return h("span", key, tone === "neutral" ? "badge" : `badge tone-${tone}`, {

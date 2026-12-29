@@ -203,6 +203,7 @@ impl agent_desk::Serve for Unserved {
         _caller: &'static str,
         _id: alloc::string::String,
         _tree: alloc::string::String,
+        _message: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -214,6 +215,7 @@ impl agent_desk::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _id: alloc::string::String,
+        _tree: alloc::string::String,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -644,6 +646,19 @@ impl context::Serve for Unserved {
         _from: alloc::string::String,
         _id: alloc::string::String,
     ) -> Result<bool, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn item(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _from: alloc::string::String,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::context::ItemText, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -1620,6 +1635,17 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn commands(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::CommandList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn overview_save(
         &self,
         _host: &dyn sdk::Host,
@@ -2191,11 +2217,37 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         self.caller.serve(
             &agent_desk::ACCEPT,
+            (id, tree, message),
+            |(id, tree, message)| agent_desk::check_accept_input(id, tree, message),
+            |provider, (id, tree, message)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .accept(&host, self.caller.plugin(), id, tree, message)
+            },
+            agent_desk::check_accept_output,
+        )
+    }
+
+    /// Calls agent_desk.discard (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &agent_desk::DISCARD,
             (id, tree),
-            |(id, tree)| agent_desk::check_accept_input(id, tree),
+            |(id, tree)| agent_desk::check_discard_input(id, tree),
             |provider, (id, tree)| {
                 let host = Bound {
                     caller: provider,
@@ -2204,28 +2256,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .accept(&host, self.caller.plugin(), id, tree)
-            },
-            agent_desk::check_accept_output,
-        )
-    }
-
-    /// Calls agent_desk.discard (agent_desk.cap) through the gateway.
-    /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
-        self.caller.serve(
-            &agent_desk::DISCARD,
-            id,
-            |id| agent_desk::check_discard_input(id),
-            |provider, id| {
-                let host = Bound {
-                    caller: provider,
-                    providers: self.providers,
-                    served: self.served,
-                };
-                self.served
-                    .agent_desk
-                    .discard(&host, self.caller.plugin(), id)
+                    .discard(&host, self.caller.plugin(), id, tree)
             },
             agent_desk::check_discard_output,
         )
@@ -2789,24 +2820,37 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         self.caller.call(
             &agents::ACCEPT,
-            (id, tree),
-            |(id, tree)| agents::check_accept_input(id, tree),
-            |(id, tree)| self.providers.agents.accept(self.caller.plugin(), id, tree),
+            (id, tree, message),
+            |(id, tree, message)| agents::check_accept_input(id, tree, message),
+            |(id, tree, message)| {
+                self.providers
+                    .agents
+                    .accept(self.caller.plugin(), id, tree, message)
+            },
             agents::check_accept_output,
         )
     }
 
     /// Calls agents.discard (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
+    fn agents_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
         self.caller.call(
             &agents::DISCARD,
-            id,
-            |id| agents::check_discard_input(id),
-            |id| self.providers.agents.discard(self.caller.plugin(), id),
+            (id, tree),
+            |(id, tree)| agents::check_discard_input(id, tree),
+            |(id, tree)| {
+                self.providers
+                    .agents
+                    .discard(self.caller.plugin(), id, tree)
+            },
             agents::check_discard_output,
         )
     }
@@ -3716,6 +3760,32 @@ impl sdk::Host for Bound<'_, '_> {
                     .delete_item(&host, self.caller.plugin(), project, from, id)
             },
             context::check_delete_item_output,
+        )
+    }
+
+    /// Calls context.item (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::context::ItemText, Refusal> {
+        self.caller.serve(
+            &context::ITEM,
+            (project, from, id),
+            |(project, from, id)| context::check_item_input(project, from, id),
+            |provider, (project, from, id)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .item(&host, self.caller.plugin(), project, from, id)
+            },
+            context::check_item_output,
         )
     }
 
@@ -7132,6 +7202,30 @@ impl sdk::Host for Bound<'_, '_> {
                     .overview(&host, self.caller.plugin(), project)
             },
             projects::check_overview_output,
+        )
+    }
+
+    /// Calls projects.commands (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_commands(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::CommandList, Refusal> {
+        self.caller.serve(
+            &projects::COMMANDS,
+            project,
+            |project| projects::check_commands_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .commands(&host, self.caller.plugin(), project)
+            },
+            projects::check_commands_output,
         )
     }
 

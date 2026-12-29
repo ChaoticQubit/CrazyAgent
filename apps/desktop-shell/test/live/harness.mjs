@@ -107,9 +107,11 @@ function tree(root) {
   return found;
 }
 
+/** Whether a process still runs. One that ended and waits for its parent to take note does
+ * not. Input: its pid. */
 const alive = (pid) => {
   try {
-    return process.kill(pid, 0);
+    return !run("ps", ["-o", "stat=", "-p", String(pid)]).trim().startsWith("Z");
   } catch {
     return false;
   }
@@ -170,14 +172,14 @@ async function ready(shell, drive, shots) {
     text: () => page(`return document.querySelector(".frame-main")?.innerText ?? ""`),
     shows: (words) => until(`"${words}" on the page`, async () => (await app.text()).includes(words)),
     size: (width, height) => send("size", `${width} ${height}`),
-    async tap(label, within = "body") {
+    async tap(label, within = "body", held = 0) {
       const at = await until(`the "${label}" control`, () => page(`
         const found = [...document.querySelectorAll(${JSON.stringify(within)} + " :is(button, a, [role=tab])")].find((each) => each.innerText.trim() === ${JSON.stringify(label)});
         if (!found) return null;
         found.scrollIntoView({ block: "center" });
         const box = found.getBoundingClientRect();
         return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + box.height / 2);`));
-      await send("mouse", at);
+      await send("mouse", `${at} ${held}`);
     },
     async snapshot(name) {
       if (shots === null) return;

@@ -1,0 +1,186 @@
+//! The `git_remote` capabilities the host serves: cloning a GitHub repository into the
+//! projects folder with the stored token, and keeping the GitHub CLI's sign-in.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use kernel_processes::finding::Places;
+use kernel_security::secrets::Secrets;
+use sdk::Refusal;
+use sdk::generated::git_remote::{self, Cloned};
+use sdk::generated::secrets::Secret;
+
+use crate::sdk_install::Installs;
+
+pub use cli::Cli;
+
+mod cli;
+mod clone;
+mod command;
+#[cfg(all(test, unix))]
+#[path = "git_remote_tests.rs"]
+mod tests;
+
+/// Where GitHub's repositories are cloned from.
+const WEB: &str = "https://github.com/";
+
+/// The folder under the state root that records the unfinished clones.
+const RECORDS: &str = "github-clones";
+
+/// The longest a stopping host waits for a clone to end its git.
+const DRAIN_TIME: Duration = Duration::from_secs(5);
+
+/// When a clone is given up: after this long, or past this much on disk.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub time: Duration,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            time: Duration::from_secs(30 * 60),
+            bytes: 8 << 30,
+            files: 1_000_000,
+        }
+    }
+}
+
+/// What the provider works with: the web address repositories are cloned from, the words
+/// that start git, the projects folder, the folder that records unfinished clones, the limits, the
+/// GitHub CLI and whether cloning is on for this system.
+pub struct Setup {
+    pub web: url::Url,
+    pub git: Box<dyn Fn() -> Option<Vec<OsString>>>,
+    pub home: Option<PathBuf>,
+    pub records: PathBuf,
+    pub limits: Limits,
+    pub cli: Cli,
+    pub on: bool,
+}
+
+impl Setup {
+    /// The host's own setup. Cloning is off on Linux, where a sandboxed agent is not yet
+    /// shown to be unable to reach the desktop's secret store. Inputs: the state root and
+    /// the saved projects folder. Output: the setup.
+    pub(crate) fn github(state_root: &Path, home: Option<PathBuf>) -> Self {
+        Self {
+            web: url::Url::parse(WEB).expect("a fixed address parses"),
+            git: Box::new(host_git),
+            home,
+            records: state_root.join(RECORDS),
+            limits: Limits::default(),
+            cli: Cli::of_this_computer(),
+            on: !cfg!(target_os = "linux"),
+        }
+    }
+}
+
+/// The words that start the git the host's one tool finder gives, with no folder an agent
+/// can write.
+fn host_git() -> Option<Vec<OsString>> {
+    let layout = crate::layout::installed_layout()?;
+    let seed = crate::layout::host_finding_seed(&layout);
+    let places = Places::from_environment(Some(layout.state_root()), seed);
+    crate::sdk_exec::resolve_program("git", &places)
+        .ok()
+        .map(|found| found.argv())
+}
+
+/// The `git_remote` provider of one job.
+pub struct GitRemote<'a, 's> {
+    secrets: &'a Secrets<'s>,
+    setup: Setup,
+    installs: &'a Installs,
+    stopping: &'a dyn Fn() -> bool,
+}
+
+impl<'a, 's> GitRemote<'a, 's> {
+    /// The provider. Inputs: the job's secret store, the setup, the count of work a host
+    /// stop asks about and whether the host is stopping. Output: the provider.
+    ///
+    /// # Panics
+    ///
+    /// When the web address is neither https nor plain http on a loopback address.
+    pub fn new(
+        secrets: &'a Secrets<'s>,
+        setup: Setup,
+        installs: &'a Installs,
+        stopping: &'a dyn Fn() -> bool,
+    ) -> Self {
+        let loopback = match setup.web.host() {
+            Some(url::Host::Ipv4(address)) => address.is_loopback(),
+            Some(url::Host::Ipv6(address)) => address.is_loopback(),
+            _ => false,
+        };
+        assert!(
+            setup.web.scheme() == "https" || (setup.web.scheme() == "http" && loopback),
+            "a token goes only over https, or to this computer"
+        );
+        Self {
+            secrets,
+            setup,
+            installs,
+            stopping,
+        }
+    }
+}
+
+fn failed(code: &str) -> Refusal {
+    Refusal::Failed {
+        code: code.to_owned(),
+    }
+}
+
+impl git_remote::Provide for GitRemote<'_, '_> {
+    fn clone(
+        &self,
+        caller: &'static str,
+        owner: String,
+        name: String,
+        token: Secret,
+    ) -> Result<Cloned, Refusal> {
+        clone::clone(self, caller, (&owner, &name), token.kernel_id()).map_err(failed)
+    }
+
+    fn push(
+        &self,
+        _caller: &'static str,
+        _project: String,
+        _owner: String,
+        _name: String,
+        _commit: String,
+        _branch: String,
+        _token: Secret,
+    ) -> Result<(), Refusal> {
+        Err(failed("cap_provider_absent"))
+    }
+
+    fn keep_cli_token(&self, caller: &'static str) -> Result<bool, Refusal> {
+        if !self.setup.on {
+            return Ok(false);
+        }
+        self.setup
+            .cli
+            .keep(self.secrets, caller, self.stopping)
+            .map_err(failed)
+    }
+}
+
+/// Removes the folders clones recorded under this state root and did not finish. Input:
+/// the state root. Output: nothing.
+pub(crate) fn sweep_at_start(state_root: &Path) {
+    clone::sweep(&state_root.join(RECORDS));
+}
+
+/// Waits, for a bounded time, until no counted work is left, so a clone has ended its git
+/// before the host goes. Input: the count. Output: nothing.
+pub(crate) fn drain(installs: &Installs) {
+    let since = Instant::now();
+    while installs.running() > 0 && since.elapsed() < DRAIN_TIME {
+        std::thread::sleep(command::POLL);
+    }
+}

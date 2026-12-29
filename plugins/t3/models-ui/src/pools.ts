@@ -3,9 +3,10 @@ import { pools, ranking, removePool, savePool, schedule } from "../../../../crat
 import type { Account, Pool, PoolRanking, ScheduleView } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } from "./choice.ts";
-import { allAccounts, andList, failed, field, form, hint, note, picker, why } from "./common.ts";
+import { appChoices, heldLine, made, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } from "./choice.ts";
+import { allAccounts, andList, failed, field, form, hint, note, picker, pickRefused, why } from "./common.ts";
 import { retrySection, saveRetry } from "./retry.ts";
+import { ELSEWHERE } from "../../../../crates/sdk/ts/src/picks.ts";
 
 const MEMBERS_MAX = 15;
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
@@ -128,13 +129,14 @@ function detail(
   const name = (account: bigint): string => known.get(account) ?? `Account ${account}`;
   const strategy = `strategy-${pool.id}`;
   const rename = `name-${pool.id}`;
+  const stored = pool.strategy ?? "default";
+  made.drawn(`order:${pool.id}`, stored);
   const none = ranked !== undefined && pool.members.length > 0 && ranked.ready.length === 0;
   const order: Tree[] = view === null ? [] : [
-    form("form-order", "Save order", "order-save", [strategy],
-      picker("segmented", strategy, "Account order", [
-        { value: "default", label: `Default (${strategyLabel(view.strategy)})` },
-        ...STRATEGIES,
-      ], pool.strategy ?? "default")),
+    picker("segmented", strategy, "Account order", [
+      { value: "default", label: `Default (${strategyLabel(view.strategy)})` },
+      ...STRATEGIES,
+    ], stored, `order:${pool.id}:${stored}`),
     hint(orderLine(view, pool)),
   ];
   const scheduled = view !== null && scheduling !== null && pool.members.includes(scheduling)
@@ -267,10 +269,6 @@ function changed(pool: Pool, id: string, inputs: Inputs): { readonly pool: Pool;
     }
     return { pool: { ...pool, name }, done: "Pool name saved." };
   }
-  if (id === "order-save") {
-    const value = inputs[`strategy-${pool.id}`] ?? "default";
-    return { pool: { ...pool, strategy: value === "default" ? null : value }, done: "Account order saved." };
-  }
   if (word === undefined || !/^\d+$/u.test(word)) return null;
   const account = BigInt(word);
   if (verb === "up" || verb === "down") {
@@ -290,6 +288,36 @@ async function destroy(host: Host, id: string): Promise<void> {
   const removed = await removePool(host, id);
   said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
   if (removed.ok) selected = null;
+}
+
+/** Stores the account order picked for one pool. Inputs: the host, the pool id, the order the
+ * pick was made on and the values. Output: none. */
+async function pickOrder(host: Host, id: string, seen: string | undefined, inputs: Inputs): Promise<void> {
+  const value = inputs[`strategy-${id}`];
+  if (value !== "default" && !STRATEGIES.some((choice) => choice.value === value)) return;
+  const read = await pools(host);
+  if (!read.ok) {
+    problem = pickRefused(read.refusal);
+    return;
+  }
+  const pool = read.value.pools.find((each) => each.id === id);
+  if (pool === undefined) {
+    problem = pickRefused({ kind: "rejected", code: "pool_not_found" });
+    return;
+  }
+  const stored = pool.strategy ?? "default";
+  if (value === stored) return;
+  if (made.older(`order:${id}`, seen, stored)) {
+    problem = ELSEWHERE;
+    return;
+  }
+  const saved = await savePool(host, { ...pool, strategy: value === "default" ? null : value });
+  if (!saved.ok) {
+    problem = pickRefused(saved.refusal);
+    return;
+  }
+  made.wrote(`order:${id}`, value);
+  message = "Account order saved.";
 }
 
 async function onPool(host: Host, id: string, inputs: Inputs): Promise<void> {
@@ -324,7 +352,13 @@ export async function poolsAct(host: Host, id: string, inputs: Inputs): Promise<
     scheduling = scheduling === account ? null : account;
   } else if (id === "plan-save") {
     if (scheduling !== null) said(await savePlan(host, scheduling, inputs));
-  } else if (id === "app-strategy" || id === "live-master") said(await saveChoice(host, id, inputs));
+  } else if (id.startsWith("order:")) {
+    const [, pool = "", seen] = id.split(":");
+    await pickOrder(host, pool, seen, inputs);
+  } else if (/^(app-strategy|live-master|pin):/u.test(id)) {
+    const outcome = await saveChoice(host, id, inputs);
+    if (outcome !== null) said(outcome);
+  }
   else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
   else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
 }

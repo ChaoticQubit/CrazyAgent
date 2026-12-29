@@ -285,6 +285,26 @@ function decodeRoadmap(value      )          {
   };
 }
 
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -487,6 +507,16 @@ function overview(host      , project        )                            {
   return call(host, OVERVIEW, { project }, decodeOverview);
 }
 
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -577,7 +607,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -1987,11 +2017,12 @@ function setupPanel(setup       , linked         )         {
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
+  const harnessesDone = setup.harnesses !== null && setup.harnesses.length > 0 && setup.harnesses.every((one) => one.path !== null);
   if (accountsDone && poolsDone && toolsDone !== false) return [];
   const steps                                  = [
     { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
     { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
-    ...(setup.harnesses === null ? [] : [{ done: false, card: step("Check your harnesses", false, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.harnesses === null ? [] : [{ done: harnessesDone, card: step("Check your harnesses", harnessesDone, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
     ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
   ];
   return [stack(
@@ -2008,10 +2039,11 @@ const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
 const { proposalsSection } = __m6;
 const { readSetup, setupPanel } = __m11;
+const { firstAccounts } = __m10;
 
-const KINDS = [
-  "questions.QuestionAsked",
-  "questions.QuestionSettled",
+const NEEDS_KINDS = ["questions.QuestionAsked", "questions.QuestionSettled", "projects.ProjectsChanged", "model.ModelChanged"];
+const FOUND_KINDS = ["projects.ProjectsChanged", "setup.SetupQueued", "setup.SetupSkipped", "window.Focused"];
+const SETUP_KINDS = [
   "projects.ProjectsChanged",
   "model.ModelChanged",
   "harness.HarnessPathChosen",
@@ -2020,16 +2052,31 @@ const KINDS = [
   "setup.SetupQueued",
   "setup.SetupSkipped",
 ];
+const DONE = "done";
 
 let expanded = false;
 
-async function render(host      , _input             )                       {
-  const setup = await readSetup(host);
+async function needsPage(host      )                       {
+  const owned = await firstAccounts(host);
   const waiting = await readCounts(host);
   const names = await readNames(host);
-  const needs = needsList(waiting, names ?? new Map(), setup.accounts ?? [], expanded);
+  const needs = needsList(waiting, names ?? new Map(), owned ?? [], expanded);
+  return reply(stack(...needs, ...await proposalsSection(host)), NEEDS_KINDS);
+}
+
+async function setupPage(host      , keep                    )                       {
+  if (keep === DONE) return reply(stack(), [], { keep: DONE });
+  const setup = await readSetup(host);
   const linked = setup.accounts?.some((account) => !account.signed_in) ?? false;
-  return reply(stack(...needs, ...await proposalsSection(host), ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
+  const finished = (setup.accounts?.some((account) => account.signed_in) ?? false) && (setup.pools ?? 0) > 0
+    && (setup.tools?.every((tool) => !tool.installable || tool.path !== null) ?? false);
+  return reply(stack(...setupPanel(setup, linked)), SETUP_KINDS, finished ? { keep: DONE } : {});
+}
+
+async function render(host      , input             )                       {
+  if (input.page === "found") return reply(stack(...await foundSection(host, await readNames(host))), FOUND_KINDS);
+  if (input.page === "setup") return setupPage(host, input.keep);
+  return needsPage(host);
 }
 
 async function act(host      , action                         )                {

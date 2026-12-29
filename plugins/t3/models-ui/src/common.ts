@@ -3,6 +3,7 @@ import { accounts } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { UNWRITTEN } from "../../../../crates/sdk/ts/src/picks.ts";
 import type { Choice, Tone } from "../../../../crates/sdk/ts/src/ui.ts";
 
 const PAGE_SIZE = 32;
@@ -41,6 +42,12 @@ const WORDS: { readonly [code: string]: string } = {
 export function why(refusal: Refusal): string {
   const code = "code" in refusal ? refusal.code : refusal.kind;
   return Object.hasOwn(WORDS, code) ? WORDS[code] as string : `It didn't work (${clean(code)}).`;
+}
+
+/** Why a picked choice was not saved, with no code. Input: the refusal. Output: the words. */
+export function pickRefused(refusal: Refusal): string {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return Object.hasOwn(WORDS, code) ? `Your pick wasn't saved. ${WORDS[code] as string}` : UNWRITTEN;
 }
 
 /** Up to 64 accounts in seq order. Inputs: the host and the seq to start after. Output: the
@@ -82,10 +89,11 @@ export function picker(
   label: string,
   offered: readonly Choice[],
   value: string,
+  change?: string,
 ): Tree {
   const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
   const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
-  return el({ kind, id, label, choices, selected });
+  return el({ kind, id, label, choices, selected, ...(change === undefined ? {} : { change: { id: change, inputs: [id] } }) });
 }
 
 export const form = (id: string, label: string, action: string, inputs: readonly string[], ...kids: readonly Tree[]): Tree =>

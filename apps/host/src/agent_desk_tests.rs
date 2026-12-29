@@ -154,11 +154,17 @@ impl agents::Provide for Seen {
             lines: vec![b'x'; landing::diff::PAGE_BUDGET + 4 * landing::diff::PAGE_LINES_MAX * 2],
         })
     }
-    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
-        self.commit(format!("accept {id} {}", tree.len()))
+    fn accept(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        self.commit(format!("accept {id} {} {message}", tree.len()))
     }
-    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.unit(format!("discard {id}"))
+    fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        self.unit(format!("discard {id} {}", &tree[..4]))
     }
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("restore {id}"))
@@ -309,7 +315,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             agent_desk::diff(h, id(), 3).is_ok(),
             "a full page passes the bus"
         );
-        let _ = agent_desk::accept(h, id(), "a".repeat(40));
+        let _ = agent_desk::accept(h, id(), "a".repeat(40), "wip".into());
         let _ = agent_desk::restore(h, id());
         let _ = agent_desk::undo(h, id());
         let _ = agent_desk::update(h, id());
@@ -336,7 +342,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "restart ag-1",
             "changes ag-1 2",
             "diff ag-1 3",
-            "accept ag-1 40",
+            "accept ag-1 40 wip",
             "restore ag-1",
             "undo ag-1",
             "update ag-1",
@@ -353,7 +359,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
 
 fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
     match name {
-        "agent_desk.discard" => agent_desk::discard(h, text("ag-1")),
+        "agent_desk.discard" => agent_desk::discard(h, text("ag-1"), text(&"a".repeat(40))),
         "agent_desk.remove" => agent_desk::remove(h, text("ag-1")),
         "agent_desk.remove_leftover" => agent_desk::remove_leftover(h, text("p1"), text("ag-2")),
         "agent_desk.create_repository" => {
@@ -378,7 +384,7 @@ fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
 fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
     let seen = Seen::default();
     let rows = [
-        ("agent_desk.discard", "discard ag-1"),
+        ("agent_desk.discard", "discard ag-1 aaaa"),
         ("agent_desk.remove", "remove ag-1"),
         ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
         ("agent_desk.create_repository", "create_repository p1 1 0 d"),

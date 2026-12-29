@@ -480,6 +480,15 @@ mod tests {
         }
     }
 
+    /// Removes a copy whose session still runs, again while that session writes into it.
+    /// Input: the copy.
+    fn removed_while_running(copy: &std::path::Path) {
+        let gone = poll_until(Instant::now() + Duration::from_secs(10), || {
+            fs::remove_dir_all(copy).is_ok() || !copy.exists()
+        });
+        assert!(gone, "the copy is removed while its session runs");
+    }
+
     #[test]
     fn a_session_whose_copy_was_removed_gives_way_to_a_new_one() {
         let case = case();
@@ -491,12 +500,12 @@ mod tests {
         let second = id_of(open(&case.caps, None));
         assert_ne!(second, first);
         assert!(copies.join(&second).is_dir());
-        fs::remove_dir_all(copies.join(&second)).expect("removed while running");
+        removed_while_running(&copies.join(&second));
         let third = id_of(open(&case.caps, None));
         assert_ne!(third, second);
         assert_eq!(record(&case, &second).state, State::Stopped);
         typed(&case, &third);
-        fs::remove_dir_all(copies.join(&third)).expect("removed while running");
+        removed_while_running(&copies.join(&third));
         assert_eq!(id_of(open(&case.caps, None)), third);
         case.caps.close(true).expect("closed");
     }

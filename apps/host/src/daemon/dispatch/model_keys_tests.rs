@@ -421,3 +421,174 @@ fn a_host_stopped_while_removing_finishes_the_removal_at_the_next_start() {
     add(&rig.dispatch, "Router");
     killed_and_started_again(&rig, Op::Delete, |dispatch| remove(dispatch, "1"));
 }
+
+/// Another connection that holds the store's write lock until it is dropped.
+fn busy(rig: &Rig) -> Connection {
+    let db = crate::store::open(rig.root.path()).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db
+}
+
+/// Runs a call up to its keychain step, makes the store busy, then lets the step finish.
+/// Inputs: the rig, the step and the call. Output: the holder of the store and the reply.
+fn busy_after(
+    rig: &Rig,
+    op: Op,
+    work: impl FnOnce(&Dispatch) -> Value + Send + 'static,
+) -> (Connection, Value) {
+    let (running, release) = held_at(rig, op, work);
+    let holder = busy(rig);
+    release.send(()).unwrap();
+    let (answered, answer) = channel();
+    std::thread::spawn(move || answered.send(running.join().unwrap()));
+    let reply = answer
+        .recv_timeout(WAIT)
+        .expect("the press is answered while the store is busy");
+    (holder, reply)
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < WAIT, "never: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_add_that_meets_a_busy_store_finishes_by_itself() {
+    let rig = rig();
+    let (holder, reply) = busy_after(&rig, Op::Put, |dispatch| add(dispatch, "Router"));
+    assert_eq!(reply["refusal"]["code"], "account_busy", "{reply}");
+    let pressed = add(&rig.dispatch, "Router");
+    assert_eq!(pressed["refused"], "session_store_failed", "{pressed}");
+    drop(holder);
+    wait_until("the account shows", || names(&rig.dispatch) == ["Router"]);
+    assert_eq!(rows(&rig), (1, 0));
+    assert_eq!(rig.keys.held(), 1);
+    assert_eq!(told(&rig).len(), 2, "screens hear again once it shows");
+}
+
+#[test]
+fn a_removal_that_meets_a_busy_store_finishes_by_itself() {
+    let rig = rig();
+    add(&rig.dispatch, "Router");
+    let db = crate::store::open(rig.root.path()).unwrap();
+    db.execute_batch("INSERT INTO model_pool_members(pool,position,account) VALUES('p',0,1);")
+        .unwrap();
+    let (holder, reply) = busy_after(&rig, Op::Delete, |dispatch| remove(dispatch, "1"));
+    assert!(reply.get("output").is_some(), "the key is gone: {reply}");
+    assert_eq!(names(&rig.dispatch), Vec::<String>::new());
+    drop(holder);
+    wait_until("the account is gone", || rows(&rig) == (0, 0));
+    assert_eq!(count(&db, "model_pool_members"), 0);
+    assert_eq!(rig.keys.held(), 0);
+}
+
+#[test]
+fn a_kept_key_that_meets_a_busy_store_shows_its_account_again() {
+    let rig = rig();
+    add(&rig.dispatch, "Router");
+    rig.keys.delete_fails.store(true, Ordering::SeqCst);
+    let (holder, reply) = busy_after(&rig, Op::Delete, |dispatch| remove(dispatch, "1"));
+    assert_eq!(reply["refusal"]["code"], "account_key_kept", "{reply}");
+    drop(holder);
+    wait_until("the account is back", || names(&rig.dispatch) == ["Router"]);
+    assert_eq!(rows(&rig), (1, 0));
+}
+
+#[test]
+fn a_store_busy_only_for_a_moment_still_answers_the_add() {
+    let rig = rig();
+    let (adding, release) = held_at(&rig, Op::Put, |dispatch| add(dispatch, "Router"));
+    let holder = busy(&rig);
+    release.send(()).unwrap();
+    wait_until("the last write is being tried again", || {
+        Arc::strong_count(&rig.dispatch.serving) > 1
+    });
+    assert!(
+        rig.dispatch.writer.try_lock().is_ok(),
+        "no call waits behind the retry"
+    );
+    drop(holder);
+    let reply = adding.join().unwrap();
+    assert_eq!(reply["output"], "1", "{reply}");
+    assert_eq!(names(&rig.dispatch), ["Router"]);
+}
+
+#[test]
+fn a_stopped_host_leaves_the_retry_and_its_mark_to_the_next_start() {
+    let rig = rig();
+    let (holder, reply) = busy_after(&rig, Op::Put, |dispatch| add(dispatch, "Router"));
+    assert_eq!(reply["refusal"]["code"], "account_busy", "{reply}");
+    rig.dispatch.serving.stop();
+    wait_until("the retry ends", || {
+        Arc::strong_count(&rig.dispatch.serving) == 1
+    });
+    drop(holder);
+    assert_eq!(rows(&rig), (1, 1));
+    let left = LeftKeys::read(rig.root.path());
+    left.use_store(Arc::clone(&rig.keys) as _);
+    left.clear();
+    assert_eq!(rows(&rig), (0, 0));
+    assert_eq!(rig.keys.held(), 0);
+}
+
+/// The calls that change one account, each on account 1.
+fn changes() -> [(&'static str, Value); 3] {
+    [
+        ("model.rename", json!({"account": "1", "name": "Other"})),
+        (
+            "model.set_plan",
+            json!({"plan": {"account": "1", "rank": 3, "reserve_percent": 10,
+                "pin": "never_use"}}),
+        ),
+        (
+            "model.set_reset",
+            json!({"account": "1", "window": "weekly", "at_ms": "5"}),
+        ),
+    ]
+}
+
+fn stored_account(rig: &Rig) -> (String, Option<i64>, i64, Option<String>, Option<i64>) {
+    crate::store::open(rig.root.path())
+        .unwrap()
+        .query_row(
+            "SELECT name, rank, reserve_percent, pin, week_reset_override FROM model_accounts",
+            [],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn an_account_being_saved_takes_no_change_and_is_still_added_once() {
+    let rig = rig();
+    let (adding, release) = held_at(&rig, Op::Put, |dispatch| add(dispatch, "Router"));
+    let before = stored_account(&rig);
+    for (capability, input) in changes() {
+        let reply = call(&rig.dispatch, capability, &input);
+        assert_eq!(
+            reply["refusal"]["code"], "account_not_found",
+            "{capability}: {reply}"
+        );
+    }
+    assert_eq!(stored_account(&rig), before);
+    let again = add(&rig.dispatch, "Router");
+    assert_eq!(again["refusal"]["code"], "account_busy", "{again}");
+    release.send(()).unwrap();
+    assert!(adding.join().unwrap()["output"].is_string());
+    for (capability, input) in changes() {
+        let reply = call(&rig.dispatch, capability, &input);
+        assert!(reply.get("output").is_some(), "{capability}: {reply}");
+    }
+    assert_eq!(names(&rig.dispatch), ["Other"]);
+}

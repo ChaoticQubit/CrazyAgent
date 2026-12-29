@@ -124,13 +124,14 @@ export function stoppedPage(title, stop) {
  * back to a render, settled, run when an act ends, an
  * answer to host calls giving a promise of the reply and whether an act is uncertain, and
  * uncertain, run for such an act) and the keys. Output: the
- * handle with render, act and close, each false once the plugin is stopped or busy. */
+ * handle with render and act, each false once the plugin is stopped or busy, running, which names
+ * the call it is on, and close. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
   if (!NAME.test(opening.name)) {
     const stop = { kind: "refused", code: "ui_plugin_worker_name" };
     opening.show({ kind: "stopped", page: stoppedPage(title, stop), stop });
-    return { render: () => false, act: () => false, close() {} };
+    return { render: () => false, act: () => false, running: () => null, close() {} };
   }
   const worker = opening.start(opening.name);
   const running = new Running(worker, title, opening);
@@ -166,6 +167,7 @@ class Running {
     return {
       render: (keys) => this.idle() && this.render(keys),
       act: (id, inputs) => this.idle() && this.act(id, inputs),
+      running: () => (this.call === null ? null : this.call.render ? "render" : "act"),
       close: () => this.end(),
     };
   }

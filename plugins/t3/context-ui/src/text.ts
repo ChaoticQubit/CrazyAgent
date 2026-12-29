@@ -75,6 +75,7 @@ const WORDS: Readonly<Record<string, string>> = {
   process_text_too_large: "This is too long. Instructions can be up to 64 KB.",
   process_text_invalid: "This text holds a character that cannot be saved.",
   context_item_id: "Use a name of at most 57 bytes with no slash.",
+  context_item_missing: "It is no longer there.",
   context_items_full: "This project has as many context items as it can hold.",
   project_unknown: "This project is not in your projects folder.",
   project_folder_missing: "This project's folder is gone.",

@@ -328,6 +328,7 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
         turn: &Turn,
     ) -> (Vec<u8>, bool) {
+        turn.lock_store();
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
             return (refused(STORE_FAILED), false);

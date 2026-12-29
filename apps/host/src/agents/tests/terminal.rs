@@ -730,7 +730,10 @@ fn a_run_that_ended_on_its_own_keeps_its_conversation_without_a_stop() {
 #[test]
 fn removing_the_copy_and_a_gone_agent_leave_nothing_behind() {
     let (mut case, id) = stopped(false);
-    case.caps.discard(PLUGIN, id.clone()).expect("discarded");
+    let tree = case.caps.diff(PLUGIN, id.clone(), 0).expect("a diff").tree;
+    case.caps
+        .discard(PLUGIN, id.clone(), tree)
+        .expect("discarded");
     assert!(
         kept_folder(&case, &id).exists(),
         "a discard can be restored"

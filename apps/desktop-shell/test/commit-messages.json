@@ -1,0 +1,29 @@
+{
+  "good": [
+    "Fix the parser",
+    "Fix the parser\n\nA longer body.",
+    "Fix the parser\n\n# not a comment to strip\nSigned-off-by: Someone <someone@example.test>\n\n\n  indented\n\tafter a tab\n",
+    " --amend is text here",
+    "Quote `x` and $(y); \"z\" 'w' | & > %PATH%",
+    "Ship it \u2764\ufe0f",
+    "Family \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 and \ud83c\udff3\ufe0f\u200d\ud83c\udf08"
+  ],
+  "bad": [
+    "",
+    "   \n\t ",
+    "-n",
+    "--amend",
+    "-F/etc/passwd",
+    "- a list item first",
+    "bell \u0007",
+    "nul \u0000 here",
+    "a carriage\r\nreturn",
+    "zero\u200bwidth",
+    "a joiner\u200dbetween letters",
+    "right to left \u202e",
+    "line\u2028separator",
+    "mark \ufeff",
+    "selector a\ufe0f",
+    "tag \udb40\udc41"
+  ]
+}

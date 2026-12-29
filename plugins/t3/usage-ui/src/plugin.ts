@@ -18,6 +18,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 /** Saves a money choice, or does what the Metrics page asked; "retry" changes nothing and the
  * redraw reads again. Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs: Readonly<Record<string, unknown>> }): Promise<void> {
-  if (action.id.startsWith("money:")) await save(host, action.id);
+  const [verb, field = ""] = action.id.split(":");
+  if (verb === "money") await save(host, field, String(action.inputs[field] ?? ""));
   else await metricsAct(host, action.id, action.inputs);
 }
