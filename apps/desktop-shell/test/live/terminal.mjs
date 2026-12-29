@@ -68,6 +68,7 @@ try {
   };
 
   await app.size(1100, 760);
+  const system = await darkWindow();
   await go("#/home");
   await press("Choose folder", ".frame-main", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
@@ -92,6 +93,12 @@ try {
   await choose("Size", "18");
   await choose("Colours", "Light");
   await pictures("settings-terminal");
+  await app.size(760, 560);
+  await page(`document.querySelector(".settings-terminal .ui-card:last-of-type").scrollIntoView({ block: "end" }); return null`);
+  await settled(app);
+  await app.snapshot("settings-terminal-end-760");
+  await app.size(1100, 760);
+  await settled(app);
   await go(terminalPage);
   await shows("the shell again", /first \d+ \d+/u);
   const after = await grid("second");
@@ -133,12 +140,15 @@ try {
   const boxed = await grid("fourth");
 
   await go("#/settings/theme");
-  await app.tap("Dark", ".settings-theme");
-  await until("a dark window", darkWindow);
-  await app.tap("Light", ".settings-theme");
-  await until("a light window", async () => !(await darkWindow()));
-  await app.tap("Dark", ".settings-theme");
-  await until("a dark window again", darkWindow);
+  const other = system ? "Light" : "Dark";
+  const same = system ? "Dark" : "Light";
+  const windowIs = (dark) => until(`a ${dark ? "dark" : "light"} window`, async () => (await darkWindow()) === dark);
+  await app.tap(other, ".settings-theme");
+  await windowIs(!system);
+  await app.tap(same, ".settings-theme");
+  await windowIs(system);
+  await app.tap(other, ".settings-theme");
+  await windowIs(!system);
 
   const cancelled = (selector) => page(`const press = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
     document.querySelector(${JSON.stringify(selector)}).dispatchEvent(press); return press.defaultPrevented`);
@@ -150,7 +160,7 @@ try {
   await close(app);
   app = await start(shots, env);
   await app.size(1100, 760);
-  assert.equal(await darkWindow(), true, "the window is dark after a restart");
+  assert.equal(await darkWindow(), !system, "the window holds the pick after a restart");
   await go("#/settings/terminal");
   await until("the fonts", () => page(`return document.querySelector('.settings-terminal [aria-label="Font"]') !== null`));
   assert.equal(await picked(), "JetBrains Mono, 18, Light, Both");
