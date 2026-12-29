@@ -176,7 +176,7 @@ test("research left off, or no pool chosen, starts nothing that spends tokens", 
   const later = await opened({}, { ...FILLED, pool: ":default" });
   assert.ok(!writes(later.plugin).includes("workflow.start") && !writes(later.plugin).includes("model.save_pool"));
   assert.ok(texts(later.drawn.page).includes("Did not run: research."));
-  assert.equal(later.drawn.go, OPEN);
+  assert.equal(later.drawn.go, undefined);
 });
 
 test("Choose later takes the project out of the pool the app put it in, before anything else can go wrong", async () => {
@@ -189,17 +189,17 @@ test("Choose later takes the project out of the pool the app put it in, before a
   assert.deepEqual(writes(kept.plugin), STEPS.filter((name) => name !== "model.save_pool"), "it is in the pool already, and research starts");
 });
 
-test("a declined or failed later step still opens the project and says what did not run", async () => {
+test("a declined or failed later step stays on the page that says what did not run", async () => {
   const commit = await opened({ "agent_desk.create_repository": refused("owner_declined") });
   assert.ok(!writes(commit.plugin).includes("workflow.start"));
   assert.ok(texts(commit.drawn.page).includes("Did not run: the first commit and research."));
-  assert.equal(commit.drawn.go, OPEN);
+  assert.equal(commit.drawn.go, undefined);
   const research = await opened({ "workflow.start": refused("owner_declined") });
   assert.ok(texts(research.drawn.page).includes("Did not run: research."));
-  assert.equal(research.drawn.go, OPEN);
+  assert.equal(research.drawn.go, undefined);
   const pool = await opened({ "model.save_pool": refused("offline") });
   assert.ok(!writes(pool.plugin).includes("workflow.start"));
-  assert.equal(pool.drawn.go, OPEN);
+  assert.equal(pool.drawn.go, undefined);
   for (const each of [commit, research, pool]) assert.ok(actions(each.drawn.page).includes(OPEN), "a client that ignores go has the button");
 });
 
@@ -524,6 +524,8 @@ test("a publish that cannot start leaves the project created and says why", asyn
   const { drawn } = await opened({ "github.publish_start": refused("github_repo_name_invalid") }, { ...FILLED, publish: "true" });
   assert.match(said(drawn.page), /publishing wasn't started/u);
   assert.match(said(drawn.page), /letters, digits, dots, dashes and underscores/u);
+  assert.equal(drawn.go, undefined, "the reason stays on screen");
+  assert.ok(actions(drawn.page).includes(OPEN));
 });
 
 test("a form with GitHub off shows no publish switch and publishes nothing", async () => {

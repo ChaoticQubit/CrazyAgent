@@ -195,7 +195,7 @@ async function finish(host: Host, draft: Draft, project: Added, pooled: Result<u
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
   const sent = await publishCreated(host, draft.publishing, project);
   const said = [note, sent.note].filter((each) => each !== "").join(" ");
-  return { step: "created", id: project.id, name: project.name, missed, note: said, published: sent.started, open: true };
+  return { step: "created", id: project.id, name: project.name, missed, note: said, published: sent.started, open: said === "" && missed.length === 0 };
 }
 
 async function create(host: Host, draft: Draft, made: string | null, added: Added | null): Promise<Flow> {

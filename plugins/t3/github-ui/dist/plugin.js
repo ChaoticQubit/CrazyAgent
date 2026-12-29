@@ -1554,6 +1554,7 @@ function approval(project        , shown         , plan      )                  
   const count = shown.file_count;
   const lines = shown.lines.split("\n").map((line) => clean(line)).join("\n");
   return [
+    ...(shown.stopped === null ? [] : [notice(sentence(shown.stopped), "warning")]),
     chips(plan),
     text(`Signed in as ${clean(shown.account ?? "")}`, "muted"),
     ...(plan.description === "" ? [] : [text(clean(plan.description))]),
@@ -1604,23 +1605,24 @@ function blocked(project        , shown         )                  {
 function stopped(project        , shown         )                  {
   const again = press("Try again", shown.step === "lines" ? "recheck" : "continue", project, "primary");
   const unmade = shown.full_name === null && (shown.step === "lines" || shown.step === "committed");
-  const empty = shown.step === "created" && shown.full_name !== null;
+  const made = shown.step === "created" && shown.full_name !== null;
   return [
     ...(shown.stopped === null ? [] : [notice(sentence(shown.stopped))]),
-    ...(empty ? [text(`${clean(shown.full_name ?? "")} is on GitHub, and nothing has been sent to it.`)] : []),
+    ...(made ? [text(`${clean(shown.full_name ?? "")} is on GitHub. Your files may not all be there yet.`)] : []),
     ...(shown.step === "creating" ? [text("The repository may already be on GitHub.", "muted")] : []),
     row(
       again,
       ...(unmade ? [press("Change", "change", project, "quiet")] : []),
-      ...(shown.step === "pushed" ? [] : [discard(project)]),
+      discard(project),
     ),
   ];
 }
 
 function finished(shown         )                  {
   const name = clean(shown.full_name ?? "");
+  const gone = shown.stopped === "github_repo_not_found" || shown.stopped === "github_repo_changed";
   return [
-    notice(`This project is on GitHub as ${name}.`, "success"),
+    ...(gone ? [] : [notice(`This project is on GitHub as ${name}.`, "success")]),
     text(`https://github.com/${name}`, "muted"),
     ...(shown.stopped === null ? [] : [notice(sentence(shown.stopped), "warning")]),
   ];

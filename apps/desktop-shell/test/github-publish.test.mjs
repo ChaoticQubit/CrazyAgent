@@ -190,13 +190,29 @@ test("every step draws, with only the buttons that can work", async () => {
   assert.deepEqual(ids(await at({ step: "creating", stopped: "github_unreachable" })), go);
   const created = await at({ step: "created", full_name: "acme/shop", stopped: "github_push_failed" });
   assert.deepEqual(ids(created), go);
-  assert.match(words(created), /acme\/shop is on GitHub, and nothing has been sent to it/u);
-  assert.deepEqual(ids(await at({ step: "pushed", full_name: "acme/shop", stopped: "github_unreachable" })),
-    [`publish-continue:${PROJECT}`]);
+  assert.match(words(created), /acme\/shop is on GitHub\. Your files may not all be there yet/u);
+  assert.deepEqual(ids(await at({ step: "pushed", full_name: "acme/shop", stopped: "github_unreachable" })), go);
   const done = await at({ step: "done", full_name: "acme/shop", stopped: "github_publish_origin_kept" });
   assert.deepEqual(ids(done), []);
   assert.match(words(done), /https:\/\/github\.com\/acme\/shop/u);
   assert.match(words(done), /already had a remote/u);
+  for (const stopped of ["github_repo_not_found", "github_repo_changed"]) {
+    const gone = await at({ step: "done", full_name: "acme/shop", stopped });
+    assert.doesNotMatch(words(gone), /This project is on GitHub as/u, stopped);
+  }
+});
+
+test("an approval that came back says why", async () => {
+  const quiet = (await open({ "github.publish": held() })).desktop;
+  for (const [stopped, reason] of [
+    ["github_publish_files_not_seen", /Not every file could be read/u],
+    ["github_publish_head_moved", /The project changed since it was shown/u],
+  ]) {
+    assert.doesNotMatch(words(quiet), reason);
+    const back = (await open({ "github.publish": held({ stopped }) })).desktop;
+    assert.match(words(back), reason);
+    assert.ok(ids(back).some((id) => id.startsWith("publish-approve")), "it can still be approved");
+  }
 });
 
 test("discarding asks first and names what stays on GitHub", async () => {
