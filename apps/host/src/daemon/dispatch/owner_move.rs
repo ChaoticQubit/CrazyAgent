@@ -519,7 +519,7 @@ impl Dispatch {
         let agents = Arc::clone(self.agents.as_ref().ok_or("projects_move_agents_unknown")?);
         let installs = self.installs();
         let moving = installs.begin(Task::Moves).ok_or(HOST_STOPPING)?;
-        landing::forget_end(&db).map_err(store_failed)?;
+        landing::forget_end(&db, &project).map_err(store_failed)?;
         if mode == MoveMode::Move {
             let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
             let moved = carry_out(&mut db, &agents, &self.serving, &plan.home, &pending);
@@ -528,7 +528,7 @@ impl Dispatch {
         }
         let mut own = crate::store::open(&self.state_root).map_err(|refusal| refusal.0)?;
         let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
-        *running = Some(project);
+        *running = Some(project.clone());
         drop(running);
         let running = Running(Arc::clone(&self.copying));
         drop(db);
@@ -558,7 +558,7 @@ impl Dispatch {
         match waiting.recv_timeout(wait) {
             Ok(copied) => {
                 let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-                let _ = landing::forget_end(&db);
+                let _ = landing::forget_end(&db, &project);
                 copied.map(|()| false)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(true),

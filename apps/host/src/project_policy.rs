@@ -557,7 +557,7 @@ fn move_state(
         };
         return Ok(Some(code.to_owned()));
     }
-    let Some(end) = landing::end(state)?.filter(|end| end.project == project) else {
+    let Some(end) = landing::end(state, project)? else {
         return Ok(None);
     };
     let now_ms = SystemTime::now()

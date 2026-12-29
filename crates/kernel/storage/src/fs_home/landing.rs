@@ -1,5 +1,5 @@
 //! What tells the folder a project move put down from any other folder of its name, and how
-//! the last move that went on by itself ended.
+//! each project's last move that went on by itself ended.
 
 use super::home::{MoveMode, ProjectPending, sqlite_exchange};
 use super::refused;
@@ -75,9 +75,9 @@ pub(super) fn initialize(db: &Connection) -> Result<(), StorageError> {
              inode INTEGER NOT NULL,
              made_ns INTEGER
          );
-         CREATE TABLE IF NOT EXISTS fs_home_project_end (
-             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-             project TEXT NOT NULL CHECK (length(CAST(project AS BLOB)) BETWEEN 1 AND 128),
+         CREATE TABLE IF NOT EXISTS fs_home_project_ends (
+             project TEXT PRIMARY KEY NOT NULL
+                 CHECK (length(CAST(project AS BLOB)) BETWEEN 1 AND 128),
              code TEXT CHECK (length(code) BETWEEN 1 AND 64),
              at_ms INTEGER NOT NULL
          );",
@@ -230,7 +230,7 @@ pub(super) fn clear(db: &Connection, exchange: i64) -> Result<(), StorageError> 
     Ok(())
 }
 
-/// Keeps how a project move that went on by itself ended, in place of the one before.
+/// Keeps how a project move that went on by itself ended, in place of that project's one before.
 /// Inputs: the store and the end.
 ///
 /// # Errors
@@ -238,25 +238,24 @@ pub(super) fn clear(db: &Connection, exchange: i64) -> Result<(), StorageError> 
 /// `home_landing_unreadable`.
 pub fn keep_end(db: &Connection, end: &MoveEnd) -> Result<(), StorageError> {
     db.execute(
-        "INSERT INTO fs_home_project_end (singleton, project, code, at_ms) VALUES (1, ?1, ?2, ?3)
-         ON CONFLICT (singleton) DO UPDATE SET project = excluded.project,
-             code = excluded.code, at_ms = excluded.at_ms",
+        "INSERT INTO fs_home_project_ends (project, code, at_ms) VALUES (?1, ?2, ?3)
+         ON CONFLICT (project) DO UPDATE SET code = excluded.code, at_ms = excluded.at_ms",
         params![end.project, end.code, end.at_ms.cast_signed()],
     )
     .map(drop)
     .map_err(unread)
 }
 
-/// How the last project move that went on by itself ended. Input: the store. Output: it, or
-/// none.
+/// How a project's last move that went on by itself ended. Inputs: the store and the project.
+/// Output: it, or none.
 ///
 /// # Errors
 ///
 /// `home_landing_unreadable`.
-pub fn end(db: &Connection) -> Result<Option<MoveEnd>, StorageError> {
+pub fn end(db: &Connection, project: &str) -> Result<Option<MoveEnd>, StorageError> {
     db.query_row(
-        "SELECT project, code, at_ms FROM fs_home_project_end WHERE singleton = 1",
-        [],
+        "SELECT project, code, at_ms FROM fs_home_project_ends WHERE project = ?1",
+        [project],
         |row| {
             Ok(MoveEnd {
                 project: row.get(0)?,
@@ -269,15 +268,19 @@ pub fn end(db: &Connection) -> Result<Option<MoveEnd>, StorageError> {
     .map_err(unread)
 }
 
-/// Forgets how the last project move ended, as when another begins. Input: the store.
+/// Forgets how a project's last move ended, as when another begins. Inputs: the store and the
+/// project.
 ///
 /// # Errors
 ///
 /// `home_landing_unreadable`.
-pub fn forget_end(db: &Connection) -> Result<(), StorageError> {
-    db.execute("DELETE FROM fs_home_project_end", [])
-        .map(drop)
-        .map_err(unread)
+pub fn forget_end(db: &Connection, project: &str) -> Result<(), StorageError> {
+    db.execute(
+        "DELETE FROM fs_home_project_ends WHERE project = ?1",
+        [project],
+    )
+    .map(drop)
+    .map_err(unread)
 }
 
 #[cfg(test)]
