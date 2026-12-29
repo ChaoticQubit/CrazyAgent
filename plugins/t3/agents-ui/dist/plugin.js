@@ -2044,7 +2044,7 @@ return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeA
 })();
 
 const __m13 = (() => {
-const { list } = __m11;
+const { find, list } = __m11;
 const { accounts, pick, pools } = __m12;
 const { actionable, button, row, stack, text } = __m3;
 const { words } = __m5;
@@ -2059,6 +2059,7 @@ const signIn = ()       =>
   blocked("Sign in to an account to start agents.", button("Open Accounts", "go:settings:accounts"));
 
 let installed                    = [];
+let lost                  = [];
 
 async function refusals(host      , harnesses                   , project        )                              {
   const codes = new Set        ();
@@ -2088,18 +2089,53 @@ async function missing(host      , project        , codes                     ) 
 
 const installedNow = ()                    => installed;
 
-async function blocker(host      , project        )                       {
-  if (installed.length > 0 && await refusals(host, installed, project) === null) return null;
+const lostNow = ()                  => lost;
+
+function forget()       {
+  installed = [];
+  lost = [];
+}
+
+const toHarnesses = ()       => button("Open Harnesses", "go:settings:harnesses");
+
+async function readHarnesses(host      )                                                                                  {
   const listed = await list(host);
   if (!listed.ok) return null;
-  installed = listed.value.filter((harness) => harness.path !== null).map((harness) => harness.id);
+  const usable           = [];
+  const warnings         = [];
+  const gone           = [];
+  let unknown = false;
+  for (const harness of listed.value) {
+    if (harness.path !== null) {
+      usable.push(harness.id);
+      continue;
+    }
+    if (!harness.chosen) continue;
+    const other = await find(host, harness.id);
+    if (!other.ok) unknown = true;
+    else if (other.value.candidates.length === 0) gone.push(`The ${harness.name} file you chose is gone.`);
+    else {
+      usable.push(harness.id);
+      warnings.push(blocked(`The file you chose for ${harness.name} is gone, so agents run another copy.`, toHarnesses()));
+    }
+  }
+  installed = usable;
+  lost = usable.length === 0 ? warnings : [...warnings, ...gone.map((sentence) => blocked(sentence, toHarnesses()))];
+  return { unknown, gone };
+}
+
+async function blocker(host      , project        )                       {
+  if (installed.length > 0 && lost.length === 0 && await refusals(host, installed, project) === null) return null;
+  const read = await readHarnesses(host);
+  if (read === null) return null;
   if (installed.length === 0) {
-    return blocked("Install Claude Code or Codex to start agents.", button("Open Harnesses", "go:settings:harnesses"));
+    if (read.unknown) return null;
+    return blocked(read.gone[0] ?? "Install Claude Code or Codex to start agents.", toHarnesses());
   }
   const codes = await refusals(host, installed, project);
   return codes === null ? null : missing(host, project, codes);
 }
-return { installedNow, blocker };
+return { installedNow, lostNow, forget, blocker };
 })();
 
 const __m14 = (() => {
@@ -2195,7 +2231,7 @@ const { save, settingsPage } = __m6;
 const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m7;
 const { instructions } = __m9;
 const { placeOf, untyped } = __m10;
-const { blocker, installedNow } = __m13;
+const { blocker, forget, installedNow, lostNow } = __m13;
 const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m14;
 const { usageCard } = __m15;
 const { failed, words } = __m5;
@@ -2316,6 +2352,7 @@ async function agentsPage(host      , project        )                       {
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
     ...(full ? [limitNote()] : []),
+    ...lostNow(),
     ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
@@ -2348,6 +2385,7 @@ async function render(host      , input             )                       {
     page.read.clear();
     page.skip = { open: 0, done: 0, left: 0 };
     recall(input.keep);
+    forget();
   }
   return agentsPage(host, page.project);
 }
@@ -2376,6 +2414,7 @@ async function startAgent(host      , inputs                                   )
     return;
   }
   const started = await (page.desktop ? open : start)(host, page.project, harness, task);
+  forget();
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
   page.picked = started.value.id;

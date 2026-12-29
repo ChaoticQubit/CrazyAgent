@@ -421,3 +421,37 @@ test("a task that was not typed is said again on the next run, once the dismisse
   await plugin.act("pick:ag-1");
   assert.ok(await note(), "the next run says it again");
 });
+
+const chosen = (id, path) => ({ id, name: id === "codex" ? "Codex" : "Claude Code", path, version: null, chosen: true });
+const found = (...candidates) => ok({ id: "claude-code", candidates, path: null, chosen: true });
+
+test("a chosen file that is gone is said, and holds a start back only when no other copy is found", async () => {
+  const gone = "The Claude Code file you chose is gone.";
+  const swapped = "The file you chose for Claude Code is gone, so agents run another copy.";
+  const open = async (over) => draw(await loadPlugin("agents-ui", fixtures(over)));
+  const none = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": found() });
+  assert.ok(texts(none).includes(gone), JSON.stringify(texts(none)));
+  assert.ok(actions(none).includes("go:settings:harnesses"));
+  assert.ok(!texts(none).includes("Install Claude Code or Codex to start agents."));
+  assert.deepEqual(fieldIds(none), [], "nothing can start");
+
+  const other = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": found("/bin/claude") });
+  assert.ok(texts(other).includes(swapped), JSON.stringify(texts(other)));
+  assert.ok(actions(other).includes("go:settings:harnesses"));
+  assert.deepEqual(fieldIds(other), ["task.0"], "the other copy starts");
+
+  const beside = await open({ "harness.list": ok([chosen("claude-code", null), harness("codex")]), "harness.find": found() });
+  assert.ok(texts(beside).includes(gone), "the harness that dropped out of the form is said");
+  assert.deepEqual(fieldIds(beside), ["task.0"]);
+
+  const unread = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": refused("offline") });
+  assert.deepEqual(fieldIds(unread), ["task.0"], "a read that cannot say stops nothing");
+});
+
+test("a chosen file that is gone is read again until it is fixed", async () => {
+  let listed = ok([chosen("claude-code", null)]);
+  const plugin = await loadPlugin("agents-ui", fixtures({ "harness.list": () => listed, "harness.find": found("/bin/claude") }));
+  await draw(plugin);
+  listed = ok([harness("claude-code")]);
+  assert.ok(!texts(await draw(plugin)).some((text) => text.includes("you chose")));
+});

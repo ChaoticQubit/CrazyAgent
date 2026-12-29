@@ -5,7 +5,7 @@ import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, utf8 } from "../../project-ui/src/common.ts";
-import { blocker, fix, sentence } from "./reasons.ts";
+import { blocker, fix, lostNow, sentence } from "./reasons.ts";
 
 const RUNS_PAGE = 64;
 const TITLES: Readonly<Record<string, string>> = {
@@ -77,7 +77,8 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
   const offered = known && actionable(project);
   const research = offered && !open.has("research") && picked.ok && picked.value.research.length > 0;
   const planning = offered && !open.has("planning");
-  const block = actionable(project) && (research || planning || stuck.length > 0) ? await blocker(host, project) : null;
+  const asked = actionable(project) && (research || planning || stuck.length > 0);
+  const block = asked ? await blocker(host, project) : null;
   const fixes = new Set<string>();
   for (const each of stuck) {
     const opens = block === null ? await fix(host, project, each.reason) : null;
@@ -98,6 +99,7 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
     starts.push(button("Start research", `run:research:${project}`));
   }
   if (planning) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  if (asked && block === null) lines.push(...lostNow());
   if (block !== null) lines.push(block);
   else if (starts.length > 0) lines.push(row(...starts));
   const note = problem !== null && problem.project === project

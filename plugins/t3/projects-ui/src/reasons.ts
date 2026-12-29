@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import { find, list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pick, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { actionable, button, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -86,14 +86,25 @@ export async function fix(host: Host, project: string, code: string): Promise<Tr
 const blocked = (said: string, opens: Tree): Tree => stack(text(said, "warning"), row(opens));
 const signIn = (): Tree => blocked("Sign in to an account to start agents.", PAGES.accounts);
 
+let lost: Tree | null = null;
+
+/** The warning the last read left about a chosen Claude Code file that is gone while another
+ * copy runs. Output: the warning, or nothing. */
+export const lostNow = (): readonly Tree[] => (lost === null ? [] : [lost]);
+
 /** What is already known to stop a run's agent from starting: no Claude Code, which every run
  * uses, no signed-in account or no pool for the project. A read that cannot answer stops
  * nothing. Inputs: the host and the project id. Output: the sentence with its button, or null
  * when a run can start. */
 export async function blocker(host: Host, project: string): Promise<Tree | null> {
+  lost = null;
   const listed = await list(host);
-  if (listed.ok && !listed.value.some((harness) => harness.id === HARNESS && harness.path !== null)) {
-    return blocked("Install Claude Code to run research and planning.", PAGES.harnesses);
+  const claude = listed.ok ? listed.value.find((harness) => harness.id === HARNESS) : undefined;
+  if (listed.ok && (claude?.path ?? null) === null) {
+    if (claude?.chosen !== true) return blocked("Install Claude Code to run research and planning.", PAGES.harnesses);
+    const other = await find(host, HARNESS);
+    if (other.ok && other.value.candidates.length === 0) return blocked("The Claude Code file you chose is gone.", PAGES.harnesses);
+    if (other.ok) lost = blocked("The file you chose for Claude Code is gone, so agents run another copy.", PAGES.harnesses);
   }
   const picked = await pick(host, HARNESS, null, project, "");
   if (picked.ok || !("code" in picked.refusal)) return null;

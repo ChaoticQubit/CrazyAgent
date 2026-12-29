@@ -14,7 +14,7 @@ import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
 import { placeOf, untyped } from "./place.ts";
-import { blocker, installedNow } from "./ready.ts";
+import { blocker, forget, installedNow, lostNow } from "./ready.ts";
 import { busy, elsewhere, isFull, limitNote, limitPlace, startForm } from "./start.ts";
 import { usageCard } from "./usage.ts";
 import { failed, words } from "./words.ts";
@@ -145,6 +145,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
     ...(full ? [limitNote()] : []),
+    ...lostNow(),
     ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
@@ -181,6 +182,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.read.clear();
     page.skip = { open: 0, done: 0, left: 0 };
     recall(input.keep);
+    forget();
   }
   return agentsPage(host, page.project);
 }
@@ -211,6 +213,7 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
     return;
   }
   const started = await (page.desktop ? open : start)(host, page.project, harness, task);
+  forget();
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
   page.picked = started.value.id;
