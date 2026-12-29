@@ -350,3 +350,50 @@ fn a_branch_that_cannot_move_after_the_files_did_leaves_the_project_as_it_was() 
     assert_eq!(on_disk(&case.project), before);
     assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn a_change_too_large_to_show_names_its_links_programs_submodules_and_branch() {
+    let case = Case::new();
+    let agent = ready(&case);
+    let copy = case.worktree(&agent);
+    fs::write(copy.join("big.txt"), text(5 * 1024 * 1024)).expect("a big file");
+    symlink("../../outside/keys", copy.join("a-link")).expect("a link");
+    for at in 0..9 {
+        let name = format!("link-{at}");
+        symlink(format!("to-{at}"), copy.join(name)).expect("a link");
+    }
+    fs::write(copy.join("run.sh"), "#!/bin/sh\n").expect("a program");
+    let mode = fs::Permissions::from_mode(0o755);
+    fs::set_permissions(copy.join("run.sh"), mode).expect("mode");
+    let head = git(&copy, &["rev-parse", "HEAD"]);
+    let entry = format!("160000,{head},module");
+    git(&copy, &["update-index", "--add", "--cacheinfo", &entry]);
+    fs::create_dir(copy.join("module")).expect("its folder");
+    let first = page(&case, &agent, 0);
+    assert!(first.cut);
+    let leads = |path: &str| {
+        let mut files = first.files.iter();
+        let file = files.find(|file| file.new_path.as_deref() == Some(path));
+        file.expect("the file").leads_to.clone()
+    };
+    assert_eq!(leads("a-link").as_deref(), Some("../../outside/keys"));
+    assert_eq!(leads("link-8").as_deref(), Some("to-8"));
+    assert_eq!(leads("run.sh"), None);
+    let large = first.large.expect("what a large change holds");
+    assert_eq!(large.branch, agent.target);
+    assert_eq!(large.links, 10);
+    assert_eq!(large.first_links.len(), 8);
+    assert_eq!(large.first_links[0].path, "a-link");
+    assert_eq!(
+        large.first_links[0].leads_to.as_deref(),
+        Some("../../outside/keys")
+    );
+    assert_eq!(
+        (large.programs, large.first_programs),
+        (1, vec!["run.sh".to_owned()])
+    );
+    assert_eq!(
+        (large.submodules, large.first_submodules),
+        (1, vec!["module".to_owned()])
+    );
+}

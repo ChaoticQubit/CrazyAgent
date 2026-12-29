@@ -15,8 +15,10 @@ type Landing { branch: option<text>, mode: LandingMode }
 type LeftoverList { items: list<text>, more: bool }
 type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 enum DiffStatus { added, deleted, modified, renamed, copied }
-type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32 }
-type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes }
+type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32, leads_to: option<text> }
+type DiffLink { path: text, leads_to: option<text> }
+type DiffLarge { branch: text, links: u32, first_links: list<DiffLink>, programs: u32, first_programs: list<text>, submodules: u32, first_submodules: list<text> }
+type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes, large: option<DiffLarge> }
 enum SignInState { signed_out, starting, waiting, signed_in, failed }
 type SignIn { state: SignInState, url: text, code: text, wants_code: bool, error: text }
 type GivenText { chunks: list<text>, more: bool, unsent: bool }

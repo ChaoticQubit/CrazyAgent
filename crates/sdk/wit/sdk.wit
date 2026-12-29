@@ -136,6 +136,22 @@ interface agent-desk-types {
     similarity: option<u16>,
     binary: bool,
     hunks: u32,
+    leads-to: option<string>,
+  }
+
+  record diff-link {
+    path: string,
+    leads-to: option<string>,
+  }
+
+  record diff-large {
+    branch: string,
+    links: u32,
+    first-links: list<diff-link>,
+    programs: u32,
+    first-programs: list<string>,
+    submodules: u32,
+    first-submodules: list<string>,
   }
 
   record diff {
@@ -146,6 +162,7 @@ interface agent-desk-types {
     pages: u32,
     continued: bool,
     lines: list<u8>,
+    large: option<diff-large>,
   }
 
   record given-text {
@@ -367,6 +384,22 @@ interface agents-types {
     similarity: option<u16>,
     binary: bool,
     hunks: u32,
+    leads-to: option<string>,
+  }
+
+  record diff-link {
+    path: string,
+    leads-to: option<string>,
+  }
+
+  record diff-large {
+    branch: string,
+    links: u32,
+    first-links: list<diff-link>,
+    programs: u32,
+    first-programs: list<string>,
+    submodules: u32,
+    first-submodules: list<string>,
   }
 
   record diff {
@@ -377,6 +410,7 @@ interface agents-types {
     pages: u32,
     continued: bool,
     lines: list<u8>,
+    large: option<diff-large>,
   }
 
   record sign-in {

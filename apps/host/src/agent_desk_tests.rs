@@ -5,8 +5,8 @@ use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Activity, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
-    ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing,
-    LandingMode, LeftoverList,
+    ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge, DiffLink, DiffStatus,
+    GivenText, Landing, LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -146,6 +146,7 @@ impl agents::Provide for Seen {
                 similarity: Some(100),
                 binary: false,
                 hunks: u32::MAX,
+                leads_to: Some("t".repeat(4096)),
             }],
             total: u32::MAX,
             cut: false,
@@ -153,6 +154,18 @@ impl agents::Provide for Seen {
             pages: u32::MAX,
             continued: true,
             lines: vec![b'x'; landing::diff::PAGE_BUDGET + 4 * landing::diff::PAGE_LINES_MAX * 2],
+            large: Some(DiffLarge {
+                branch: "b".repeat(255),
+                links: u32::MAX,
+                first_links: vec![DiffLink {
+                    path: "p".repeat(4096),
+                    leads_to: None,
+                }],
+                programs: u32::MAX,
+                first_programs: vec!["p".repeat(4096)],
+                submodules: u32::MAX,
+                first_submodules: vec!["p".repeat(4096)],
+            }),
         })
     }
     fn accept(

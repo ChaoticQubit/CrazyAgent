@@ -45,6 +45,9 @@ const PROGRAM_SETTINGS: [(&str, &str); 5] = [
     ("diff.", ".external"),
 ];
 
+/// The most bytes of a run's input sent at once.
+const INPUT_BYTES: usize = 16 * 1024;
+
 /// The host's git: every run is one landing verb, started through `exec_cap` with the git
 /// kind's variables inside a sandbox of its own over the project.
 pub(crate) struct Git<'a> {
@@ -88,6 +91,7 @@ impl Git<'_> {
         const NAME: &str = "written";
         self.run_in(
             |home| Ok(verb(home.join(NAME))),
+            &[],
             |home, ran| {
                 ran.ok()?;
                 let file = home.join(NAME);
@@ -163,7 +167,13 @@ impl Git<'_> {
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
-        self.run_in(|_| Ok(verb.clone()), |_, ran| Ok(ran))
+        self.run_in(|_| Ok(verb.clone()), &[], |_, ran| Ok(ran))
+    }
+
+    /// What a verb that reads its input prints. Inputs: the verb and the input. Output: the
+    /// bytes, or the failure.
+    pub(crate) fn told(&self, verb: &Verb, input: &[u8]) -> Result<Vec<u8>, &'static str> {
+        self.run_in(|_| Ok(verb.clone()), input, |_, ran| ran.ok())
     }
 
     /// The files git would add to the root, read with a throwaway repository in the run's
@@ -187,15 +197,16 @@ impl Git<'_> {
                 },
             })
         };
-        self.run_in(make, |_, ran| ran.ok())
+        self.run_in(make, &[], |_, ran| ran.ok())
     }
 
     /// [`Git::run`] for a verb that names a folder of the run's own home. Inputs: what
-    /// makes the verb from that home, and what is read before the home is removed. Output:
-    /// what that reads, or the failure.
+    /// makes the verb from that home, the input it is given, and what is read before the
+    /// home is removed. Output: what that reads, or the failure.
     fn run_in<T>(
         &self,
         verb: impl FnOnce(&Path) -> Result<Verb, &'static str>,
+        input: &[u8],
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
         let prefix = Prefix {
@@ -216,18 +227,20 @@ impl Git<'_> {
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
             .and_then(|verb| landing::argv(&prefix, &verb))
-            .and_then(|words| self.confined(&leaves, program, words))
+            .and_then(|words| self.confined(&leaves, program, words, input))
             .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
         ran
     }
 
-    /// Installs the run's sandbox, starts git in it, collects its output and ends it.
+    /// Installs the run's sandbox, starts git in it, gives it its input, collects its output
+    /// and ends it.
     fn confined(
         &self,
         leaves: &Leaves,
         program: PathBuf,
         words: Vec<OsString>,
+        input: &[u8],
     ) -> Result<Ran, &'static str> {
         let installed = repo_sandbox(
             self.layout,
@@ -244,7 +257,13 @@ impl Git<'_> {
         command.args(words).current_dir(self.root);
         let confined = kernel_exec_cap::confined_git(&installed, self.root, &command)?;
         let id = kernel_exec_cap::start(self.runs, leaves.owner, confined)?;
-        let ran = self.collected(leaves.owner, id);
+        let given = if input.is_empty() {
+            Ok(())
+        } else {
+            let mut parts = input.chunks(INPUT_BYTES).chain([&[][..]]);
+            parts.try_for_each(|part| self.runs.write(leaves.owner, id, part))
+        };
+        let ran = given.and_then(|()| self.collected(leaves.owner, id));
         let _ = self.runs.stop(leaves.owner, id);
         ran
     }

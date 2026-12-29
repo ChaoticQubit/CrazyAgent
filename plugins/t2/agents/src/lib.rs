@@ -7,8 +7,8 @@ use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Activity, ActivityList, Agent, AgentCount, AgentCounts, AgentList, AgentOutput,
-    BranchList, ChangeList, ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus,
-    GivenText, Landing, LandingMode, LeftoverList, Repository, Serve,
+    BranchList, ChangeList, ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffLarge,
+    DiffLink, DiffStatus, GivenText, Landing, LandingMode, LeftoverList, Repository, Serve,
 };
 use sdk::generated::agents;
 
@@ -53,6 +53,25 @@ fn accepted(from: agents::Accepted) -> Accepted {
     }
 }
 
+fn diff_large(from: agents::DiffLarge) -> DiffLarge {
+    DiffLarge {
+        branch: from.branch,
+        links: from.links,
+        first_links: from
+            .first_links
+            .into_iter()
+            .map(|link| DiffLink {
+                path: link.path,
+                leads_to: link.leads_to,
+            })
+            .collect(),
+        programs: from.programs,
+        first_programs: from.first_programs,
+        submodules: from.submodules,
+        first_submodules: from.first_submodules,
+    }
+}
+
 fn diff_file(from: agents::DiffFile) -> DiffFile {
     DiffFile {
         old_path: from.old_path,
@@ -69,6 +88,7 @@ fn diff_file(from: agents::DiffFile) -> DiffFile {
         similarity: from.similarity,
         binary: from.binary,
         hunks: from.hunks,
+        leads_to: from.leads_to,
     }
 }
 
@@ -247,6 +267,7 @@ impl Serve for AgentDesk {
             pages: page.pages,
             continued: page.continued,
             lines: page.lines,
+            large: page.large.map(diff_large),
         })
     }
 
