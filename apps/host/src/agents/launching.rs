@@ -41,6 +41,7 @@ const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.c
 struct Spawned {
     began: Began,
     relay: Option<relay::Relay>,
+    server_relay: Option<relay::ServerRelay>,
     run: RunId,
     driver: Driver,
     credential: Option<Credential>,
@@ -109,6 +110,7 @@ impl AgentCaps {
                 proxy,
                 began,
                 relay,
+                server_relay,
                 given,
                 channel,
                 memory,
@@ -180,6 +182,7 @@ impl AgentCaps {
                         read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
+                        server_relay,
                         memory: memory.map(|(kind, _)| kind),
                     },
                 );
@@ -290,6 +293,7 @@ impl AgentCaps {
         let servers = bundle::Servers::of(ask, &added.servers, codex, saved)
             .reached(bounded)
             .switched(&added.off);
+        let (servers, server_relay) = servers.guarded(bounded.map(|_| &mut reach));
         let servers = match bounded {
             Some(_) => servers.opening(&mut reach),
             None => servers,
@@ -443,6 +447,7 @@ impl AgentCaps {
             return Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable),
                 relay,
+                server_relay,
                 given,
                 channel,
                 run,
@@ -460,6 +465,7 @@ impl AgentCaps {
             Ok(driver) => Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable),
                 relay,
+                server_relay,
                 given,
                 channel,
                 run,

@@ -202,6 +202,8 @@ struct Live {
     _proxy: Option<ModelProxy>,
     /// Holds a keyed account's key and closes with the run.
     _relay: Option<relay::Relay>,
+    /// Holds the keys of the run's MCP servers by address, none once the run ends.
+    server_relay: Option<relay::ServerRelay>,
 }
 
 /// What the provider holds between calls.
@@ -433,6 +435,7 @@ impl AgentCaps {
                 live.credential = None;
                 live.channel = None;
                 live.key_files = None;
+                live.server_relay = None;
             }
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);

@@ -18,8 +18,10 @@ use serde_json::{Value, json};
 use super::briefed::{WORD_BYTES_MAX, toml_text};
 use super::channel::tool::SERVER_NAME;
 use super::reach::Reach;
+use super::relay::Guarded;
 
 mod codex_hooks;
+mod guarded;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;
@@ -30,7 +32,7 @@ mod packs;
 mod tests;
 
 pub(super) use keys::KeyFiles;
-use keys::Keyed;
+use keys::{Keyed, Under};
 pub(super) use packs::Packs;
 
 /// The most servers, skills, hooks and switched-off tools one launch is given.
@@ -259,6 +261,8 @@ pub(super) struct Servers {
     given: Vec<Entry>,
     /// The saved values of those that are given keys.
     keys: Vec<Keyed>,
+    /// Those reached by address whose keys stay with the host.
+    guarded: Vec<Guarded>,
     /// The names of those not given, each with why.
     left_out: Vec<(String, &'static str)>,
     /// The tools switched off.
@@ -279,6 +283,7 @@ impl Servers {
         let mut given: Vec<Entry> = channel.into_iter().collect();
         let mut left_out = Vec::new();
         let mut keys = Vec::new();
+        let mut guarded = Vec::new();
         for server in servers {
             let gone = matches!(&server.runs, Runs::Command { program, .. }
                 if Path::new(program).is_absolute() && !Path::new(program).is_file());
@@ -298,6 +303,15 @@ impl Servers {
                 left_out.push((server.name.clone(), "a key it needs is not saved"));
                 continue;
             };
+            if let (Runs::Url(url), false) = (&server.runs, values.is_empty()) {
+                guarded.push(Guarded {
+                    name: server.name.clone(),
+                    url: url.clone(),
+                    keys: values,
+                });
+                given.push(Entry::of(server));
+                continue;
+            }
             let filled = |(_, value): &(String, SecretString)| value.expose().contains(VARIABLE);
             if !codex && values.iter().any(filled) {
                 let why = "a key of it holds text Claude Code would fill in";
@@ -307,6 +321,7 @@ impl Servers {
             if !values.is_empty() {
                 keys.push(Keyed {
                     server: server.name.clone(),
+                    under: Under::Variables,
                     values,
                 });
             }
@@ -315,6 +330,7 @@ impl Servers {
         Self {
             given,
             keys,
+            guarded,
             left_out,
             off: Vec::new(),
         }
@@ -546,7 +562,7 @@ impl Servers {
                 Some(keyed) => {
                     let open = value.strip_suffix('}').expect("a server is an object");
                     out.extend_from_slice(open.as_bytes());
-                    keys::claude_env(&mut out, keyed);
+                    keys::claude_member(&mut out, keyed);
                     out.push(b'}');
                 }
             }

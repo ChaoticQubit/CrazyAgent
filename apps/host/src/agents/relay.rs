@@ -1,9 +1,14 @@
 mod address;
 mod connections;
 mod forward;
+mod mask;
+mod place;
 mod ports;
 mod reply;
 mod request;
+mod servers;
+#[cfg(all(test, unix))]
+mod servers_tests;
 
 use address::{Upstream, confined, upstream};
 use connections::{CONNECTIONS_MAX, Connections, Open};
@@ -12,8 +17,9 @@ use kernel_common::relay_names::is_placeholder;
 use kernel_processes::fd_wait::{self, Wake};
 use kernel_security::relay_token::RelayToken;
 use kernel_security::secret::SecretString;
-use reply::{refuse, relay_reply};
+use reply::{refuse, relay_reply, say};
 use request::{Incoming, KeyHeader, authorized, read_body, read_head};
+pub(super) use servers::{Behind, Guarded, ServerRelay};
 use std::io::{BufRead, BufReader};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,10 +54,11 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Why a caller is refused.
+/// Why a caller is refused: a status alone, or one with words for the harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refused {
     Status(u16),
+    Said(u16, &'static str),
 }
 
 impl From<u16> for Refused {
@@ -287,6 +294,7 @@ fn serve(mut caller: TcpStream, slot: &Slot) {
     outcome.unwrap_or_else(|refused| {
         let _ = match refused {
             Refused::Status(status) => refuse(&mut caller, status),
+            Refused::Said(status, words) => say(&mut caller, status, words),
         };
     });
     let _ = caller.shutdown(Shutdown::Both);
