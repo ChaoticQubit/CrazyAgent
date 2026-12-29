@@ -145,3 +145,8 @@ test("the words of a list row keep at least two fifths of it beside a wide contr
   assert.match(rule(".frame-main .ui-list-row"), /grid-template-columns: minmax\(40%, 1fr\) minmax\(0, max-content\);/u);
   assert.match(rule(".frame-main .ui-list-row.ui-has-icon"), /minmax\(40%, 1fr\)/u);
 });
+
+test("a list row's choices move under its words while the Settings list still takes a column", () => {
+  const under = css.split("\n").findIndex((line) => line.includes(":is(.input, .select, .segmented) { grid-column: 1 / -1;"));
+  assert.match(css.split("\n")[under - 1], /^@media \(max-width: 1000px\) \{$/u);
+});

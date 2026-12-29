@@ -533,7 +533,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-kv { grid-template-columns: fit-content(38%) minmax(0, 1fr); }
 .frame-main .ui-list-row > .ui-kv { margin-top: var(--space-2); font-size: var(--font-secondary); line-height: 18px; color: var(--text-2); }
 .frame-main .ui-kv dt { font-size: var(--font-secondary); }
-@media (max-width: 760px) {
+@media (max-width: 1000px) {
   .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(.input, .select, .segmented) { grid-column: 1 / -1; grid-row: auto; justify-self: start; margin: 6px 0; }
 }
 .chart { display: grid; gap: var(--space-2); margin: 0; min-width: 0; }
