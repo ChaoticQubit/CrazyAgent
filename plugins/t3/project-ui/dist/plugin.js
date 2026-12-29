@@ -2869,6 +2869,7 @@ const ICONS                                      = {
   started: "zap", resumed: "refresh-cw", finished: "circle-check", failed: "circle-x", stopped: "circle-stop",
   accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
   run_started: "search", run_saved: "file-text", run_failed: "circle-x",
+  landing_finished: "check", landing_undone: "refresh-cw", files_kept: "inbox", files_left: "circle-x",
 };
 
 let project                = null;

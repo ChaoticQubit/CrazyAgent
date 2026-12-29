@@ -273,6 +273,11 @@ impl Records {
         &self.folder
     }
 
+    /// Keeps a record in memory alone, when what will write it is on disk already.
+    pub(crate) fn hold(&mut self, record: Record) {
+        self.held.insert(record.id.clone(), record);
+    }
+
     /// Writes a record through a temporary file and a rename, then keeps it.
     /// Input: the record, whose id the host made. Output: done, or the disk error.
     pub(crate) fn put(&mut self, record: Record) -> io::Result<()> {

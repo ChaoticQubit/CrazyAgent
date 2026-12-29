@@ -16,7 +16,7 @@ const GOAL_BYTES_MAX: usize = 120;
 const TEXT_BYTES_MAX: usize = 600;
 const AGENT_BYTES_MAX: usize = 64;
 const PAGE_ROWS: usize = 64;
-const KINDS: [&str; 12] = [
+const KINDS: [&str; 16] = [
     "started",
     "resumed",
     "finished",
@@ -29,6 +29,10 @@ const KINDS: [&str; 12] = [
     "run_started",
     "run_saved",
     "run_failed",
+    "landing_finished",
+    "landing_undone",
+    "files_kept",
+    "files_left",
 ];
 
 /// How far a workflow run of a project is.
@@ -92,6 +96,49 @@ impl Event {
             Self::Undone => format!("You undid the accept of \"{goal}\""),
             Self::Discarded => format!("You discarded the changes for \"{goal}\""),
             Self::Restored => format!("You restored the changes for \"{goal}\""),
+        }
+    }
+}
+
+/// What the owner is told of a change of the project's files that did not run to its end.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Told<'a> {
+    /// It was cut short, and it was finished or undone afterwards.
+    Settled { done: bool },
+    /// Newer files of the owner's were moved to a folder, given from the project's.
+    Kept(&'a Path),
+    /// Older files of the owner's could not be put back and are in a folder.
+    Left(&'a Path),
+}
+
+impl Told<'_> {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Settled { done: true } => "landing_finished",
+            Self::Settled { done: false } => "landing_undone",
+            Self::Kept(_) => "files_kept",
+            Self::Left(_) => "files_left",
+        }
+    }
+
+    fn words(self, goal: &str) -> String {
+        match self {
+            Self::Settled { done: true } => {
+                format!("Changing your files for \"{goal}\" was cut short. It is now complete")
+            }
+            Self::Settled { done: false } => {
+                format!(
+                    "Changing your files for \"{goal}\" was cut short. The change was taken back"
+                )
+            }
+            Self::Kept(place) => format!(
+                "Files you saved while your files were changing for \"{goal}\" are in {} in the project's folder",
+                place.display()
+            ),
+            Self::Left(place) => format!(
+                "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
+                place.display()
+            ),
         }
     }
 }
@@ -168,7 +215,7 @@ pub(crate) fn note_run(
         RunStage::Saved => ("run_saved", "finished"),
         RunStage::Failed => ("run_failed", "failed"),
     };
-    if stage == RunStage::Started && holds(&file, &agent, kind) {
+    if stage == RunStage::Started && holds(&file, &agent, kind, None) {
         return;
     }
     let row = Row {
@@ -183,17 +230,43 @@ pub(crate) fn note_run(
     }
 }
 
-fn holds(file: &Path, agent: &str, kind: &str) -> bool {
+fn holds(file: &Path, agent: &str, kind: &str, text: Option<&str>) -> bool {
     tail(file).is_ok_and(|(held, _)| {
         held.split(|byte| *byte == b'\n')
             .filter_map(row)
-            .any(|row| row.agent == agent && row.kind == kind)
+            .any(|row| {
+                row.agent == agent && row.kind == kind && text.is_none_or(|text| row.text == text)
+            })
     })
 }
 
 fn file_of(state_root: &Path, project: &str) -> Option<PathBuf> {
     crazyagent_plugin_context::project_id(project).ok()?;
     Some(state_root.join(FOLDER).join(format!("{project}.jsonl")))
+}
+
+/// Adds a row on a change of the project's files. Inputs: the host's state folder, the
+/// agent's record, what is told and when. A folder is named once. A row that cannot be
+/// written is reported and left out.
+pub(super) fn tell(state_root: &Path, record: &Record, told: Told<'_>, at_ms: u64) {
+    let Some(file) = file_of(state_root, &record.project) else {
+        return;
+    };
+    let goal = goal(&record.task);
+    let row = Row {
+        at_ms,
+        agent: &record.id,
+        kind: told.kind(),
+        text: told.words(&goal),
+        goal,
+    };
+    let names_a_folder = matches!(told, Told::Kept(_) | Told::Left(_));
+    if names_a_folder && holds(&file, row.agent, row.kind, Some(&row.text)) {
+        return;
+    }
+    if let Err(error) = append(&file, &row) {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
 }
 
 /// Adds a row to its project's file. Inputs: the host's state folder, the agent's record,
