@@ -5,8 +5,10 @@ const BOX = '[data-plugin="ide-ui"] section.editor-box';
 const PROJECT_PAGE = /^#\/project\/[^/?]+\/ide(?:$|[/?])/u;
 const FOLLOW_MS = 250;
 const POLL_MS = 1000;
-const TOUCH_MS = 60_000;
+const RECHECK_MS = 1000;
 const MEGABYTE = 1024 * 1024;
+const RETRY = "Try again";
+const LOST = "The editor had to be loaded again. Look over the files you were in: text that was not saved may be gone.";
 
 /** The line and the bar shown while the editor is on its way. Input: the host's state reply.
  * Output: `line`, with `value` and `max` when the amount done is known. */
@@ -18,9 +20,9 @@ function progress(state) {
   return { line: `Downloading the editor: ${done} of ${of} MB.`, value: bytes, max: total };
 }
 
-/** The status and the empty screen the editor view is laid over. Inputs: the document, the box
- * and what the retry button does. */
-function chrome(document, box, retry) {
+/** The status, the bar over the editor and the empty screen the editor view is laid over.
+ * Inputs: the document, the box and what the retry and the close button do. */
+function chrome(document, box, retry, close) {
   const make = (tag, className) => {
     const node = document.createElement(tag);
     node.className = className;
@@ -31,22 +33,33 @@ function chrome(document, box, retry) {
   const line = make("p", "editor-line");
   const bar = make("progress", "editor-progress");
   bar.setAttribute("aria-label", "Editor progress");
-  const again = make("button", "btn");
-  again.setAttribute("type", "button");
-  again.textContent = "Try again";
-  again.addEventListener("click", (event) => {
-    if (event.isTrusted === true) retry();
-  });
+  const button = (className, text, run) => {
+    const node = make("button", className);
+    node.setAttribute("type", "button");
+    node.textContent = text;
+    node.addEventListener("click", (event) => {
+      if (event.isTrusted === true) run();
+    });
+    return node;
+  };
+  const again = button("btn", RETRY, retry);
   status.append(line, bar, again);
+  const top = make("div", "editor-bar");
+  const notice = make("p", "editor-line");
+  notice.setAttribute("role", "status");
+  const shut = button("btn quiet", "Close editor", close);
+  top.append(notice, shut);
+  top.hidden = true;
   const screen = make("div", "editor-screen");
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Editor");
-  box.append(status, screen);
-  return { box, status, line, bar, again, screen };
+  box.append(status, top, screen);
+  return { box, status, line, bar, again, top, notice, shut, screen };
 }
 
 /** Fills the status. Inputs: the parts and `line`, `busy` for a bar, `value` and `max` when
- * the bar has an amount, `retry` for the button; null hides the status. */
+ * the bar has an amount, `retry` for the button and `label` for its text; null hides the
+ * status and shows the bar over the editor. */
 function say(parts, told) {
   parts.status.hidden = told === null;
   parts.line.textContent = told?.line ?? "";
@@ -56,24 +69,30 @@ function say(parts, told) {
     else parts.bar.setAttribute(name, told[name]);
   }
   parts.again.hidden = told?.retry !== true;
+  parts.again.textContent = told?.label ?? RETRY;
+  parts.top.hidden = told !== null;
 }
 
 /** Shows a project's editor in the box of its IDE tab: it downloads and starts it with no
  * press, keeps the native view over the box, hides it under anything else and when the tab is
- * left, and says why when it cannot be shown. Inputs: the window, its document and the
+ * left, closes it when the owner asks, and says why when it cannot be shown. Inputs: the window, its document and the
  * shell's `invoke`. */
 export function createEditorBox({ window, document, invoke }) {
   let visit = null;
   let parts = null;
   let queued = false;
+  let left = Promise.resolve();
 
   const current = (at) => at === visit;
   const pause = () => new Promise((done) => window.setTimeout(done, POLL_MS));
   const ask = (at, action) => invoke("editor_ask", { project: at.project, action });
 
+  /** Hides the native view. The next open waits for it, so that it cannot undo that one. */
+  const leave = () => { left = invoke("editor_leave").catch(() => {}); };
+
   function fail(at, code) {
     if (!current(at)) return;
-    if (at.open) invoke("editor_leave").catch(() => {});
+    if (at.open) leave();
     at.open = false;
     at.busy = false;
     const { line, retry } = failure(code);
@@ -111,6 +130,8 @@ export function createEditorBox({ window, document, invoke }) {
     try {
       if (!(await built(at, retried)) || !current(at)) return;
       say(at.parts, { line: "Starting the editor. This can take a minute and a half.", busy: true });
+      await left;
+      if (!current(at)) return;
       await invoke("editor_open", { project: at.project });
     } catch (code) {
       fail(at, String(code));
@@ -123,7 +144,26 @@ export function createEditorBox({ window, document, invoke }) {
     soon();
   }
 
-  /** Sends the box's place when it changed, one call at a time. */
+  /** Closes the editor, unless the owner keeps it when the shell asks about unsaved files. */
+  async function close(at) {
+    at.busy = true;
+    at.parts.shut.disabled = true;
+    try {
+      const { running } = await ask(at, "close");
+      at.busy = false;
+      if (!current(at) || running === true) return;
+      at.open = false;
+      at.parts.notice.textContent = "";
+      say(at.parts, { line: "The editor is closed.", retry: true, label: "Open the editor" });
+    } catch (code) {
+      fail(at, String(code));
+    } finally {
+      at.parts.shut.disabled = false;
+    }
+  }
+
+  /** Sends the box's place when it changed or a second has gone by, one call at a time: the
+   * answer also tells whether the editor is still there. */
   async function place(at) {
     if (!at.open || at.sending) return;
     const { left, top, width, height } = at.parts.screen.getBoundingClientRect();
@@ -138,10 +178,11 @@ export function createEditorBox({ window, document, invoke }) {
     at.placed = text;
     at.sending = true;
     try {
-      await invoke("editor_place", sent);
+      if ((await invoke("editor_place", sent)) === true) at.parts.notice.textContent = LOST;
     } catch (code) {
       at.sending = false;
       if (!current(at)) return;
+      if (!at.open || at.busy) return;
       if (code === "editor_view_missing") open(at);
       else fail(at, String(code));
       return;
@@ -164,12 +205,15 @@ export function createEditorBox({ window, document, invoke }) {
     const project = shown ? box.getAttribute("data-run") : "";
     if (visit !== null && (project !== visit.project || box !== visit.parts.box)) {
       visit = null;
-      invoke("editor_leave").catch(() => {});
+      parts.notice.textContent = "";
+      leave();
     }
     if (project === "" || project === null) return;
     if (parts === null || parts.box !== box) {
       parts = chrome(document, box, () => {
         if (visit !== null && !visit.busy) open(visit, true);
+      }, () => {
+        if (visit !== null && visit.open && !visit.busy) close(visit);
       });
     }
     if (visit === null) {
@@ -186,11 +230,9 @@ export function createEditorBox({ window, document, invoke }) {
     window.requestAnimationFrame(sync);
   }
 
-  async function touch() {
-    const at = visit;
-    if (at === null || !at.open) return;
-    const reply = await ask(at, "touch").catch(() => null);
-    if (current(at) && reply !== null && reply.running !== true) open(at);
+  function recheck() {
+    if (visit !== null) visit.placed = "";
+    soon();
   }
 
   new window.MutationObserver(soon).observe(document.body, { subtree: true, childList: true, attributes: true });
@@ -198,6 +240,6 @@ export function createEditorBox({ window, document, invoke }) {
     window.addEventListener(name, soon, true);
   }
   window.setInterval(soon, FOLLOW_MS);
-  window.setInterval(touch, TOUCH_MS);
+  window.setInterval(recheck, RECHECK_MS);
   soon();
 }

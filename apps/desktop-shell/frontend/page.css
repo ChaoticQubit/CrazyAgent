@@ -640,6 +640,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .editor-box, .editor-status { display: flex; flex-direction: column; gap: var(--space-2); }
 .editor-status { align-items: flex-start; }
 .editor-line { margin: 0; }
+.editor-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.editor-bar > .btn { flex: none; margin-left: auto; height: 28px; }
 .editor-progress { width: min(320px, 100%); accent-color: var(--accent-text); }
 .editor-screen { height: 320px; border-radius: var(--radius-control); }
 .editor-box [hidden] { display: none; }

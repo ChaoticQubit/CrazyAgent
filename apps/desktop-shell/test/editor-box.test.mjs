@@ -77,7 +77,7 @@ function rig(host) {
     await settle();
   };
   createEditorBox({ window, document, invoke });
-  return {
+  const app = {
     calls,
     frame,
     names: () => calls.map(([command, args]) => args?.action ?? command.replace("editor_", "")),
@@ -102,11 +102,17 @@ function rig(host) {
       await settle();
       await frame();
     },
-    async minute() { intervals.get(60_000)(); await settle(); await frame(); },
+    async second() { intervals.get(1000)?.(); await frame(); },
     text: () => (box === null ? "" : box.node.textContent),
     progress: () => all(box.node).find((node) => node.tagName === "PROGRESS" && !node.hidden),
-    retry: () => all(box.node).find((node) => node.tagName === "BUTTON" && !node.hidden),
+    retry: () => app.button("editor-status"),
+    button(place) {
+      const held = all(box.node).find((node) => node.className === place);
+      return held === undefined || held.hidden ? undefined : all(held).find((node) => node.tagName === "BUTTON" && !node.hidden);
+    },
+    notice: () => all(box.node).find((node) => node.className === "editor-bar")?.textContent ?? "",
   };
+  return app;
 }
 
 /** A host whose `editor_ask` state is taken from a list, the last one repeated. */
@@ -114,8 +120,8 @@ function states(list, extra = {}) {
   let at = 0;
   return async (command, args) => {
     if (Object.hasOwn(extra, command)) return extra[command](args);
+    if (command === "editor_place") return false;
     if (command !== "editor_ask") return null;
-    if (args.action === "touch") return { running: true };
     const next = list[Math.min(at, list.length - 1)];
     at += 1;
     return next;
@@ -187,20 +193,108 @@ test("leaving the tab hides the editor, and a late start is not placed", async (
   assert.ok(!app.names().includes("place"));
 });
 
-test("an editor that has stopped is opened again, never shown from the old view", async () => {
-  let running = false;
+test("a view that is gone is opened again, with word that unsaved text may be gone", async () => {
+  const answers = [];
+  const app = rig(states([READY], { editor_place: () => {
+    const answer = answers.shift() ?? false;
+    if (typeof answer === "string") throw answer;
+    return answer;
+  } }));
+  const opens = () => app.names().filter((name) => name === "open").length;
+  await app.show();
+  await app.frame();
+  assert.doesNotMatch(app.notice(), /not saved/u);
+  answers.push("editor_view_missing", true);
+  await app.second();
+  await app.frame();
+  await app.frame();
+  assert.equal(opens(), 2);
+  assert.match(app.notice(), /not saved/u);
+  await app.second();
+  assert.match(app.notice(), /not saved/u, "it stays until the owner leaves the tab");
+  assert.equal(opens(), 2);
+});
+
+test("an editor whose page stopped twice says so and offers one more try", async () => {
+  let crashed = true;
+  const app = rig(states([READY], { editor_place: () => { if (crashed) throw "editor_view_crashed"; return true; } }));
+  await app.show();
+  await app.frame();
+  assert.match(app.text(), /stopped working/u);
+  crashed = false;
+  app.retry().press();
+  await settle();
+  await app.frame();
+  assert.equal(app.names().at(-1), "place");
+  assert.equal(app.retry(), undefined);
+});
+
+test("the owner closes the editor, and it stays closed until it is opened", async () => {
+  let keep = true;
+  const app = rig(states([READY], { editor_ask: ({ action }) => (action === "close" ? { running: keep } : READY) }));
+  await app.show();
+  await app.frame();
+  const close = app.button("editor-bar");
+  assert.equal(close.textContent, "Close editor");
+  close.press(false);
+  await settle();
+  assert.ok(!app.names().includes("close"), "a press made by a script does nothing");
+  close.press();
+  await settle();
+  await app.frame();
+  assert.ok(app.button("editor-bar"), "an editor the owner kept is still there");
+  keep = false;
+  close.press();
+  await settle();
+  await app.second();
+  assert.match(app.text(), /The editor is closed\./u);
+  assert.equal(app.button("editor-bar"), undefined);
+  const before = app.names().length;
+  await app.second();
+  assert.equal(app.names().length, before, "a closed editor asks nothing");
+  assert.equal(app.retry().textContent, "Open the editor");
+  app.retry().press();
+  await settle();
+  await app.frame();
+  assert.ok(app.names().slice(before).includes("open"));
+  assert.equal(app.names().at(-1), "place");
+});
+
+test("a place that was under way does not open the editor that is being closed", async () => {
+  let refuse;
+  let closed;
+  let slow = false;
   const app = rig(states([READY], {
-    editor_ask: (args) => (args.action === "touch" ? { running } : READY),
+    editor_ask: ({ action }) => (action === "close" ? new Promise((done) => { closed = done; }) : READY),
+    editor_place: () => (slow ? new Promise((_, no) => { refuse = no; }) : false),
   }));
   await app.show();
   await app.frame();
-  const before = app.names().filter((name) => name === "open").length;
-  await app.minute();
+  slow = true;
+  await app.second();
+  app.button("editor-bar").press();
+  await settle();
+  refuse("editor_view_missing");
+  await settle();
+  closed({ running: false });
+  await settle();
   await app.frame();
-  assert.equal(app.names().filter((name) => name === "open").length, before + 1);
-  running = true;
-  await app.minute();
-  assert.equal(app.names().filter((name) => name === "open").length, before + 1);
+  assert.equal(app.names().filter((name) => name === "open").length, 1);
+  assert.match(app.text(), /The editor is closed\./u);
+});
+
+test("an editor is opened only after the last one was left", async () => {
+  let left;
+  const app = rig(states([READY], { editor_leave: () => new Promise((done) => { left = done; }) }));
+  await app.show("p1");
+  await app.frame();
+  await app.show("p2");
+  await app.frame();
+  const opened = () => app.calls.filter(([command]) => command === "editor_open").map(([, args]) => args.project);
+  assert.deepEqual(opened(), ["p1"]);
+  left(null);
+  await settle();
+  assert.deepEqual(opened(), ["p1", "p2"]);
 });
 
 test("a failed download says so and waits for the owner", async () => {
@@ -262,7 +356,7 @@ test("every refusal the tab can get has its own sentence", () => {
   const sources = [
     "host/src/editor.rs", "host/src/editor/build.rs", "host/src/editor/serve.rs", "host/src/editor/builtin.rs", "host/src/editor/server.rs",
     "host/src/editor/hide.rs", "host/src/editor/lock.rs", "host/src/editor/workspace.rs",
-    "desktop-shell/src/editor_commands.rs", "desktop-shell/src/editor_commands/view.rs", "desktop-shell/src/editor_view.rs",
+    "desktop-shell/src/editor_commands.rs", "desktop-shell/src/editor_commands/view.rs", "desktop-shell/src/editor_commands/keeper.rs", "desktop-shell/src/editor_view.rs",
   ];
   const unused = new Set(["editor_build_state_unwritten", "editor_build_state", "editor_menu_unset"]);
   const codes = new Set(sources.flatMap((path) => [...read(path).matchAll(/["`](editor_[a-z_]+)["`]/gu)].map((match) => match[1]))
