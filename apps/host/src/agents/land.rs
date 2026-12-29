@@ -498,6 +498,10 @@ mod in_the_way_tests;
 mod list_tests;
 
 #[cfg(test)]
+#[path = "land/only_copy_tests.rs"]
+mod only_copy_tests;
+
+#[cfg(test)]
 #[path = "land/putback_tests.rs"]
 mod putback_tests;
 

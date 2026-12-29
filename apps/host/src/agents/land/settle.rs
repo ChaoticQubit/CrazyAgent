@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use landing::{RefKind, Verb, Why};
@@ -9,7 +10,7 @@ use super::super::records::{Record, State};
 use super::super::{AgentCaps, Held, SEQ, failed, now_ms};
 use super::list::{List, Noted, Stage};
 use super::steps::at;
-use super::swap::{Swap, UNWRITTEN, place};
+use super::swap::{Swap, UNWRITTEN};
 use super::{change_id, in_the_way};
 use in_the_way::{IN_THE_WAY, Tracked};
 
@@ -244,19 +245,11 @@ impl AgentCaps {
             }
         }
         at("saved");
-        let left = swap.done();
-        if let Some(record) = &list.record
-            && (left.kept || !left.whole())
-        {
-            let place = place(list, &left);
-            activity::tell(
-                self.layout.state_root(),
-                record,
-                Told::Kept(&place),
-                now_ms(),
-            );
+        let left = swap.sweep(BTreeSet::new(), true);
+        let places: Vec<_> = left.waiting.iter().chain(&left.kept).cloned().collect();
+        if !places.is_empty() {
+            self.told(list, Told::Kept(&places));
         }
-        swap.sweep(!left.whole());
         noted.keep = false;
         if !saved || !left.whole() || swap.lock_ours() {
             if saved {
@@ -266,6 +259,13 @@ impl AgentCaps {
         }
         at("swept");
         Ok(())
+    }
+
+    /// Adds a row on a change to its project's activity, none for the owner's own commit.
+    fn told(&self, list: &List, told: Told<'_>) {
+        if let Some(record) = &list.record {
+            activity::tell(self.layout.state_root(), record, told, now_ms());
+        }
     }
 
     /// Has the discarded ref of an agent hold a commit, whatever held it before.
@@ -292,19 +292,21 @@ impl AgentCaps {
         let Ok(swap) = Swap::open(list) else {
             return UNSETTLED;
         };
-        let left = swap.undo();
+        let unsettled = swap.undo();
         swap.unlock();
         at("unlocked");
-        let place = place(list, &left);
-        let (word, why) = match (left.whole(), left.kept) {
-            (false, _) => (Some(Told::Left(&place)), LEFT_CHANGED),
-            (true, true) => (Some(Told::Kept(&place)), SET_ASIDE),
-            (true, false) => (None, why),
-        };
-        if let (Some(word), Some(record)) = (word, &list.record) {
-            activity::tell(self.layout.state_root(), record, word, now_ms());
+        let left = swap.sweep(unsettled, false);
+        if let Some(kept) = &left.kept {
+            self.told(list, Told::Kept(std::slice::from_ref(kept)));
         }
-        swap.sweep(!left.whole());
+        if !left.whole() {
+            self.told(list, Told::Left(&left.waiting));
+        }
+        let why = match (left.whole(), &left.kept) {
+            (false, _) => LEFT_CHANGED,
+            (true, Some(_)) => SET_ASIDE,
+            (true, None) => why,
+        };
         noted.keep = false;
         if !left.whole() || swap.lock_ours() {
             noted.keep_only(&left.unsettled);

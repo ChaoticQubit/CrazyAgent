@@ -1,0 +1,140 @@
+use std::cell::Cell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use super::putback_tests::{accept, branch_held, commit, file, finished, kept, on_disk, put};
+use super::settle_tests::activity;
+use super::steps::acting;
+use crate::agents::tests::{Case, git};
+
+/// Runs `act` the first time the landing passes `moment`, and says whether it did.
+pub(super) fn once(
+    moment: &'static str,
+    act: impl Fn() + 'static,
+) -> (impl FnMut(&str), Rc<Cell<bool>>) {
+    let done = Rc::new(Cell::new(false));
+    let seen = Rc::clone(&done);
+    let run = move |point: &str| {
+        if point == moment && !seen.replace(true) {
+            act();
+        }
+    };
+    (run, done)
+}
+
+/// The change's own folders under the project's git folder.
+fn own_folders(project: &Path) -> Vec<PathBuf> {
+    let held = fs::read_dir(project.join(".git")).expect("git's folder");
+    let held = held.map(|entry| entry.expect("an entry").path());
+    held.filter(|path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("crazyagent-kept-")
+    })
+    .collect()
+}
+
+/// The folders the project's activity names in rows of a kind.
+fn told(case: &Case, kind: &str) -> Vec<PathBuf> {
+    let rows = activity(case);
+    let rows = rows.iter().filter(|(held, _)| held == kind);
+    rows.flat_map(|(_, text)| text.split(' '))
+        .filter(|word| word.starts_with(".git/"))
+        .map(|word| case.project.join(word))
+        .collect()
+}
+
+#[test]
+fn a_newer_file_that_cannot_be_kept_is_left_where_it_is_and_named() {
+    let mut case = Case::new();
+    let (agent, copy) = finished(&case);
+    put(&copy, "a.txt", "the agent's\n");
+    put(&copy, "kept.txt", "the agent's\n");
+    let project = case.project.clone();
+    let (write, wrote) = once("switched", move || {
+        for name in ["a.txt", "kept.txt"] {
+            put(&project, name, &format!("my only {name}\n"));
+        }
+        for folder in own_folders(&project) {
+            fs::create_dir_all(folder.join("out")).expect("made");
+            fs::write(folder.join("kept"), "in the way").expect("blocked");
+        }
+    });
+    let refused = branch_held(&case, || acting(write, || accept(&case, &agent)));
+    assert!(wrote.get());
+    assert_eq!(refused, Err("agents_project_left_changed".into()));
+    let places = told(&case, "files_left");
+    let mut held: Vec<PathBuf> = places.clone();
+    held.push(case.project.clone());
+    for name in ["a.txt", "kept.txt"] {
+        let only = file(&format!("my only {name}\n"));
+        let found = held
+            .iter()
+            .any(|folder| folder.is_dir() && on_disk(folder).get(Path::new(name)) == Some(&only));
+        assert!(found, "{name} is in none of {held:?}");
+    }
+    for folder in own_folders(&case.project) {
+        fs::remove_file(folder.join("kept")).expect("out of the way");
+    }
+    case.caps = case.restarted();
+    let mut all = on_disk(&case.project);
+    all.extend(
+        kept(&case.project)
+            .into_iter()
+            .map(|(path, thing)| (Path::new("k").join(path), thing)),
+    );
+    for name in ["a.txt", "kept.txt"] {
+        let only = file(&format!("my only {name}\n"));
+        assert!(all.values().any(|thing| *thing == only), "{name} {all:?}");
+    }
+    assert!(
+        all.values().any(|thing| *thing == file("first\n")),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_save_into_a_file_already_out_is_named_when_it_cannot_be_kept() {
+    let case = Case::new();
+    let (agent, copy) = finished(&case);
+    put(&copy, "kept.txt", "the agent's\n");
+    let project = case.project.clone();
+    let (write, wrote) = once("saved", move || {
+        for folder in own_folders(&project) {
+            put(&folder, "older/kept.txt", "a late save\n");
+            fs::write(folder.join("kept"), "in the way").expect("blocked");
+        }
+    });
+    acting(write, || accept(&case, &agent)).expect("accepted");
+    assert!(wrote.get());
+    let held = told(&case, "files_kept");
+    let found = held.iter().filter(|folder| folder.is_dir());
+    let found = found
+        .map(|folder| on_disk(folder))
+        .any(|held| held.get(Path::new("kept.txt")) == Some(&file("a late save\n")));
+    assert!(found, "{held:?}");
+}
+
+#[test]
+fn a_change_git_was_told_not_to_look_for_is_never_lost() {
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let case = Case::new();
+        put(&case.project, "gone.txt", "first\n");
+        commit(&case);
+        let (agent, copy) = finished(&case);
+        put(&copy, "kept.txt", "the agent's\n");
+        fs::remove_file(copy.join("gone.txt")).expect("removed");
+        git(
+            &case.project,
+            &["update-index", flag, "kept.txt", "gone.txt"],
+        );
+        put(&case.project, "kept.txt", "only on my disk\n");
+        put(&case.project, "gone.txt", "this one too\n");
+        let answer = accept(&case, &agent);
+        let mut held: Vec<_> = on_disk(&case.project).into_values().collect();
+        held.extend(kept(&case.project).into_values());
+        for text in ["only on my disk\n", "this one too\n"] {
+            assert!(held.contains(&file(text)), "{flag} {text:?} {answer:?}");
+        }
+    }
+}

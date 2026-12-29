@@ -105,10 +105,20 @@ impl Event {
 pub(super) enum Told<'a> {
     /// It was cut short, and it was finished or undone afterwards.
     Settled { done: bool },
-    /// Newer files of the owner's were moved to a folder, given from the project's.
-    Kept(&'a Path),
-    /// Older files of the owner's could not be put back and are in a folder.
-    Left(&'a Path),
+    /// Newer files of the owner's are in these folders, given from the project's.
+    Kept(&'a [PathBuf]),
+    /// Files of the owner's could not be put back and are in these folders, none when only
+    /// files of the agent's could not be taken out.
+    Left(&'a [PathBuf]),
+}
+
+/// The folders of a row, in words.
+fn named(places: &[PathBuf]) -> String {
+    let names: Vec<String> = places
+        .iter()
+        .map(|place| place.display().to_string())
+        .collect();
+    names.join(" and ")
 }
 
 impl Told<'_> {
@@ -131,13 +141,16 @@ impl Told<'_> {
                     "Changing your files for \"{goal}\" was cut short. The change was taken back"
                 )
             }
-            Self::Kept(place) => format!(
+            Self::Kept(places) => format!(
                 "Files you saved while your files were changing for \"{goal}\" are in {} in the project's folder",
-                place.display()
+                named(places)
             ),
-            Self::Left(place) => format!(
+            Self::Left([]) => format!(
+                "Some of the agent's files could not be taken out of your project after \"{goal}\". CrazyAgent tries again when it starts"
+            ),
+            Self::Left(places) => format!(
                 "Some of your files could not be put back after \"{goal}\". They are in {} in the project's folder",
-                place.display()
+                named(places)
             ),
         }
     }

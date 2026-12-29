@@ -25,8 +25,18 @@ const KEPT_NAMES_MAX: usize = 100;
 pub(super) struct Left {
     /// The paths of the list that are not settled yet.
     pub(super) unsettled: BTreeSet<Vec<u8>>,
-    /// Whether something newer of the owner's was moved to the kept folder.
-    pub(super) kept: bool,
+    /// The folders with files of the owner's that wait to be put back or kept, from the
+    /// project's folder.
+    pub(super) waiting: Vec<PathBuf>,
+    /// The folder something newer of the owner's was moved to, from the project's folder.
+    pub(super) kept: Option<PathBuf>,
+}
+
+impl Left {
+    /// Whether every file of the owner's is in its place or the kept folder.
+    pub(super) fn whole(&self) -> bool {
+        self.unsettled.is_empty() && self.waiting.is_empty()
+    }
 }
 
 /// The files of one change of a project: the owner's older ones, moved to a folder of the
@@ -55,13 +65,6 @@ fn stage_error(error: &io::Error) -> &'static str {
     }
 }
 
-impl Left {
-    /// Whether every file of the owner's is in its place or the kept folder.
-    pub(super) fn whole(&self) -> bool {
-        self.unsettled.is_empty()
-    }
-}
-
 /// The name of the folder a change's private index is in.
 pub(crate) fn lease_name(name: &str) -> String {
     format!("crazyagent-owner-{name}")
@@ -70,12 +73,6 @@ pub(crate) fn lease_name(name: &str) -> String {
 /// The name of a change's folder under the project's git folder.
 fn work_name(name: &str) -> String {
     format!("crazyagent-kept-{name}")
-}
-
-/// The folder a change's kept files are in, from the project's folder.
-pub(super) fn place(list: &List, left: &Left) -> PathBuf {
-    let part = if left.whole() { "kept" } else { "older" };
-    Path::new(".git").join(work_name(&list.name)).join(part)
 }
 
 impl<'a> Swap<'a> {
@@ -361,8 +358,8 @@ impl<'a> Swap<'a> {
     /// newer files stay and the older ones go to the kept folder. Only a file the change put
     /// in, or one in the place of an older file that still waits, is ever moved: any other is
     /// the owner's, however old the list is. Every step finds out from the disk whether it is
-    /// still to do. Output: what is left, with the paths of the steps that failed.
-    pub(super) fn undo(&self) -> Left {
+    /// still to do. Output: the paths whose step failed.
+    pub(super) fn undo(&self) -> BTreeSet<Vec<u8>> {
         let newer_stay = !self.lock_ours();
         let mut unsettled = BTreeSet::new();
         let mut note = |path: &[u8], done: io::Result<()>| {
@@ -412,10 +409,7 @@ impl<'a> Swap<'a> {
             }
             at("undoing");
         }
-        Left {
-            unsettled,
-            kept: self.holds("kept"),
-        }
+        unsettled
     }
 
     /// Takes one new file out of the project. One the owner wrote to since is kept. Inputs:
@@ -428,21 +422,17 @@ impl<'a> Swap<'a> {
             }
             return Ok(());
         };
-        let out = self.work("out", path);
         let to_do = waits || !matches!(entry.was, Was::Thing(..));
         if let Stood::Thing(found) = self.project.stood(path)?
             && to_do
         {
             if found == ours {
-                self.moved(&self.project, path, &out)?;
+                self.moved(&self.project, path, &self.work("out", path))?;
             } else if !newer_stay && (waits || found.one_file(&ours)) {
                 self.keep(&self.project, path, path)?;
             }
         }
-        match self.git.stood(&out)? {
-            Stood::Thing(found) if found != ours => self.keep(&self.git, &out, path),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 
     /// Removes a folder the change made, or one that came back under another spelling.
@@ -534,32 +524,15 @@ impl<'a> Swap<'a> {
         }
     }
 
-    /// Keeps every older file that was written to after it was moved out, once the change is
-    /// done. Output: whether each is there, and whether there was one.
-    pub(super) fn done(&self) -> Left {
-        let mut unsettled = BTreeSet::new();
-        for entry in &self.list.entries {
-            let Was::Thing(_, mark) = &entry.was else {
-                continue;
-            };
-            let older = self.work("older", &entry.path.0);
-            if let Ok(Stood::Thing(found)) = self.git.stood(&older)
-                && found != *mark
-                && let Err(error) = self.keep(&self.git, &older, &entry.path.0)
-            {
-                eprintln!("agents_keep_failed {}", error.kind());
-                unsettled.insert(entry.path.0.clone());
-            }
+    /// The change's folder of a name when it holds anything, from the project's folder.
+    fn place(&self, part: &str) -> Option<PathBuf> {
+        let full = self.work(part, b"");
+        match self.git.names(&full) {
+            Ok(names) if names.is_empty() => return None,
+            _ => {}
         }
-        Left {
-            unsettled,
-            kept: self.holds("kept"),
-        }
-    }
-
-    fn holds(&self, part: &str) -> bool {
-        let names = self.git.names(&self.work(part, b""));
-        names.is_ok_and(|names| !names.is_empty())
+        let work = work_name(&self.list.name);
+        Some(Path::new(".git").join(work).join(part))
     }
 
     /// Whether the project's index lock is the one this change made.
@@ -597,31 +570,59 @@ impl<'a> Swap<'a> {
         }
     }
 
-    /// Removes the change's own folders, all but what is kept for the owner. Input: whether
-    /// the older files are kept.
-    pub(super) fn sweep(&self, keep_older: bool) {
+    /// Removes one file from a folder of the change's own when it is the one the list names.
+    /// Anything else there is the owner's and goes to the kept folder.
+    fn cleared(&self, part: &str, path: &[u8], known: Mark) -> io::Result<()> {
+        let at = self.work(part, path);
+        match self.git.stood(&at)? {
+            Stood::Nothing => Ok(()),
+            Stood::Thing(found) if found == known => self.git.remove_own(&at),
+            Stood::Thing(_) | Stood::Folder(_) => self.keep(&self.git, &at, path),
+        }
+    }
+
+    /// Removes what the change made for itself, and of the files in its folders only the
+    /// agent's as they were put in and, once the change is done, the older ones as git has
+    /// them. All else is the owner's: it is moved to the kept folder, or stays where it is
+    /// when that fails. Inputs: the paths not settled yet and whether the change is done.
+    /// Output: what is left.
+    pub(super) fn sweep(&self, mut unsettled: BTreeSet<Vec<u8>>, done: bool) -> Left {
         let lease = lease_name(&self.list.name);
         let _ = self.git.remove_own(format!("{lease}.lock").as_bytes());
-        let mut own = vec![
-            format!("worktrees/{lease}").into_bytes(),
-            self.work("out", b""),
-        ];
-        if !keep_older {
-            own.push(self.work("older", b""));
+        for entry in &self.list.entries {
+            let path = entry.path.0.as_slice();
+            let new = match entry.now {
+                Now::Thing(ours) => self.cleared("out", path, ours),
+                Now::Folder | Now::Nothing => Ok(()),
+            };
+            let older = match &entry.was {
+                Was::Thing(_, mark) if done => self.cleared("older", path, *mark),
+                _ => Ok(()),
+            };
+            for error in [new, older].into_iter().filter_map(Result::err) {
+                eprintln!("agents_keep_failed {}", error.kind());
+                unsettled.insert(path.to_vec());
+            }
         }
-        for folder in own {
-            if let Err(error) = self.git.remove_all_own(&folder) {
+        for part in ["older", "out"] {
+            self.git.remove_empty_all(&self.work(part, b""));
+        }
+        let admin = format!("worktrees/{lease}").into_bytes();
+        let staged = self.staging_folder().into_bytes();
+        for (below, folder) in [(&self.git, admin), (&self.project, staged)] {
+            if let Err(error) = below.remove_all_own(&folder) {
                 eprintln!("agents_landing_sweep_failed {}", error.kind());
             }
         }
-        let staged = self
-            .project
-            .remove_all_own(self.staging_folder().as_bytes());
-        if let Err(error) = staged {
-            eprintln!("agents_landing_sweep_failed {}", error.kind());
+        let _ = self.git.remove_empty(&self.work("kept", b""));
+        let _ = self.git.remove_empty(work_name(&self.list.name).as_bytes());
+        Left {
+            unsettled,
+            waiting: ["older", "out"]
+                .iter()
+                .filter_map(|part| self.place(part))
+                .collect(),
+            kept: self.place("kept"),
         }
-        let work = work_name(&self.list.name).into_bytes();
-        let _ = self.git.remove_empty(&[&work[..], b"/kept"].concat());
-        let _ = self.git.remove_empty(&work);
     }
 }
