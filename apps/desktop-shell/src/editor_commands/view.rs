@@ -77,9 +77,10 @@ fn inside(named: Option<&str>, root: &Path) -> Option<PathBuf> {
     (found.is_file() && found.starts_with(root)).then_some(found)
 }
 
-/// Opens a project's editor, however long its start takes: `open` answers at once, so a
-/// start under way is asked after with `progress` until it has ended, and the editor then
-/// opened. A host that no longer knows of the start is asked to open once more. Inputs: how
+/// Opens a project's editor, however long its start takes: `open` answers at once, and one
+/// whose answer is lost is asked again. A start under way is asked after with `progress`
+/// until it has ended, and the editor then opened. A host that no longer knows of the start
+/// is asked to open once more. Inputs: how
 /// to ask the host, the project, whether the owner still waits, how long to wait and the
 /// pause between questions. Output: the reply to `open` that names the running editor.
 ///
@@ -111,7 +112,16 @@ where
                 }
                 late = "editor_server_start_timeout";
             }
-            Err(Lost::NoFrame(_) | Lost::NotSent("host_unanswered")) => {}
+            Err(Lost::NoFrame(_) | Lost::NotSent("host_unanswered")) => {
+                if !wanted() {
+                    return Err("editor_open_left".to_owned());
+                }
+                if Instant::now() >= deadline {
+                    return Err(late.to_owned());
+                }
+                tokio::time::sleep(pause).await;
+                continue;
+            }
             Err(lost) => return Err(lost.code().to_owned()),
         }
         let running = loop {

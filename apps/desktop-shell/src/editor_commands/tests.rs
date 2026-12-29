@@ -211,6 +211,7 @@ fn a_start_refused_however_late_keeps_the_hosts_code() {
 fn answers_lost_during_a_start_are_asked_for_again() {
     let opened = json!({ "address": "a" });
     let host = Host::new(vec![
+        starting(),
         lost(),
         Err(Lost::NotSent("host_connect_failed")),
         Err(Lost::NotSent("host_unanswered")),
@@ -220,8 +221,22 @@ fn answers_lost_during_a_start_are_asked_for_again() {
     assert_eq!(host.open(LONG), Ok(opened));
     assert_eq!(
         host.asked(),
-        ["open", "progress", "progress", "progress", "open"]
+        [
+            "open", "progress", "progress", "progress", "progress", "open"
+        ]
     );
+}
+
+#[test]
+fn a_lost_open_is_asked_again_before_any_question_about_a_start() {
+    let opened = json!({ "address": "a" });
+    let host = Host::new(vec![
+        lost(),
+        Err(Lost::NotSent("host_unanswered")),
+        Ok(opened.clone()),
+    ]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(host.asked(), ["open", "open", "open"]);
 }
 
 #[test]
