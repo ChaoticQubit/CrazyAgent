@@ -18,7 +18,7 @@ use super::{
 use crate::layout::project_shell;
 use crate::project_policy::LaunchPaths;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
-use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
+use kernel_sandbox::policy::AgentAccess;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
 
@@ -556,7 +556,7 @@ impl AgentCaps {
         &self,
         project: &str,
         root: &Path,
-        confirmed: &AgentPolicy,
+        confirmed: &LaunchPaths,
         size: Size,
         keys: &[u8],
     ) -> Result<String, Refusal> {
@@ -571,23 +571,39 @@ impl AgentCaps {
         {
             thread::sleep(FIRST_LOOK);
         }
-        if let Err(code) = self.runs.write(owner, run, keys) {
-            self.terminal(Action::Close { id })?;
-            return Err(failed(code));
-        }
+        self.type_or_close(&id, (owner, run), keys)?;
         Ok(id)
+    }
+
+    /// Types bytes into a shell just opened and closes one that does not take them.
+    ///
+    /// # Errors
+    ///
+    /// The run's refusal of the bytes, whether or not the shell could be closed.
+    pub(super) fn type_or_close(
+        &self,
+        id: &str,
+        (owner, run): (Owner, RunId),
+        keys: &[u8],
+    ) -> Result<(), Refusal> {
+        self.runs.write(owner, run, keys).map_err(|code| {
+            if let Err(refusal) = self.terminal(Action::Close { id: id.to_owned() }) {
+                eprintln!("terminal_unclosed id={id} {refusal:?}");
+            }
+            failed(code)
+        })
     }
 
     fn shell_at(
         &self,
         project: &str,
         root: &Path,
-        confirmed: Option<&AgentPolicy>,
+        confirmed: Option<&LaunchPaths>,
         size: Size,
     ) -> Result<String, Refusal> {
         let mut held = self.held();
         let paths = self.projects.launch_paths(project)?;
-        if confirmed.is_some_and(|confirmed| confirmed != paths.policy()) {
+        if confirmed.is_some_and(|confirmed| *confirmed != paths) {
             return Err(rejected("terminal_command_changed"));
         }
         if held.closing {

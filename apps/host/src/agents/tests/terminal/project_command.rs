@@ -23,7 +23,11 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::workflow_host;
 
-struct Saved(PathBuf, Arc<Mutex<AgentAccess>>);
+struct Saved(
+    PathBuf,
+    Arc<Mutex<AgentAccess>>,
+    Arc<Mutex<Option<LaunchPaths>>>,
+);
 
 impl Projects for Saved {
     fn root(&self, _: &str) -> Option<PathBuf> {
@@ -31,6 +35,10 @@ impl Projects for Saved {
     }
 
     fn launch_paths(&self, _: &str) -> Result<LaunchPaths, Refusal> {
+        let whole = self.2.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(paths) = &*whole {
+            return Ok(paths.clone());
+        }
         let access = *self.1.lock().unwrap_or_else(PoisonError::into_inner);
         Ok(LaunchPaths::under(AgentPolicy {
             access,
@@ -44,6 +52,7 @@ struct Fixture {
     dispatch: Dispatch,
     caps: Arc<AgentCaps>,
     access: Arc<Mutex<AgentAccess>>,
+    whole: Arc<Mutex<Option<LaunchPaths>>>,
     folder: PathBuf,
     project: String,
 }
@@ -60,6 +69,7 @@ impl Fixture {
         home::set_home(&tx, &base.join("projects")).expect("a home");
         tx.commit().expect("committed");
         let access = Arc::new(Mutex::new(AgentAccess::Sandboxed));
+        let whole = Arc::new(Mutex::new(None));
         let layout = layout_of(&case.env);
         let places = Places::new(
             vec!["/usr/bin".into(), "/bin".into()],
@@ -69,7 +79,11 @@ impl Fixture {
         let caps = AgentCaps::new(
             layout,
             places,
-            Box::new(Saved(folder.clone(), Arc::clone(&access))),
+            Box::new(Saved(
+                folder.clone(),
+                Arc::clone(&access),
+                Arc::clone(&whole),
+            )),
             Box::new(Counted::default()),
         );
         let caps = Arc::new(caps.expect("the provider"));
@@ -83,6 +97,7 @@ impl Fixture {
             dispatch,
             caps,
             access,
+            whole,
             folder,
             project: String::new(),
         };
@@ -303,6 +318,72 @@ fn access_saved_after_the_plan_answers_terminal_command_changed() {
     assert_eq!(fixture.shells(), 0);
 }
 
+/// Every change of what the shell runs under that the sheet does not show by itself.
+fn unseen_changes() -> Vec<(&'static str, LaunchPaths)> {
+    let policy = AgentPolicy::default;
+    let toolchain = serde_json::from_value(json!({
+        "access": "sandboxed", "toolchains": [{ "toolchain": "rust", "allowed": true }],
+    }));
+    vec![
+        (
+            "read",
+            LaunchPaths::under_folders(policy(), "/opt/read", ""),
+        ),
+        (
+            "hidden",
+            LaunchPaths::under_folders(policy(), "", "private"),
+        ),
+        (
+            "toolchain",
+            LaunchPaths::under(toolchain.expect("a policy")),
+        ),
+    ]
+}
+
+#[test]
+fn any_choice_the_shell_runs_under_saved_after_the_plan_answers_terminal_command_changed() {
+    let fixture = Fixture::new();
+    let version = fixture.saved(&block("echo shown"), 0);
+    let digest = fixture.plan(version, 0)["plan"]["digest"].clone();
+    let (root, paths) = fixture.caps.shell_place(&fixture.project).expect("a place");
+    for (what, changed) in unseen_changes() {
+        *fixture.whole.lock().expect("the choices") = Some(changed);
+        assert_ne!(fixture.plan(version, 0)["plan"]["digest"], digest, "{what}");
+        let run = fixture.run(version, 0, &digest);
+        assert_eq!(run["refused"], "terminal_command_changed", "{what}");
+        let size = kernel_processes::exec::Size { rows: 24, cols: 80 };
+        let late = fixture
+            .caps
+            .typed_shell(&fixture.project, &root, &paths, size, b"echo");
+        let changed = "terminal_command_changed".to_owned();
+        assert_eq!(late, Err(Refusal::Rejected { code: changed }), "{what}");
+    }
+    assert_eq!(fixture.shells(), 0);
+    *fixture.whole.lock().expect("the choices") = None;
+    assert_eq!(fixture.plan(version, 0)["plan"]["digest"], digest);
+}
+
+#[test]
+fn a_command_that_cannot_be_typed_says_why_also_when_its_shell_is_gone() {
+    let fixture = Fixture::new();
+    let shell = Action::Shell {
+        project: fixture.project.clone(),
+        rows: 24,
+        cols: 80,
+    };
+    let Ok(Answer::Opened(id)) = fixture.caps.terminal(shell) else {
+        panic!("no shell");
+    };
+    let run = fixture.caps.held().shells[&id].run;
+    let closed = fixture.caps.terminal(Action::Close { id: id.clone() });
+    assert_eq!(closed, Ok(Answer::Done));
+    let refused = fixture.caps.type_or_close(&id, run, b"echo");
+    let Err(Refusal::Failed { code }) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(code.starts_with("exec_"), "{code}");
+}
+
 #[test]
 fn access_saved_between_the_check_and_the_shell_opens_no_shell() {
     let fixture = Fixture::new();
@@ -311,7 +392,7 @@ fn access_saved_between_the_check_and_the_shell_opens_no_shell() {
     let size = kernel_processes::exec::Size { rows: 24, cols: 80 };
     let refused = fixture
         .caps
-        .typed_shell(&fixture.project, &root, paths.policy(), size, b"echo");
+        .typed_shell(&fixture.project, &root, &paths, size, b"echo");
     assert_eq!(
         refused,
         Err(sdk::Refusal::Rejected {
@@ -393,7 +474,7 @@ fn type_only_writes_no_enter() {
     let size = kernel_processes::exec::Size { rows: 24, cols: 80 };
     let id = fixture
         .caps
-        .typed_shell(&fixture.project, &root, paths.policy(), size, &keys)
+        .typed_shell(&fixture.project, &root, &paths, size, &keys)
         .expect("typed");
     shows(&fixture, &id, "echo ra''n");
     fixture

@@ -117,6 +117,29 @@ impl LaunchPaths {
         }
     }
 
+    /// Everything a launch runs under, as bytes a digest covers: the whole policy and the read
+    /// and hidden folders. Output: the bytes, the same for the same choices.
+    pub(crate) fn sealed(&self) -> Vec<u8> {
+        serde_json::to_vec(&(&self.policy, &self.reads, &self.hidden))
+            .expect("saved choices are plain JSON")
+    }
+
+    /// Test helper: paths that carry one policy, one read folder and one hidden folder, each
+    /// left out when empty. Inputs: the policy and the folders.
+    #[cfg(test)]
+    pub(crate) fn under_folders(policy: AgentPolicy, read: &str, hidden: &str) -> Self {
+        let listed = |folder: &str| match folder {
+            "" => Vec::new(),
+            folder => vec![folder.to_owned()],
+        };
+        Self {
+            policy,
+            reads: listed(read),
+            hidden: listed(hidden),
+            asking: None,
+        }
+    }
+
     /// Test helper: a policy that also keeps the agents out of one folder. Inputs: the
     /// policy and the folder.
     #[cfg(test)]
