@@ -27,6 +27,7 @@ const SURFACES = ["bg", "surface", "surface-2"];
 const TEXT = [
   ...["text", "text-2", "text-3"].flatMap((ink) => SURFACES.map((under) => [ink, under])),
   ["text", "surface-3"], ["text-2", "surface-3"], ["on-primary", "primary"], ["on-primary", "primary-hover"],
+  ["on-danger", "danger-solid"],
   ["accent-text", "bg"], ["accent-text", "surface"], ["accent-text", "accent-soft"],
   ...["ok", "warn", "danger", "running"].flatMap((tone) => [[tone, "bg"], [tone, "surface"], [tone, `${tone}-soft`]]),
 ];
@@ -87,4 +88,14 @@ test("a narrow window wraps the tab bar and the settings areas instead of cuttin
 
 test("a long project name is cut with an ellipsis instead of widening the sidebar", () => {
   assert.match(css, /\.frame-nav-pages \.ui-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/u);
+});
+
+test("buttons weigh as in 2.4.4, and menus, segmented choices and filled splits are styled", () => {
+  assert.match(css, /\.btn \{[^}]*border: 1px solid var\(--border-input\);/u);
+  assert.match(css, /\.btn\.quiet \{[^}]*border-color: transparent;[^}]*color: var\(--accent-text\);/u);
+  assert.match(css, /\.btn\.danger \{[^}]*background: var\(--danger-solid\);[^}]*color: var\(--on-danger\);/u);
+  assert.match(css, /\.btn\.icon-only \{[^}]*width: 28px; height: 28px;/u);
+  assert.match(css, /\.menu-list \{[^}]*position: absolute;[^}]*z-index: var\(--z-menu\);/u);
+  assert.match(css, /\.segmented button\[aria-checked="true"\] \{ background: var\(--accent-soft\); color: var\(--accent-text\);/u);
+  assert.match(css, /@media \(max-width: 1100px\) \{[^@]*\.ui-split\.ui-fill[^@]*flex-basis: auto !important;/u);
 });
