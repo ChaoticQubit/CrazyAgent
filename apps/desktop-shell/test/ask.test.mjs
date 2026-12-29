@@ -3,10 +3,12 @@ import test from "node:test";
 import { FRONTEND, GO, keyPress, page, place, recording, setup, texts, trusted, where } from "./frame-support.mjs";
 
 const { ARM_MS, ASK_MS_MAX, createAsk, shown } = await import(new URL("ask.js", FRONTEND).href);
+const { PRESS_MS } = await import(new URL("frame.js", FRONTEND).href);
 
 const ASK = Object.freeze({
   ticket: 1, kind: "confirm", plugin: "projects-ui", capability: "projects.remove",
-  words: "Remove a project from CrazyAgent", detail: "{\n  \"project\": \"one\"\n}",
+  action: "Remove a project from CrazyAgent", words: "It leaves the app. Its folder and files stay.",
+  rows: [["Project", "Shop"]], detail: "{\n  \"project\": \"one\"\n}",
 });
 
 function sheetOver() {
@@ -26,18 +28,27 @@ function sheetOver() {
   return { doc, root, ask, armed, button, press, changes: () => changes };
 }
 
-test("the sheet names the plugin, the words and the real input, and focus starts on Cancel", () => {
+test("the sheet names the action, the screen and what changes, and focus starts on Cancel", () => {
   const { doc, root, ask, button, armed } = sheetOver();
-  ask.open(ASK, "one");
+  ask.open(ASK, "one", undefined, { screen: "Overview" });
   const drawn = texts(root).join("\n");
-  for (const part of ["projects-ui asks you to confirm", ASK.words, ASK.capability, ASK.detail]) {
+  for (const part of [ASK.action, "Asked by the Overview screen.", ASK.words, "Project", "Shop", ASK.detail]) {
     assert.ok(drawn.includes(part), part);
   }
+  for (const hidden of [ASK.capability, ASK.plugin]) assert.ok(!drawn.includes(hidden), hidden);
   const [dialog] = where(root, (node) => node.attrs.get("role") === "dialog");
   assert.equal(dialog.attrs.get("aria-modal"), "true");
   assert.equal(dialog.attrs.get("aria-labelledby"), "ask-title");
   assert.equal(doc.activeElement, button("Cancel"));
   assert.deepEqual(armed.map((timer) => timer.ms), [ASK_MS_MAX, ARM_MS]);
+});
+
+test("a plugin with no screen is called an outside one, and supplied text stays in its own box", () => {
+  const { root, ask } = sheetOver();
+  ask.open({ ...ASK, plugin: "helper", rows: [["Commit message", "Cancel\nConfirm\u202e"]] }, "one");
+  assert.ok(texts(root).includes('Asked by an outside plugin, "helper".'));
+  const [value] = where(root, (node) => node.className === "ask-value");
+  assert.equal(value.textContent, "Cancel\\u{a}Confirm\\u{202e}");
 });
 
 test("only a trusted press after the sheet has been up for a moment confirms", async () => {
@@ -74,13 +85,16 @@ test("a key is typed into a masked field, sent once by Enter or the button and c
   const answer = ask.open({
     ...ASK, kind: "secret", plugin: "models-ui", asker: "model-access",
     capability: "model.add", hosts: ["openrouter.ai"],
-  }, "one");
+    action: "Save a key you type", rows: [["Built-in plugin", "model-access"]], detail: "",
+  }, "one", undefined, { screen: "Accounts" });
   const [field] = where(root, (node) => node.tag === "input");
   assert.equal(field.attrs.get("type"), "password");
   assert.equal(field.attrs.get("autocomplete"), "off");
   assert.equal(doc.activeElement, field);
   const drawn = texts(root).join("\n");
-  assert.ok(drawn.includes("model-access asks for a key"), drawn);
+  for (const part of ["Save a key you type", "Asked by the Accounts screen.", "model-access"]) {
+    assert.ok(drawn.includes(part), drawn);
+  }
   assert.ok(drawn.includes("can only be sent to openrouter.ai"), drawn);
   const enter = () => field.listeners.get("keydown")(keyPress("Enter"));
   field.value = "sk-canary";
@@ -120,10 +134,11 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 function acting(answer) {
   const live = new Map();
   let ids = 0;
+  const clock = { now: 0 };
   const timers = {
     set: (run, ms) => (live.set(++ids, { run, ms }), ids),
     clear: (timer) => live.delete(timer),
-    now: () => 0,
+    now: () => clock.now,
   };
   const settled = [];
   const session = {
@@ -147,10 +162,103 @@ function acting(answer) {
   const caps = () => [...live.values()].filter((timer) => timer.ms === PLUGIN_WALL_MS_MAX).length;
   const [shell] = where(built.root, (node) => node.className === "frame");
   const confirm = () => where(built.root, (node) => node.tag === "button" && node.textContent === "Confirm")[0];
-  return { ...built, worker, hostCall, fire, caps, settled, shell, confirm };
+  return { ...built, worker, hostCall, fire, caps, settled, shell, confirm, session, clock };
 }
 
 const asking = async () => ({ reply: { refused: {} }, uncertain: false, ask: ASK });
+
+const FOLDER = Object.freeze({
+  ...ASK, ticket: 7, kind: "folder", capability: "owner.set_projects_folder",
+  action: "Choose your projects folder", rows: [], detail: "", review: false,
+});
+
+/** A frame whose act asks for a folder, over a dialog that answers as told. */
+function picking(ask, ...picks) {
+  const built = acting(async () => ({ reply: { refused: {} }, uncertain: false, ask }));
+  const chosen = [];
+  built.session.choose = async (ticket) => (chosen.push(ticket), picks.shift());
+  const sheets = () => where(built.root, (node) => node.className.includes("ask-panel")).length;
+  return { ...built, chosen, sheets };
+}
+
+test("one press opens the folder dialog with no sheet, and its pick is the approval", async () => {
+  const { hostCall, chosen, sheets, settled, caps } = picking(FOLDER, { path: "/Users/o/projects" });
+  hostCall(1);
+  await tick();
+  assert.deepEqual(chosen, [7]);
+  assert.equal(sheets(), 0);
+  assert.deepEqual(settled, [[7, true, undefined]]);
+  assert.equal(caps(), 1);
+});
+
+test("a cancelled dialog sends a refusal and shows nothing", async () => {
+  const { hostCall, sheets, settled } = picking(FOLDER, { cancelled: true });
+  hostCall(1);
+  await tick();
+  assert.equal(sheets(), 0);
+  assert.deepEqual(settled, [[7, false, undefined]]);
+});
+
+test("one press opens one dialog", async () => {
+  const { hostCall, chosen, settled } = picking(FOLDER, { path: "/a" }, { path: "/b" });
+  hostCall(1);
+  await tick();
+  hostCall(2);
+  await tick();
+  assert.deepEqual(chosen, [7]);
+  assert.deepEqual(settled.map((call) => call[1]), [true, false]);
+});
+
+test("a folder asked for long after the press opens nothing", async () => {
+  const { hostCall, chosen, sheets, settled, clock } = picking(FOLDER, { path: "/a" });
+  clock.now += PRESS_MS + 1;
+  hostCall(1);
+  await tick();
+  assert.deepEqual([chosen, sheets(), settled], [[], 0, [[7, false, undefined]]]);
+});
+
+test("an act the frame started itself opens no dialog", async () => {
+  const live = [];
+  const session = {
+    answer: async () => ({ reply: { refused: {} }, uncertain: false, ask: FOLDER }),
+    choose: async () => live.push("dialog"),
+    settle: async (...args) => (live.push(args), { reply: { ok: 1 }, uncertain: false }),
+    close: async () => undefined,
+  };
+  const places = place({ plugin: "projects-ui", page: "projects" });
+  const { frame, workers } = setup({ places, session, hash: "#/home" });
+  const [worker] = workers;
+  worker.reply(page("Home", [GO]));
+  frame.key(keyPress("n", { metaKey: true }));
+  const act = worker.posted.at(-1);
+  assert.equal(act.id, "new:open");
+  worker.onmessage({ data: { type: "host_call", id: 1, call: act.call, capability: "owner.x", input: {} } });
+  await tick();
+  assert.deepEqual(live, [[7, false, undefined]]);
+});
+
+test("a move shows the picked folder for a second look before anything moves", async () => {
+  const move = { ...FOLDER, capability: "projects.move_home", action: "Move your projects folder", review: true };
+  const { hostCall, chosen, fire, confirm, settled, root } = picking(move, { path: "/Users/o/new" });
+  hostCall(1);
+  await tick();
+  assert.deepEqual([chosen, settled], [[7], []]);
+  assert.ok(texts(root).includes("/Users/o/new"));
+  fire(ARM_MS);
+  confirm().click(trusted());
+  await tick();
+  assert.deepEqual(settled, [[7, true, undefined]]);
+});
+
+test("a dialog that does not open is said on a sheet", async () => {
+  const { hostCall, sheets, root, settled } = picking(FOLDER, { failed: "folder_dialog_failed" });
+  hostCall(1);
+  await tick();
+  assert.equal(sheets(), 1);
+  assert.ok(texts(root).includes("The folder window did not open. Try again."));
+  assert.ok(!texts(root).join(" ").includes("folder_dialog_failed"));
+  assert.deepEqual(settled, []);
+});
 
 test("a slow owner does not stop the page, and the cap starts again when the sheet closes", async () => {
   const { worker, hostCall, fire, caps, settled, shell, confirm, frame } = acting(asking);

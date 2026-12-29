@@ -433,11 +433,14 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .ask-backdrop { z-index: var(--z-ask); }
 .overlay-panel .dialog, .overlay-panel .drawer { margin: 0; }
 .ask-panel { width: min(520px, calc(100vw - 32px)); padding: 20px; border: 2px solid var(--primary); border-radius: 12px; background: var(--surface); color: var(--text); }
-.ask-title, .ask-words, .ask-capability { margin: 0; }
+.ask-title, .ask-words, .ask-asker { margin: 0; }
 .ask-title { font-size: 16px; }
 .ask-hosts { margin: 0; }
-.ask-capability { color: var(--text-3); font: 12px var(--mono); }
-.ask-detail { max-height: 40dvh; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--mono); }
+.ask-asker { color: var(--text-3); font-size: 12px; }
+.ask-rows { display: grid; gap: 4px; margin: 0; max-height: 30dvh; overflow: auto; }
+.ask-row { margin: 0; color: var(--text-3); font-size: 12px; }
+.ask-value { margin: 0 0 4px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; overflow-wrap: anywhere; font: 12px var(--mono); }
+.ask-detail { max-height: 20dvh; overflow: auto; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--mono); }
 .ask-bar { display: flex; justify-content: flex-end; gap: var(--space-2); }
 .ask-bar .btn[disabled] { opacity: 0.5; cursor: default; }
 .chart { display: grid; gap: var(--space-2); margin: 0; min-width: 0; }

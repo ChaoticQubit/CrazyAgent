@@ -1,7 +1,10 @@
-use super::{ASKS_MAX, KEY_BYTES_MAX, Phase, Session};
+use super::words::{ACTIONS, VALUE_CHARS_MAX};
+use super::{ASKS_MAX, Folder, KEY_BYTES_MAX, PUT_KEY, Phase, Session};
 use crate::block_on;
 use crate::session::tests::{Reply, Stub};
+use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use zeroize::Zeroizing;
 
@@ -31,7 +34,7 @@ fn a_call_that_needs_the_owner_raises_an_ask_and_sends_no_mint() {
         assert_eq!(answer["reply"]["refused"]["code"], "capability_needs_owner");
         assert_eq!(answer["ask"]["plugin"], "projects-ui");
         assert_eq!(answer["ask"]["capability"], "projects.remove");
-        assert_eq!(answer["ask"]["words"], "Remove a project from CrazyAgent");
+        assert_eq!(answer["ask"]["action"], "Remove a project from CrazyAgent");
         assert_eq!(answer["ask"]["detail"], "{\n  \"project\": \"one\"\n}");
         assert_eq!(stub.count("confirm"), 0);
     });
@@ -52,7 +55,7 @@ fn an_approved_ask_mints_for_the_held_input_and_spends_once() {
         let seen = stub.seen.lock().unwrap().clone();
         let calls: Vec<_> = seen
             .iter()
-            .filter(|request| request["op"] == "call")
+            .filter(|request| request["capability"] == "projects.remove" && request["op"] == "call")
             .collect();
         let mint = seen
             .iter()
@@ -83,7 +86,11 @@ fn a_declined_ask_and_a_released_plugin_send_nothing() {
         let released = session.settle(ticket, true, None).await;
         assert_eq!(released["reply"]["refused"]["code"], "owner_ask_gone");
         assert_eq!(stub.count("confirm"), 0);
-        assert_eq!(stub.count("call"), 2);
+        let seen = stub.seen.lock().unwrap();
+        let removals = seen
+            .iter()
+            .filter(|request| request["capability"] == "projects.remove");
+        assert_eq!(removals.count(), 2);
     });
 }
 
@@ -197,6 +204,7 @@ fn a_home_move_sends_only_the_owners_folder_and_the_pick_it_was_given() {
         let input = json!({ "target": "1" });
         let answer = ask_of(&session, "projects.move_home", input).await;
         assert_eq!(answer["ask"]["kind"], "folder");
+        assert_eq!(answer["ask"]["review"], true, "a move is looked at twice");
         assert!(
             stub.seen.lock().unwrap().is_empty(),
             "nothing is sent before the owner"
@@ -220,6 +228,7 @@ fn a_folder_call_without_a_pick_sends_nothing() {
         let stub = Stub::start(folders).await;
         let session = picking(&stub);
         let answer = ask_of(&session, "owner.set_projects_folder", json!({})).await;
+        assert_eq!(answer["ask"]["review"], false);
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
         let done = session.settle(ticket, true, None).await;
         assert_eq!(done["reply"]["refused"]["code"], "owner_declined");
@@ -227,7 +236,7 @@ fn a_folder_call_without_a_pick_sends_nothing() {
         let named = json!({ "name": "app" });
         let answer = ask_of(&session, "owner.new_project_folder", named).await;
         assert_eq!(answer["ask"]["kind"], "confirm");
-        assert_eq!(answer["ask"]["detail"], "app");
+        assert_eq!(answer["ask"]["rows"], json!([["Folder name", "app"]]));
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
         let done = session.settle(ticket, true, None).await;
         assert_eq!(done["reply"]["ok"], json!({}));
@@ -276,8 +285,138 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
             "{detail}"
         );
         assert_eq!(
-            answer["ask"]["words"],
-            "Give your project's agents Full access, with no sandbox. Read the warning below first."
+            answer["ask"]["action"],
+            "Give this project's agents Full access, with no sandbox"
+        );
+    });
+}
+
+/// Every capability the shell can raise a sheet for.
+fn askable() -> BTreeSet<&'static str> {
+    let folders = [
+        "owner.set_projects_folder",
+        "owner.new_project_folder",
+        "owner.copy_folder_in",
+        "owner.add_folder_in_place",
+        "owner.trash_project",
+        "projects.move_home",
+    ];
+    assert!(folders.iter().all(|name| Folder::of(name).is_some()));
+    let others = CONFIRMED.iter().copied().chain([PUT_KEY]);
+    others.chain(folders).collect()
+}
+
+#[test]
+fn every_action_that_reaches_the_sheet_has_words_of_its_own() {
+    let rows: BTreeSet<_> = ACTIONS.iter().map(|row| row.capability).collect();
+    assert_eq!(rows, askable());
+    assert_eq!(ACTIONS.len(), rows.len(), "one row per action");
+    let titles: BTreeSet<_> = ACTIONS.iter().map(|row| row.action).collect();
+    assert_eq!(titles.len(), ACTIONS.len(), "no two actions share a title");
+    for row in ACTIONS {
+        for part in [row.action, row.change] {
+            assert!(!part.is_empty(), "{}", row.capability);
+            assert!(!part.contains(row.capability), "{part}");
+            assert!(!part.contains('_'), "no verb name: {part}");
+        }
+    }
+}
+
+fn naming(request: &Value) -> Reply {
+    let capability = request["capability"].as_str().unwrap_or_default();
+    match (request["op"].as_str(), capability) {
+        (Some("call"), "projects.list") if !request["input"].to_string().contains(":32}") => {
+            Reply::Say(r#"{"refusal":{"kind":"rejected","code":"owner_page_limit"}}"#)
+        }
+        (Some("call"), "projects.list") => {
+            Reply::Say(r#"{"output":{"items":[{"id":"p1","name":"Shop"}],"more":false}}"#)
+        }
+        (Some("call"), "agent_desk.list") => {
+            Reply::Say(r#"{"output":{"items":[{"id":"a1","task":"Fix the cart"}],"more":false}}"#)
+        }
+        (Some("call"), "questions.list") => Reply::Say(
+            r#"{"output":{"items":[{"id":"7","question":"Which db?","options":["SQLite","Postgres"]}],"next":null}}"#,
+        ),
+        _ => confirming(request),
+    }
+}
+
+async fn asked(capability: &str, input: Value) -> Value {
+    let stub = Stub::start(naming).await;
+    let session = stub.session();
+    let answer = session
+        .call("agents-ui", Phase::Act, capability, &input)
+        .await;
+    answer["ask"].clone()
+}
+
+#[test]
+fn the_sheet_names_the_project_the_host_holds_and_never_the_id_alone() {
+    block_on(async {
+        let ask = asked("projects.remove", json!({ "project": "p1" })).await;
+        assert_eq!(ask["rows"], json!([["Project", "Shop"]]));
+        let ask = asked("agent_desk.discard", json!({ "id": "a1" })).await;
+        assert_eq!(
+            ask["rows"],
+            json!([["Project", "Shop"], ["Agent's task", "Fix the cart"]])
+        );
+        let ask = asked("agent_desk.discard", json!({ "id": "a9" })).await;
+        assert_eq!(ask["rows"], json!([["Agent", "a9"]]));
+        let input = json!({ "id": "7", "version": "1", "picks": [1], "comment": null });
+        let ask = asked("questions.answer", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Project", "Shop"],
+                ["Question", "Which db?"],
+                ["Chosen answer", "Postgres"]
+            ])
+        );
+        let input = json!({ "project": "p1", "policy": r#"{"access":"full"}"#, "read_paths": [], "hidden_paths": ["/a"], "version": "0" });
+        let ask = asked("project_policy.save", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Project", "Shop"],
+                ["Access", "access: full"],
+                ["Hidden paths", "/a"]
+            ])
+        );
+    });
+}
+
+#[test]
+fn text_a_page_supplies_is_one_bounded_line_of_data() {
+    block_on(async {
+        let message = format!("a\nConfirm\u{202e}b\u{7}{}", "x".repeat(VALUE_CHARS_MAX));
+        let input = json!({ "project": "p1", "message": message });
+        let ask = asked("agent_desk.commit_owner_files", input).await;
+        let value = ask["rows"][1][1].as_str().unwrap();
+        assert!(value.starts_with("a Confirmbx"), "{value}");
+        assert!(value.ends_with(" (10 more characters)"), "{value}");
+        assert_eq!(ask["rows"][1][0], "Commit message");
+        assert_eq!(ask["action"], "Commit your own changed files");
+    });
+}
+
+#[test]
+fn an_outside_plugin_is_called_one() {
+    block_on(async {
+        let input = json!({ "id": "helper", "sha256": "ab" });
+        let ask = asked("app_settings.trust_plugin", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([["Outside plugin", "helper"], ["Fingerprint", "ab"]])
+        );
+        let input = json!({ "id": "github", "on": false, "stop_runs": true });
+        let ask = asked("app_settings.switch_plugin", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Built-in plugin", "github"],
+                ["Change", "Turn off"],
+                ["Running work", "Stop it"]
+            ])
         );
     });
 }
