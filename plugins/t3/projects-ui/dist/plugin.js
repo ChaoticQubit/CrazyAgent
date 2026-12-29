@@ -2948,7 +2948,7 @@ const NO_POOL = "model_rows_pool";
 const NO_ACCOUNT = "model_pick_none";
 
 const SENTENCES                                   = {
-  harness_unknown: "Claude Code wasn't found on this computer.",
+  exec_program_missing: "Claude Code wasn't found on this computer.",
   workflow_run_failed: "A step of this run failed.",
   workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
   workflow_agent_refused: "The agent couldn't be started.",
@@ -2976,7 +2976,7 @@ const FIXES                                = {
   agents_sign_in_expired: "accounts",
   agents_account_key_missing: "accounts",
   agents_account_key_refused: "accounts",
-  harness_unknown: "harnesses",
+  exec_program_missing: "harnesses",
   agents_program_unreadable: "harnesses",
   agents_program_path_not_text: "harnesses",
   agent_access_unavailable: "settings",

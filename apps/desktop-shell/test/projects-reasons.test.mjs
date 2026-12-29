@@ -31,7 +31,7 @@ for (const [reason, sentence, fix] of [
   ["agents_project_no_pool", POOL, "go:settings:pools"],
   ["agents_no_account", "No account in this project's pool is signed in for this harness. Check the pool's accounts.", "go:settings:pools"],
   ["agents_sign_in_expired", "The account's sign-in has expired. Sign it in again under Settings, Accounts.", "go:settings:accounts"],
-  ["harness_unknown", "Claude Code wasn't found on this computer.", "go:settings:harnesses"],
+  ["exec_program_missing", "Claude Code wasn't found on this computer.", "go:settings:harnesses"],
   ["shared_folders_link", "A folder chosen for agents is now a link, so nothing started. Make it a real folder or choose the shared folders again.", "go:project:settings:p1"],
   ["agents_sandbox_refused", "The agent sandbox couldn't start, so the agent didn't.", null],
   ["workflow_agent_ended_without_a_result", "The agent stopped before it replied.", null],
