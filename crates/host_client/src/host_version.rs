@@ -42,7 +42,7 @@ enum Found {
     Newer,
     /// Another build that is not newer, with the pieces of work it runs.
     Other(u64),
-    /// A host that names no version, which predates this exchange and cannot be stopped.
+    /// A host that answers and names no version, which predates this exchange and cannot be stopped.
     Mute,
     /// Something is there and gives no answer, so its build is not known.
     Silent,
@@ -79,7 +79,8 @@ async fn look(endpoint: &Path) -> Found {
     match listener::exchange(endpoint, LOOK, WAIT).await {
         Ok(reply) => judge(&reply, VERSION, commit()),
         Err(error) if is_gone(&error) => Found::Gone,
-        Err(_) => Found::Silent,
+        Err(error) if error.kind() == ErrorKind::TimedOut => Found::Silent,
+        Err(_) => Found::Mute,
     }
 }
 
@@ -173,11 +174,11 @@ pub fn settle(
             Found::Other(now) if now > 0 && agents == 0 => {
                 return (None, link);
             }
+            Found::Other(_) if asked.elapsed() >= WAIT => {
+                asked = Instant::now();
+                block_on(stop(&endpoint, slot, agents > 0));
+            }
             Found::Other(_) | Found::Newer | Found::Mute | Found::Silent => {}
-        }
-        if asked.elapsed() >= WAIT {
-            asked = Instant::now();
-            block_on(stop(&endpoint, slot, agents > 0));
         }
         if Instant::now() >= deadline {
             return (None, Link::Failed(OLDER.to_owned()));

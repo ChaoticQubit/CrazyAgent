@@ -49,9 +49,13 @@ fn a_real_idle_host_of_another_build_is_replaced_by_this_builds() {
     block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
 }
 
-/// A host that could not act on the first stop in time is asked again before the app gives up.
-#[test]
-fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
+/// The version and build a host names.
+type Named = (&'static str, &'static str);
+
+/// What a stand-in host with an owner's keys saw of [`settle`]. Inputs: the version and build it
+/// names before the first stop and after that many stops. Output: how many stops it was asked
+/// for and the link.
+fn settled_with(before: Named, after: Named, at: usize) -> (usize, Link) {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::sync::Arc;
@@ -75,13 +79,11 @@ fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
             true => count.fetch_add(1, Ordering::SeqCst) + 1,
             false => count.load(Ordering::SeqCst),
         };
-        let reply = match (request["op"] == "stop", asked) {
-            (true, 1) => serde_json::json!({ "refused": "host_stop_lapsed" }),
-            (true, _) => serde_json::json!({ "stopping": true }),
-            (false, 0 | 1) => serde_json::json!({ "version": "0.0.1", "build": "x", "agents": 0 }),
-            (false, _) => {
-                serde_json::json!({ "version": VERSION, "build": commit(), "agents": 0 })
-            }
+        let (version, build) = if asked < at { &before } else { &after };
+        let reply = match (request["op"] == "stop", asked < at) {
+            (true, true) => serde_json::json!({ "refused": "host_stop_lapsed" }),
+            (true, false) => serde_json::json!({ "stopping": true }),
+            (false, _) => serde_json::json!({ "version": version, "build": build, "agents": 0 }),
         };
         async move { reply.to_string().into_bytes() }
     };
@@ -98,8 +100,22 @@ fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
     serving.recv().unwrap();
     let link = || (None, Link::Serving(endpoint.clone()));
     let (_, link) = settle(link(), DESKTOP_SLOT, |_| false, link);
+    (stops.load(Ordering::SeqCst), link)
+}
+
+#[test]
+fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
+    let (stops, link) = settled_with(("0.0.1", "x"), (VERSION, commit()), 2);
     assert!(matches!(link, Link::Serving(_)));
-    assert_eq!(stops.load(Ordering::SeqCst), 2);
+    assert_eq!(stops, 2);
+}
+
+/// The stop was meant for the older host, so one that came in its place is left alone.
+#[test]
+fn a_newer_host_in_the_older_ones_place_is_never_asked_to_stop() {
+    let (stops, link) = settled_with(("0.0.1", "x"), ("999.0.0", "y"), 1);
+    assert!(matches!(link, Link::Failed(_)));
+    assert_eq!(stops, 1);
 }
 
 /// A host that runs and says nothing may be of any build, so it is not called an older one.
