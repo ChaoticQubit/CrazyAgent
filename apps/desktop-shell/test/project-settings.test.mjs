@@ -15,7 +15,7 @@ const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"],
 const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [] });
 const SETUP = ok({ about: "A shop.", tech_stack: ["Rust", "React"], platforms: ["cli", "website"], research: [], pool: null });
 const settings = (fixtures = {}) => loadPlugin("project-ui", {
-  "projects.setup": SETUP, "projects.overview": overviewOf(), "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES,
+  "projects.setup": SETUP, "projects.overview": overviewOf(), "projects.commands": ok({ items: [], mode: "type_and_run", version: "1" }), "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES,
   "model.pools": ok({ pools: [] }), "agent_desk.landing": ok({ branch: null, mode: "squash" }), ...fixtures,
 });
 const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
@@ -146,6 +146,31 @@ test("an Overview pick on a value changed elsewhere, refused or never offered ke
   const page = (await broken.render(OVERVIEW)).page;
   assert.ok(texts(page).includes("Your pick wasn't saved because CrazyAgent couldn't write it."));
   assert.equal(found(page, "applied").selected, 0);
+});
+
+test("what Run does is one of three choices, saved when picked", async () => {
+  let mode = "type_and_run";
+  const plugin = await settings({
+    "projects.commands": () => ok({ items: [], mode, version: "1" }),
+    "projects.save_command_mode": (input) => { mode = input.mode; return ok(null); },
+  });
+  const control = async () => (await plugin.render(OVERVIEW)).page.nodes
+    .map((node) => node.component).find((component) => component.id === "run");
+  const before = await control();
+  assert.deepEqual(before.choices.map((choice) => choice.label), ["Type and run", "Type only", "Off, Copy only"]);
+  assert.equal(before.selected, 0);
+  await plugin.act(before.change.id, { run: "off" });
+  assert.deepEqual(sent(plugin, "projects.save_command_mode"), [{ project: "p1", mode: "off" }]);
+  assert.equal((await control()).selected, 2);
+});
+
+test("a Run choice that can't be saved says so", async () => {
+  const plugin = await settings({ "projects.save_command_mode": refused("disk_full") });
+  const first = await plugin.render(OVERVIEW);
+  const change = first.page.nodes.map((node) => node.component).find((component) => component.id === "run").change;
+  await plugin.act(change.id, { run: "type_only" });
+  const { page } = await plugin.render(OVERVIEW);
+  assert.ok(page.nodes.some((node) => node.component.kind === "notice"), texts(page).join(" | "));
 });
 
 test("a folder save sends the shown version and leaves the policy and the other list", async () => {

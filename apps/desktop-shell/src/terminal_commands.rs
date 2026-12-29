@@ -235,10 +235,19 @@ pub async fn terminal_close(
     Ok(())
 }
 
-/// The terminals the shell has open.
+/// The terminals the shell has open, with the shells the host kept from before the app was
+/// opened again.
+///
+/// # Errors
+///
+/// None. The signature is what a command that waits takes.
 #[tauri::command]
-pub fn terminal_list(terminals: State<'_, Arc<Terminals>>) -> Vec<Listed> {
-    terminals.list()
+pub async fn terminal_list(
+    terminals: State<'_, Arc<Terminals>>,
+    session: State<'_, Session>,
+) -> Result<Vec<Listed>, String> {
+    terminals::restore_host(&session, &terminals).await;
+    Ok(terminals.list())
 }
 
 #[cfg(test)]

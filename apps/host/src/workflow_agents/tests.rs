@@ -587,3 +587,73 @@ fn the_spawned_runner_works_until_the_host_stops() {
     runtime.block_on(working).expect("the runner stops");
     assert!(started, "no agent started");
 }
+
+/// The project's activity rows, oldest first, as kind, goal and words.
+fn logged(rig: &Rig) -> Vec<(String, String, String)> {
+    let mut rows = crate::agents::activity::page(&rig.root, PROJECT, 0).items;
+    rows.reverse();
+    rows.into_iter()
+        .map(|row| (row.kind, row.goal, row.text))
+        .collect()
+}
+
+fn entry(kind: &str, goal: &str, text: &str) -> (String, String, String) {
+    (kind.to_owned(), goal.to_owned(), text.to_owned())
+}
+
+#[test]
+fn a_run_is_logged_once_as_started_and_once_as_saved() {
+    let host = Host::new(ANSWERS);
+    let rig = &host.rig;
+    let agents = host.agents();
+    rig.start("research", &["market_research", "competitor_research"]);
+    let mut runner = rig.runner(agents.clone());
+    runner.pass(&rig.store()).expect("a pass");
+    let mut runner = rig.runner(agents);
+    rig.until(&mut runner, |rig| {
+        !rig.proposals().0.is_empty() && rig.live() == 0
+    });
+    rig.start("planning", &[]);
+    rig.until(&mut runner, |rig| rig.live() == 0);
+    assert_eq!(
+        logged(rig),
+        [
+            entry("run_started", "Research", "Research started"),
+            entry("run_saved", "Research", "Research saved"),
+            entry("run_started", "Overview", "Overview started"),
+            entry("run_saved", "Overview", "Overview saved"),
+            entry("run_started", "Planning", "Planning started"),
+            entry("run_saved", "Planning", "Planning saved"),
+        ]
+    );
+}
+
+#[test]
+fn a_run_that_fails_is_logged_as_failed_with_no_agent_words() {
+    let host = Host::new(DIES);
+    let rig = &host.rig;
+    rig.start("planning", &[]);
+    let mut runner = rig.runner(host.agents());
+    rig.until(&mut runner, |rig| !rig.held().is_empty());
+    runner.pass(&rig.store()).expect("a pass");
+    assert_eq!(
+        logged(rig),
+        [
+            entry("run_started", "Planning", "Planning started"),
+            entry("run_failed", "Planning", "Planning failed"),
+        ]
+    );
+}
+
+#[test]
+fn a_run_whose_agent_is_refused_is_logged_as_failed_only() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    *fake.refusing.lock().unwrap() = Some("token sk-abc: refused");
+    rig.start("planning", &[]);
+    rig.runner(fake).pass(&rig.store()).expect("a pass");
+    assert_eq!(
+        logged(&rig),
+        [entry("run_failed", "Planning", "Planning failed")]
+    );
+}

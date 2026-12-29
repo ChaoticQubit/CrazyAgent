@@ -23,6 +23,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
   "projects.roadmap": ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" }),
   "project_policy.shell": ok(null),
+  "agent_desk.activity": ok({ items: [], more: false }),
   ...fixtures,
 });
 const commandCalls = (plugin) => plugin.calls.filter(([name]) => name === "projects.commands");
@@ -142,4 +143,24 @@ test("with the overview refused the commands are not asked for and one retry is 
   const { desktop } = await plugin.renderBoth(AT);
   assert.deepEqual(commandCalls(plugin), []);
   assert.equal(actions(desktop.page).filter((id) => id === "retry").length, 1);
+});
+
+const copies = (page) => actions(page).filter((id) => id.startsWith("copy-line:"));
+
+test("every command shown whole has Copy right after its text, in the desktop app only", async () => {
+  const items = [line("make build"), line("a && b", "chaining"), line("make \u202eod", "hidden_character")];
+  const { pages } = await onInstall(listed(items, "7"));
+  const nodes = pages.desktop.page.nodes;
+  assert.deepEqual(copies(pages.desktop.page), ["copy-line:0", "copy-line:1"]);
+  for (const at of nodes.keys()) {
+    if (nodes[at].component.action?.id.startsWith("copy-line:")) assert.equal(nodes[at - 1].component.kind, "text");
+  }
+  assert.ok(drawn(pages.desktop.page).includes("make  od"), "a hidden character is drawn as a space");
+  assert.deepEqual(copies(pages.tui.page), []);
+});
+
+test("Copy stays where Run is turned off", async () => {
+  const { pages } = await onInstall(ok({ items: [line("make")], mode: "off", version: "3" }));
+  assert.deepEqual(copies(pages.desktop.page), ["copy-line:0"]);
+  assert.deepEqual(runs(pages.desktop.page), []);
 });

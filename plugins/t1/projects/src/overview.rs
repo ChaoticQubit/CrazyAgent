@@ -381,5 +381,6 @@ pub(crate) fn forget(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal>
     }
     storage::remove(host, format!("{COUNTER}{project}"))?;
     storage::remove(host, format!("{REFRESH}{project}"))?;
+    storage::remove(host, format!("{}{project}", crate::commands::MODE))?;
     Ok(())
 }

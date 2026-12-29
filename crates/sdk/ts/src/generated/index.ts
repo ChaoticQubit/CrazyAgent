@@ -343,6 +343,7 @@ export const CAPABILITIES: readonly Capability[] = [
   projects.OVERVIEW_REFRESH,
   projects.OVERVIEW,
   projects.COMMANDS,
+  projects.SAVE_COMMAND_MODE,
   projects.OVERVIEW_SAVE,
   projects.OVERVIEW_ACCEPT,
   projects.OVERVIEW_REJECT,
