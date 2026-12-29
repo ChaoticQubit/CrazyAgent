@@ -2899,6 +2899,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 24] = [
         permissions: &[
             "agent_desk.confirm",
             "agent_desk.read",
+            "model.events",
             "model.read",
             "model.write",
             "project_policy.read",
