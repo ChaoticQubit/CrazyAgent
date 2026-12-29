@@ -968,7 +968,7 @@ fn github_grants() -> &'static Grants {
 }
 
 #[test]
-fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
+fn a_page_queues_a_github_sign_in_and_only_the_owner_clones_or_publishes() {
     let root = tempfile::tempdir().unwrap();
     let dispatch = over(root.path(), github_grants(), &Arc::new(Serving::new()));
     dispatch
@@ -991,14 +991,14 @@ fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
         "{}",
     );
     assert_eq!(idle["output"]["state"], "idle", "{idle}");
-    let unready = call(
+    let idle = call(
         &dispatch,
         "screen",
         Phase::Render,
         "github.publish",
         r#"{"project":"p"}"#,
     );
-    assert_eq!(unready["refusal"]["code"], "github_not_ready", "{unready}");
+    assert_eq!(idle["output"]["step"], "not_started", "{idle}");
     let clone = call(
         &dispatch,
         "screen",

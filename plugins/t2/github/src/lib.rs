@@ -4,12 +4,16 @@
 extern crate alloc;
 
 mod account;
+mod create;
+mod ignore;
+mod publish;
 mod repos;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::account::Live;
+use crate::publish::Approval;
 use sdk::Refusal;
 use sdk::generated::github::{
     CloneStatus, Ended, OwnerList, Plan, PromptAnswer, Publish, RepoPage, RuleChoice, RuleReport,
@@ -99,7 +103,7 @@ fn measured(inputs: &[Input<'_>]) -> Result<(), Refusal> {
 }
 
 /// The GitHub plugin's server for the `github` stem. The sign-in by device code or a pasted
-/// token, the account, signing out, the list of repositories and cloning one work; every
+/// token, the account, signing out, the list of repositories, cloning one and publishing work; every
 /// other verb measures its inputs and refuses.
 pub struct Github {
     sign_in: bool,
@@ -201,100 +205,123 @@ impl Serve for Github {
         answer(&[])
     }
 
-    /// Serves github.publish_start. Output: the refusal of [`answer`].
+    /// Serves github.publish_start. Inputs: the project and the plan. Output: nothing once
+    /// the look at the project is queued.
     fn publish_start(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
         plan: Plan,
     ) -> Result<(), Refusal> {
-        answer(&[
+        measured(&[
             Input::Text(&project, PROJECT_BYTES_MAX),
             Input::Text(&plan.owner, OWNER_BYTES_MAX),
             Input::Text(&plan.name, NAME_BYTES_MAX),
             Input::Text(&plan.description, DESCRIPTION_BYTES_MAX),
-        ])
+        ])?;
+        publish::start(&mut Live(host), &project, plan)
     }
 
-    /// Serves github.publish. Output: the refusal of [`answer`].
+    /// Serves github.publish. Input: the project. Output: how its publish stands.
     fn publish(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<Publish, Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        publish::publish(&Live(host), &project)
     }
 
-    /// Serves github.publish_approve. Output: the refusal of [`answer`].
+    /// Serves github.publish_approve. Inputs: the project and all the sheet showed. Output:
+    /// nothing once the publish is queued.
     fn publish_approve(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
         account: String,
         full_name: String,
-        _is_private: bool,
+        is_private: bool,
         description: String,
-        _docs: bool,
-        _sends: String,
+        docs: bool,
+        sends: String,
         older: Vec<String>,
-        _older_count: u32,
+        older_count: u32,
         lines: String,
     ) -> Result<(), Refusal> {
-        answer(&[
+        measured(&[
             Input::Text(&project, PROJECT_BYTES_MAX),
             Input::Text(&account, OWNER_BYTES_MAX),
             Input::Text(&full_name, FULL_NAME_BYTES_MAX),
             Input::Text(&description, DESCRIPTION_BYTES_MAX),
             Input::List(&older, FINDINGS_MAX, PATH_BYTES_MAX),
             Input::Lines(&lines),
-        ])
+        ])?;
+        let approval = Approval {
+            account,
+            full_name,
+            is_private,
+            description,
+            docs,
+            sends,
+            older,
+            older_count,
+            lines,
+        };
+        publish::approve(&mut Live(host), &project, approval)
     }
 
-    /// Serves github.publish_exclude. Output: the refusal of [`answer`].
+    /// Serves github.publish_exclude. Inputs: the project and a file that blocks its publish.
+    /// Output: nothing once a new look is queued.
     fn publish_exclude(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
         path: String,
     ) -> Result<(), Refusal> {
-        answer(&[
+        measured(&[
             Input::Text(&project, PROJECT_BYTES_MAX),
             Input::Text(&path, PATH_BYTES_MAX),
-        ])
+        ])?;
+        publish::exclude(&mut Live(host), &project, &path)
     }
 
-    /// Serves github.publish_recheck. Output: the refusal of [`answer`].
+    /// Serves github.publish_recheck. Input: the project. Output: nothing once a new look is
+    /// queued.
     fn publish_recheck(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        publish::recheck(&mut Live(host), &project)
     }
 
-    /// Serves github.publish_continue. Output: the refusal of [`answer`].
+    /// Serves github.publish_continue. Input: the project. Output: nothing once the step it
+    /// stopped at is queued again.
     fn publish_continue(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        publish::go_on(&mut Live(host), &project)
     }
 
-    /// Serves github.publish_discard. Output: the refusal of [`answer`].
+    /// Serves github.publish_discard. Input: the project. Output: nothing.
     fn publish_discard(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        publish::discard(&mut Live(host), &project)
     }
 
     /// Serves github.prompt. Output: the refusal of [`answer`].
@@ -390,10 +417,14 @@ impl Serve for Github {
         _caller: &'static str,
         now_ms: u64,
     ) -> Result<Option<Work>, Refusal> {
-        match account::take(&mut Live(host), self.sign_in, now_ms)? {
-            Some(work) => Ok(Some(work)),
-            None => repos::take(&mut Live(host)),
+        let mut kernel = Live(host);
+        if let Some(work) = account::take(&mut kernel, self.sign_in, now_ms)? {
+            return Ok(Some(work));
         }
+        if let Some(work) = repos::take(&mut kernel)? {
+            return Ok(Some(work));
+        }
+        publish::take(&mut kernel, now_ms)
     }
 
     /// Serves github.run. Input: the job. Output: what it learned.
@@ -410,9 +441,10 @@ impl Serve for Github {
                 PROJECT_BYTES_MAX,
             ),
         ])?;
-        match repos::owns(&work.job) {
-            true => repos::run(&mut Live(host), work),
-            false => account::run(&mut Live(host), work),
+        match work.job.as_str() {
+            job if repos::owns(job) => repos::run(&mut Live(host), work),
+            job if publish::owns(job) => publish::run(&mut Live(host), work),
+            _ => account::run(&mut Live(host), work),
         }
     }
 
@@ -431,9 +463,10 @@ impl Serve for Github {
             ),
             Input::Text(ended.code.as_deref().unwrap_or_default(), WORD_BYTES_MAX),
         ])?;
-        match repos::owns(&ended.job) {
-            true => repos::finish(&mut Live(host), ended),
-            false => account::finish(&mut Live(host), ended),
+        match ended.job.as_str() {
+            job if repos::owns(job) => repos::finish(&mut Live(host), ended),
+            job if publish::owns(job) => publish::finish(&mut Live(host), ended),
+            _ => account::finish(&mut Live(host), ended),
         }
     }
 }

@@ -168,9 +168,22 @@ struct SignIn {
     pasted: bool,
 }
 
+/// The account signed in: its login and id, how it signed in and what its token may do. No
+/// scope is known for a token GitHub names none for.
+#[derive(Debug, Clone)]
 pub(crate) struct Account {
     pub(crate) login: String,
+    pub(crate) user_id: u64,
+    pub(crate) scopes: Vec<String>,
     method: SignInMethod,
+}
+
+impl Account {
+    /// Whether the token is known to lack a scope. Input: the scopes that would do.
+    pub(crate) fn lacks(&self, covering: &[&str]) -> bool {
+        let held = |scope: &String| covering.contains(&scope.as_str());
+        !self.scopes.is_empty() && !self.scopes.iter().any(held)
+    }
 }
 
 pub(crate) fn text_of(value: &Json, name: &str) -> String {
@@ -298,6 +311,14 @@ fn method_word(pasted: bool) -> &'static str {
 pub(crate) fn account(kernel: &dyn Kernel) -> Result<Option<Account>, Refusal> {
     Ok(stored(kernel, ACCOUNT_KEY)?.map(|value| Account {
         login: text_of(&value, "login"),
+        user_id: number_of(&value, "user_id"),
+        scopes: value
+            .field("scopes")
+            .and_then(Json::items)
+            .into_iter()
+            .flatten()
+            .filter_map(|scope| scope.as_text().map(String::from))
+            .collect(),
         method: match text_of(&value, "method") == "token" {
             true => SignInMethod::Token,
             false => SignInMethod::Device,
