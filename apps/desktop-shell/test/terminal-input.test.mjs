@@ -86,7 +86,8 @@ function node(tag) {
     querySelector: () => null,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 600, height: 400 }),
     contains: () => true,
-    scrollIntoView() {},
+    scrolled: 0,
+    scrollIntoView() { this.scrolled += 1; },
   };
 }
 
@@ -159,4 +160,9 @@ test("Terminal only hides the box, and Message box only hides Paste", async () =
   assert.equal(typed.find((each) => each.textContent === "Paste").hidden, false);
   const only = await boxed("box");
   assert.equal(only.find((each) => each.textContent === "Paste").hidden, true);
+});
+
+test("opening a terminal brings the box into sight with it", async () => {
+  const typed = await boxed("box");
+  assert.ok(typed.composer.scrolled > 0);
 });

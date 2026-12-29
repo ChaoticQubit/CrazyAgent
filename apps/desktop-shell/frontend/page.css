@@ -626,6 +626,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .terminal-screen { height: 320px; border-radius: var(--radius-control); background: var(--terminal-bg); }
 .terminal-composer { display: flex; gap: var(--space-2); align-items: flex-end; }
 .terminal-composer[hidden] { display: none; }
+.settings-theme.settings-terminal { justify-items: stretch; max-width: 560px; }
 .terminal-composer > .textarea { flex: 1 1 0; min-width: 0; min-height: 0; resize: none; }
 .terminal-box [hidden] { display: none; }
 .frame-main:has(> [data-plugin="agents-ui"] .ui-fill) { overflow: hidden; padding: var(--space-3) var(--space-4); }

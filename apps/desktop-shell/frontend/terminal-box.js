@@ -174,7 +174,8 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
   function reveal() {
     if (parts === null || !parts.box.isConnected) return;
     fit();
-    parts.screen.scrollIntoView({ block: "end" });
+    const { form } = parts.composer;
+    (form.hidden ? parts.screen : form).scrollIntoView({ block: "end" });
   }
 
   const terminals = createTerminals({
