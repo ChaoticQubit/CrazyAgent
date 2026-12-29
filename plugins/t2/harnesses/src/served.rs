@@ -1,4 +1,3 @@
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -11,9 +10,6 @@ use sdk::generated::programs::{self, Program};
 use sdk::generated::storage;
 
 use crate::spec::{self, Harness, PATH_BYTES_MAX};
-
-/// The storage key prefix of the file the owner chose for a harness.
-const PATH_KEY: &str = "path/";
 
 /// What the served calls read and write through the bound host.
 pub(crate) trait Shelf {
@@ -68,44 +64,30 @@ struct State {
     path: Option<String>,
     version: Option<String>,
     chosen: bool,
+    gone: bool,
 }
 
-fn kept_of(harness: &Harness, found: &[Program]) -> Result<Vec<String>, Refusal> {
-    let paths: Vec<&str> = found.iter().map(|one| one.path.as_str()).collect();
-    Ok(spec::kept(harness, &paths, &[])
-        .map_err(failed)?
-        .into_iter()
-        .map(String::from)
-        .collect())
+fn paths(found: &[Program]) -> Vec<&str> {
+    found.iter().map(|one| one.path.as_str()).collect()
 }
 
 fn state(host: &mut dyn Shelf, harness: &Harness) -> Result<State, Refusal> {
-    let program = harness.programs[0];
-    let found = host.find(program)?;
-    let candidates = kept_of(harness, &found)?;
-    let stored = host
-        .get(&format!("{PATH_KEY}{}", harness.id))?
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    let chosen = stored.is_some();
-    let path = match stored {
-        Some(saved) => candidates.iter().find(|one| **one == saved).cloned(),
-        None => candidates.first().cloned(),
-    };
-    let version = path.as_ref().and_then(|path| {
+    let found = host.find(harness.programs[0])?;
+    let saved = host.get(&spec::path_key(harness))?;
+    let found_paths = paths(&found);
+    let running = spec::running(harness, &found_paths, saved.as_deref()).map_err(failed)?;
+    let version = running.path.and_then(|path| {
         found
             .iter()
-            .find(|one| one.path == *path)
+            .find(|one| one.path == path)
             .and_then(|one| one.version.clone())
     });
-    assert!(
-        path.is_none() || !candidates.is_empty(),
-        "a path is a candidate"
-    );
     Ok(State {
-        candidates,
-        path,
+        path: running.path.map(String::from),
+        candidates: running.candidates.into_iter().map(String::from).collect(),
         version,
-        chosen,
+        chosen: saved.is_some(),
+        gone: running.gone,
     })
 }
 
@@ -122,6 +104,7 @@ pub(crate) fn list(host: &mut dyn Shelf) -> Result<Vec<HarnessRow>, Refusal> {
                 path: state.path,
                 version: state.version,
                 chosen: state.chosen,
+                gone: state.gone,
             })
         })
         .collect()
@@ -140,7 +123,7 @@ pub(crate) fn versions(host: &mut dyn Shelf, id: &str) -> Result<HarnessVersions
 }
 
 /// Looks for one harness again. Inputs: the host and the id. Output: the candidates, the
-/// file that would run it, none when the chosen one is gone, and whether one was chosen.
+/// file that would run it, whether one was chosen and whether the chosen one is gone.
 pub(crate) fn find(host: &mut dyn Shelf, id: &str) -> Result<HarnessFound, Refusal> {
     let harness = known(id)?;
     let state = state(host, harness)?;
@@ -149,6 +132,7 @@ pub(crate) fn find(host: &mut dyn Shelf, id: &str) -> Result<HarnessFound, Refus
         candidates: state.candidates,
         path: state.path,
         chosen: state.chosen,
+        gone: state.gone,
     })
 }
 
@@ -162,15 +146,14 @@ pub(crate) fn choose(
     path: Option<String>,
 ) -> Result<HarnessFound, Refusal> {
     let harness = known(id)?;
-    let key = format!("{PATH_KEY}{}", harness.id);
+    let key = spec::path_key(harness);
     match path {
         Some(path) => {
             if path.len() > PATH_BYTES_MAX {
                 return Err(failed(spec::PATH_TOO_LONG));
             }
             let found = host.find(harness.programs[0])?;
-            let kept = kept_of(harness, &found)?;
-            let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
+            let kept = spec::kept(harness, &paths(&found), &[]).map_err(failed)?;
             spec::chosen(harness, &path, &kept).map_err(failed)?;
             host.put(&key, path.into_bytes())?;
         }

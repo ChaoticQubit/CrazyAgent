@@ -1,3 +1,5 @@
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The id names no harness in the catalog.
@@ -307,6 +309,51 @@ pub fn chosen(harness: &Harness, path: &str, kept: &[&str]) -> Result<(), &'stat
     } else {
         Err(PATH_NOT_FOUND)
     }
+}
+
+/// The id the harnesses plugin keeps its storage under.
+pub const PLUGIN: &str = "harnesses";
+
+/// The storage key of the file the owner chose for a harness. Input: the harness. Output:
+/// the key.
+pub fn path_key(harness: &Harness) -> String {
+    format!("path/{}", harness.id)
+}
+
+/// Which file of a harness runs, out of what a search of this computer found.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Running<'a> {
+    /// The found paths the harness may use, as [`kept`] keeps them.
+    pub candidates: Vec<&'a str>,
+    /// The file that runs, none when the search found no usable one.
+    pub path: Option<&'a str>,
+    /// Whether the owner chose a file the search no longer finds, so another runs.
+    pub gone: bool,
+}
+
+/// Decides which file of a harness runs: the owner's chosen one while the search finds it,
+/// else the first found. Inputs: the harness, the paths the search finds now and the stored
+/// choice. Output: the decision, or the code of [`kept`].
+pub fn running<'a>(
+    harness: &Harness,
+    found: &[&'a str],
+    saved: Option<&[u8]>,
+) -> Result<Running<'a>, &'static str> {
+    let candidates = kept(harness, found, &[])?;
+    let chosen = saved
+        .and_then(|saved| core::str::from_utf8(saved).ok())
+        .and_then(|saved| Some((checked(saved).ok()?, saved)))
+        .and_then(|(shape, saved)| {
+            candidates
+                .iter()
+                .copied()
+                .find(|one| same_path(shape, saved, one))
+        });
+    Ok(Running {
+        path: chosen.or_else(|| candidates.first().copied()),
+        gone: saved.is_some() && chosen.is_none(),
+        candidates,
+    })
 }
 
 #[cfg(test)]

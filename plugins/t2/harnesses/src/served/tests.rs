@@ -75,7 +75,7 @@ fn a_chosen_file_is_kept_and_cleared_and_emits() {
     let mut memory = two_codex();
     let found = choose(&mut memory, "codex", Some(String::from("/opt/b/codex"))).unwrap();
     assert_eq!(found.path.as_deref(), Some("/opt/b/codex"));
-    assert!(found.chosen);
+    assert!(found.chosen && !found.gone);
     assert_eq!(found.candidates, ["/opt/a/codex", "/opt/b/codex"]);
     let versions = versions(&mut memory, "codex").unwrap();
     assert_eq!(versions.installed.as_deref(), Some("2.0.0"));
@@ -111,12 +111,15 @@ fn a_file_the_search_does_not_return_is_refused_and_saves_nothing() {
 }
 
 #[test]
-fn a_chosen_file_that_is_gone_is_not_replaced_by_another() {
+fn a_chosen_file_that_is_gone_gives_way_to_the_first_found_and_says_so() {
     let mut memory = two_codex();
     choose(&mut memory, "codex", Some(String::from("/opt/b/codex"))).unwrap();
     memory.found.pop();
     let found = find(&mut memory, "codex").unwrap();
-    assert_eq!(found.path, None);
-    assert!(found.chosen);
+    assert_eq!(found.path.as_deref(), Some("/opt/a/codex"));
+    assert!(found.chosen && found.gone);
     assert_eq!(found.candidates, ["/opt/a/codex"]);
+    let row = &list(&mut memory).unwrap()[1];
+    assert!(row.gone && row.path == found.path);
+    assert_eq!(row.version.as_deref(), Some("1.0.0"));
 }

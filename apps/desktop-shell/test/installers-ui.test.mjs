@@ -5,7 +5,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 const PAGE = { page: "harnesses" };
 const RULES = { mode: "check_and_update", when: "on_button", online: "off", install: "on" };
 const ended = (id, at, extra = {}) => ({ id, ok: true, code: null, output: "", ended_ms: String(at), ...extra });
-const harness = (id, name, path = null) => ({ id, name, path, version: path === null ? null : "1.2.0", chosen: false });
+const harness = (id, name, path = null) => ({ id, name, path, version: path === null ? null : "1.2.0", chosen: false, gone: false });
 const found = (page, id) => page.nodes.map((node) => node.component).find((component) => component.id === id);
 const tool = (id, path = null, installable = true) => ({ id, path, version: path === null ? null : "3", installable });
 
@@ -126,6 +126,15 @@ test("a saved setting says nothing more than the new choice", async () => {
   const { plugin, draw } = await open({}, { "installer.save_settings": ok(null) });
   await plugin.act("save:mode", RULES);
   assert.ok(!texts(await draw()).some((line) => /saved|save/iu.test(line)));
+});
+
+test("the page says whether the file it shows is the chosen one or the chosen one is gone", async () => {
+  const row = (gone) => ({ ...harness("claude-code", "Claude Code", "/bin/claude"), chosen: true, gone });
+  const kept = texts(await (await open({ rows: [row(false)] })).draw());
+  assert.ok(kept.includes("You chose this file."), kept.join(" | "));
+  const gone = texts(await (await open({ rows: [row(true)] })).draw());
+  assert.ok(gone.includes("The file you chose is gone."), gone.join(" | "));
+  assert.ok(!gone.includes("You chose this file."), gone.join(" | "));
 });
 
 test("a chosen file is one the search still offers", async () => {

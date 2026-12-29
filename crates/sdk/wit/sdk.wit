@@ -1180,6 +1180,7 @@ interface harness-types {
     path: option<string>,
     version: option<string>,
     chosen: bool,
+    gone: bool,
   }
 
   record harness-found {
@@ -1187,6 +1188,7 @@ interface harness-types {
     candidates: list<string>,
     path: option<string>,
     chosen: bool,
+    gone: bool,
   }
 
   record harness-versions {
