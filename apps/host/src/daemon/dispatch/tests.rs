@@ -1022,4 +1022,7 @@ fn a_page_queues_a_github_sign_in_and_only_the_owner_clones_or_publishes() {
         approve["refusal"]["code"], "capability_needs_owner",
         "{approve}"
     );
+    let rule = r#"{"project":"p","rule":"wiki_off","on":false}"#;
+    let rule = call(&dispatch, "screen", Phase::Act, "github.set_rule", rule);
+    assert_eq!(rule["refusal"]["code"], "capability_needs_owner", "{rule}");
 }
