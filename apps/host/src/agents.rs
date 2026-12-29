@@ -48,6 +48,7 @@ mod diff;
 mod editor_message;
 mod finished;
 mod git;
+pub(crate) mod graph;
 pub(crate) mod host;
 mod kept;
 mod land;
@@ -133,6 +134,11 @@ pub trait Projects: Send + Sync {
     /// answers them. Input: the project id. Output: them, or the refusal, on which no agent
     /// starts.
     fn launch_paths(&self, project: &str) -> Result<LaunchPaths, Refusal>;
+
+    /// The ids of every project the host has, or none when they cannot be read or named.
+    fn all(&self) -> Option<Vec<String>> {
+        None
+    }
 }
 
 /// The account one agent runs as.
@@ -232,6 +238,7 @@ pub struct AgentCaps {
     accounts: Arc<dyn Accounts>,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
+    graphs: graph::Graphs,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
 }
@@ -254,6 +261,7 @@ impl AgentCaps {
             projects,
             accounts: accounts.into(),
             desk: None,
+            graphs: graph::Graphs::default(),
             ready_within: typing::READY_WITHIN,
             held: Mutex::new(Held {
                 records,
@@ -1160,7 +1168,7 @@ impl AgentCaps {
             role,
             session,
         } = asked;
-        let access = self.projects.launch_paths(&project)?.policy().access;
+        let paths = self.projects.launch_paths(&project)?;
         let git = self.git(&root);
         git.worktrees_folder().map_err(failed)?;
         let (base, target) = match Self::landing_of(held, &project)?.branch {
@@ -1198,7 +1206,7 @@ impl AgentCaps {
             landed_on: None,
             started_from: Some(base),
             session: Some(session),
-            own_branch: access != AgentAccess::Sandboxed,
+            own_branch: paths.policy().access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;
         if role == Role::Workflow {
@@ -1210,6 +1218,7 @@ impl AgentCaps {
             .checkout(&record, &Self::worktree(&record))
             .map_err(failed)
             .and_then(|()| {
+                self.place_graph(&record, &Self::worktree(&record), paths.hidden_folders());
                 if record.own_branch {
                     own_branch::give(
                         &record.root,
