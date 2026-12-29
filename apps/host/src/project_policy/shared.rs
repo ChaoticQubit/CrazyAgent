@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -21,10 +21,13 @@ const MISSING: &str = "shared_folders_missing";
 /// The refusal of a chosen folder that is a link.
 const LINKED: &str = "shared_folders_link";
 
-/// The most bytes of git's untracked listing.
+/// The most bytes of names one git listing keeps.
 const LISTING_BYTES_MAX: u64 = 4 * 1024 * 1024;
 
-/// The longest git may take to list the untracked paths.
+/// The most bytes of one record of a git listing.
+const RECORD_BYTES_MAX: u64 = 8 * 1024;
+
+/// The longest git may take to answer one listing.
 const LISTING_TIME: Duration = Duration::from_secs(20);
 
 const LISTING_POLL: Duration = Duration::from_millis(5);
@@ -50,22 +53,42 @@ pub(crate) fn refusal(error: &SandboxError) -> Option<&'static str> {
 }
 
 /// Every path below `root` git does not track, ignored or not, a wholly untracked folder
-/// once with a closing `/`. Input: the project folder. Output: the paths, or `None` when the
-/// folder holds no repository, git fails, runs over its bounds or names a path that is not
-/// UTF-8, so no unanswered listing reads as nothing to keep out.
+/// once with a closing `/`, and each submodule's folder, which git lists nothing inside,
+/// without one. Input: the project folder. Output: the paths, or `None` when the folder holds
+/// no repository, git fails, runs over its bounds or names a path that is not UTF-8, so no
+/// unanswered listing reads as nothing to keep out.
 pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
+    let others = ["ls-files", "-z", "--others", "--directory"];
+    let mut listed = listing(root, &others, 0, |entry| Some(entry))?;
+    let mut modules = listing(root, &["ls-files", "-z", "--stage"], 0, |entry| {
+        let tab = entry.iter().position(|byte| *byte == b'\t')?;
+        entry.starts_with(b"160000 ").then(|| &entry[tab + 1..])
+    })?;
+    modules.dedup();
+    listed.append(&mut modules);
+    Some(listed)
+}
+
+/// Runs one git listing in `root` within [`LISTING_TIME`], reading records that end in the
+/// byte `end` and keeping what `pick` takes from each. Inputs: the project folder, git's
+/// arguments, the closing byte and the choice of each record. Output: the kept names, or
+/// `None` when git fails, runs late, ends a record short, names a path that is not UTF-8 or
+/// the kept names pass [`LISTING_BYTES_MAX`].
+fn listing(
+    root: &Path,
+    arguments: &[&str],
+    end: u8,
+    pick: fn(&[u8]) -> Option<&[u8]>,
+) -> Option<Vec<String>> {
     let mut command = tracked_git(root).ok()??;
-    command
-        .args(["ls-files", "-z", "--others", "--directory"])
-        .stdout(Stdio::piped());
+    command.args(arguments).stdout(Stdio::piped());
     let mut child = kernel_processes::spawn_gate::spawn(&mut command).ok()?;
     let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut source = stdout.take(LISTING_BYTES_MAX + 1);
-        let read = source.read_to_end(&mut bytes);
-        let _ = std::io::copy(&mut source.into_inner(), &mut std::io::sink());
-        read.map(|_| bytes)
+        let mut source = BufReader::new(stdout);
+        let kept = records(&mut source, end, pick);
+        let _ = std::io::copy(&mut source, &mut std::io::sink());
+        kept
     });
     let deadline = Instant::now() + LISTING_TIME;
     let status = loop {
@@ -79,17 +102,38 @@ pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
             }
         }
     };
-    let bytes = reader.join().ok()?.ok()?;
-    if !status?.success() || bytes.len() as u64 > LISTING_BYTES_MAX {
-        return None;
-    }
-    match bytes.split_last() {
-        None => Some(Vec::new()),
-        Some((0, body)) => body
-            .split(|byte| *byte == 0)
-            .map(|name| String::from_utf8(name.to_vec()).ok())
-            .collect(),
-        Some(_) => None,
+    let kept = reader.join().ok()?;
+    if status?.success() { kept } else { None }
+}
+
+fn records(
+    source: &mut impl BufRead,
+    end: u8,
+    pick: fn(&[u8]) -> Option<&[u8]>,
+) -> Option<Vec<String>> {
+    let mut kept = Vec::new();
+    let mut bytes = 0;
+    let mut record = Vec::new();
+    loop {
+        record.clear();
+        let read = source
+            .by_ref()
+            .take(RECORD_BYTES_MAX)
+            .read_until(end, &mut record)
+            .ok()?;
+        if read == 0 {
+            return Some(kept);
+        }
+        if record.pop() != Some(end) {
+            return None;
+        }
+        if let Some(name) = pick(&record) {
+            bytes += name.len() as u64 + 1;
+            if bytes > LISTING_BYTES_MAX {
+                return None;
+            }
+            kept.push(String::from_utf8(name.to_vec()).ok()?);
+        }
     }
 }
 

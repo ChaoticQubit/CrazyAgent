@@ -255,3 +255,57 @@ fn a_project_shell_reads_everything_whatever_agents_share() {
         assert_eq!(shell_reads(&folders, &paths), everything, "{scope:?}");
     }
 }
+
+fn repository(at: &Path, file: &str) {
+    fs::create_dir_all(at.join(file).parent().unwrap()).unwrap();
+    git(at, &["init", "-q"]);
+    fs::write(at.join(file), "value").unwrap();
+    git(at, &["add", file]);
+    git(at, &["commit", "-q", "-m", "one"]);
+}
+
+#[test]
+fn a_submodule_is_kept_out_unless_its_top_folder_is_shared() {
+    let inside = ["mod/data/x", "libs/mod/data/x"];
+    let rows: [(SharedScope, &[&str], [bool; 2]); 4] = [
+        (SharedScope::None, &[], [false, false]),
+        (SharedScope::Chosen, &["data"], [false, false]),
+        (SharedScope::Chosen, &["mod", "libs"], [true, true]),
+        (SharedScope::All, &[], [true, true]),
+    ];
+    for (scope, chosen, open) in rows {
+        let folders = prepared();
+        let project = folders.project.clone();
+        for module in ["mod", "libs/mod"] {
+            repository(&project.join(module), "tracked");
+            git(&project, &["add", module]);
+        }
+        git(&project, &["commit", "-q", "-m", "modules"]);
+        for file in inside {
+            fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+            fs::write(project.join(file), "value").unwrap();
+        }
+        let paths = choice(scope, SharedAccess::ReadOnly, chosen);
+        let installed = build(&folders, &paths).unwrap();
+
+        let read = inside.map(|file| reads(&installed, &project.join(file)));
+        assert_eq!(read, open, "{scope:?} {chosen:?}");
+    }
+}
+
+#[test]
+fn read_write_never_opens_a_folder_that_holds_another_checkout() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    git(&project, &["worktree", "add", "-q", "--detach", "wt"]);
+    repository(&project.join("repo"), "code");
+    repository(&project.join("data/repo"), "code");
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+
+    for file in ["wt/src/main", "repo/code", "data/repo/code", "data/x"] {
+        assert!(reads(&installed, &project.join(file)), "{file}");
+        assert!(!writes(&installed, &project.join(file)), "{file}");
+    }
+    assert!(writes(&installed, &project.join("models/x")));
+}
