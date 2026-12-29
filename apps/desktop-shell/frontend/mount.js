@@ -13,6 +13,7 @@ const HANDLERS = Object.freeze({
   tab: { events: ["click"], needs: null },
   arrows: { events: ["keydown"], needs: null },
   popup: { events: ["click", "keydown", "focusout"], needs: null },
+  overlay: { events: ["keydown", "mousedown", "click"], needs: "act" },
 });
 const LINK_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "data"]);
 const CONTROL_TAGS = new Set(["button", "input", "select", "textarea", "a", "summary"]);
@@ -104,6 +105,7 @@ export function createMount(document, container, host) {
   const held = new Map();
   const recs = new WeakMap();
   const menus = openMenus(document);
+  const returns = [];
 
   function control(node) {
     return node.on !== null || CONTROL_TAGS.has(node.tag) || CONTROL_ROLES.has(node.attrs.role);
@@ -197,6 +199,106 @@ export function createMount(document, container, host) {
     list[next % list.length]?.focus();
   }
 
+  /** Whether the frame's own overlay holds this page, which then keeps the keys and focus. */
+  function framed() {
+    for (let at = container; at !== null && at !== undefined; at = at.parentNode) {
+      if (at.className?.split(" ").includes("overlay-panel")) return true;
+    }
+    return false;
+  }
+
+  /** The controls of a dialog that Tab goes round, a closed menu or fold holding only its title. */
+  function stops(rec, found = []) {
+    const { tag, attrs, on, arg } = rec.node;
+    const reached = CONTROL_TAGS.has(tag) ? attrs.tabindex !== "-1" : attrs.tabindex === "0";
+    if (reached && attrs.disabled === undefined) found.push(rec.element);
+    const shut = on === "popup" && held.get(arg.id).value !== "true";
+    for (const kid of shut ? rec.kids.slice(0, 1) : rec.kids) stops(kid, found);
+    return found;
+  }
+
+  function closer(rec, id) {
+    const { on, arg, attrs } = rec.node;
+    if (on === "act" && arg.id === id && attrs.disabled === undefined) return arg;
+    for (const kid of rec.kids) {
+      const found = closer(kid, id);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+
+  /** A dialog's own events. Its keys stop here, Tab goes round its controls, and Esc or a
+   * press that began and ended on the backdrop runs what its close button runs, if it names
+   * one. */
+  function modal(rec, type, event) {
+    if (framed()) return;
+    if (type === "mousedown") {
+      rec.pressed = event.target === rec.element;
+      if (rec.pressed) event.preventDefault();
+      return;
+    }
+    if (type === "keydown") {
+      event.stopPropagation();
+      if (event.isComposing) return;
+      if (event.key === "Tab") {
+        event.preventDefault();
+        const list = stops(rec);
+        const at = list.indexOf(document.activeElement);
+        const from = at < 0 && event.shiftKey ? 0 : at;
+        list[(from + (event.shiftKey ? -1 : 1) + list.length) % list.length]?.focus();
+        return;
+      }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+    } else if (!rec.pressed || event.target !== rec.element) return;
+    const close = closer(rec, rec.node.arg.close);
+    if (close !== null) act(close);
+  }
+
+  function dialogs(rec, found = []) {
+    if (rec.node.on === "overlay") found.push(rec);
+    for (const kid of rec.kids) dialogs(kid, found);
+    return found;
+  }
+
+  /** Moves the focus only when a dialog opens or closes, or when a redraw dropped it out of
+   * the open one. An opened dialog takes it and a closed one gives it back to the control
+   * that had it. Input: the focused control before the draw. */
+  function keepModal(was) {
+    if (framed()) return;
+    const open = dialogs(root);
+    const opened = open.length > returns.length;
+    let back = null;
+    while (returns.length < open.length) returns.push({ name: was?.name ?? null, element: document.activeElement });
+    while (returns.length > open.length) back = returns.pop();
+    const top = open.at(-1);
+    const inner = top === undefined || opened || back !== null ? null : swapped(top, was);
+    const at = document.activeElement;
+    const lost = !at || at === document.body || !at.isConnected
+      || (within(container, at) && top !== undefined && !within(top.element, at));
+    if (back !== null && (lost || at === container)) {
+      const again = back.name === null ? null : find(root, back.name);
+      (again ?? (back.element?.isConnected ? back.element : null))?.focus();
+    }
+    if (top !== undefined && (opened || !within(top.element, document.activeElement))) {
+      if (opened || lost || back !== null) top.kids[0].element.focus();
+    }
+    if (top !== undefined) returns.at(-1).kind = top.kids[0].node.cls;
+    if (inner !== null) find(top, inner)?.focus();
+  }
+
+  /** A drawer and the confirm that takes its place share one entry: the confirm remembers
+   * the drawer's control, and the returning drawer is given its name. Inputs: the top
+   * dialog and the focused control before the draw. Output: the name to focus, or null. */
+  function swapped(top, was) {
+    const entry = returns.at(-1);
+    const kind = top.kids[0].node.cls;
+    if (entry.kind === undefined || entry.kind === kind) return null;
+    const under = entry.under;
+    entry.under = { kind: entry.kind, name: was?.name ?? null };
+    return under?.kind === kind ? under.name : null;
+  }
+
   function step(rec, event) {
     const { id, values, change } = rec.node.arg;
     const at = values.indexOf(held.get(id).value);
@@ -222,6 +324,7 @@ export function createMount(document, container, host) {
       if (event.repeat) return;
     }
     if (on === "popup") return popup(rec, type, event);
+    if (on === "overlay") return modal(rec, type, event);
     if (type === "keydown" && on === "arrows") {
       const handled = Object.hasOwn(STEPS, event.key) || Object.hasOwn(ENDS, event.key);
       if (handled && !event.metaKey && !event.ctrlKey && !event.altKey) step(rec, event);
@@ -355,6 +458,7 @@ export function createMount(document, container, host) {
     if (root === null) {
       root = build(node);
       container.append(root.element);
+      keepModal(was);
       return;
     }
     const patched = patch(root, node);
@@ -362,6 +466,7 @@ export function createMount(document, container, host) {
     root = patched;
     invariant(container.childNodes.length === 1, "the container holds the page");
     refocus(was);
+    keepModal(was);
   }
 
   /** The first drawn field that asks for focus and was not in the page before, or null. */

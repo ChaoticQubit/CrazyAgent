@@ -88,6 +88,8 @@ test("a pool is deleted only after yes", async () => {
   await plugin.act("delete-yes");
   assert.equal(last("model.remove_pool"), undefined);
   await plugin.act("delete:main");
+  const asked = (await plugin.render({ page: "pools" })).page;
+  assert.equal(asked.nodes.find((node) => node.component.kind === "dialog").component.close, "delete-no");
   await plugin.act("delete-no");
   await plugin.act("delete-yes");
   assert.equal(last("model.remove_pool"), undefined);

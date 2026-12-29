@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
@@ -59,6 +60,7 @@ impl AgentCaps {
             return Err(failed("agents_host_stopping"));
         }
         let spec = known_harness(&record.harness).map_err(rejected)?;
+        self.make_room(held)?;
         if held
             .live
             .values()
@@ -94,22 +96,24 @@ impl AgentCaps {
                 given,
                 channel,
             }) => {
-                let codex = record.harness == "codex";
-                let followed = (codex || screen.is_none()).then(|| {
-                    usage::Follower::start(usage::Source {
-                        state_root: self.layout.state_root().to_path_buf(),
-                        runs: Arc::clone(&self.runs),
-                        owner,
-                        run,
-                        account: picked.id,
-                        project: record.project.clone(),
-                        agent: record.id.clone(),
-                        model: picked.model.clone(),
-                        rollouts: codex.then(|| leaves.home.clone()),
-                    })
+                let records = match (record.harness == "codex", screen) {
+                    (true, _) => usage::Records::Rollouts(leaves.home.clone()),
+                    (false, Some(_)) => usage::Records::Transcripts(leaves.home.clone()),
+                    (false, None) => usage::Records::Output,
+                };
+                let followed = usage::Follower::start(usage::Source {
+                    state_root: self.layout.state_root().to_path_buf(),
+                    runs: Arc::clone(&self.runs),
+                    owner,
+                    run,
+                    account: picked.id,
+                    project: record.project.clone(),
+                    agent: record.id.clone(),
+                    model: picked.model.clone(),
+                    records,
                 });
-                let usage = match followed.transpose() {
-                    Ok(usage) => usage,
+                let usage = match followed {
+                    Ok(usage) => Some(usage),
                     Err(code) => {
                         let _ = self.runs.stop(owner, run);
                         drop(credential);
@@ -131,6 +135,7 @@ impl AgentCaps {
                         leaves,
                         _installed: installed,
                         began,
+                        read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
                     },

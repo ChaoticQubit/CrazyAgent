@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bus_gateway::Switches;
 use rusqlite::Connection;
@@ -10,7 +10,7 @@ use sdk::Refusal;
 use sdk::generated::agent_desk::{self, AgentsChanged};
 
 use super::AgentCaps;
-use super::records::State;
+use super::records::{Records, State};
 use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -22,8 +22,9 @@ const PLUGIN: &str = "agents";
 /// How long the watcher rests between two looks.
 const EVERY: Duration = Duration::from_secs(1);
 
-/// One agent as a look found it: its id, its state and when its run started.
-type Seen = (String, State, u64);
+/// One agent as a look found it: its id, its state, when its run started and whether it is
+/// an untouched session.
+type Seen = (String, State, u64, bool);
 
 /// What the last look found, and whether pages are still to be told of it.
 struct Watcher {
@@ -36,7 +37,7 @@ impl Watcher {
     fn new(agents: &AgentCaps) -> Self {
         let held = agents.held();
         Self {
-            seen: states(held.records.all()),
+            seen: states(&held.records),
             owed: false,
         }
     }
@@ -58,8 +59,10 @@ impl Watcher {
     ) -> Result<(), Refusal> {
         let (reaped, found) = {
             let mut held = agents.held();
-            let reaped = agents.reap(&mut held);
-            (reaped, states(held.records.all()))
+            let reaped = agents
+                .reap(&mut held)
+                .and_then(|()| agents.end_unseen(&mut held, Instant::now()));
+            (reaped, states(&held.records))
         };
         if found != self.seen {
             self.seen = found;
@@ -75,9 +78,18 @@ impl Watcher {
     }
 }
 
-fn states<'a>(records: impl Iterator<Item = &'a super::records::Record>) -> Vec<Seen> {
+fn states(records: &Records) -> Vec<Seen> {
     records
-        .map(|record| (record.id.clone(), record.state, record.started_ms))
+        .all()
+        .map(|record| {
+            let untouched = records.untouched(&record.id);
+            (
+                record.id.clone(),
+                record.state,
+                record.started_ms,
+                untouched,
+            )
+        })
         .collect()
 }
 
@@ -119,7 +131,6 @@ mod tests {
     use sdk::generated::agents::{Agent, Provide};
 
     use super::*;
-    use crate::agents::records::Records;
     use crate::agents::tests::Case;
     use crate::poll_support::poll_until;
     use crate::sdk_emit::tests::logged;
