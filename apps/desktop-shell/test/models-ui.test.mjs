@@ -11,7 +11,7 @@ const CATALOG = ok({ providers: [
   { provider: "local", name: "Local models (Ollama)", methods: [entry("url", "Connect a URL", "required", "hidden", "required", "http://127.0.0.1:11434/v1")] },
 ] });
 
-const account = (id, label, more = {}) => ({ id, provider: "openai_api", label, limited: false, signed_in: false, ...more });
+const account = (id, label, more = {}) => ({ id, provider: "openai_api", label, limited: false, five_hour: null, weekly: null, signed_in: false, ...more });
 const profile = (id, more = {}) => ({
   account: id, provider: "openai_api", provider_name: "OpenAI API", method: "api_key", method_label: "Use an API key",
   name: "x", url: "https://api.openai.com/v1", model: "gpt", keyed: true, signed_in: false, ...more,

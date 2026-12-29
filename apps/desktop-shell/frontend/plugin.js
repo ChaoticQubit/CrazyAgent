@@ -116,7 +116,8 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers with set, clear and optionally now, show, and optionally page, target, settled, run when an act ends, an
+ * name, start, timers with set, clear and optionally now, show, and optionally page, target, keep, giving the text to hand
+ * back to a render, settled, run when an act ends, an
  * answer to host calls giving a promise of the reply and whether an act is uncertain, and
  * uncertain, run for such an act) and the keys. Output: the
  * handle with render, act and close, each false once the plugin is stopped or busy. */
@@ -177,7 +178,9 @@ class Running {
       this.stop({ kind: "refused", code: refused });
       return false;
     }
-    return this.start({ type: "render", call: this.next, input });
+    const keep = this.opening.keep?.();
+    const usable = keep !== undefined && checkInput({ ...input, keep }) === null;
+    return this.start({ type: "render", call: this.next, input: usable ? { ...input, keep } : input });
   }
 
   idle() {

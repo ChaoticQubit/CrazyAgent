@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { actions, loadPlugin, texts } from "./fake-host.mjs";
 
 const { createTerminals, sentence, targetForAction } = await import("../frontend/terminals.js");
-const { isCovered } = await import("../frontend/terminal-box.js");
+const { isCovered, screenHeight } = await import("../frontend/terminal-box.js");
 
 const project = { page: "terminals", target: { kind: "project", id: "p1" } };
 
@@ -34,7 +34,7 @@ const settle = () => new Promise((done) => setImmediate(done));
 function rig({ covered = false, listed = [], refuse = null } = {}) {
   const calls = [];
   const channels = [];
-  const box = { rect: [10, 20, 600, 400], viewport: 800, covered, gone: false };
+  const box = { rect: [10, 20, 600, 400], viewport: 800, covered, gone: false, shown: 0 };
   let next = 0;
   const terminals = createTerminals({
     invoke: async (command, args) => {
@@ -52,6 +52,7 @@ function rig({ covered = false, listed = [], refuse = null } = {}) {
     },
     measure: () => (box.gone ? null : { rect: box.rect, viewport: box.viewport, covered: box.covered }),
     draw: () => {},
+    reveal: () => { box.shown += 1; },
   });
   const sent = (command) => calls.filter(([name]) => name === command).map(([, args]) => args);
   const places = (view) => sent("terminal_place").filter((args) => args.view === view);
@@ -119,6 +120,18 @@ test("a refused opening says why and lists nothing", async () => {
   assert.equal(sent("terminal_open").length, 1);
 });
 
+test("a refusal leaves with its screen, so a fixed cause is not said again", async () => {
+  const { terminals, box } = rig({ refuse: "agents_project_no_pool" });
+  terminals.open("term:session:claude-code:p1");
+  await settle();
+  assert.match(terminals.state().message, /has no account pool/u);
+  box.gone = true;
+  await terminals.moved();
+  box.gone = false;
+  await terminals.moved();
+  assert.equal(terminals.state().message, "");
+});
+
 test("terminals the shell still has are listed again and open from their start", async () => {
   const { terminals, sent } = rig({ listed: [{ terminal: "a1", title: "Agent a1", view: null }] });
   await terminals.list();
@@ -142,6 +155,31 @@ function page({ overlay = null, floating = [], over = null } = {}) {
     },
   };
 }
+
+test("opening a terminal brings its box into sight, and a redraw does not", async () => {
+  const { terminals, box } = rig();
+  assert.equal(terminals.state().used, false, "nothing open takes no room");
+  terminals.open("term:agent:a1");
+  assert.equal(terminals.state().used, true, "one that is opening has room to open in");
+  await settle();
+  assert.equal(terminals.state().used, true);
+  assert.equal(box.shown, 2, "again once it is open, when its own buttons have pushed it down");
+  await terminals.moved();
+  terminals.name("a1");
+  assert.equal(box.shown, 2);
+  terminals.open("term:agent:a1");
+  assert.equal(box.shown, 3, "one that is already open is brought back into sight");
+  assert.equal(terminals.open("refresh"), false);
+  assert.equal(box.shown, 3);
+});
+
+test("a terminal takes the rest of the window, and most of it when too little is left", () => {
+  assert.equal(screenHeight(640, 100), 524);
+  assert.equal(screenHeight(608, 269), 323, "what is left is enough, so the whole view stays in sight");
+  assert.equal(screenHeight(608, 410), 364);
+  assert.equal(screenHeight(640, 906), 384);
+  assert.equal(screenHeight(200, 900), 160);
+});
 
 test("anything of the page over the box covers it", () => {
   const clear = page();

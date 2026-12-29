@@ -79,7 +79,7 @@ fn an_os_folder_event_wakes_a_waiter_with_no_refresh() {
     let watch = HomeWatch::start(&home).unwrap();
     let (before, _) = watch.folders();
     std::fs::create_dir(home.join("dropped")).unwrap();
-    let after = watch.wait_changed(before, 5_000).unwrap();
+    let after = watch.wait_changed(before, WAIT_MS_MAX).unwrap();
     assert!(after > before);
     assert_eq!(watch.folders().1, vec!["dropped".to_owned()]);
 }
