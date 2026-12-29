@@ -1,8 +1,9 @@
 use super::{Step, landed, record};
 use crate::agents::AgentCaps;
 use crate::agents::tests::{Case, PLUGIN};
-use crate::daemon::dispatch::tests::over;
+use crate::daemon::dispatch::tests::{logged, over};
 use crate::daemon::dispatch::{Dispatch, Phase, Picking};
+use crate::poll_support::poll_until;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use kernel_storage::fs_home::add;
@@ -12,8 +13,10 @@ use sdk::generated::agents::Provide;
 use sdk::generated::storage;
 use serde_json::{Value, json};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// A store with a saved projects folder and one project, `p1`, kept at `kept` outside it.
 struct Rig {
@@ -150,6 +153,33 @@ impl Rig {
         home::project_pending(&self.db()).unwrap().is_some()
     }
 
+    /// What the project's page is told of its move.
+    fn state(&self) -> Value {
+        let input = br#"{"project":"p1"}"#;
+        let call = "project_policy.move_state";
+        let reply = self
+            .dispatch
+            .call("project-ui", Phase::Render, call, input, None);
+        serde_json::from_slice::<Value>(&reply).unwrap()["output"].clone()
+    }
+
+    /// Starts a copy that nothing waits for, and waits until it ended.
+    fn copy_unwatched(&self) -> Value {
+        let plan = self.plan();
+        let value = json!(["p1", plan["source"], plan["target"], "copy"]).to_string();
+        assert_eq!(self.dispatch.start_move(&value, Duration::ZERO), Ok(true));
+        let over = || !self.pending() && self.state() != "projects_move_copying";
+        assert!(poll_until(Instant::now() + Duration::from_secs(60), || {
+            over() && self.told() == 1
+        }));
+        self.state()
+    }
+
+    /// How often open pages were told that projects changed.
+    fn told(&self) -> i64 {
+        logged(&self.db(), "plugin.projects.ProjectsChanged")
+    }
+
     fn places(&self) -> Vec<String> {
         add::places(&self.db()).unwrap()
     }
@@ -194,8 +224,8 @@ fn a_move_stopped_after_any_step_finishes_at_the_next_start() {
             let before = files(&rig.kept);
             let mut db = rig.db();
             let pending = record(&mut db, "p1", rig.kept.clone(), target.clone(), mode).unwrap();
-            super::land(&rig.home, &pending).unwrap();
-            assert!(landed(&pending));
+            super::land(&db, &rig.home, &pending).unwrap();
+            assert!(landed(&db, &pending).unwrap());
             let serving = Arc::new(Serving::new());
             for step in &Step::ALL[..done] {
                 super::step(*step, &mut db, &rig.agents, &serving, &pending).unwrap();
@@ -351,4 +381,196 @@ fn a_linked_checkout_is_not_copied() {
     assert_eq!(files(&rig.kept), before);
     assert_eq!(rig.folder(), Ok(rig.kept.clone()));
     assert!(!rig.home.join("project").exists() && !rig.pending());
+}
+
+#[test]
+fn a_folder_the_host_did_not_put_there_is_never_taken_for_the_project() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let before = files(&rig.kept);
+    record(
+        &mut rig.db(),
+        "p1",
+        rig.kept.clone(),
+        target.clone(),
+        MoveMode::Copy,
+    )
+    .unwrap();
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("theirs"), "theirs").unwrap();
+    rig.restart();
+    assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+    assert_eq!(files(&rig.kept), before);
+    let theirs = [(PathBuf::from("theirs"), b"theirs".to_vec())];
+    assert_eq!(files(&target), theirs);
+    assert!(!rig.pending());
+}
+
+#[test]
+fn a_moved_folder_is_found_when_its_old_place_is_made_again() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let before = files(&rig.kept);
+    let mut db = rig.db();
+    let kept = rig.kept.clone();
+    let pending = record(&mut db, "p1", kept.clone(), target.clone(), MoveMode::Move).unwrap();
+    super::land(&db, &rig.home, &pending).unwrap();
+    drop(db);
+    fs::create_dir(&kept).unwrap();
+    rig.restart();
+    assert_eq!(rig.folder(), Ok(target.clone()));
+    assert_eq!(files(&target), before);
+    assert!(kept.is_dir() && !rig.pending());
+}
+
+#[test]
+fn a_move_that_landed_but_is_not_finished_says_so_and_finishes_on_the_next_try() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let broken = |bytes: &[u8]| put(&mut rig.db(), "host_policy", "p1", bytes.to_vec());
+    broken(b"not a policy");
+    assert_eq!(rig.move_it("move")["refused"], "projects_move_unfinished");
+    assert_eq!(rig.state(), "projects_move_unfinished");
+    assert!(target.is_dir() && !rig.kept.exists());
+    assert_eq!(rig.plan()["refused"], "projects_move_unfinished");
+    let policy = json!({
+        "policy": null, "read_paths": [], "hidden_paths": [rig.kept.join("secret")], "version": 3,
+    });
+    broken(policy.to_string().as_bytes());
+    assert_eq!(rig.plan()["refused"], "projects_move_inside");
+    assert_eq!(rig.folder(), Ok(target.clone()));
+    assert_eq!(rig.hidden(), json!([target.join("secret")]));
+    assert!(!rig.pending());
+    assert_eq!(rig.state(), "projects_move_finished");
+}
+
+#[test]
+fn a_copy_nobody_waits_for_says_how_it_ended() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let before = files(&rig.kept);
+    assert_eq!(rig.state(), Value::Null);
+    assert_eq!(rig.copy_unwatched(), "projects_move_finished");
+    assert_eq!(rig.folder(), Ok(target.clone()));
+    assert_eq!(files(&target), before);
+}
+
+#[test]
+fn a_copy_left_unfinished_while_nobody_waited_is_not_called_so_once_it_is_done() {
+    let rig = rig();
+    let policy = |bytes: &[u8]| put(&mut rig.db(), "host_policy", "p1", bytes.to_vec());
+    let plan = rig.plan();
+    let value = json!(["p1", plan["source"], plan["target"], "copy"]).to_string();
+    policy(b"not a policy");
+    assert_eq!(rig.dispatch.start_move(&value, Duration::ZERO), Ok(true));
+    let until = Instant::now() + Duration::from_secs(60);
+    assert!(poll_until(until, || rig.told() == 1));
+    assert_eq!(rig.state(), "projects_move_unfinished");
+    let good = json!({ "policy": null, "read_paths": [], "hidden_paths": [], "version": 3 });
+    policy(good.to_string().as_bytes());
+    assert_eq!(rig.plan()["refused"], "projects_move_inside");
+    assert_eq!(rig.state(), "projects_move_finished");
+}
+
+#[test]
+fn a_copy_that_fails_while_nobody_waits_says_why_and_may_be_tried_again() {
+    let rig = rig();
+    let locked = rig.kept.join("notes.txt");
+    let mode = |bits| fs::set_permissions(&locked, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    assert_eq!(rig.copy_unwatched(), "home_permission_denied");
+    mode(0o644);
+    assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+    assert_eq!(fs::read_dir(&rig.home).unwrap().count(), 0);
+    assert_eq!(rig.move_it("copy"), json!({ "done": true }));
+    assert_eq!(rig.state(), Value::Null);
+}
+
+#[test]
+fn a_stopped_copy_leaves_nothing_of_its_own_and_everything_else() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let mut db = rig.db();
+    let kept = rig.kept.clone();
+    let pending = record(&mut db, "p1", kept, target.clone(), MoveMode::Copy).unwrap();
+    drop(db);
+    let token = "0123456789abcdef";
+    let own = format!(".crazyagent-adding-p{:016x}-{token}", pending.exchange);
+    let other = format!(".crazyagent-adding-{token}");
+    for name in [&own, &other] {
+        fs::create_dir(rig.home.join(name)).unwrap();
+        fs::write(rig.home.join(name).join("half"), "x").unwrap();
+    }
+    rig.restart();
+    assert!(!rig.home.join(own).exists());
+    assert!(rig.home.join(other).join("half").is_file());
+    assert_eq!(rig.state(), "projects_move_stopped");
+    assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+}
+
+#[test]
+fn a_project_stays_while_the_projects_folder_is_being_moved() {
+    let rig = rig();
+    let mut db = rig.db();
+    let tx = db.transaction().unwrap();
+    let pending = home::PendingHome {
+        request: "pick-1".into(),
+        exchange: 1,
+        origin: rig.home.clone(),
+        target: rig.state.join("next"),
+        folders: Vec::new(),
+    };
+    home::record_pending(&tx, &pending).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(rig.plan()["refused"], "projects_move_home_moving");
+    assert!(rig.kept.is_dir() && !rig.pending());
+}
+
+#[test]
+fn a_project_that_holds_the_projects_folder_is_neither_moved_nor_copied() {
+    let rig = rig();
+    let inside = rig.kept.join("Projects");
+    fs::create_dir(&inside).unwrap();
+    let mut db = rig.db();
+    let tx = db.transaction().unwrap();
+    home::set_home(&tx, &inside).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(rig.plan()["refused"], "projects_move_holds_home");
+}
+
+#[test]
+fn only_worktrees_outside_the_project_are_counted_however_they_are_linked() {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = temp.path().canonicalize().unwrap().join("project");
+    let inside = origin.join("kept/.git");
+    for (name, link) in [
+        ("a", inside.to_str().unwrap()),
+        ("b", "../../../kept/.git"),
+        ("c", "../../../../beside/.git"),
+        ("d", "/elsewhere/.git"),
+    ] {
+        let note = origin.join(".git/worktrees").join(name);
+        fs::create_dir_all(&note).unwrap();
+        fs::write(note.join("gitdir"), format!("{link}\n")).unwrap();
+    }
+    assert_eq!(super::outside_worktrees(&origin), 2);
+}
+
+#[test]
+fn a_submodule_is_told_from_a_worktree() {
+    for (link, linked, submodule) in [
+        ("/elsewhere/.git/worktrees/x", true, false),
+        ("../.git/modules/x", false, true),
+    ] {
+        let rig = rig();
+        fs::rename(rig.kept.join(".git"), rig.kept.join("kept-git")).unwrap();
+        fs::write(rig.kept.join(".git"), format!("gitdir: {link}\n")).unwrap();
+        let plan = rig.plan();
+        assert_eq!(plan["can_copy"], false, "{link}");
+        assert_eq!(
+            (&plan["linked"], &plan["submodule"]),
+            (&json!(linked), &json!(submodule)),
+            "{link}"
+        );
+    }
 }

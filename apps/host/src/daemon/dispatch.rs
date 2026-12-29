@@ -158,6 +158,8 @@ pub struct Dispatch {
     #[cfg(unix)]
     agents: Option<Arc<AgentCaps>>,
     moving: Mutex<Option<Moving>>,
+    #[cfg(unix)]
+    copying: Arc<std::sync::atomic::AtomicBool>,
     installs: Arc<Installs>,
 }
 
@@ -183,6 +185,8 @@ impl Dispatch {
             #[cfg(unix)]
             agents: None,
             moving: Mutex::new(None),
+            #[cfg(unix)]
+            copying: Arc::default(),
             installs: Arc::default(),
             security,
             state_root,

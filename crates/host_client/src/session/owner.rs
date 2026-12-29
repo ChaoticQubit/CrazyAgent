@@ -419,6 +419,9 @@ impl Session {
         if moving && planned["linked"] == true {
             rows.push(json!(["Linked worktree", "This folder is a git worktree of another repository. After the move, run git worktree repair there with the new path."]));
         }
+        if moving && planned["submodule"] == true {
+            rows.push(json!(["Git submodule", "This folder is a submodule of another repository. After the move, git stops working in it and that repository no longer finds it."]));
+        }
         if let Some(count @ 1..) = planned["worktrees"].as_u64() {
             let (noun, verb, its) = match count {
                 1 => (

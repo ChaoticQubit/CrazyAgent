@@ -251,7 +251,7 @@ fn owing_end() -> Vec<u8> {
 
 /// How many log records of one kind the store holds. Inputs: a connection and the kind.
 /// Output: the number.
-fn logged(db: &rusqlite::Connection, kind: &str) -> i64 {
+pub(super) fn logged(db: &rusqlite::Connection, kind: &str) -> i64 {
     db.query_row(
         "SELECT COUNT(*) FROM state_log WHERE kind = ?1",
         [kind],
