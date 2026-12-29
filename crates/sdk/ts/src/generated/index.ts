@@ -72,6 +72,7 @@ export {
 export const CAPABILITIES: readonly Capability[] = [
   agent_desk.START,
   agent_desk.LIST,
+  agent_desk.GIVEN,
   agent_desk.OUTPUT,
   agent_desk.SEND,
   agent_desk.STOP,
@@ -98,6 +99,7 @@ export const CAPABILITIES: readonly Capability[] = [
   agent_desk.REMOVE_LEFTOVER,
   agents.START,
   agents.LIST,
+  agents.GIVEN,
   agents.OUTPUT,
   agents.SEND,
   agents.STOP,

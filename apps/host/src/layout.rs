@@ -696,6 +696,10 @@ pub(crate) fn agent_sandbox_running(
         None => sandbox,
     };
     let sandbox = paths.applied(&HOST_ACCESS, sandbox, project_root, &layout.state_root)?;
+    let sandbox = match paths.asking() {
+        Some(socket) => sandbox.reach_unix_socket(socket)?,
+        None => sandbox,
+    };
     let settings = saved_settings(layout);
     let installed = InstalledSandbox::install(
         sandbox.limit_sockets(settings.linux_sockets),

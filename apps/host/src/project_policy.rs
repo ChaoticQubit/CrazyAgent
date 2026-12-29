@@ -67,9 +67,22 @@ pub struct LaunchPaths {
     policy: AgentPolicy,
     reads: Vec<String>,
     hidden: Vec<String>,
+    asking: Option<PathBuf>,
 }
 
 impl LaunchPaths {
+    /// Opens the launch's sandbox for one socket: the run's own way to ask the owner. Input:
+    /// the socket. Output: the paths with it.
+    pub(crate) fn reaching(mut self, socket: PathBuf) -> Self {
+        self.asking = Some(socket);
+        self
+    }
+
+    /// The one socket the launch may connect to, none without it.
+    pub(crate) fn asking(&self) -> Option<&Path> {
+        self.asking.as_deref()
+    }
+
     /// The access level, network and toolchain choices of the launch.
     pub(crate) fn policy(&self) -> &AgentPolicy {
         &self.policy
@@ -101,6 +114,7 @@ impl LaunchPaths {
             policy: AgentPolicy::default(),
             reads: Vec::new(),
             hidden: vec![folder.to_owned()],
+            asking: None,
         }
     }
 
@@ -257,6 +271,7 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
         policy: launch_policy(held.policy.as_deref())?,
         reads: held.read_paths,
         hidden: held.hidden_paths,
+        asking: None,
     })
 }
 
