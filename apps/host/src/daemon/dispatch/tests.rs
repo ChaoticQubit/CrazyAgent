@@ -746,8 +746,9 @@ fn removing_a_project_forgets_its_policy_and_keeps_its_folder() {
             &[
                 ("screen", Tier::T1, &["projects.remove"]),
                 ("projects", Tier::T1, &["storage.read", "storage.write"]),
+                ("workflow", Tier::T1, &["storage.read", "storage.write"]),
             ],
-            &[("projects", "projects")],
+            &[("projects", "projects"), ("workflow", "workflow")],
             &PERMISSIONS,
         )
         .unwrap()

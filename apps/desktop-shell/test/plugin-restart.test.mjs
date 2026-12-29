@@ -6,8 +6,9 @@ import { fakeWorker, hostCall, rendered, settled } from "./support.mjs";
 
 const FRONTEND = new URL("../frontend/", import.meta.url);
 const {
-  PLUGIN_CALM_MS, PLUGIN_RESTART_WAITS_MS, PLUGIN_WALL_MS_MAX, openPlugin,
+  HOST_WAIT_MS_MAX, PLUGIN_CALM_MS, PLUGIN_RESTART_WAITS_MS, PLUGIN_WALL_MS_MAX, openPlugin,
 } = await import(new URL("plugin.js", FRONTEND).href);
+const { HELD_MS_MAX } = await import(new URL("press.js", FRONTEND).href);
 
 /** A plugin over a clock the test drives, with a new worker for each start. Input: what to add
  * to the opening. Output: the handle, the workers, what was shown and the clock. */
@@ -208,4 +209,89 @@ test("a press made while a stopped act waits to start again is never sent", () =
   workers[1].reply(page("Kept", [GO]));
   assert.equal(actsOf(workers[0]).length, 1);
   assert.equal(actsOf(workers[1]).length, 0);
+});
+
+const REFUSED = { reply: { refused: { kind: "rejected", code: "agents_no_account" } }, uncertain: false };
+
+/** Runs one act whose host call gets an answer, then stops the draw after it for time. Input:
+ * the answer. Output: how often the change was raised as unconfirmed. */
+async function raisedAfter(answer) {
+  const { handle, send, draw, fire, raised } = opened({ answer: () => Promise.resolve(answer) });
+  draw();
+  assert.equal(handle.act("go", {}), true);
+  send(hostCall(0, 1));
+  await settled();
+  send({ type: "acted", call: 1 });
+  assert.equal(handle.render([]), true);
+  fire();
+  return raised.length;
+}
+
+test("a refusal the draw never showed is raised after the restart, a change that went through is not", async () => {
+  assert.equal(await raisedAfter(REFUSED), 1);
+  assert.equal(await raisedAfter({ reply: { ok: 1 }, uncertain: false }), 0);
+  const declined = { reply: { refused: { kind: "rejected", code: "owner_declined" } }, uncertain: false };
+  assert.equal(await raisedAfter(declined), 0);
+});
+
+test("a refusal that was drawn is not raised by a later slow draw", async () => {
+  const { handle, send, draw, fire, raised } = opened({ answer: () => Promise.resolve(REFUSED) });
+  draw();
+  handle.act("go", {});
+  send(hostCall(0, 1));
+  await settled();
+  send({ type: "acted", call: 1 });
+  handle.render([]);
+  draw();
+  handle.render([]);
+  fire();
+  assert.equal(raised.length, 0);
+});
+
+test("a page that uses up its host wait every time stops after the last wait", async () => {
+  const { send, fire, shown, workers, waits } = opened({ answer: () => new Promise(() => {}) });
+  for (let at = 0; at <= PLUGIN_RESTART_WAITS_MS.length; at += 1) {
+    send(hostCall(0, at));
+    assert.deepEqual(waits(), [HOST_WAIT_MS_MAX]);
+    fire();
+    if (at < PLUGIN_RESTART_WAITS_MS.length) fire();
+  }
+  assert.equal(shown.at(-1).kind, "stopped");
+  assert.equal(workers.length, PLUGIN_RESTART_WAITS_MS.length + 1);
+});
+
+test("an ended worker's late error stops nothing", () => {
+  const { workers, fire, shown, draw } = opened();
+  fire();
+  fire();
+  assert.equal(workers[0].onerror, null);
+  assert.equal(workers[0].onmessageerror, null);
+  draw();
+  assert.equal(shown.at(-1).kind, "drawn");
+});
+
+test("in the frame a press held through a very slow draw is not sent, and the page says so", () => {
+  let at = 0;
+  const armed = [];
+  const timers = {
+    set: (run, ms) => armed.push({ run, ms, live: true }) - 1,
+    clear: (id) => { if (armed[id]) armed[id].live = false; },
+    now: () => at,
+  };
+  const { root, workers, frame } = setup({ places: place({}), hash: "#/home", timers });
+  const press = () => where(root, (node) => node.tag === "button" && node.own === "Go")[0].click();
+  const drawn = { ...page("Kept", [GO]), kinds: ["runs"] };
+  workers[0].reply(drawn);
+  frame.feed(["runs"]);
+  press();
+  at += HELD_MS_MAX + 1;
+  workers[0].reply(drawn);
+  assert.equal(actsOf(workers[0]).length, 0);
+  assert.ok(texts(root).some((text) => text.includes("wasn't sent")));
+
+  frame.feed(["runs"]);
+  press();
+  at += HELD_MS_MAX;
+  workers[0].reply(drawn);
+  assert.equal(actsOf(workers[0]).length, 1);
 });

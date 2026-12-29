@@ -20,6 +20,7 @@ export const PULL_MS = 500;
 export const ACT_DWELL_MS = 300;
 const FROZEN = "This page will not update by itself.";
 const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
+const UNSENT = "That press wasn't sent: the page took too long. Press again if you still want it.";
 const PROJECT_ID_MAX = 256;
 /** Throws when a frame belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
@@ -71,7 +72,7 @@ export function createFrame(env) {
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
   const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => refreshInert() });
-  const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show });
+  const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show, now, unsent: (plugin) => doubt(plugin, UNSENT) });
   const answers = createAnswers({ ask, session: env.session, places, at: () => formatRoute(route), now, changed: () => refreshInert() });
 
   function drawEntry(entry, state) {
@@ -85,30 +86,26 @@ export function createFrame(env) {
     }
   }
 
-  /** Puts the unconfirmed-change notice on a page, or takes it off, as its plugin says.
-   * Dismiss closes it and sends nothing, since the host keeps no change for the window.
-   * Input: the page entry. */
+  /** Puts its plugin's notice on a page, or takes it off when there is none. Dismiss closes it
+   * and sends nothing, since the host keeps no change for the window. Input: the page entry. */
   function warn(entry) {
-    if (entry.plugin.uncertain === (entry.warning !== null)) return;
-    if (!entry.plugin.uncertain) {
-      entry.wrap.removeChild(entry.warning);
-      entry.warning = null;
-      return;
-    }
+    if (entry.warning !== null) entry.wrap.removeChild(entry.warning);
+    entry.warning = null;
+    if (entry.plugin.notice === "") return;
     const dismiss = el("button", "btn", "Dismiss");
     dismiss.setAttribute("type", "button");
     const plugin = entry.plugin;
     dismiss.addEventListener("click", (event) => {
-      if (event.isTrusted === true) doubt(plugin, false);
+      if (event.isTrusted === true) doubt(plugin, "");
     });
     entry.warning = el("div", "frame-notice");
     entry.warning.setAttribute("role", "status");
-    entry.warning.append(el("p", "frame-error", UNCERTAIN), dismiss);
+    entry.warning.append(el("p", "frame-error", plugin.notice), dismiss);
     entry.wrap.append(entry.warning);
   }
 
-  function doubt(plugin, uncertain) {
-    plugin.uncertain = uncertain;
+  function doubt(plugin, notice) {
+    plugin.notice = notice;
     for (const entry of plugin.users) warn(entry);
   }
 
@@ -118,7 +115,7 @@ export function createFrame(env) {
     plugin.stale = true;
     plugin.pressed = null;
     presses.drop(plugin);
-    doubt(plugin, true);
+    doubt(plugin, UNCERTAIN);
   }
 
   function redraw(plugin) {
@@ -161,6 +158,8 @@ export function createFrame(env) {
     if (state.kind === "stopped") ask.drop(plugin);
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
+    if (state.kind === "drawn" && plugin.kinds.some((kind) => plugin.missed.has(kind))) plugin.dirty = true;
+    if (state.kind === "drawn") plugin.missed.clear();
     for (const entry of plugin.users) drawEntry(entry, state);
     if (state.kind === "stopped" && plugin.users.size === 0) retire(plugin);
     if (state.kind !== "drawn") return;
@@ -204,6 +203,7 @@ export function createFrame(env) {
     plugin.last = null;
     plugin.kinds = [];
     plugin.dirty = false;
+    plugin.missed = new Set();
     plugin.acted = false;
     plugin.pressed = null;
     plugin.picks = new Map();
@@ -220,6 +220,7 @@ export function createFrame(env) {
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
+      restarting: (sent) => plugin.users.forEach((entry) => entry.mount.restarted(sent)),
       settled: () => {
         plugin.acted = true;
         plugin.press = null;
@@ -258,7 +259,7 @@ export function createFrame(env) {
       plugin = {
         key, name, page, target: entry.target, title: entry.place.label,
         handle: null, users: new Set(), last: null, kinds: [], dirty: false,
-        stale: false, uncertain: false,
+        stale: false, notice: "",
       };
       plugins.set(key, plugin);
     }
@@ -525,14 +526,16 @@ export function createFrame(env) {
   }
 
   /** Draws again each plugin whose last reply named one of these kinds, and only those. A
-   * plugin still running a call draws once it settles. Input: the kind words. Output: how
-   * many plugins started a draw. */
+   * plugin still running a call draws once it settles, and so does one whose first reply or
+   * next one names a kind that came meanwhile. Input: the kind words. Output: how many plugins
+   * started a draw. */
   function feed(kinds) {
     invariant(Array.isArray(kinds) && kinds.every((kind) => typeof kind === "string"), "kinds are text");
     const named = new Set(kinds);
     let started = 0;
     for (const plugin of plugins.values()) {
-      if (plugin.kinds.some((kind) => named.has(kind)) && redraw(plugin)) started += 1;
+      if (plugin.kinds.some((kind) => named.has(kind))) started += redraw(plugin) ? 1 : 0;
+      else if (plugin.last === null || (plugin.handle?.running() ?? null) !== null) named.forEach((kind) => plugin.missed.add(kind));
     }
     return started;
   }

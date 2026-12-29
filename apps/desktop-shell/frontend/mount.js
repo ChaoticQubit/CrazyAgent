@@ -1,6 +1,6 @@
 import { SVG_NS, SVG_TAGS } from "./icons.js";
 import { pair, same, still } from "./match.js";
-import { collect, resolve, settle } from "./view-inputs.js";
+import { collect, resolve, settle, typedIn } from "./view-inputs.js";
 
 const HANDLERS = Object.freeze({
   retry: { events: ["click"], needs: "retry" },
@@ -130,6 +130,8 @@ export function createMount(document, container, host) {
   const note = reading(document, container);
   const returns = [];
   let before = new Map();
+  let kept = [];
+  let resumed = false;
 
   function control(node) {
     return node.on !== null || CONTROL_TAGS.has(node.tag) || CONTROL_ROLES.has(node.attrs.role);
@@ -149,6 +151,7 @@ export function createMount(document, container, host) {
     const entry = held.get(id);
     invariant(entry !== undefined, `${id} is a held input`);
     entry.value = value;
+    entry.typed = !["fold", "menu", "tabs"].includes(entry.kind);
     draw();
   }
 
@@ -532,11 +535,24 @@ export function createMount(document, container, host) {
   }
 
   return {
+    /** Notes that the page's plugin is being started again, so its next draw gives back what
+     * the owner filled in. An input still holding what an act sent is emptied. Input: the
+     * sent input ids and values. */
+    restarted(sent) {
+      resumed = true;
+      for (const [id, value] of sent) {
+        const entry = held.get(id);
+        if (entry !== undefined && entry.value === value) Object.assign(entry, { value: entry.first, typed: false });
+      }
+      if (sent.length > 0 && root !== null) draw();
+    },
     update(next) {
       tree = next;
       const typed = focused()?.rec.node;
       before = new Map([...held].map(([id, entry]) => [id, entry.value]));
-      settle(tree, held, typed?.on === "type" ? typed.arg.id : undefined);
+      if (resumed) kept = typedIn(held, kept);
+      resumed = false;
+      settle(tree, held, typed?.on === "type" ? typed.arg.id : undefined, kept);
       draw();
       if (!TYPING_TAGS.has(document.activeElement?.tagName)) asking(root)?.focus();
     },

@@ -17,6 +17,7 @@ const signIn = (): Tree =>
 
 let installed: readonly string[] = [];
 let lost: readonly Tree[] = [];
+const searched = new Map<string, boolean>();
 
 /** Whether the project's pool gives any of the harnesses an account. Inputs: the host, the
  * harness ids and the project. Output: null when one gets an account or a read cannot say,
@@ -60,9 +61,22 @@ export const lostNow = (): readonly Tree[] => lost;
 export function forget(): void {
   installed = [];
   lost = [];
+  searched.clear();
 }
 
 const toHarnesses = (): Tree => button("Open Harnesses", "go:settings:harnesses");
+
+/** Whether this computer holds another copy of a harness whose chosen file is gone, searched
+ * for once while the list shows it gone. Inputs: the bound host and the harness id. Output:
+ * the answer, or null when the search cannot say. */
+async function otherCopy(host: Host, id: string): Promise<boolean | null> {
+  const known = searched.get(id);
+  if (known !== undefined) return known;
+  const other = await find(host, id);
+  if (!other.ok) return null;
+  searched.set(id, other.value.candidates.length > 0);
+  return other.value.candidates.length > 0;
+}
 
 /** Reads which harnesses can run. A chosen file that is gone leaves its harness usable while
  * this computer's search finds another copy, which is the one the host starts. Inputs: the
@@ -77,14 +91,14 @@ async function readHarnesses(host: Host): Promise<{ readonly unknown: boolean; r
   const gone: string[] = [];
   let unknown = false;
   for (const harness of listed.value) {
-    if (harness.path !== null) {
-      usable.push(harness.id);
+    if (harness.path !== null || !harness.chosen) {
+      searched.delete(harness.id);
+      if (harness.path !== null) usable.push(harness.id);
       continue;
     }
-    if (!harness.chosen) continue;
-    const other = await find(host, harness.id);
-    if (!other.ok) unknown = true;
-    else if (other.value.candidates.length === 0) gone.push(`The ${harness.name} file you chose is gone.`);
+    const other = await otherCopy(host, harness.id);
+    if (other === null) unknown = true;
+    else if (!other) gone.push(`The ${harness.name} file you chose is gone.`);
     else {
       usable.push(harness.id);
       warnings.push(blocked(`The file you chose for ${harness.name} is gone, so agents run another copy.`, toHarnesses()));

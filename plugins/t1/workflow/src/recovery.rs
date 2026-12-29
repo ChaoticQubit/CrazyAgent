@@ -9,7 +9,9 @@ use crate::head::{
     encode_head, head_identity,
 };
 use crate::serve::RUNS_LIVE_MAX;
-use crate::serve::{GRAPH_CHANGED, emitted, end, failed, load, rejected, run_key};
+use crate::serve::{
+    GRAPH_CHANGED, KEY_PAGES_MAX, emitted, end, failed, key_run, load, rejected, run_key,
+};
 use crate::state::merge;
 use crate::transit::{Event, Outcome, announces};
 use crate::{NAME_BYTES_MAX, VALUE_BYTES_MAX};
@@ -467,6 +469,52 @@ pub fn cancel(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
     let mut items = read(host)?;
     let held = items.len();
     items.retain(|item| item.run != run);
+    if items.len() == held {
+        return Ok(());
+    }
+    write(host, &items)
+}
+
+/// The runs whose head names a project. A head that cannot be read names none. Inputs: the
+/// host and the project. Output: the runs, or the bus refusal.
+fn runs_of(host: &dyn sdk::Host, project: &str) -> Result<Vec<u64>, Refusal> {
+    let mut runs = Vec::new();
+    let mut after: Option<String> = None;
+    for _ in 0..KEY_PAGES_MAX {
+        let page = storage::keys(host, after.clone())?;
+        for key in &page.keys {
+            let Some(run) = key_run(key) else {
+                continue;
+            };
+            let Some(bytes) = storage::get(host, key.clone())? else {
+                continue;
+            };
+            if head_identity(&bytes).is_ok_and(|identity| identity.project == project) {
+                runs.push(run);
+            }
+        }
+        if !page.more {
+            return Ok(runs);
+        }
+        after = page.keys.last().cloned();
+    }
+    Err(failed("workflow_resume_pages"))
+}
+
+/// Cancels every run of a project, running, paused or failed, and takes its entries off the
+/// banner, all or nothing. Inputs: the host and the project.
+///
+/// # Errors
+///
+/// The refusal of a cancel or of the bus.
+pub fn forget_project(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal> {
+    for run in runs_of(host, project)? {
+        cancel(host, run)?;
+        keep_code(host, run, None)?;
+    }
+    let mut items = read(host)?;
+    let held = items.len();
+    items.retain(|item| item.project != project);
     if items.len() == held {
         return Ok(());
     }

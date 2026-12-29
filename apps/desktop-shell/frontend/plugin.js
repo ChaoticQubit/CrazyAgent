@@ -122,16 +122,17 @@ export function stoppedPage(title, stop) {
 
 /** Opens a plugin in its own worker and starts its first render with the client's keys.
  * A name that is not a bundle name starts no worker. Inputs: the opening (title, modifier,
- * name, start, timers with set, clear and optionally now, show, and optionally page, target, keep, giving the text to hand
+ * name, start, timers with set, clear and optionally now, show, and optionally restarting, run with the sent inputs before a new worker, page, target, keep, giving the text to hand
  * back to a render, settled, run when an act ends, an
  * answer to host calls giving a promise of the reply and whether an act is uncertain, and
  * uncertain, run for such an act) and the keys. Output: the
  * handle with render and act, each false once the plugin is stopped or busy, running, which names
  * the call it is on, and close. A call stopped for time shows nothing new: after a wait of
  * PLUGIN_RESTART_WAITS_MS a new worker draws with the same keys, an act is raised as uncertain and
- * never sent again, and only the stop after the last wait shows the stopped page. From a stopped
+ * never sent again, and only the stop after the last wait shows the stopped page. A stopped draw
+ * that would have shown a refused change raises it as uncertain too. From a stopped
  * act to the next draw, running answers "act", so no press is kept for later. The waits count
- * again after PLUGIN_CALM_MS without a time stop. */
+ * again when a call starts PLUGIN_CALM_MS or more after the last time stop. */
 export function openPlugin(opening, keys) {
   const title = pluginTitle(opening.title);
   if (!NAME.test(opening.name)) {
@@ -159,6 +160,8 @@ class Running {
   restarts = 0;
   stoppedAt = null;
   unseen = false;
+  owed = false;
+  sent = [];
 
   constructor(title, opening) {
     invariant(title.length > 0, "the title is drawable");
@@ -227,7 +230,8 @@ class Running {
     this.next += 1;
     this.call = {
       call: message.call, render: message.type === "render", timer: null, since: 0, ran: 0, waited: 0,
-      hostCalls: 0, waiting: 0, asks: 0, asking: 0,
+      hostCalls: 0, waiting: 0, asks: 0, asking: 0, began: this.now(), refused: false, failed: false,
+      inputs: Object.entries(message.inputs ?? {}),
     };
     this.arm(this.call);
     this.worker.postMessage(message);
@@ -278,6 +282,8 @@ class Running {
     if (message.type === "acted") {
       const wrong = { kind: "refused", code: "ui_plugin_message" };
       if (call.render) return this.stop(wrong);
+      this.owed ||= call.refused;
+      if (call.hostCalls > 0 && !call.failed) this.sent.push(...call.inputs);
       this.settle();
       return this.opening.settled?.();
     }
@@ -286,6 +292,8 @@ class Running {
     if (!verdict.ok) return this.stop({ kind: "refused", code: verdict.code });
     this.settle();
     this.unseen = false;
+    this.owed = false;
+    this.sent = [];
     this.opening.show({ kind: "drawn", reply: verdict.reply });
   }
 
@@ -305,6 +313,9 @@ class Running {
     this.turn(call, () => { call.waiting += 1; });
     this.opening.answer(call.render ? "render" : "act", message, () => this.hold(call)).then((answer) => {
       if (answer.uncertain) this.opening.uncertain?.();
+      const refusal = answer.reply.refused;
+      call.failed ||= refusal !== undefined;
+      call.refused ||= refusal !== undefined && refusal.code !== "owner_declined";
       if (this.done || this.call !== call) return;
       this.turn(call, () => { call.waiting -= 1; });
       this.reply(message.id, answer.reply);
@@ -342,9 +353,12 @@ class Running {
   rest() {
     invariant(this.call !== null, "only a running call takes too long");
     const now = this.now();
-    if (this.stoppedAt !== null && now - this.stoppedAt >= PLUGIN_CALM_MS) this.restarts = 0;
+    if (this.stoppedAt !== null && this.call.began - this.stoppedAt >= PLUGIN_CALM_MS) this.restarts = 0;
     if (this.restarts >= PLUGIN_RESTART_WAITS_MS.length) return false;
     const acted = !this.call.render;
+    const unshown = acted || this.owed;
+    this.owed = false;
+    this.opening.restarting?.(this.sent.splice(0));
     this.drop();
     this.pause = this.opening.timers.set(() => {
       this.pause = null;
@@ -354,7 +368,7 @@ class Running {
     this.restarts += 1;
     this.stoppedAt = now;
     this.unseen ||= acted;
-    if (acted) this.opening.uncertain?.();
+    if (unshown) this.opening.uncertain?.();
     return true;
   }
 
@@ -378,6 +392,8 @@ class Running {
     if (this.call !== null) this.opening.timers.clear(this.call.timer);
     this.call = null;
     this.worker.onmessage = null;
+    this.worker.onerror = null;
+    this.worker.onmessageerror = null;
     this.worker.terminate();
   }
 }

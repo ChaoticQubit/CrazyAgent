@@ -73,11 +73,13 @@ export async function placeOf(host: Host, place: Shown, read: Map<string, Transc
 }
 
 /** The task of an agent whose program was not ready for it in time, to copy into its
- * terminal. Inputs: the bound host and the shown agent. Output: the note, or nothing. */
-export async function untyped(host: Host, agent: Agent | undefined): Promise<Tree[]> {
+ * terminal. Inputs: the bound host and the shown agent. Output: the note or nothing, and null
+ * when the host would not say whether there is one. */
+export async function untyped(host: Host, agent: Agent | undefined): Promise<Tree[] | null> {
   if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
   const read = await given(host, agent.id);
-  if (!read.ok || !read.value.unsent) return [];
+  if (!read.ok) return null;
+  if (!read.value.unsent) return [];
   return [stack(
     el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed: copy it into the terminal.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),

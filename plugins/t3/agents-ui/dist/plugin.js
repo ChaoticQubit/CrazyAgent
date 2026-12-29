@@ -1194,10 +1194,11 @@ async function placeOf(host      , place       , read                         , 
   return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
 }
 
-async function untyped(host      , agent                   )                  {
+async function untyped(host      , agent                   )                         {
   if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
   const read = await given(host, agent.id);
-  if (!read.ok || !read.value.unsent) return [];
+  if (!read.ok) return null;
+  if (!read.value.unsent) return [];
   return [stack(
     el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed: copy it into the terminal.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
@@ -2065,6 +2066,7 @@ const signIn = ()       =>
 
 let installed                    = [];
 let lost                  = [];
+const searched = new Map                 ();
 
 async function refusals(host      , harnesses                   , project        )                              {
   const codes = new Set        ();
@@ -2099,9 +2101,19 @@ const lostNow = ()                  => lost;
 function forget()       {
   installed = [];
   lost = [];
+  searched.clear();
 }
 
 const toHarnesses = ()       => button("Open Harnesses", "go:settings:harnesses");
+
+async function otherCopy(host      , id        )                          {
+  const known = searched.get(id);
+  if (known !== undefined) return known;
+  const other = await find(host, id);
+  if (!other.ok) return null;
+  searched.set(id, other.value.candidates.length > 0);
+  return other.value.candidates.length > 0;
+}
 
 async function readHarnesses(host      )                                                                                  {
   const listed = await list(host);
@@ -2111,14 +2123,14 @@ async function readHarnesses(host      )                                        
   const gone           = [];
   let unknown = false;
   for (const harness of listed.value) {
-    if (harness.path !== null) {
-      usable.push(harness.id);
+    if (harness.path !== null || !harness.chosen) {
+      searched.delete(harness.id);
+      if (harness.path !== null) usable.push(harness.id);
       continue;
     }
-    if (!harness.chosen) continue;
-    const other = await find(host, harness.id);
-    if (!other.ok) unknown = true;
-    else if (other.value.candidates.length === 0) gone.push(`The ${harness.name} file you chose is gone.`);
+    const other = await otherCopy(host, harness.id);
+    if (other === null) unknown = true;
+    else if (!other) gone.push(`The ${harness.name} file you chose is gone.`);
     else {
       usable.push(harness.id);
       warnings.push(blocked(`The file you chose for ${harness.name} is gone, so agents run another copy.`, toHarnesses()));
@@ -2350,12 +2362,13 @@ async function agentsPage(host      , project        )                       {
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
     ...work.map((agent) => agentRow(agent, drawn, now)),
   ];
+  const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
-    ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
+    ...(note ?? []),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
     ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
@@ -2372,7 +2385,7 @@ async function agentsPage(host      , project        )                       {
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 

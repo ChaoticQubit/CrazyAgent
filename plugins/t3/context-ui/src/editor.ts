@@ -36,7 +36,7 @@ const fresh = (project: string | null): Editor => ({
 let held = fresh(null);
 
 function field(turn: number, at: number): string {
-  return `text-${turn}-${at}`;
+  return `text-${at}-${turn}`;
 }
 
 /** The text the owner sees in the fields an action sent, or what was drawn when it sent none. */

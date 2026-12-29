@@ -3,7 +3,8 @@ use crate::serving::Serving;
 use crate::workflow_host::write;
 use bus_gateway::AllOn;
 use crazyagent_plugin_workflow::recovery::{
-    DISMISSED, RECOVERY_MAX, RUN_FAILED, recovery_banner, recovery_dismiss, recovery_retry,
+    CANCELLED, DISMISSED, RECOVERY_MAX, RUN_FAILED, forget_project, recovery_banner,
+    recovery_dismiss, recovery_retry,
 };
 use crazyagent_plugin_workflow::{Delta, encode_delta, serve};
 use rusqlite::Connection;
@@ -227,4 +228,46 @@ fn a_full_record_lets_a_failed_run_end() {
     }
     assert_eq!(banner(&mut db, &serving, "p1").len(), RECOVERY_MAX);
     assert_eq!(ended(&db), ["end"]);
+}
+
+#[test]
+fn a_removed_project_runs_end_and_leave_the_shared_record() {
+    let (_root, mut db, serving) = rig();
+    for _ in 0..RECOVERY_MAX {
+        failed_planning(&mut db, &serving);
+    }
+    let running = start(
+        &mut db,
+        &serving,
+        "planning",
+        encode_delta(&Delta { sets: Vec::new() }),
+    );
+    let other = write(&mut db, &AllOn, &serving, &workflow::START, |host| {
+        let input = encode_delta(&Delta { sets: Vec::new() });
+        serve::start(host, "p2".to_owned(), "planning".to_owned(), input)
+    })
+    .unwrap();
+
+    write(&mut db, &AllOn, &serving, &workflow::CANCEL, |host| {
+        forget_project(host, "p1")
+    })
+    .unwrap();
+
+    assert!(banner(&mut db, &serving, "p1").is_empty());
+    assert_eq!(ended(&db).len(), RECOVERY_MAX + 1);
+    assert!(ended(&db).iter().all(|reason| reason == CANCELLED));
+    let left = write(&mut db, &AllOn, &serving, &workflow::RESUME, |host| {
+        Ok((
+            serve::status(host, running),
+            serve::status(host, other).is_ok(),
+        ))
+    })
+    .unwrap();
+    assert_eq!(
+        left.0.map(|_| ()),
+        Err(Refusal::Rejected {
+            code: "workflow_run_unknown".to_owned(),
+        })
+    );
+    assert!(left.1, "another project's run stays");
 }

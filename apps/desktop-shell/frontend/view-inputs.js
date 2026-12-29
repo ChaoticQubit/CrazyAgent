@@ -276,19 +276,63 @@ function renamed(inputs, held) {
   return found;
 }
 
+const COUNTER = /[.-]\d+$/u;
+const TYPED_KINDS = new Set(["field", "select", "segmented", "switch"]);
+export const KEPT_TYPED_MAX = 64;
+
+/** Which actions read each input, and which inputs save on a pick. Inputs: the node and the
+ * two collections to fill. */
+function usesOf(node, takers, saving) {
+  const { arg } = node;
+  if (arg?.change) saving.add(arg.id);
+  for (const id of arg?.inputs ?? []) takers.set(id, [...(takers.get(id) ?? []), arg.id]);
+  for (const kid of node.kids) usesOf(kid, takers, saving);
+}
+
+/** Whether an input is one the owner filled in before: the same kind and the same name less a
+ * trailing counter, read by one of the same actions. Inputs: the kept entry, the input and
+ * the actions that read it. Output: a boolean. */
+function samePlace(kept, input, takers) {
+  if (kept.kind !== input.kind || kept.id.replace(COUNTER, "") !== input.id.replace(COUNTER, "")) return false;
+  if (kept.takers.length === 0) return takers.length === 0 && kept.id === input.id;
+  return takers.some((action) => kept.takers.includes(action));
+}
+
+/** What the owner had filled in and the page has not taken, to give back after its plugin is
+ * started again. Inputs: the held values and what was already kept. Output: the newest
+ * KEPT_TYPED_MAX entries. */
+export function typedIn(held, kept) {
+  const found = [...held].filter(([, entry]) => entry.typed).map(([id, entry]) => ({ ...entry, id }));
+  const fresh = kept.filter((old) => found.every((entry) => !samePlace(old, entry, entry.takers)));
+  return [...fresh, ...found].slice(-KEPT_TYPED_MAX);
+}
+
 /** Brings the held values up to date with a new view tree: a new input starts at its first
  * value, a held value stays while its first value is unchanged, a pick the choices no longer
  * offer falls back to the selected choice, and an input the tree no longer holds is dropped.
- * The field being typed in keeps a changed value whatever its first value becomes. Inputs:
- * the tree, the map of input id to {first, value} and the focused input's id, if any. */
-export function settle(tree, held, typing) {
+ * The field being typed in keeps a changed value whatever its first value becomes. A kept
+ * entry goes back into the input of its place when that starts from what it started from, or
+ * from nothing while the page only echoed the owner, and leaves kept either way. Inputs:
+ * the tree, the map of input id to {first, value}, the focused input's id, if any, and kept. */
+export function settle(tree, held, typing, kept = []) {
   const next = new Map();
   const inputs = inputsOf(tree, []);
   const olds = renamed(inputs, held);
+  const takers = new Map();
+  const saving = new Set();
+  usesOf(tree, takers, saving);
   for (const input of inputs) {
     invariant(!next.has(input.id), "input ids are unique");
-    const value = settled(input, held.get(input.id) ?? olds.get(input.id), typing);
-    next.set(input.id, { first: input.first, value, title: input.title });
+    const old = held.get(input.id) ?? olds.get(input.id);
+    const readers = takers.get(input.id) ?? [];
+    const at = kept.findIndex((entry) => samePlace(entry, input, readers));
+    const [was] = at < 0 ? [] : kept.splice(at, 1);
+    const back = was !== undefined && (was.first === input.first || (input.first === "" && was.first === was.value));
+    const choice = input.kind === "select" || input.kind === "segmented";
+    let value = settled(input, old, typing);
+    if (back) value = choice ? offeredValue(input, was.value) : was.value;
+    const typed = !saving.has(input.id) && TYPED_KINDS.has(input.kind) && (back || (old?.typed === true && old.value === value));
+    next.set(input.id, { first: input.first, value, title: input.title, kind: input.kind, takers: readers, typed });
   }
   held.clear();
   for (const [id, entry] of next) held.set(id, entry);

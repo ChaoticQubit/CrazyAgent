@@ -448,10 +448,49 @@ test("a chosen file that is gone is said, and holds a start back only when no ot
   assert.deepEqual(fieldIds(unread), ["task.0"], "a read that cannot say stops nothing");
 });
 
+test("a gone file's other copy is searched for once per change of the choice", async () => {
+  let listed = ok([chosen("claude-code", null)]);
+  let searches = 0;
+  for (const answer of [found("/bin/claude"), found()]) {
+    searches = 0;
+    listed = ok([chosen("claude-code", null)]);
+    const plugin = await loadPlugin("agents-ui", fixtures({
+      "harness.list": () => listed,
+      "harness.find": () => (searches += 1, answer),
+    }));
+    const first = texts(await draw(plugin));
+    assert.deepEqual(texts(await draw(plugin)), first);
+    await draw(plugin);
+    assert.equal(searches, 1);
+    listed = ok([{ ...chosen("claude-code", null), chosen: false }]);
+    await draw(plugin);
+    listed = ok([chosen("claude-code", null)]);
+    await draw(plugin);
+    assert.equal(searches, 2);
+  }
+});
+
 test("a chosen file that is gone is read again until it is fixed", async () => {
   let listed = ok([chosen("claude-code", null)]);
   const plugin = await loadPlugin("agents-ui", fixtures({ "harness.list": () => listed, "harness.find": found("/bin/claude") }));
   await draw(plugin);
   listed = ok([harness("claude-code")]);
   assert.ok(!texts(await draw(plugin)).some((text) => text.includes("you chose")));
+});
+
+test("a refused read of the untyped task is asked again until it answers", async () => {
+  const running = only({ ...agent("ag-1", "running"), terminal: true });
+  let given = refused("host_store_busy");
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.given": () => given, "agent_desk.list": running }));
+  await plugin.render({ page: "agents", target });
+  await plugin.act("pick:ag-1");
+  const drawn = () => plugin.render({ page: "agents", target });
+  const noted = (reply) => reply.page.nodes.some((node) => node.component.id === "untyped.ag-1");
+  const unread = await drawn();
+  assert.equal(noted(unread), false);
+  assert.ok(unread.kinds.includes("clock.Tick"), JSON.stringify(unread.kinds));
+  given = ok({ chunks: [], more: false, unsent: true });
+  const read = await drawn();
+  assert.equal(noted(read), true);
+  assert.ok(!read.kinds.includes("clock.Tick"), JSON.stringify(read.kinds));
 });

@@ -156,7 +156,7 @@ test("a stale save shows what landed, keeps the draft, and Keep mine saves it", 
   await plugin.act("save", { "text-0-0": "mine" });
   const page = (await plugin.render(process)).page;
   assert.ok(texts(page).includes("theirs"));
-  assert.deepEqual(values(page), { "text-1-0": "mine" });
+  assert.deepEqual(values(page), { "text-0-1": "mine" });
   assert.ok(actions(page).includes("reload"));
   await plugin.act("save", values(page));
   assert.deepEqual(plugin.calls.at(-1)[1], { project: "p1", agent: null, chunks: ["mine"], version: "9" });
@@ -175,8 +175,8 @@ test("Settings > Process reads the app text and seeds the default only after a p
   assert.deepEqual(nodes(asked, "markdown").map((node) => node.text), ["The process"]);
   assert.ok(nodes(asked, "text").every((node) => node.text !== "The process"), "the default process is drawn once, as a document");
   await plugin.act("use", {});
-  assert.deepEqual(values((await plugin.render(input)).page), { "text-1-0": "The process" });
-  await plugin.act("save", { "text-1-0": "The process" });
+  assert.deepEqual(values((await plugin.render(input)).page), { "text-0-1": "The process" });
+  await plugin.act("save", { "text-0-1": "The process" });
   assert.deepEqual(plugin.calls.at(-1), ["context.save_process_text", { project: null, agent: null, chunks: ["The process"], version: "3" }]);
 });
 

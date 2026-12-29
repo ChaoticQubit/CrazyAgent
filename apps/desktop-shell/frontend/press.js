@@ -1,4 +1,5 @@
 export const POINTER_MS_MAX = 1_000;
+export const HELD_MS_MAX = 5_000;
 
 function within(node, root) {
   for (let at = node; at !== null && at !== undefined; at = at.parentNode) if (at === root) return true;
@@ -7,10 +8,11 @@ function within(node, root) {
 
 /** Keeps the owner's presses while pages draw. A page is not drawn under the pointer while its
  * button is down, for at most POINTER_MS_MAX, and one press made while the page's plugin draws
- * waits for that draw, then is sent once if the page still offers the same control. Inputs: the
- * document, the timers, plugins, which lists the open ones, and show, which draws a state.
+ * waits for that draw, then is sent once if the page still offers the same control and it was
+ * made at most HELD_MS_MAX ago. Inputs: the document, the timers, plugins, which lists the open
+ * ones, show, which draws a state, now, and unsent, run for a press that got too old.
  * Output: began, late, wait, hold, send and drop. */
-export function createPresses({ document, timers, plugins, show }) {
+export function createPresses({ document, timers, plugins, show, now, unsent }) {
   const waiting = new Map();
   const held = new Map();
   let down = null;
@@ -84,11 +86,16 @@ export function createPresses({ document, timers, plugins, show }) {
       return true;
     },
 
-    /** Sends the kept press once its page is drawn, or drops it when the page no longer
-     * offers it. Input: the plugin. */
+    /** Sends the kept press once its page is drawn, or drops it when it is too old or the
+     * page no longer offers it. Input: the plugin. */
     send(plugin) {
       const press = held.get(plugin);
       if (press === undefined) return;
+      if (now() - press.at > HELD_MS_MAX) {
+        held.delete(plugin);
+        unsent(plugin);
+        return;
+      }
       const offered = press.offered();
       if (offered && plugin.handle?.running() === "render") return;
       held.delete(plugin);
