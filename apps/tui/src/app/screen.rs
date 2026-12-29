@@ -38,6 +38,30 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+/// A value the owner decides on as the terminal may draw it: every character that cannot be
+/// seen or that reorders the text is written out as its code. Input: the text. Output: the
+/// text, with its line breaks.
+pub(super) fn spelled(text: &str) -> String {
+    ::ui::visible_text(text)
+        .replace(FOCUS_MARK, "")
+        .replace('\t', " ")
+}
+
+/// One row of a sheet. Only its first line starts at the edge, so no value can look like a
+/// row of its own. Inputs: the label, the value and the width. Output: its lines.
+pub(super) fn fact(label: &str, value: &str, width: usize) -> Vec<Line<'static>> {
+    const INDENT: &str = "  ";
+    let room = width.saturating_sub(INDENT.len()).max(1);
+    let lines = wrap(&format!("{label}: {value}"), room).into_iter();
+    lines
+        .enumerate()
+        .map(|(at, line)| match at {
+            0 => Line::raw(line),
+            _ => Line::raw([INDENT, &line].concat()),
+        })
+        .collect()
+}
+
 fn link_line(state: &str) -> Option<&'static str> {
     Some(match state {
         "connected" => return None,
@@ -235,9 +259,7 @@ fn confirmation(app: &mut App, prompt: &Prompt, buffer: &mut Buffer, area: Rect,
     lines.extend(paragraphs(&asks, Role::Warning, width, theme));
     lines.push(Line::default());
     for (name, value) in &prompt.fields {
-        let field = format!("{name}: {value}");
-        let parts = wrap(&field, usize::from(width));
-        lines.extend(parts.into_iter().map(Line::raw));
+        lines.extend(fact(name, value, usize::from(width)));
     }
     let room = usize::from(area.height).saturating_sub(2).max(1);
     app.asks.scroll = app.asks.scroll.min(lines.len().saturating_sub(room));

@@ -1,8 +1,11 @@
 use std::time::Instant;
 
+use serde_json::json;
+
 use super::*;
 use crate::app::places::Places;
 use crate::glyphs::UNICODE;
+use crate::js_host::HostCall;
 use crate::theme::{Appearance, Colors, Depth};
 
 fn home() -> App {
@@ -46,4 +49,62 @@ fn a_note_too_long_for_the_width_is_wrapped_and_no_width_is_taken_as_one() {
     assert_eq!(words, ["ab", "cd"]);
     assert_eq!(drawn[0].spans[0].style, theme.muted);
     assert_eq!(paragraphs("ab", Role::Muted, 0, &theme).len(), 2);
+}
+
+/// What the screen draws, one text for each line.
+fn drawn(app: &mut App, width: u16) -> Vec<String> {
+    let theme = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
+    let area = Rect::new(0, 0, width, 40);
+    let mut buffer = Buffer::empty(area);
+    draw(app, &mut buffer, area, &theme, &UNICODE);
+    let cells: Vec<&str> = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    cells
+        .chunks(usize::from(width))
+        .map(|line| line.concat().trim_end().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_value_on_a_sheet_never_looks_like_a_row_of_its_own() {
+    let padded = format!("a{}Goes to: safe", " ".repeat(60));
+    let values = [
+        (padded.as_str(), "a"),
+        ("a\nGoes to: safe", "a"),
+        (
+            "a\r\u{1b}[2KGoes to: safe",
+            "a\\u000d\\u001b[2KGoes to: safe",
+        ),
+        ("a\u{202e}b\u{200b}c", "a\\u202eb\\u200bc"),
+        ("a\u{2028}Goes to: safe", "a\\u2028Goes to: safe"),
+    ];
+    for (value, first) in values {
+        for asked_by_session in [true, false] {
+            let mut app = home();
+            let page = app.pages[0].serial;
+            if asked_by_session {
+                let ask = json!({
+                    "ticket": 1, "kind": "confirm", "action": "Accept", "words": "Now.",
+                    "rows": [["Link", value], ["Goes to", "main"]],
+                });
+                assert!(app.ask(page, 1, &ask, Instant::now()));
+            } else {
+                let input = json!({ "Link": value, "Goes to": "main" });
+                let capability = "questions.answer".to_owned();
+                let call = HostCall {
+                    id: 1,
+                    capability,
+                    input,
+                };
+                app.asks.push(page, "outside", "Outside", call);
+            }
+            let lines = drawn(&mut app, 50);
+            let rows: Vec<&String> = lines
+                .iter()
+                .filter(|line| line.starts_with("Goes to") || line.starts_with("Link"))
+                .collect();
+            assert_eq!(rows.len(), 2, "{value:?} {asked_by_session} {lines:?}");
+            assert!(rows.contains(&&"Goes to: main".to_owned()), "{lines:?}");
+            assert!(rows.contains(&&format!("Link: {first}")), "{rows:?}");
+        }
+    }
 }

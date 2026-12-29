@@ -916,6 +916,7 @@ dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
  "crazyagent-kernel-processes",
+ "crazyagent-ui",
  "serde_json",
  "tempfile",
  "tokio",
