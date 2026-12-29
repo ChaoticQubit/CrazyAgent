@@ -357,6 +357,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./route.js"]
         } else if name == "copy.js" {
             &["./go.js"]
+        } else if name == "goto-live.js" {
+            &["./go.js", "./goto.js", "./tag.js"]
         } else if name == "mount.js" {
             &["./icons.js", "./match.js", "./view-inputs.js"]
         } else if name == "view-rich.js" {
@@ -395,6 +397,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./copy.js",
                 "./go.js",
                 "./goto.js",
+                "./goto-live.js",
                 "./keep.js",
                 "./keys.js",
                 "./mount.js",

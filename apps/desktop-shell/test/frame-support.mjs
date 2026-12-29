@@ -134,7 +134,7 @@ export const field = { kind: "field", id: "name", label: "Name", value: "", mult
 
 const KEYS_ONLY = Object.freeze(PLACES.filter((entry) => entry.plugin === "keys-help"));
 
-export function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = null, session, timers, onLink, terminal } = {}) {
+export function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = null, session, timers, onLink, terminal, terminals } = {}) {
   const doc = recording();
   const root = doc.createElement("div");
   doc.body.append(root);
@@ -152,6 +152,7 @@ export function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = nul
     document: doc,
     root,
     terminal,
+    terminals,
     target,
     location,
     history,

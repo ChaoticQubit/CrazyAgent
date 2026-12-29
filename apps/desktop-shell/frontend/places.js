@@ -1,4 +1,4 @@
-export const SLOTS = Object.freeze(["nav", "head", "tabs", "main", "overlay"]);
+export const SLOTS = Object.freeze(["nav", "head", "tabs", "main", "overlay", "goto"]);
 export const TARGETS = Object.freeze(["id", "tab", "area"]);
 export const KEYS_HELP = Object.freeze({ plugin: "keys-help", page: "keys-help" });
 const PLACES_MAX = 64;
@@ -104,6 +104,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({
     route: "*", slot: "overlay", plugin: "keys-help", page: "keys-help", label: "Keyboard shortcuts", target: null,
   }),
+  Object.freeze({ route: "*", slot: "goto", plugin: "projects-ui", page: "goto", label: "Go to", target: "id" }),
   Object.freeze({ route: "*", slot: "nav", plugin: "projects-ui", page: "nav", label: "Projects", target: null }),
   Object.freeze({ route: "project/*", slot: "head", plugin: "project-ui", page: "head", label: "Project", target: "id" }),
   Object.freeze({ route: "home", slot: "main", plugin: "first-run-ui", page: "setup", label: "Set up", target: null }),

@@ -4,6 +4,7 @@ import { dispatch, keyHints, keyTable } from "./keys.js";
 import { copyPressed } from "./copy.js";
 import { hashForAction } from "./go.js";
 import { createGoTo, goToTargets, listedProjects } from "./goto.js";
+import { createGoToLive } from "./goto-live.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
@@ -75,7 +76,7 @@ export function createFrame(env) {
   shell.append(nav, body);
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
-  const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => refreshInert() });
+  const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => { refreshInert(); live.sync(); }, typed: (text) => live.typed(text) });
   const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show, now, unsent: (plugin) => doubt(plugin, UNSENT) });
   const answers = createAnswers({ ask, session: env.session, places, at: () => formatRoute(route), now, changed: () => refreshInert() });
 
@@ -85,6 +86,7 @@ export function createFrame(env) {
       entry.mount.update(view(shown, entry.scope));
       entry.note.textContent = entry.plugin.frozen ? FROZEN : "";
       if (entry.place.slot === "nav") markOpen(entry.wrap);
+      entry.read?.(shown);
     } catch (error) {
       entry.note.textContent = `page error ${error.message}`;
     }
@@ -176,6 +178,7 @@ export function createFrame(env) {
     presses.send(plugin);
     flush(plugin);
     startNewProject();
+    live.drawn(plugin);
     if (from !== null) follow(state.reply.go, from);
   }
 
@@ -497,8 +500,10 @@ export function createFrame(env) {
 
   function run(target) {
     if (target.action === "new-project") newProject();
-    else env.location.hash = formatRoute(target.route);
+    else if (!live.choose(target)) env.location.hash = formatRoute(target.route);
   }
+
+  const live = createGoToLive({ document: doc, places, plugins, route: () => route, matches, entryFor, release, goTo, terminals: env.terminals, listed, go: goHash });
 
   const actions = {
     "go-to": () => overlays.length === 0 && goTo.open(listed()),
