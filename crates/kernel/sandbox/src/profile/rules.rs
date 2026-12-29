@@ -123,6 +123,19 @@ impl ProjectSandbox {
             }
             text.push_str(")\n");
         }
+        for folder in self.opened.iter().filter(|folder| clean_absolute(folder)) {
+            text.push_str(&format!(
+                "(allow file-read*\n  (subpath \"{}\"))\n(allow file-read-metadata",
+                folder.display()
+            ));
+            for above in folder.ancestors().skip(1) {
+                if !self.retained.iter().any(|root| above.starts_with(root)) {
+                    break;
+                }
+                text.push_str(&format!("\n  (literal \"{}\")", above.display()));
+            }
+            text.push_str(")\n");
+        }
         if !self.hidden.is_empty() {
             text.push_str("(deny file-read* file-write* process-exec file-link file-clone");
             for folder in self.hidden.iter().filter(|folder| clean_absolute(folder)) {
