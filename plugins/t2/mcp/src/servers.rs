@@ -33,7 +33,8 @@ pub(crate) trait Store {
 pub(crate) struct Form {
     pub(crate) runs: Option<Vec<String>>,
     pub(crate) url: Option<String>,
-    /// The names of the keys a command server is given, each a variable it is run with.
+    /// The names of its keys, each a variable a command is run with or a header an address
+    /// is sent.
     pub(crate) keys: Vec<String>,
 }
 

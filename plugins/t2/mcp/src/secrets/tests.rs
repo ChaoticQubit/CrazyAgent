@@ -107,7 +107,7 @@ fn a_key_is_readied_only_for_the_server_as_the_owner_saw_it() {
 }
 
 #[test]
-fn a_key_name_that_is_no_variable_and_a_key_for_a_url_are_refused() {
+fn a_key_name_that_is_no_variable_is_refused() {
     let mut store = Kept::default();
     let many: Vec<String> = (0..17).map(|at| alloc::format!("K{at}")).collect();
     let many: Vec<&str> = many.iter().map(String::as_str).collect();
@@ -121,12 +121,64 @@ fn a_key_name_that_is_no_variable_and_a_key_for_a_url_are_refused() {
         let added = add(&mut store, "x", None, keyed(&["/bin/x"], keys));
         assert_eq!(code(added), refusal, "{keys:?}");
     }
-    let url = Draft {
+}
+
+const ADDRESS: &str = "https://docs.example.com/mcp";
+
+fn reached(keys: &[&str]) -> Draft {
+    Draft {
         runs: None,
-        url: Some("https://docs.example.com/mcp".into()),
-        keys: ["TOKEN".into()].into(),
+        url: Some(ADDRESS.into()),
+        keys: keys.iter().map(|key| key.to_string()).collect(),
+    }
+}
+
+#[test]
+fn a_key_of_an_address_is_kept_for_exactly_that_address() {
+    let mut store = Kept::default();
+    let draft = reached(&["Authorization", "X-Api-Key"]);
+    add(&mut store, "docs", None, draft).expect("added");
+    approve_with(&mut store, &["Authorization", "X-Api-Key"]).expect("approved");
+    for other in [
+        "https://docs.example.com/other",
+        "http://docs.example.com/mcp",
+        "",
+    ] {
+        let refused = begin(&mut store, "docs", "Authorization", other);
+        assert_eq!(code(refused.map(drop)), "mcp_server_changed", "{other}");
+    }
+    let name = begin(&mut store, "docs", "Authorization", ADDRESS).expect("readied");
+    stored(&mut store, "docs", &name).expect("stored");
+    let given = launched(&store).remove(0);
+    let names: Vec<Option<String>> = given.into_iter().map(|key| key.kept).collect();
+    assert_eq!(names, [Some(name), None]);
+    let moved = Draft {
+        url: Some("https://docs.example.com/v2".into()),
+        ..reached(&["Authorization", "X-Api-Key"])
     };
-    assert_eq!(code(add(&mut store, "x", None, url)), "mcp_url_keys");
+    change(&mut store, "docs", moved, 1).expect("changed");
+    assert!(shown(&store).1.iter().all(|(_, saved)| !saved));
+}
+
+#[test]
+fn a_key_of_an_address_never_takes_a_header_of_the_request_itself() {
+    let mut store = Kept::default();
+    for name in [
+        "Host",
+        "content-length",
+        "Mcp-Session-Id",
+        "Proxy-Authorization",
+        "Transfer_Encoding",
+    ] {
+        let added = add(&mut store, "x", None, reached(&[name]));
+        assert_eq!(code(added), "mcp_key_header", "{name}");
+    }
+    for keys in [["X-Key", "x-key"], ["X-Key", "X_Key"]] {
+        let added = add(&mut store, "x", None, reached(&keys));
+        assert_eq!(code(added), "mcp_key_duplicate", "{keys:?}");
+    }
+    let run = keyed(&["/bin/x"], &["Host", "KEY", "key"]);
+    add(&mut store, "x", None, run).expect("a command's variables");
 }
 
 #[test]

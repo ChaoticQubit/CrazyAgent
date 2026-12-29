@@ -108,6 +108,35 @@ fn a_key_is_asked_for_and_stored_for_its_server_alone_and_in_no_file_of_the_stat
 }
 
 #[test]
+fn a_key_of_an_address_is_stored_for_that_host_and_port_and_given_out_for_no_other() {
+    const URL: &str = "https://docs.example:8443/mcp?team=7";
+    let rig = Rig::new();
+    rig.done("mcp.remove", &json!({ "id": "docs" }));
+    let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    let input = json!({ "id": "docs", "name": "API_KEY", "reaches": URL });
+    let asked = rig.call("mcp.save_secret", &input);
+    assert_eq!(asked["ask"]["hosts"], json!(["docs.example:8443"]));
+    let saved = rig.paste(URL);
+    assert!(saved.get("output").is_some(), "{saved}");
+    let read = |url: Option<&str>| {
+        let given = super::security::server_key(&rig.dispatch.security, "docs", url, "key-1");
+        given.map(|value| value.expose().to_owned())
+    };
+    assert_eq!(read(Some(URL)).as_deref(), Some(KEY));
+    for other in [
+        None,
+        Some("https://docs.example/mcp"),
+        Some("https://other.example:8443/mcp"),
+    ] {
+        assert_eq!(read(other), None, "{other:?}");
+    }
+}
+
+#[test]
 fn a_key_for_a_server_the_owner_did_not_see_is_not_stored() {
     let rig = Rig::new();
     let refused = rig.paste("/bin/other");

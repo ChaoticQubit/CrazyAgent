@@ -94,8 +94,8 @@ pub(crate) fn name(name: &str) -> Result<(), Refusal> {
 /// The most keys one server is given.
 const KEYS_PER_SERVER: usize = 16;
 
-/// Checks one key's name, which is the variable a server is run with: 1 to 64 letters,
-/// digits, `_` or `-`, starting with a letter or `_`.
+/// Checks one key's name, which is the variable a command is run with or the header an
+/// address is sent: 1 to 64 letters, digits, `_` or `-`, starting with a letter or `_`.
 fn key_name(name: &str) -> bool {
     let word = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
     let mut bytes = name.bytes();
@@ -107,12 +107,38 @@ fn key_name(name: &str) -> bool {
     }
 }
 
+/// Headers of a request that are the protocol's or the connection's own, so no key is sent
+/// in them.
+const OWN_HEADERS: [&str; 19] = [
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "cookie",
+    "expect",
+    "host",
+    "keep-alive",
+    "last-event-id",
+    "mcp-method",
+    "mcp-name",
+    "mcp-protocol-version",
+    "mcp-session-id",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// A header's name as servers tell headers apart: in lowercase, `_` read as `-`.
+fn header(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
 /// Checks the keys a server is added with. Inputs: the names and whether the server is
-/// reached by URL, which takes none yet. Output: Ok, or the refusal.
+/// reached by URL, whose keys are sent in headers of these names. Output: Ok, or the refusal.
 pub(crate) fn keys(names: &[String], url: bool) -> Result<(), Refusal> {
-    if url && !names.is_empty() {
-        return Err(refused("mcp_url_keys"));
-    }
     if names.len() > KEYS_PER_SERVER {
         return Err(refused("mcp_key_limit"));
     }
@@ -120,7 +146,12 @@ pub(crate) fn keys(names: &[String], url: bool) -> Result<(), Refusal> {
         if !key_name(name) {
             return Err(refused("mcp_key_name_invalid"));
         }
-        if names[..at].contains(name) {
+        let sent = header(name);
+        if url && (OWN_HEADERS.contains(&sent.as_str()) || sent.starts_with("proxy-")) {
+            return Err(refused("mcp_key_header"));
+        }
+        let same = |other: &String| other == name || (url && header(other) == sent);
+        if names[..at].iter().any(same) {
             return Err(refused("mcp_key_duplicate"));
         }
     }

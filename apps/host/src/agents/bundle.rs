@@ -22,6 +22,8 @@ use super::relay::Guarded;
 
 mod codex_hooks;
 mod guarded;
+#[cfg(all(test, unix))]
+mod guarded_tests;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;
