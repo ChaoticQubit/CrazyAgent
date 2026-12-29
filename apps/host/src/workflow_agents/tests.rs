@@ -590,7 +590,9 @@ fn the_spawned_runner_works_until_the_host_stops() {
 
 /// The project's activity rows, oldest first, as kind, goal and words.
 fn logged(rig: &Rig) -> Vec<(String, String, String)> {
-    let mut rows = crate::agents::activity::page(&rig.root, PROJECT, 0).items;
+    let mut rows = crate::agents::activity::page(&rig.root, PROJECT, 0)
+        .unwrap()
+        .items;
     rows.reverse();
     rows.into_iter()
         .map(|row| (row.kind, row.goal, row.text))
@@ -619,11 +621,11 @@ fn a_run_is_logged_once_as_started_and_once_as_saved() {
         logged(rig),
         [
             entry("run_started", "Research", "Research started"),
-            entry("run_saved", "Research", "Research saved"),
+            entry("run_saved", "Research", "Research finished"),
             entry("run_started", "Overview", "Overview started"),
-            entry("run_saved", "Overview", "Overview saved"),
+            entry("run_saved", "Overview", "Overview finished"),
             entry("run_started", "Planning", "Planning started"),
-            entry("run_saved", "Planning", "Planning saved"),
+            entry("run_saved", "Planning", "Planning finished"),
         ]
     );
 }

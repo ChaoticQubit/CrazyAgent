@@ -360,6 +360,17 @@ fn a_page_is_sixty_four_rows_and_skips_what_the_host_never_writes() {
 }
 
 #[test]
+fn an_activity_file_that_cannot_be_read_is_not_an_empty_one() {
+    let case = Case::new();
+    let read = || case.caps.activity(PLUGIN, "p1".into(), 0);
+    assert!(read().expect("nothing yet").items.is_empty());
+    fs::create_dir_all(file(&case)).expect("a folder where the file goes");
+    let refused = read().map(|read| read.items.len());
+    let code = "agents_activity_unreadable".into();
+    assert_eq!(refused, Err(sdk::Refusal::Failed { code }));
+}
+
+#[test]
 fn only_a_project_the_store_no_longer_lists_is_removed() {
     let case = Case::new();
     let listed = HostProjects(case.state_root());
