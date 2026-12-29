@@ -34,8 +34,19 @@ record r1
 while read -r line; do :; done
 "#;
 
+/// Adds account 7, the one the test case picks.
+pub(super) fn account(case: &Case) {
+    store::open(&case.state_root())
+        .expect("the store")
+        .execute_batch(
+            "INSERT INTO model_accounts(seq,provider,method,name,model,keyed,signed_in)
+               VALUES (7,'claude','subscription','Work','native-default',0,1)",
+        )
+        .expect("an account");
+}
+
 /// Input, output and nanodollars the store counts for account 7.
-fn counted(case: &Case) -> [u64; 3] {
+pub(super) fn counted(case: &Case) -> [u64; 3] {
     let db = store::reader(&case.state_root()).expect("a reader");
     ModelRows::new(&db, u64::MAX / 2)
         .usage_table("model-access", 0)
@@ -51,7 +62,7 @@ fn counted(case: &Case) -> [u64; 3] {
         })
 }
 
-fn counts(case: &Case, expected: [u64; 2]) -> u64 {
+pub(super) fn counts(case: &Case, expected: [u64; 2]) -> u64 {
     let mut last = [0; 3];
     let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
         last = counted(case);
@@ -74,13 +85,7 @@ fn across_a_host_restart(harness: &str, script: &str, totals: [[u64; 2]; 2]) -> 
         },
         script,
     );
-    store::open(&case.state_root())
-        .expect("the store")
-        .execute_batch(
-            "INSERT INTO model_accounts(seq,provider,method,name,model,keyed,signed_in)
-               VALUES (7,'claude','subscription','Work','native-default',0,1)",
-        )
-        .expect("an account");
+    account(&case);
     let agent = case
         .caps
         .start(PLUGIN, "p1".into(), harness.into(), "t".into())
