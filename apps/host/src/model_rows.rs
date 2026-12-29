@@ -225,7 +225,8 @@ pub(crate) const POLLED: &str =
 
 /// Records whether a subscription account's sign-in holds, and with a sign-in makes the first
 /// pool when it is due, or fills it when the account's first sign-in calls for that, in one
-/// write; any other account is left as it is. Inputs: a writing
+/// write; any other account is left as it is. What was read and what is still open belong to
+/// the sign-in before, so both end here. Inputs: a writing
 /// connection, the account and whether it does.
 ///
 /// # Errors
@@ -234,15 +235,15 @@ pub(crate) const POLLED: &str =
 pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> Result<(), Refusal> {
     let account = signed(account)?;
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(failed)?;
-    if !signed_in {
-        tx.execute("DELETE FROM model_limit_polls WHERE account=?1", [account])
-            .map_err(failed)?;
-        tx.execute(
-            "UPDATE model_limit_reads SET read_ms=NULL, tried_ms=NULL, asked=0 WHERE account=?1",
-            [account],
-        )
+    tx.execute("DELETE FROM model_limit_polls WHERE account=?1", [account])
         .map_err(failed)?;
-        crate::limits::spend::forget_count(&tx, account).map_err(failed)?;
+    tx.execute(
+        "UPDATE model_limit_reads SET read_ms=NULL, tried_ms=NULL, asked=0 WHERE account=?1",
+        [account],
+    )
+    .map_err(failed)?;
+    crate::limits::spend::sign_in_over(&tx, account).map_err(failed)?;
+    if !signed_in {
         tx.execute(
             "INSERT OR IGNORE INTO model_signed_out SELECT seq FROM model_accounts
              WHERE seq=?1 AND signed_in=1 AND method='subscription'",

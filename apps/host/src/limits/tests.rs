@@ -153,6 +153,7 @@ impl Host {
             },
             record: STORED_SIGN_IN,
             serving: Arc::clone(&self.serving),
+            read: Mutex::default(),
         }
     }
 

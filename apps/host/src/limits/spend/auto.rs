@@ -1,8 +1,11 @@
 //! Uses a free reset on its own when every account of a pool is at its limit, by the owner's
 //! choice alone: at most once an hour for a pool and once a limit window for an account.
 
+use std::collections::BTreeSet;
+
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+use super::super::FRESH;
 use super::{Press, key, press, setting};
 
 /// The most pools looked at.
@@ -14,10 +17,37 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 /// How far apart two reads may place the end of the same limit window.
 const SAME_WINDOW_MS: i64 = 10 * 60 * 1000;
 
+/// What a look at the pools goes by: the wall clock and the accounts this host run read
+/// lately by a clock that is never set back.
+#[derive(Clone, Copy)]
+pub(super) struct Now<'a> {
+    pub ms: i64,
+    pub fresh: &'a BTreeSet<i64>,
+}
+
+/// Whether an account's stored limits say how it stands now: its last read worked and is
+/// recent by both clocks. One stamped ahead of the wall clock is not.
+fn read_lately(db: &Connection, account: i64, now: Now<'_>) -> rusqlite::Result<bool> {
+    if !now.fresh.contains(&account) {
+        return Ok(false);
+    }
+    let oldest = now.ms.saturating_sub(FRESH.as_millis() as i64);
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM model_limit_polls p JOIN model_limit_reads r
+            ON r.account=p.account WHERE p.account=?1 AND p.code IS NULL
+            AND r.read_ms BETWEEN ?2 AND ?3)",
+        params![account, oldest, now.ms],
+        |row| row.get(0),
+    )
+}
+
 /// When the limit that stops an account now ends, by the provider's last read: the latest end
-/// of its full windows, none for an account with room, no known end or a reset sent since it
-/// was last read.
-fn blocked_until(db: &Connection, account: i64, now_ms: i64) -> rusqlite::Result<Option<i64>> {
+/// of its full windows, none for an account with room, no known end, no recent read or a
+/// reset sent since it was last read.
+fn blocked_until(db: &Connection, account: i64, now: Now<'_>) -> rusqlite::Result<Option<i64>> {
+    if !read_lately(db, account, now)? {
+        return Ok(None);
+    }
     let stale: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM model_reset_spends s WHERE s.account=?1
             AND s.sent_ms >= COALESCE((SELECT read_ms FROM model_reset_counts
@@ -35,11 +65,17 @@ fn blocked_until(db: &Connection, account: i64, now_ms: i64) -> rusqlite::Result
                     COALESCE(CASE WHEN week_used>=100 AND week_resets>?2
                         THEN week_resets END, 0))
              FROM model_limit_polls WHERE account=?1",
-            params![account, now_ms],
+            params![account, now.ms],
             |row| row.get(0),
         )
         .optional()?;
     Ok(ends.flatten().filter(|end| *end > 0))
+}
+
+fn members(db: &Connection, pool: &str) -> rusqlite::Result<Vec<i64>> {
+    db.prepare("SELECT account FROM model_pool_members WHERE pool=?1 ORDER BY position")?
+        .query_map([pool], |row| row.get(0))?
+        .collect()
 }
 
 /// Each member of a pool in its order with when its limit ends, none when any member has
@@ -47,16 +83,12 @@ fn blocked_until(db: &Connection, account: i64, now_ms: i64) -> rusqlite::Result
 fn full_pool(
     db: &Connection,
     pool: &str,
-    now_ms: i64,
+    now: Now<'_>,
 ) -> rusqlite::Result<Option<Vec<(i64, i64)>>> {
-    let mut statement =
-        db.prepare("SELECT account FROM model_pool_members WHERE pool=?1 ORDER BY position")?;
-    let members = statement
-        .query_map([pool], |row| row.get::<_, i64>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let members = members(db, pool)?;
     let mut full = Vec::with_capacity(members.len());
     for account in members {
-        match blocked_until(db, account, now_ms)? {
+        match blocked_until(db, account, now)? {
             Some(end) => full.push((account, end)),
             None => return Ok(None),
         }
@@ -70,17 +102,31 @@ pub(super) fn chosen(db: &Connection) -> rusqlite::Result<bool> {
         && setting(db, "spend_confirm", "confirm_each")? != "off")
 }
 
-/// Whether a pool an attempt was made for is still at its limit throughout.
-pub(super) fn still_full(db: &Connection, pool: &str, now_ms: i64) -> rusqlite::Result<bool> {
-    Ok(full_pool(db, pool, now_ms)?.is_some())
+/// Why an attempt made for a pool may not leave now: a member was not read lately, or the pool
+/// is no longer at its limit throughout or without the account. None when it may.
+pub(super) fn held_back(
+    db: &Connection,
+    pool: &str,
+    account: i64,
+    now: Now<'_>,
+) -> rusqlite::Result<Option<&'static str>> {
+    for member in members(db, pool)? {
+        if !read_lately(db, member, now)? {
+            return Ok(Some("usage_reading_old"));
+        }
+    }
+    let full = full_pool(db, pool, now)?.unwrap_or_default();
+    let still = full.iter().any(|(member, _)| *member == account);
+    Ok((!still).then_some("usage_pool_open"))
 }
 
 /// Queues the one attempt a full pool may make now, for its first member that holds a reset
 /// by a count read since that member's last use.
-fn queue(db: &Connection, pool: &str, now_ms: i64) -> rusqlite::Result<()> {
-    let Some(members) = full_pool(db, pool, now_ms)? else {
+fn queue(db: &Connection, pool: &str, now: Now<'_>) -> rusqlite::Result<()> {
+    let Some(members) = full_pool(db, pool, now)? else {
         return Ok(());
     };
+    let now_ms = now.ms;
     let recent: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM model_reset_spends WHERE pool=?1 AND requested_ms>?2)
          OR EXISTS(SELECT 1 FROM model_reset_spends s JOIN model_pool_members m
@@ -116,9 +162,14 @@ fn queue(db: &Connection, pool: &str, now_ms: i64) -> rusqlite::Result<()> {
 }
 
 /// Looks at every pool and queues what the owner's auto-spend choice allows now. Inputs: a
-/// writing connection and the time.
-pub(crate) fn auto(db: &mut Connection, now_ms: u64) -> rusqlite::Result<()> {
-    let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+/// writing connection, the time and the accounts read lately.
+pub(crate) fn auto(
+    db: &mut Connection,
+    now_ms: u64,
+    fresh: &BTreeSet<i64>,
+) -> rusqlite::Result<()> {
+    let ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let now = Now { ms, fresh };
     if !chosen(db)? {
         return Ok(());
     }
@@ -131,7 +182,7 @@ pub(crate) fn auto(db: &mut Connection, now_ms: u64) -> rusqlite::Result<()> {
         .query_map([POOLS_MAX as i64], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for pool in pools {
-        queue(&tx, &pool, now_ms)?;
+        queue(&tx, &pool, now)?;
     }
     tx.commit()
 }

@@ -1,6 +1,8 @@
 //! The ledger of free reset spends: one open attempt per account, its key saved before the
 //! request leaves and only a definite answer closing it.
 
+use std::collections::BTreeSet;
+
 use kernel_security::secret::Piece::{Escaped, Plain};
 use kernel_security::secret::sized;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -55,13 +57,15 @@ pub(super) fn codex_resets(body: &Value) -> Option<Resets> {
     held(count, None)
 }
 
-/// Stores what a successful read said of an account's resets, no row for not reported.
-/// Inputs: the read's transaction, the account, the resets and when the read was asked.
+/// Stores what a successful read said of an account's resets, no row for not reported, and
+/// ends an open attempt that likely used one. Inputs: the read's transaction, the account,
+/// the resets, when the read was asked and the time.
 pub(super) fn keep(
     db: &Connection,
     account: i64,
     resets: Option<Resets>,
     asked_ms: u64,
+    now_ms: u64,
 ) -> rusqlite::Result<()> {
     let Some(resets) = resets else {
         db.execute("DELETE FROM model_reset_counts WHERE account=?1", [account])?;
@@ -77,6 +81,31 @@ pub(super) fn keep(
             resets.expires_ms.map(|at| at as i64),
             asked_ms as i64
         ],
+    )?;
+    let used = db.execute(
+        "UPDATE model_reset_spends SET state='settled', outcome=?2, settled_ms=?3
+         WHERE account=?1 AND state IN ('unknown','queued') AND held>?4
+         AND (sent_ms<?5 OR sent_ms>?3)",
+        params![
+            account,
+            LIKELY_USED,
+            now_ms as i64,
+            resets.count,
+            asked_ms as i64
+        ],
+    )?;
+    if used > 0 {
+        ask_again(db, account)?;
+    }
+    Ok(())
+}
+
+/// Has an account's limits read again as soon as may be.
+fn ask_again(db: &Connection, account: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "INSERT INTO model_limit_reads(account, asked) VALUES (?1, 1)
+         ON CONFLICT(account) DO UPDATE SET asked=1",
+        [account],
     )?;
     Ok(())
 }
@@ -318,8 +347,8 @@ fn unsent(db: &Connection, id: i64, resend: bool, code: &str, now_ms: u64) -> ru
     Ok(())
 }
 
-/// A waiting attempt: key, origin, whether it left before, the count then and now, and the
-/// pool it was made for.
+/// A waiting attempt: key, origin, whether it left before, the count then and now, the pool
+/// it was made for and its account.
 type Waiting = (
     String,
     String,
@@ -327,20 +356,23 @@ type Waiting = (
     Option<i64>,
     Option<i64>,
     Option<String>,
+    i64,
 );
 
 /// Takes a waiting attempt to send it: in one write it checks the owner's choices as they are
-/// now and marks it sent. Inputs: a writing connection, the attempt and the time. Output: it,
-/// none when another has it or it may no longer leave.
+/// now and marks it sent. Inputs: a writing connection, the attempt, the time and the accounts
+/// read lately. Output: it, none when another has it or it may no longer leave.
 pub(super) fn claim(
     db: &mut Connection,
     id: i64,
     now_ms: u64,
+    fresh: &BTreeSet<i64>,
 ) -> rusqlite::Result<Option<Claimed>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row: Option<Waiting> = tx
         .query_row(
-            "SELECT s.key, s.origin, s.sent_ms IS NOT NULL, s.held, c.count, s.pool
+            "SELECT s.key, s.origin, s.sent_ms IS NOT NULL, s.held, c.count, s.pool,
+                    s.account
              FROM model_reset_spends s
              LEFT JOIN model_reset_counts c ON c.account=s.account
              WHERE s.id=?1 AND s.state='queued'",
@@ -353,23 +385,28 @@ pub(super) fn claim(
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((key, origin, resend, before, count, pool)) = row else {
+    let Some((key, origin, resend, before, count, pool, account)) = row else {
         return Ok(None);
     };
-    let at = i64::try_from(now_ms).unwrap_or(i64::MAX);
-    let open_pool = match pool.filter(|_| origin == "auto") {
-        Some(pool) => !auto::still_full(&tx, &pool, at)?,
-        None => false,
+    let ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let held_back = match pool.filter(|_| origin == "auto") {
+        Some(pool) => auto::held_back(&tx, &pool, account, auto::Now { ms, fresh })?,
+        None => None,
     };
     let refused = match barred(&tx, &origin)? {
         Some(code) => Some(code),
-        None if open_pool => Some("usage_pool_open"),
+        None if held_back.is_some() => held_back,
         None if resend => went_down(count, before).then_some(LIKELY_USED),
-        None => count.is_none_or(|count| count == 0).then_some(NONE_LEFT),
+        None => match count {
+            None => Some(UNKNOWN_COUNT),
+            Some(0) => Some(NONE_LEFT),
+            Some(_) => None,
+        },
     };
     if let Some(code) = refused {
         unsent(&tx, id, resend, code, now_ms)?;
@@ -497,16 +534,25 @@ pub(super) fn record(
             )?;
         }
     }
-    tx.execute(
-        "INSERT INTO model_limit_reads(account, asked) VALUES (?1, 1)
-         ON CONFLICT(account) DO UPDATE SET asked=1",
-        [account],
-    )?;
+    ask_again(&tx, account)?;
     tx.commit()
 }
 
+/// Ends an account's open attempts when its sign-in goes or another comes, so the next login
+/// is never charged for them, and forgets its count. Inputs: the store and the account.
+pub(crate) fn sign_in_over(db: &Connection, account: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE model_reset_spends SET state='settled', settled_ms=?2,
+            outcome=CASE WHEN sent_ms IS NULL THEN 'usage_spend_signed_out'
+                ELSE 'usage_spend_signed_out_unknown' END
+         WHERE account=?1 AND state<>'settled'",
+        params![account, now_ms() as i64],
+    )?;
+    forget_count(db, account)
+}
+
 /// Forgets an account's reset count. Inputs: the store and the account.
-pub(crate) fn forget_count(db: &Connection, account: i64) -> rusqlite::Result<()> {
+fn forget_count(db: &Connection, account: i64) -> rusqlite::Result<()> {
     db.execute("DELETE FROM model_reset_counts WHERE account=?1", [account])?;
     Ok(())
 }
