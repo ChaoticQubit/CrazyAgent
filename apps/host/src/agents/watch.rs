@@ -254,6 +254,36 @@ mod tests {
     }
 
     #[test]
+    fn the_spawned_watcher_follows_the_switches_it_is_given() {
+        let case = harness(WAITS);
+        let observer = store::open(&case.state_root()).expect("the store");
+        let agents = Arc::new(case.restarted());
+        let agent = agents
+            .start("agents", "p1".into(), "claude-code".into(), "fix it".into())
+            .expect("started");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("a runtime");
+        let serving = Arc::new(Serving::new());
+        let _stops = Stops(Arc::clone(&serving));
+        let switches = HostSwitches::load(&observer);
+        let unread = Connection::open_in_memory().expect("a store with no switches");
+        switches.switched(&unread, "agents", false);
+        let working = {
+            let _inside = runtime.enter();
+            spawn(&case.state_root(), Arc::clone(&agents), &serving, &switches).expect("watching")
+        };
+        release(&case, &agent);
+        let early = poll_until(Instant::now() + EVERY * 3, || told(&observer) > 0);
+        switches.switched(&unread, "agents", true);
+        let heard = poll_until(Instant::now() + PATIENCE, || told(&observer) > 0);
+        serving.stop();
+        runtime.block_on(working).expect("the watcher ended");
+        assert!(!early, "told with the plugin off");
+        assert!(heard, "not told once it was on");
+    }
+
+    #[test]
     fn an_idle_host_writes_nothing() {
         let case = harness(WAITS);
         let observer = store::open(&case.state_root()).expect("the store");
