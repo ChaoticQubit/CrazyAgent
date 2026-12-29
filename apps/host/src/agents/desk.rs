@@ -8,8 +8,10 @@ use kernel_storage::questions::{self, ClosedBy, NewQuestion, Status};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::context_rows::{self, Edits};
+use sdk::launch::{Asked, Bundle};
 use sdk_host::{Bound, Providers};
 
+use super::bundle;
 use crate::context_rows::ContextRows;
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::sdk_questions::{agent_ask, agent_close};
@@ -20,6 +22,13 @@ use crate::switches::HostSwitches;
 
 /// The plugin the owner's instructions are read as.
 const CONTEXT: &str = "context";
+
+/// What one plugin gives a launch.
+type Contribute = fn(&dyn sdk::Host, &Asked<'_>) -> Result<Bundle, Refusal>;
+
+/// The plugins that give a launch something, each with the function that answers, called
+/// with that plugin's own grants and switch.
+const CONTRIBUTORS: [(&str, Contribute); 0] = [];
 
 /// What the owner wants one project's agent to be told.
 pub(crate) struct Briefing {
@@ -35,6 +44,12 @@ pub(crate) trait Desk: Send + Sync {
     /// The owner's instructions of a project. Input: the project id. Output: them, or the
     /// refusal, on which no agent starts.
     fn briefing(&self, project: &str) -> Result<Briefing, Refusal>;
+
+    /// What the plugins give one launch, joined. Input: the launch. Output: it, or the
+    /// refusal, on which no agent starts.
+    fn bundle(&self, _: &Asked<'_>) -> Result<Bundle, Refusal> {
+        Ok(Bundle::default())
+    }
 
     /// Logs a question for one agent. Inputs: the agent id and the question. Output: its
     /// number, or the refusal.
@@ -151,6 +166,29 @@ impl Desk for HostDesk {
             owner,
             edits: stored.order.edits,
         })
+    }
+
+    fn bundle(&self, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
+        let mut db = store::reader(&self.state_root).map_err(|_| unreadable())?;
+        let switches = HostSwitches::load(&db);
+        let tx = db.transaction().map_err(|_| unreadable())?;
+        let log = HostLog::reading(&tx);
+        let storage = StorageCaps::new(&log, 0);
+        let providers = Providers {
+            storage: &storage,
+            ..Providers::NONE
+        };
+        let mut parts = Vec::new();
+        for (plugin, give) in CONTRIBUTORS {
+            let gateway = Gateway::new(bundled_grants(), host_refusals(), &switches);
+            let host = Bound::new(gateway.bind(plugin), &providers);
+            match give(&host, asked) {
+                Ok(part) => parts.push(part),
+                Err(Refusal::PluginOff { .. }) => {}
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        bundle::joined(parts)
     }
 
     fn ask(&self, agent: &str, question: &NewQuestion) -> Result<u64, Refusal> {

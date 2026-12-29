@@ -2,6 +2,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::bundle::Entry;
 use super::desk::Desk;
 
 /// No run may ask where the sandbox cannot grant one socket alone: none is ever opened.
@@ -21,7 +22,7 @@ impl Channel {
         match *self {}
     }
 
-    pub(super) fn name_server(&self, _: bool, _: &mut [String]) -> Result<(), ()> {
+    pub(super) fn server(&self) -> Entry {
         match *self {}
     }
 }
@@ -35,4 +36,7 @@ impl Drop for Channel {
 pub(super) mod tool {
     /// Never added to a launch here, as no channel opens.
     pub(in super::super) const ASK_RULE: &str = "";
+
+    /// The name no other server takes, here as where a channel opens.
+    pub(in super::super) const SERVER_NAME: &str = "crazyagent-team";
 }

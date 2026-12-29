@@ -33,6 +33,7 @@ mod account_home;
 mod began;
 mod brief;
 mod briefed;
+mod bundle;
 #[cfg(unix)]
 mod channel;
 #[cfg(not(unix))]

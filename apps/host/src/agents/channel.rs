@@ -12,6 +12,7 @@ use sdk::Refusal;
 use serde_json::Value;
 use subtle::ConstantTimeEq;
 
+use super::bundle::Entry;
 use super::desk::{Desk, Outcome};
 use tool::Step;
 
@@ -118,25 +119,16 @@ impl Channel {
         &self.run.token
     }
 
-    /// Names the server in a launch's words in place of the empty server list. Inputs: whether
-    /// it is Codex and the words. Output: Ok, or nothing changed when the words name no empty
-    /// list exactly once.
-    pub(super) fn name_server(&self, codex: bool, words: &mut [String]) -> Result<(), ()> {
-        let socket = self
-            .socket()
-            .into_os_string()
-            .into_string()
-            .map_err(|_| ())?;
-        let (empty, served) = match codex {
-            false => ("{\"mcpServers\":{}}", claude_servers(&socket)),
-            true => ("mcp_servers={}", codex_servers(&socket)),
-        };
-        let mut found = words.iter_mut().filter(|word| *word == empty);
-        let (Some(word), None) = (found.next(), found.next()) else {
-            return Err(());
-        };
-        *word = served;
-        Ok(())
+    /// The tool's server as a launch's first entry. Output: it, the run's token named and
+    /// never written.
+    pub(super) fn server(&self) -> Entry {
+        let socket = self.socket().display().to_string();
+        Entry {
+            name: tool::SERVER_NAME.to_owned(),
+            tools: vec![tool::ASK_TOOL.to_owned()],
+            claude: claude_server(&socket),
+            codex: codex_server(&socket),
+        }
     }
 }
 
@@ -162,22 +154,20 @@ fn minted() -> io::Result<String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn claude_servers(socket: &str) -> String {
-    serde_json::json!({ "mcpServers": { tool::SERVER_NAME: {
+fn claude_server(socket: &str) -> Value {
+    serde_json::json!({
         "command": "/bin/sh",
         "args": ["-c", BRIDGE, "sh", socket],
         "env": { TOKEN_ENV: format!("${{{TOKEN_ENV}}}") },
         "alwaysLoad": true,
         "timeout": CLAUDE_CALL_MS,
-    }}})
-    .to_string()
+    })
 }
 
-fn codex_servers(socket: &str) -> String {
+fn codex_server(socket: &str) -> String {
     let text = super::briefed::toml_text;
     format!(
-        "mcp_servers={{{}={{command=\"/bin/sh\",args=[\"-c\",{},\"sh\",{}],env_vars=[\"{TOKEN_ENV}\"],startup_timeout_sec={START_SECONDS},tool_timeout_sec={CODEX_CALL_SECONDS}}}}}",
-        tool::SERVER_NAME,
+        "command = \"/bin/sh\"\nargs = [\"-c\", {}, \"sh\", {}]\nenv_vars = [\"{TOKEN_ENV}\"]\nstartup_timeout_sec = {START_SECONDS}\ntool_timeout_sec = {CODEX_CALL_SECONDS}\n",
         text(BRIDGE),
         text(socket),
     )
