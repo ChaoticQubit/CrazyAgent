@@ -516,7 +516,7 @@ impl AgentCaps {
         let choice = paths.policy().network;
         let run = i64::try_from(owner.0).unwrap_or(i64::MAX);
         let access = paths.policy().access;
-        let began = super::Began::under(paths.policy(), &root);
+        let began = super::Began::shell(paths.policy(), &root);
         let reach = match access {
             AgentAccess::Full => reach::unbounded(),
             AgentAccess::Sandboxed | AgentAccess::OwnBranch => {

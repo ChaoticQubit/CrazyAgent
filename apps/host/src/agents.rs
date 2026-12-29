@@ -27,6 +27,7 @@ use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
+use kernel_sandbox::policy::AgentPolicy;
 
 mod account_home;
 mod began;
@@ -854,14 +855,16 @@ struct Asked {
 
 impl AgentCaps {
     /// Stops every running agent and project shell that started with a wider level or
-    /// network, or a toolchain, its project no longer allows, or whose project's saved access no longer launches. A process a
+    /// network, or a toolchain, its project no longer allows, or whose project's saved access
+    /// no longer launches, and every agent holding a shared folder or secret its project has
+    /// since taken away or made read-only. A process a
     /// Full access agent started outside its terminal is not reached.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
-        let over = |project: &str, began: &Began| {
+        let over = |project: &str, began: &Began, reads: fn(&AgentPolicy, &Path) -> Began| {
             let now = self.projects.launch_paths(project);
             match (now, self.projects.root(project)) {
-                (Ok(paths), Some(root)) => began.wider_than(&Began::under(paths.policy(), &root)),
+                (Ok(paths), Some(root)) => began.wider_than(&reads(paths.policy(), &root)),
                 _ => true,
             }
         };
@@ -869,7 +872,8 @@ impl AgentCaps {
             .live
             .iter()
             .filter(|(id, live)| {
-                Self::record(&held, id).is_ok_and(|record| over(&record.project, &live.began))
+                Self::record(&held, id)
+                    .is_ok_and(|record| over(&record.project, &live.began, Began::under))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -881,7 +885,7 @@ impl AgentCaps {
         let shells: Vec<String> = held
             .shells
             .iter()
-            .filter(|(_, shell)| over(&shell.project, &shell.began))
+            .filter(|(_, shell)| over(&shell.project, &shell.began, Began::shell))
             .map(|(id, _)| id.clone())
             .collect();
         for id in shells {
