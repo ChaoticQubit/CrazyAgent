@@ -210,24 +210,21 @@ impl Requests {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
+    /// [`Requests::answer_from`] for a client whose process is not known.
+    #[cfg(test)]
+    fn answer(&self, frame: Vec<u8>) -> Vec<u8> {
+        self.answer_from(frame, None)
+    }
+
     /// Answers one request frame and wipes it, since it may carry a capability or a token.
-    /// Input: the frame, its big-endian length first, which the reader already bounded.
+    /// Inputs: the frame, its big-endian length first, which the reader already bounded, and
+    /// the client's process id as the transport gives it, or none.
     /// Output: the JSON reply, a refusal with a fixed code for a request that parsed and
     /// failed, and no bytes for one that did not parse.
     ///
     /// # Panics
     ///
     /// When the frame holds no body after its length.
-    pub fn answer(&self, frame: Vec<u8>) -> Vec<u8> {
-        self.answer_from(frame, None)
-    }
-
-    /// [`Requests::answer`] for a client whose process the transport named. Inputs: the frame
-    /// and the process id, or none.
-    ///
-    /// # Panics
-    ///
-    /// As [`Requests::answer`].
     pub fn answer_from(&self, mut frame: Vec<u8>, process: Option<u32>) -> Vec<u8> {
         self.answer_with(&mut frame, |body| self.reply(body, process))
     }
