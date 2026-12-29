@@ -1,3 +1,4 @@
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -126,6 +127,23 @@ fn counted(kind: MemberKind, count: usize) -> &'static str {
     }
 }
 
+/// The line under a pool's name: how many members of each kind it has, in the order
+/// `MemberKind` lists them.
+fn tally(members: &[Member]) -> String {
+    let mut counts: BTreeMap<MemberKind, usize> = BTreeMap::new();
+    for member in members {
+        *counts.entry(member.kind).or_default() += 1;
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(kind, count)| format!("{count} {}", counted(kind, count)))
+        .collect();
+    if parts.is_empty() {
+        return "No accounts".into();
+    }
+    parts.join(", ")
+}
+
 /// Builds the plain pool list shown to the owner: per pool, each member found among the
 /// connections with its kind and status, and a line such as "2 ChatGPT, 1 API key".
 /// Inputs: the connections, the pools and whether connection `i` is signed in, asked only
@@ -135,52 +153,29 @@ pub fn summarize(
     pools: &[Pool<'_>],
     signed_in: impl Fn(usize) -> bool,
 ) -> Vec<Summary> {
-    let summaries: Vec<Summary> = pools
-        .iter()
-        .map(|pool| {
-            let members: Vec<Member> = pool
-                .members
-                .iter()
-                .filter_map(|id| connections.iter().position(|c| c.id == *id))
-                .map(|connection| {
-                    let kind = member_kind(&connections[connection]);
-                    let status = if !matches!(kind, MemberKind::Chatgpt | MemberKind::Claude) {
-                        MemberStatus::SetUp
-                    } else if signed_in(connection) {
-                        MemberStatus::SignedIn
-                    } else {
-                        MemberStatus::NotSignedIn
-                    };
-                    Member {
-                        connection,
-                        kind,
-                        status,
-                    }
-                })
-                .collect();
-            let mut kinds: Vec<MemberKind> = members.iter().map(|m| m.kind).collect();
-            kinds.sort();
-            let mut parts: Vec<String> = Vec::new();
-            for kind in kinds.iter().copied() {
-                let count = kinds.iter().filter(|k| **k == kind).count();
-                let part = format!("{count} {}", counted(kind, count));
-                if !parts.contains(&part) {
-                    parts.push(part);
-                }
-            }
-            Summary {
-                name: String::from(pool.name.unwrap_or(pool.id)),
-                summary: if parts.is_empty() {
-                    String::from("No accounts")
-                } else {
-                    parts.join(", ")
-                },
-                members,
-            }
+    let member = |id: &&str| {
+        let at = connections.iter().position(|one| one.id == *id)?;
+        let kind = member_kind(&connections[at]);
+        let status = match kind {
+            MemberKind::Chatgpt | MemberKind::Claude if signed_in(at) => MemberStatus::SignedIn,
+            MemberKind::Chatgpt | MemberKind::Claude => MemberStatus::NotSignedIn,
+            _ => MemberStatus::SetUp,
+        };
+        Some(Member {
+            connection: at,
+            kind,
+            status,
         })
-        .collect();
-    assert_eq!(summaries.len(), pools.len());
-    summaries
+    };
+    let one = |pool: &Pool<'_>| {
+        let members: Vec<Member> = pool.members.iter().filter_map(member).collect();
+        Summary {
+            summary: tally(&members),
+            name: pool.name.unwrap_or(pool.id).into(),
+            members,
+        }
+    };
+    pools.iter().map(one).collect()
 }
 
 #[cfg(test)]
