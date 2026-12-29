@@ -1,4 +1,5 @@
 use std::fs;
+use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -6,7 +7,7 @@ use std::time::{Duration, Instant};
 use kernel_sandbox::python_tool::PythonTool;
 
 use super::build::{self, Build, Built, Limits};
-use super::store::{Basis, Ended, Store, digest};
+use super::store::{self, Basis, Ended, Store, digest};
 use crate::agents::tests::{Case, git, layout_of};
 use crate::sdk_install::uv_tool;
 
@@ -107,6 +108,7 @@ fn a_hidden_folders_names_are_not_in_the_graph() {
             ("deploy/server.key", "x"),
             ("deploy/passwords.txt", "x"),
             ("deploy/notes.txt", "-----BEGIN PRIVATE KEY-----"),
+            ("Old", "a file where a hidden folder was"),
         ],
     );
     symlink("/etc/hosts", room.case.project.join("hosts")).expect("a link");
@@ -115,7 +117,7 @@ fn a_hidden_folders_names_are_not_in_the_graph() {
     fs::write(room.case.project.join("not-committed.rs"), "x").expect("a file");
     let tip = git(&room.case.project, &["rev-parse", "HEAD"]);
     let room = Room { tip, ..room };
-    let hidden = [room.case.project.join("plans").display().to_string()];
+    let hidden = ["plans", "old"].map(|name| room.case.project.join(name).display().to_string());
     let graph = room.graph(&hidden);
     assert_eq!(
         graph.lines().collect::<Vec<_>>(),
@@ -366,4 +368,27 @@ fn a_copy_never_goes_through_or_over_what_the_project_has_at_its_name() {
     store.turn(true).expect("on");
     assert!(store.is_on() && !store.place(&plain, &hidden).expect("judged"));
     assert_eq!(fs::read_dir(&plain).expect("read").count(), 0);
+}
+
+/// A disk that cannot share blocks makes the copy a real one inside an agent's start, so only
+/// a small graph is copied there.
+#[test]
+fn a_graph_too_large_to_copy_quickly_is_left_out() {
+    let root = tempfile::tempdir().expect("a folder");
+    let folder = fs::File::open(root.path()).expect("the folder");
+    let from = root.path().join("from");
+    fs::write(&from, "graph").expect("a graph");
+    store::written(&fs::File::open(&from).expect("open"), &folder, "small").expect("copied");
+    assert_eq!(fs::read(root.path().join("small")).expect("read"), b"graph");
+    let large = fs::OpenOptions::new()
+        .write(true)
+        .open(&from)
+        .expect("open");
+    large.set_len(store::WRITTEN_BYTES_MAX + 1).expect("larger");
+    let refused = store::written(&fs::File::open(&from).expect("open"), &folder, "large");
+    assert_eq!(
+        refused.expect_err("too large").kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    assert!(!root.path().join("large").exists());
 }

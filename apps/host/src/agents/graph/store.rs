@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -172,7 +172,10 @@ impl Store {
             made => made?,
         }
         let folder = rustix::fs::openat(&worktree, FOLDER, OPEN, Mode::empty())?;
-        copied(&graph, &folder, GRAPH)?;
+        if let Err(error) = copied(&graph, &folder, GRAPH) {
+            let _ = rustix::fs::unlinkat(&worktree, FOLDER, AtFlags::REMOVEDIR);
+            return Err(error);
+        }
         for name in FILES.into_iter().filter(|name| *name != GRAPH) {
             if let Some(file) = kept.file(name.as_bytes())? {
                 copied(&file, &folder, name)?;
@@ -201,6 +204,18 @@ fn copied(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Resul
             return Ok(());
         }
     }
+    written(from, folder, name)
+}
+
+/// The largest file written out in full while an agent starts.
+pub(super) const WRITTEN_BYTES_MAX: u64 = 16 * 1024 * 1024;
+
+/// Writes an open file out in full under a new name in an open folder. Inputs: the file, the
+/// folder and the name. Output: done, or why not, a file over [`WRITTEN_BYTES_MAX`] included.
+pub(super) fn written(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Result<()> {
+    if from.metadata()?.len() > WRITTEN_BYTES_MAX {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
     const NEW: OFlags = OFlags::WRONLY
         .union(OFlags::CREATE)
         .union(OFlags::EXCL)
@@ -212,5 +227,5 @@ fn copied(from: &File, folder: &impl std::os::fd::AsFd, name: &str) -> io::Resul
         NEW,
         Mode::from_raw_mode(0o644),
     )?);
-    io::copy(&mut from.take(FILE_BYTES_MAX), &mut to).map(|_| ())
+    io::copy(&mut from.take(WRITTEN_BYTES_MAX), &mut to).map(|_| ())
 }

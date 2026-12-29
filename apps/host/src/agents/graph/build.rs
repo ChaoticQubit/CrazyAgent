@@ -319,7 +319,7 @@ impl Build<'_> {
                 false => folder,
             };
             let below = below.to_str().ok_or(UNREADABLE)?.trim_matches('/');
-            hidden.push(format!("{}/", below.to_lowercase()));
+            hidden.push(below.to_lowercase());
         }
         let mut files = Vec::new();
         let mut bytes = 0_u64;
@@ -344,7 +344,10 @@ impl Build<'_> {
                 || path.chars().any(char::is_control)
                 || path.split('/').any(|part| part.starts_with('.'))
                 || lower.starts_with(&format!("{FOLDER}/"))
-                || hidden.iter().any(|folder| lower.starts_with(folder))
+                || hidden.iter().any(|folder| {
+                    let rest = lower.strip_prefix(folder.as_str());
+                    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
                 || (named_secret(path) && !is_source(path));
             if left_out {
                 continue;
