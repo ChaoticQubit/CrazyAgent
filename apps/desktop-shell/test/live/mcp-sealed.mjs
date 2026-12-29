@@ -85,7 +85,7 @@ const modelPort = Number(new URL(model.url).port);
 const docs = await keyedServer();
 let relay = null;
 try {
-  relay = started("cargo", ["nextest", "run", "--profile", "farm", "--locked", "--offline", "-p", "crazyagent-host", "--run-ignored", "only", "-E", `test(=${ROW})`], {
+  relay = started("cargo", ["nextest", "run", "--profile", "farm", "--locked", "--offline", "-p", "crazyagent-host", "--features", "test-support", "--run-ignored", "only", "-E", `test(=${ROW})`], {
     cwd: ROOT, env: { ...process.env, CA_SEALED_FOLDER: folder, CA_SEALED_URL: docs.url, CA_SEALED_KEY: SECRET },
   });
   for (const harness of ["claude", "codex"]) {

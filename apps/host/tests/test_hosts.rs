@@ -13,13 +13,14 @@ const OWN_SEARCH: [&str; 2] = [
     "apps/host/src/search_places.rs",
     "apps/host/src/layout/search/tests.rs",
 ];
-/// The test files that may name a folder of installed programs: the two that start the
+/// The test files that may name a folder of installed programs: the three that start the
 /// installed agents on purpose, the live driver, which links the installed tmux, and a row
 /// whose path is only text.
-const INSTALLED: [&str; 4] = [
+const INSTALLED: [&str; 5] = [
     "apps/host/src/agents/tests/installed.rs",
     "apps/desktop-shell/test/live/agents.mjs",
     "apps/desktop-shell/test/live/harness.mjs",
+    "apps/desktop-shell/test/live/mcp-sealed.mjs",
     "apps/desktop-shell/test/mcp-ui.test.mjs",
 ];
 const THIS_FILE: &str = "apps/host/tests/test_hosts.rs";
