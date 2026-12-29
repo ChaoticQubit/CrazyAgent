@@ -11,6 +11,7 @@ import { createPresses } from "./press.js";
 import { KEYS_HELP, PLACES, checkPlaces, openTab, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { createSections } from "./sections.js";
+import { createSwitched } from "./switched.js";
 import { openArea, shownGroups } from "./settings.js";
 import { TERMINAL_AREA } from "./terminal-settings.js";
 import { THEME_AREA } from "./theme.js";
@@ -64,7 +65,8 @@ export function createFrame(env) {
   const navPages = el("div", "frame-nav-pages");
   const body = el("div", "frame-body");
   const head = el("div", "frame-head");
-  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings, newProject: () => newProject(), terminal: env.terminal, themed: env.themed });
+  const switched = createSwitched({ places, settings, read: env.session?.switches, changed: () => go(env.location.hash) });
+  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings, switched, newProject: () => newProject(), terminal: env.terminal, themed: env.themed });
   const { links, tabs, areas } = sections;
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
@@ -225,6 +227,7 @@ export function createFrame(env) {
       show: (state) => show(plugin, state),
       restarting: (sent) => plugin.users.forEach((entry) => entry.mount.restarted(sent)),
       settled: () => {
+        switched.refresh();
         plugin.acted = true;
         plugin.press = null;
         plugin.dirty ||= !plugin.stale;
@@ -343,7 +346,7 @@ export function createFrame(env) {
   function wanted(slot) {
     const found = [];
     places.forEach((place, index) => {
-      if (place.slot === slot && matches(place.route, route)) found.push(index);
+      if (place.slot === slot && matches(place.route, route) && !switched.hides(place, route)) found.push(index);
     });
     return found;
   }
@@ -477,7 +480,7 @@ export function createFrame(env) {
   function listed() {
     const nav = [...plugins.values()].find((plugin) => plugin.name === "projects-ui" && plugin.page === "nav");
     const projects = listedProjects(nav?.last?.kind === "drawn" ? nav.last.reply.page : null);
-    return goToTargets(projects, projectTabs(places), shownGroups(settings));
+    return switched.reachable(goToTargets(projects, projectTabs(switched.places()), shownGroups(switched.settings())));
   }
 
   function startNewProject() {
@@ -504,7 +507,7 @@ export function createFrame(env) {
     close: () => goTo.close() || closeTop(),
     "new-project": () => newProject(),
     settings: () => {
-      env.location.hash = formatRoute({ name: "settings", area: "accounts" });
+      env.location.hash = formatRoute({ name: "settings", area: switched.area("accounts") });
       return true;
     },
     history: (key) => {
@@ -513,7 +516,7 @@ export function createFrame(env) {
       return true;
     },
     tab: (key) => {
-      const tab = route.name === "project" ? projectTabs(places)[Number(key) - 1] : undefined;
+      const tab = route.name === "project" ? projectTabs(switched.places())[Number(key) - 1] : undefined;
       if (tab === undefined) return false;
       env.location.hash = formatRoute(withSegment(route, tab.segment));
       return true;
@@ -589,5 +592,5 @@ export function createFrame(env) {
   env.target.addEventListener("hashchange", () => go(env.location.hash));
   env.target.addEventListener("keydown", (event) => key(event));
   go(env.location.hash);
-  return { go, key, open, close: closeTop, feed };
+  return { go, key, open, close: closeTop, feed, refresh: switched.refresh };
 }

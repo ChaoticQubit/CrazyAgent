@@ -35,9 +35,10 @@ const SERVICE = Object.freeze({
  * line about the background service, the project tabs, the settings areas, the later list and
  * the theme choice, and applies the kept theme. Input: the document, the storage, whether this
  * is a Mac, the placement table, the table with the frame-drawn areas, what New project
- * does, the terminal choices and what a theme pick does besides.
+ * does, the switched-off plugins' view of both tables, the terminal choices and what a theme pick
+ * does besides.
  * Output: the section nodes and draw, link, clearMain and drawMain. */
-export function createSections({ document: doc, storage, mac, places, settings, newProject, terminal, themed }) {
+export function createSections({ document: doc, storage, mac, places, settings, switched, newProject, terminal, themed }) {
   applyTheme(doc, readTheme(storage));
   let own = null;
 
@@ -112,7 +113,9 @@ export function createSections({ document: doc, storage, mac, places, settings, 
 
   function drawLinks(route) {
     links.textContent = "";
-    for (const { label, icon, route: target } of LINKS) {
+    for (const { label, icon, route: kept } of LINKS) {
+      const target = kept?.name === "settings" ? { name: "settings", area: switched.area(kept.area) } : kept;
+      if (!switched.lists(target)) continue;
       const node = target === null ? newProjectButton(label) : link(label, target, target.name === route.name);
       node.insertBefore(glyph(icon), node.firstChild ?? null);
       links.append(node);
@@ -122,7 +125,7 @@ export function createSections({ document: doc, storage, mac, places, settings, 
   function drawTabs(route) {
     tabs.textContent = "";
     if (route.name !== "project") return;
-    for (const { segment, label, icon } of projectTabs(places)) {
+    for (const { segment, label, icon } of projectTabs(switched.places())) {
       const tab = link(label, withSegment(route, segment), tabOf(route.tab) === segment);
       tab.className = "tab";
       tab.insertBefore(glyph(icon), tab.firstChild ?? null);
@@ -139,7 +142,7 @@ export function createSections({ document: doc, storage, mac, places, settings, 
   /** Lists the sections of the open project's Settings, or nothing on another tab and when
    * there is only one. Inputs: the project's route and the frame's body. */
   function drawSections(route, body) {
-    const found = tabOf(route.tab) === "settings" ? projectSections(places) : [];
+    const found = tabOf(route.tab) === "settings" ? projectSections(switched.places()) : [];
     if (found.length < 2) return;
     body.className = "frame-body with-sections";
     areas.setAttribute("aria-label", "Project settings");
@@ -154,7 +157,7 @@ export function createSections({ document: doc, storage, mac, places, settings, 
     body.className = "frame-body with-areas";
     areas.setAttribute("aria-label", "Settings sections");
     const item = (id, label) => areaLink(label, { name: "settings", area: id }, route.area === id);
-    for (const [at, group] of shownGroups(settings).entries()) {
+    for (const [at, group] of shownGroups(switched.settings()).entries()) {
       const box = el("div");
       const title = el("p", "settings-nav-title", group.title);
       title.setAttribute("id", `settings-group-${at}`);
@@ -177,6 +180,13 @@ export function createSections({ document: doc, storage, mac, places, settings, 
 
   /** The areas the frame draws itself, since their choices are client state. */
   function drawOwn(route, main) {
+    switched.refresh();
+    const off = switched.notice(doc, route);
+    if (off !== null) {
+      own = off;
+      main.append(own);
+      return;
+    }
     if (route.name !== "settings") return;
     if (route.area === THEME_AREA) own = themeSection(doc, storage, mac, themed);
     else if (route.area === TERMINAL_AREA && terminal !== undefined) own = terminal.section();

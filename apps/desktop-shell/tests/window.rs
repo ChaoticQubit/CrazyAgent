@@ -317,6 +317,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             && names.contains(&"route.js")
             && names.contains(&"keys.js")
             && names.contains(&"goto.js")
+            && names.contains(&"switched.js")
             && names.contains(&"view-rich.js")
             && names.contains(&"icons.js")
             && names.contains(&"markdown.js")
@@ -350,6 +351,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./places.js",
                 "./route.js",
                 "./settings.js",
+                "./switched.js",
                 "./terminal-settings.js",
                 "./theme.js",
             ]
@@ -385,6 +387,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "terminals.js"
         {
             &[]
+        } else if name == "switched.js" {
+            &["./route.js", "./settings.js"]
         } else if name == "answers.js" {
             &["./ask.js"]
         } else if name == "frame.js" {
