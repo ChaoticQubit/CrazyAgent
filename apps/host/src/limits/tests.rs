@@ -16,6 +16,7 @@ use crate::model_rows::{ModelRows, record_sign_in};
 use sdk::generated::model_rows::{AccountRow, Provide, Window as RowWindow};
 use sdk::generated::model_store::{LimitReadRow, Provide as _};
 
+mod auto;
 mod claude;
 mod spend;
 

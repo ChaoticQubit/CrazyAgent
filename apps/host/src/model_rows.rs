@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS model_reset_spends (
     origin TEXT NOT NULL CHECK(origin IN ('confirmed','one_click','auto')),
     state TEXT NOT NULL CHECK(state IN ('queued','sent','unknown','settled')),
     tries INTEGER NOT NULL DEFAULT 0, held INTEGER, outcome TEXT,
-    requested_ms INTEGER NOT NULL, sent_ms INTEGER, settled_ms INTEGER
+    requested_ms INTEGER NOT NULL, sent_ms INTEGER, settled_ms INTEGER,
+    pool TEXT, window_ms INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS model_reset_spends_open
     ON model_reset_spends(account) WHERE state<>'settled';

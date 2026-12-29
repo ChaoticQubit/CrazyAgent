@@ -868,6 +868,9 @@ impl Poller {
                 }
             }
         }
+        if spend::auto(&mut self.writer, now_ms()).is_err() {
+            eprintln!("host_spend_not_kept");
+        }
         self.tell();
         let listed = accounts(&self.reader).ok()?;
         let ids: Vec<i64> = listed.keys().copied().collect();

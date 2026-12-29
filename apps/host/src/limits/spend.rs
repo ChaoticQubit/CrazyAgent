@@ -7,6 +7,10 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sdk::generated::model_store::ResetRow;
 use serde_json::Value;
 
+mod auto;
+
+pub(super) use auto::auto;
+
 use super::{Endpoints, LAPSED, RATE_LIMITED, command, now_ms};
 use crate::agents::UsageSignIn;
 use crate::model_rows::POLLED;
@@ -94,6 +98,7 @@ fn barred(db: &Connection, origin: &str) -> rusqlite::Result<Option<&'static str
     let confirm = setting(db, "spend_confirm", "confirm_each")?;
     Ok(match (confirm.as_str(), origin) {
         ("off", _) => Some(OFF),
+        (_, "auto") => (!auto::chosen(db)?).then_some(UNCONFIRMED),
         (_, "confirmed") => None,
         ("one_click", "one_click") => None,
         _ => Some(UNCONFIRMED),
@@ -314,8 +319,16 @@ fn unsent(db: &Connection, id: i64, resend: bool, code: &str, now_ms: u64) -> ru
     Ok(())
 }
 
-/// A waiting attempt: key, origin, whether it left before, the count then and now.
-type Waiting = (String, String, bool, Option<i64>, Option<i64>);
+/// A waiting attempt: key, origin, whether it left before, the count then and now, and the
+/// pool it was made for.
+type Waiting = (
+    String,
+    String,
+    bool,
+    Option<i64>,
+    Option<i64>,
+    Option<String>,
+);
 
 /// Takes a waiting attempt to send it: in one write it checks the owner's choices as they are
 /// now and marks it sent. Inputs: a writing connection, the attempt and the time. Output: it,
@@ -328,7 +341,7 @@ pub(super) fn claim(
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let row: Option<Waiting> = tx
         .query_row(
-            "SELECT s.key, s.origin, s.sent_ms IS NOT NULL, s.held, c.count
+            "SELECT s.key, s.origin, s.sent_ms IS NOT NULL, s.held, c.count, s.pool
              FROM model_reset_spends s
              LEFT JOIN model_reset_counts c ON c.account=s.account
              WHERE s.id=?1 AND s.state='queued'",
@@ -340,15 +353,22 @@ pub(super) fn claim(
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()?;
-    let Some((key, origin, resend, before, count)) = row else {
+    let Some((key, origin, resend, before, count, pool)) = row else {
         return Ok(None);
+    };
+    let at = i64::try_from(now_ms).unwrap_or(i64::MAX);
+    let open_pool = match pool.filter(|_| origin == "auto") {
+        Some(pool) => !auto::still_full(&tx, &pool, at)?,
+        None => false,
     };
     let refused = match barred(&tx, &origin)? {
         Some(code) => Some(code),
+        None if open_pool => Some("usage_pool_open"),
         None if resend => went_down(count, before).then_some(LIKELY_USED),
         None => count.is_none_or(|count| count == 0).then_some(NONE_LEFT),
     };
