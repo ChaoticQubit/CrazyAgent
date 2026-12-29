@@ -101,7 +101,8 @@ test("a refused save keeps the form open and says why in plain words", async () 
     await plugin.act("save", { name: "docs", kind: "command", command: "docs", args: "" });
     const reply = await plugin.render(settings);
     assert.ok(texts(reply.page).includes(sentence), sentence);
-    assert.ok(kinds(reply).some((part) => part.kind === "form"));
+    const drawn = kinds(reply).map((part) => part.kind);
+    assert.ok(drawn.includes("form") && drawn.indexOf("notice") > drawn.indexOf("form"), "said by the button");
     assert.ok(!texts(reply.page).some((value) => value.includes(code)), "no code shows");
   }
 });

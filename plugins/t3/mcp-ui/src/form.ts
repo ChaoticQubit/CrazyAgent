@@ -20,8 +20,9 @@ export function drafted(inputs: Readonly<Record<string, string>>): Draft {
   return { runs: [(inputs["command"] ?? "").trim(), ...lines.filter((line) => line.trim() !== "")], url: null };
 }
 
-/** The form of a new or a changed server. Input: the form. Output: its tree. */
-export function formTree({ server, kind }: Form): Tree {
+/** The form of a new or a changed server. Inputs: the form and what to say under its button.
+ * Output: its tree. */
+export function formTree({ server, kind }: Form, said: readonly Tree[]): Tree {
   const runs = server?.runs ?? [];
   const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
   const typed = kind === "url"
@@ -44,6 +45,7 @@ export function formTree({ server, kind }: Form): Tree {
         el({ kind: "segmented", id: "kind", label: "Type", choices: KINDS, selected: kind === "url" ? 1 : 0, change: { id: "kind", inputs: ["kind"] } }),
         ...typed,
       ),
+      ...said,
       text(server === null ? "It waits for your approval before agents get it." : "A change means you approve it again.", "muted"),
       row(button("Cancel", "cancel", [], { look: "quiet" })),
     ),

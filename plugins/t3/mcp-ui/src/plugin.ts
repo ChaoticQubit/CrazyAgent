@@ -59,10 +59,10 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   if (!read.ok) {
     return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
   }
-  const opening = form === null ? [row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form)];
+  const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
   return reply(stack(
     ...top,
-    ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
     ...opening,
     ...listed(read.value),
     ...(removing === null ? [] : [removal(removing)]),
