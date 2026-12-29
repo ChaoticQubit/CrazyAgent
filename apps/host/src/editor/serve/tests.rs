@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use kernel_storage::fs_home::home;
 
+use crate::agents::tests::Case;
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::editor::{hide, proxy};
 use crate::gateway::bundled_grants;
@@ -275,4 +276,25 @@ fn removing_a_project_stops_its_editor() {
     assert!(removed["output"].is_boolean(), "{removed}");
     assert!(!token.exists());
     assert_eq!(rig.ask("open")["address"], Value::Null);
+}
+
+#[test]
+fn only_a_host_with_agents_hands_its_editor_the_bridges_capability() {
+    let case = Case::new();
+    let mut rig = rig();
+    rig.install();
+    rig.save("sandboxed", "1");
+    let capability = rig.folder().join("capability");
+    assert_eq!(rig.ask("open")["refused"], Value::Null);
+    assert!(!capability.exists());
+    assert_eq!(rig.ask("stop")["running"], false);
+
+    rig.dispatch = rig.dispatch.with_agents(Arc::new(case.restarted()));
+    assert_eq!(rig.ask("open")["refused"], Value::Null);
+    assert!(capability.exists());
+    assert!(crate::editor::builtin::shipped(
+        &rig.folder().join("extensions")
+    ));
+    assert_eq!(rig.ask("stop")["running"], false);
+    assert!(!capability.exists());
 }

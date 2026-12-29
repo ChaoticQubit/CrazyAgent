@@ -29,6 +29,7 @@ const SENTENCES = Object.freeze({
   editor_server_start_timeout: "The editor took too long to start.",
   editor_server_exited: "The editor stopped while it was starting.",
   editor_stopped: "The editor was stopped before it was ready.",
+  editor_extension_unavailable: "The editor's own side panel could not be put in place, so the editor was not started.",
   editor_bridge_unavailable: "The editor's link to CrazyAgent could not be set up, so it was not started.",
   editor_access_changed: "This project's agent access changed while the editor was starting.",
   editor_server_port_taken: "Another program took the editor's place on this computer.",

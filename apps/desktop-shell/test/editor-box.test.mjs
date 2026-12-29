@@ -260,7 +260,7 @@ test("a box another plugin draws is left alone", async () => {
 test("every refusal the tab can get has its own sentence", () => {
   const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
   const sources = [
-    "host/src/editor.rs", "host/src/editor/build.rs", "host/src/editor/serve.rs", "host/src/editor/server.rs",
+    "host/src/editor.rs", "host/src/editor/build.rs", "host/src/editor/serve.rs", "host/src/editor/builtin.rs", "host/src/editor/server.rs",
     "host/src/editor/hide.rs", "host/src/editor/lock.rs", "host/src/editor/workspace.rs",
     "desktop-shell/src/editor_commands.rs", "desktop-shell/src/editor_commands/view.rs", "desktop-shell/src/editor_view.rs",
   ];

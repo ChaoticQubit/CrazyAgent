@@ -20,7 +20,7 @@ use rustix::process::{Pid, Signal};
 
 use super::bridge::{self, Bridge};
 use super::workspace::Section;
-use super::{env, lock, private, proxy, replace, token, workspace};
+use super::{builtin, env, lock, private, proxy, replace, token, workspace};
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -654,6 +654,7 @@ impl Servers {
         let extensions = folder.join("extensions");
         private(&extensions).map_err(|_| STATE)?;
         let written = lock::write(folder, &server_data)?;
+        builtin::install(&extensions)?;
         let workspace = workspace::write(folder, &launch.root, &launch.agents)?;
         let (token_file, token) = token::issue(folder).map_err(|_| STATE)?;
         let listener = bind_proxy(folder)?;

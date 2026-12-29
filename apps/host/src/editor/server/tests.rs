@@ -547,3 +547,35 @@ fn an_editor_with_no_bridge_is_told_of_none() {
     assert!(!place.state.join("ide/project/p1/capability").exists());
     servers.stop("p1").unwrap();
 }
+
+#[test]
+fn a_start_holds_only_the_shipped_extension_before_it_hands_out_the_capability() {
+    let place = place(AgentAccess::Sandboxed);
+    let extensions = place.folder().join("extensions");
+    let planted = extensions.join("other.extension-1.0.0");
+    fs::create_dir_all(&planted).unwrap();
+    fs::write(planted.join("package.json"), "{}").unwrap();
+    let timing = Timing {
+        idle: Duration::from_secs(60),
+        start: Duration::from_secs(20),
+        grace: Duration::from_millis(500),
+    };
+    let servers = Servers::new(&place.state, &HOST_HOOKS, timing);
+    let servers = Arc::new(servers.with_bridge(Arc::new(NoAgents)));
+    place.open(&servers).unwrap();
+    assert!(crate::editor::builtin::shipped(&extensions));
+    servers.stop("p1").unwrap();
+
+    fs::create_dir_all(planted.join("stuck")).unwrap();
+    fs::write(planted.join("stuck/file"), "").unwrap();
+    let mode = |bits| {
+        let permissions = fs::Permissions::from_mode(bits);
+        fs::set_permissions(planted.join("stuck"), permissions).unwrap();
+    };
+    mode(0o500);
+    let refused = place.open(&servers).map(|_| ());
+    mode(0o700);
+    assert_eq!(refused, Err("editor_extension_unavailable"));
+    assert!(!place.folder().join("capability").exists());
+    assert!(servers.running().is_empty());
+}

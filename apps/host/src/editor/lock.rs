@@ -92,16 +92,18 @@ fn keys(table: Value) -> Map<String, Value> {
     }
 }
 
+/// The built-in extension's id and version, from its manifest.
+pub(super) fn built_in() -> Option<(String, String)> {
+    let manifest: Value = serde_json::from_str(BUILT_IN).ok()?;
+    let part = |name: &str| manifest.get(name)?.as_str();
+    let id = format!("{}.{}", part("publisher")?, part("name")?);
+    Some((id, part("version")?.to_owned()))
+}
+
 /// The allow list: only the built-in extension at its own version, so nothing else installs
 /// or runs.
 fn allowed() -> Option<Value> {
-    let manifest: Value = serde_json::from_str(BUILT_IN).ok()?;
-    let id = format!(
-        "{}.{}",
-        manifest.get("publisher")?.as_str()?,
-        manifest.get("name")?.as_str()?
-    );
-    let version = manifest.get("version")?.as_str()?;
+    let (id, version) = built_in()?;
     let mut allowed = Map::new();
     allowed.insert(id, json!([version]));
     Some(Value::Object(allowed))
