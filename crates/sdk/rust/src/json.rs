@@ -108,6 +108,15 @@ impl Json {
         }
     }
 
+    /// This object with the field `name` set to `value`, every other field as it was. A value
+    /// that is not an object comes back unchanged.
+    pub fn with(mut self, name: &str, value: Json) -> Json {
+        if let Node::Object(fields) = &mut self.0 {
+            fields.insert(name.into(), value);
+        }
+        self
+    }
+
     /// The item at `index`; `None` past the end or when this is not a list.
     pub fn item(&self, index: usize) -> Option<&Json> {
         self.list_items()?.get(index)
