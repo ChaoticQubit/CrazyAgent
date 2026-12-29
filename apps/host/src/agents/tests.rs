@@ -236,6 +236,18 @@ impl Case {
         self.project.join(".crazyagent/worktrees").join(&agent.id)
     }
 
+    /// Waits until the agent has moved a finished file into its worktree. Inputs: the agent and
+    /// the file name. Output: the file's text. A Codex run ends at a line outside its protocol,
+    /// so a fake Codex says it is ready with a file.
+    pub(super) fn made(&self, agent: &Agent, name: &str) -> String {
+        let file = self.worktree(agent).join(name);
+        assert!(
+            poll_until(Instant::now() + WAIT, || file.exists()),
+            "{name}"
+        );
+        fs::read_to_string(file).expect(name)
+    }
+
     /// Waits until the agent has printed `text`.
     pub(super) fn printed(&self, agent: &Agent, text: &str) {
         let deadline = Instant::now() + WAIT;
