@@ -83,8 +83,7 @@ impl AgentCaps {
         {
             return Err(failed("agents_running_full"));
         }
-        let name = spec.programs.first().expect("a harness names a program");
-        let (program, first) = self.exec.found(name).map_err(failed)?;
+        let (program, first) = self.harness_file(spec).map_err(failed)?;
         let program = std::fs::canonicalize(program)
             .map_err(|_| failed("agents_program_unreadable"))?
             .into_os_string();

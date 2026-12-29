@@ -48,6 +48,7 @@ mod diff;
 mod discarded_git;
 mod finished;
 mod git;
+mod harness_file;
 pub(crate) mod host;
 mod kept;
 mod land;
@@ -222,6 +223,7 @@ pub struct AgentCaps {
     runs: Arc<Runs>,
     projects: Box<dyn Projects>,
     accounts: Arc<dyn Accounts>,
+    search: harness_file::Search,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
     /// How long a started harness has to show its input box before its task stays untyped.
@@ -240,6 +242,7 @@ impl AgentCaps {
         let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
         kept::sweep(layout.state_root(), &records);
         let caps = Self {
+            search: harness_file::over(&layout, places.clone()),
             exec: ExecCaps::new(layout.clone(), places),
             layout,
             runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
@@ -258,6 +261,13 @@ impl AgentCaps {
         };
         caps.settle_cut_off();
         Ok(caps)
+    }
+
+    /// Searches for a harness file as the page does, over the places of this moment, so a
+    /// program installed or a project added since the start counts. Output: the provider.
+    pub(crate) fn finding_afresh(mut self) -> Self {
+        self.search = harness_file::afresh(&self.layout);
+        self
     }
 
     /// Gives every agent started from here the owner's instructions. Input: the desk that

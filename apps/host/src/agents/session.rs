@@ -143,10 +143,9 @@ impl AgentCaps {
         };
         let mut refused = None;
         for id in wanted {
-            let installed = known_harness(id).ok().is_some_and(|spec| {
-                let program = spec.programs.first().expect("a harness names a program");
-                self.exec.found(program).is_ok()
-            });
+            let installed = known_harness(id)
+                .ok()
+                .is_some_and(|spec| self.harness_file(spec).is_ok());
             if !installed {
                 continue;
             }
