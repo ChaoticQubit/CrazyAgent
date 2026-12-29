@@ -754,6 +754,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(git_publish::CommitOutput::from),
             )
         }
+        "git_publish.attach" => {
+            let (p0, p1, p2, p3, p4) =
+                crate::wire::call_input::<git_publish::AttachInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.git_publish_attach(p0, p1, p2, p3, p4)
+                    .map(git_publish::AttachOutput::from),
+            )
+        }
         "git_remote.clone" => {
             let (p0, p1, p2) =
                 crate::wire::call_input::<git_remote::CloneInput>(input)?.into_parts();
@@ -2065,6 +2073,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "git_publish.scan" => Some(&super::git_publish::SCAN),
         "git_publish.prepare" => Some(&super::git_publish::PREPARE),
         "git_publish.commit" => Some(&super::git_publish::COMMIT),
+        "git_publish.attach" => Some(&super::git_publish::ATTACH),
         "git_remote.clone" => Some(&super::git_remote::CLONE),
         "git_remote.push" => Some(&super::git_remote::PUSH),
         "git_remote.keep_cli_token" => Some(&super::git_remote::KEEP_CLI_TOKEN),

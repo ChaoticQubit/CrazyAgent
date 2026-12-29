@@ -98,6 +98,18 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     seen(
+        sdk::generated::git_publish::Provide::attach(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
+    seen(
         sdk::generated::git_remote::Provide::clone(
             none.git_remote,
             "plugin",
@@ -619,5 +631,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 146);
+    assert_eq!(kernel, 147);
 }

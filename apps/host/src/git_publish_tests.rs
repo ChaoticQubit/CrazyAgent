@@ -21,6 +21,8 @@ mod hostile;
 mod ignored;
 #[path = "git_publish_tests/interrupted.rs"]
 mod interrupted;
+#[path = "git_publish_tests/kept.rs"]
+mod kept;
 #[path = "git_publish_tests/scanned.rs"]
 mod scanned;
 

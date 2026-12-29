@@ -468,6 +468,18 @@ impl git_publish::Provide for Unprovided {
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {
         Err(unprovided())
     }
+
+    fn attach(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _owner: alloc::string::String,
+        _name: alloc::string::String,
+        _branch: alloc::string::String,
+        _commit: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl git_remote::Provide for Unprovided {

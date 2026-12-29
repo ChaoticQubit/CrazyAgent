@@ -944,6 +944,14 @@ interface git-publish {
     login: string,
     user-id: u64,
   ) -> result<committed, refusal>;
+
+  attach: func(
+    project: string,
+    owner: string,
+    name: string,
+    branch: string,
+    commit: string,
+  ) -> result<bool, refusal>;
 }
 
 interface git-remote-types {

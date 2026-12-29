@@ -614,6 +614,16 @@ pub trait Host {
         user_id: u64,
     ) -> Result<git_publish::Committed, Refusal>;
 
+    /// Calls git_publish.attach (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_attach(
+        &self,
+        project: alloc::string::String,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        branch: alloc::string::String,
+        commit: alloc::string::String,
+    ) -> Result<bool, Refusal>;
+
     /// Calls git_remote.clone (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_clone(
         &self,

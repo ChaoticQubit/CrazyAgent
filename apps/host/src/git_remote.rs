@@ -15,6 +15,7 @@ use sdk::generated::secrets::Secret;
 use crate::sdk_install::Installs;
 
 pub use cli::Cli;
+pub(crate) use clone::plain;
 
 mod cli;
 mod clone;

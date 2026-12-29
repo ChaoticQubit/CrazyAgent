@@ -26,6 +26,8 @@ mod held;
 #[cfg(unix)]
 mod ignores;
 #[cfg(unix)]
+mod kept;
+#[cfg(unix)]
 mod scan;
 #[cfg(unix)]
 mod secrets;
@@ -184,6 +186,18 @@ impl git_publish::Provide for GitPublish<'_> {
         commit::commit(self, &project, &written, docs, &approved, (&login, user_id))
             .map_err(refused)
     }
+
+    fn attach(
+        &self,
+        _: &'static str,
+        project: String,
+        owner: String,
+        name: String,
+        branch: String,
+        commit: String,
+    ) -> Result<bool, Refusal> {
+        kept::attach(self, &project, (&owner, &name), (&branch, &commit)).map_err(refused)
+    }
 }
 
 #[cfg(not(unix))]
@@ -219,6 +233,18 @@ impl git_publish::Provide for GitPublish<'_> {
         _: String,
         _: u64,
     ) -> Result<Committed, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn attach(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<bool, Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 }

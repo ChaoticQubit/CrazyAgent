@@ -4234,6 +4234,36 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls git_publish.attach (git_publish.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_attach(
+        &self,
+        project: alloc::string::String,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        branch: alloc::string::String,
+        commit: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        self.caller.call(
+            &git_publish::ATTACH,
+            (project, owner, name, branch, commit),
+            |(project, owner, name, branch, commit)| {
+                git_publish::check_attach_input(project, owner, name, branch, commit)
+            },
+            |(project, owner, name, branch, commit)| {
+                self.providers.git_publish.attach(
+                    self.caller.plugin(),
+                    project,
+                    owner,
+                    name,
+                    branch,
+                    commit,
+                )
+            },
+            git_publish::check_attach_output,
+        )
+    }
+
     /// Calls git_remote.clone (git_remote.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_clone(

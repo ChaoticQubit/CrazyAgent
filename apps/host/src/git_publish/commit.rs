@@ -14,6 +14,7 @@ use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
 use super::held::Held;
 use super::ignores;
+use super::kept;
 use super::scan::{self, FILES_MAX, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
 use super::secrets;
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
@@ -63,19 +64,19 @@ pub(super) fn folder_of(publish: &GitPublish<'_>, project: &str) -> Result<PathB
 
 /// A project held open: its path, which only a sandboxed git is given, and its folder, which
 /// is all the host itself reads and writes through.
-struct Project {
-    path: PathBuf,
+pub(super) struct Project {
+    pub path: PathBuf,
     top: OwnedFd,
 }
 
 impl Project {
-    fn open(publish: &GitPublish<'_>, project: &str) -> Result<Self, &'static str> {
+    pub(super) fn open(publish: &GitPublish<'_>, project: &str) -> Result<Self, &'static str> {
         let path = folder_of(publish, project)?;
         let top = files::folder(&path)?;
         Ok(Self { path, top })
     }
 
-    fn repository(&self) -> Result<Option<Repository>, &'static str> {
+    pub(super) fn repository(&self) -> Result<Option<Repository>, &'static str> {
         files::repository(self.top.as_fd())
     }
 }
@@ -435,7 +436,7 @@ pub(super) fn scan(
 }
 
 /// A lock file in the project's git folder, removed unless it took its place.
-struct Lock<'a> {
+pub(super) struct Lock<'a> {
     at: BorrowedFd<'a>,
     name: String,
     file: File,
@@ -443,7 +444,11 @@ struct Lock<'a> {
 }
 
 impl<'a> Lock<'a> {
-    fn take(at: BorrowedFd<'a>, leaf: &str, code: &'static str) -> Result<Self, &'static str> {
+    pub(super) fn take(
+        at: BorrowedFd<'a>,
+        leaf: &str,
+        code: &'static str,
+    ) -> Result<Self, &'static str> {
         let name = format!("{leaf}.lock");
         let file = files::new_file(at, &name).map_err(|_| code)?;
         Ok(Self {
@@ -454,14 +459,14 @@ impl<'a> Lock<'a> {
         })
     }
 
-    fn fill(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+    pub(super) fn fill(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
         self.file
             .write_all(bytes)
             .and_then(|()| self.file.sync_all())
             .map_err(|_| FAILED)
     }
 
-    fn put(mut self, leaf: &str) -> Result<(), &'static str> {
+    pub(super) fn put(mut self, leaf: &str) -> Result<(), &'static str> {
         files::rename(self.at, &self.name, leaf)?;
         self.held = false;
         Ok(())
@@ -515,17 +520,8 @@ fn hand_over(work: &Work<'_>, repository: &Repository, commit: &str) -> Result<(
     if let Some(base) = &repository.head {
         ids.push_str(&format!("^{base}\n"));
     }
-    std::fs::write(work.path(IDS), ids).map_err(|_| FAILED)?;
-    let packing = ["pack-objects", "--revs", "-q", "new"];
-    let out = work.read(Call::new(STORE, &packing).reading(IDS))?;
-    let name = object_id(out.trim_ascii_end())?;
-    let open = |end: &str| File::open(work.path(&format!("new-{name}.{end}"))).map_err(|_| FAILED);
-    files::keep_pack(
-        repository.git.as_fd(),
-        &format!("pack-{name}"),
-        &mut open("pack")?,
-        &mut open("idx")?,
-    )
+    let (name, mut pack, mut index) = kept::packed(work, &ids, "new")?;
+    files::keep_pack(repository.git.as_fd(), &name, &mut pack, &mut index)
 }
 
 /// What the owner approved: the commit the branch was at and how many files of the app's own
@@ -536,7 +532,7 @@ pub(super) struct Approved<'c> {
 }
 
 /// Commits what a publish pushes, once its scan finds nothing: the objects that were scanned
-/// go into the project, the branch moves only from the HEAD it was built on, and the owner's
+/// are kept for the push and go into the project, the branch moves only from the HEAD it was built on, and the owner's
 /// index, held from before it is read, is put to match. Inputs: the provider, the project,
 /// the written paths, whether the docs go too, what the owner approved, which holds for that
 /// history alone, and the account's login and id. Output: the branch and the commit, or the
@@ -586,6 +582,7 @@ pub(super) fn commit(
     if built.scan.older_count != approved.older {
         return Err(OLDER);
     }
+    kept::keep(&work, &built.commit)?;
     let commit = &built.commit;
     let done = Committed {
         branch: repository.branch.clone(),

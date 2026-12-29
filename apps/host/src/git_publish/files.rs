@@ -10,6 +10,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::FAILED;
+use crate::git_remote::push::branch_plain;
 
 pub(super) const NOT_PLAIN: &str = "github_publish_not_plain_repo";
 const DETACHED: &str = "github_publish_detached";
@@ -40,7 +41,6 @@ const TEXT_BYTES_MAX: u64 = 1 << 20;
 const OBJECT_FOLDERS_MAX: u32 = 3;
 /// The deepest folder looked in for what blocks git.
 const WALK_FOLDERS_MAX: u32 = 128;
-const BRANCH_BYTES_MAX: usize = 255;
 const LINES_BYTES_MAX: usize = 8192;
 const LINES_MAX: usize = 200;
 const LINE_BYTES_MAX: usize = 256;
@@ -193,7 +193,7 @@ fn blocks_below(at: BorrowedFd<'_>, in_git: bool, depth: u32, stop: &dyn Fn() ->
 }
 
 /// Writes a new file, never over or through an entry that is there.
-fn create(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+pub(super) fn create(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
     let mut file = new_file(at, name)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     if written.is_err() {
@@ -216,6 +216,12 @@ fn replace(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static 
     let temporary = format!("{name}.publish-{}", random()?);
     create(at, &temporary, bytes)?;
     rename(at, &temporary, name).inspect_err(|_| remove(at, &temporary))
+}
+
+/// The plain file at a path of the host's own, open to read. A link is none.
+pub(super) fn plain_file(path: &Path) -> Option<File> {
+    let file = File::from(rustix::fs::open(path, READ, Mode::empty()).ok()?);
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 /// Sixteen random hex digits.
@@ -330,18 +336,6 @@ pub(super) fn keep_pack(
     rustix::fs::fsync(&packs).map_err(|_| FAILED)
 }
 
-fn branch_plain(branch: &str) -> bool {
-    !branch.is_empty()
-        && branch.len() <= BRANCH_BYTES_MAX
-        && !branch
-            .chars()
-            .any(|c| c.is_control() || " ~^:?*[\\".contains(c))
-        && !branch.contains("..")
-        && branch.split('/').all(|part| {
-            !part.is_empty() && !part.starts_with(['.', '-']) && !part.ends_with(".lock")
-        })
-}
-
 fn object_id(text: &str) -> Result<String, &'static str> {
     if text.len() == 64 {
         return Err(UNSUPPORTED);
@@ -357,12 +351,23 @@ pub(super) fn ref_place<'b>(
     branch: &'b str,
     make: bool,
 ) -> Result<Option<(OwnedFd, &'b str)>, &'static str> {
+    ref_below(git, &["refs", "heads"], branch, make)
+}
+
+/// As [`ref_place`], for a ref below the folders `at` names.
+pub(super) fn ref_below<'b>(
+    git: BorrowedFd<'_>,
+    at: &[&str],
+    branch: &'b str,
+    make: bool,
+) -> Result<Option<(OwnedFd, &'b str)>, &'static str> {
     let (folders, leaf) = match branch.rsplit_once('/') {
         Some((folders, leaf)) => (Some(folders), leaf),
         None => (None, branch),
     };
-    let parts = ["refs", "heads"]
-        .into_iter()
+    let parts = at
+        .iter()
+        .copied()
         .chain(folders.into_iter().flat_map(|folders| folders.split('/')));
     let mut at = git.try_clone_to_owned().map_err(|_| FAILED)?;
     for part in parts {
