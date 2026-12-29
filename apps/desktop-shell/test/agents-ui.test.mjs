@@ -269,3 +269,11 @@ test("a repository with no commit says so, and a declined first commit leaves th
   assert.ok(actions(after).includes("git"));
   assert.ok(!texts(after).some((each) => each.includes("owner_declined")));
 });
+
+test("a declined removal is not reported as a problem", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.remove": refused("owner_declined") }));
+  await draw(plugin);
+  await plugin.act("remove:ag-3");
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.remove", { id: "ag-3" }]);
+  assert.ok(!texts(await draw(plugin)).some((line) => line.includes("owner_declined")));
+});
