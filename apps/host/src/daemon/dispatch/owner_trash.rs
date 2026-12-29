@@ -25,14 +25,15 @@ fn trasher() -> Option<Command> {
 }
 
 fn to_trash(folder: &Path) -> bool {
-    trasher().is_some_and(|mut command| {
-        command
-            .arg(folder)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    })
+    trasher().is_some_and(|command| succeeds_on(command, folder))
+}
+
+/// Runs a command with the folder as its last argument, reading nothing and printing
+/// nothing, and says whether it succeeded.
+fn succeeds_on(mut command: Command, folder: &Path) -> bool {
+    command.arg(folder);
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    matches!(command.status(), Ok(status) if status.success())
 }
 
 /// A project's folder that may go to the Trash: a real folder of this user directly inside
@@ -61,10 +62,9 @@ fn trashable(home: &Path, folder: &Path, busy: bool) -> Result<PathBuf, &'static
 /// deleted here.
 fn moved(folder: &Path, run: impl FnOnce(&Path) -> bool) -> Result<(), &'static str> {
     let ran = run(folder);
-    match std::fs::symlink_metadata(folder) {
-        Err(error) if ran && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err("projects_trash_failed"),
-    }
+    let gone = std::fs::symlink_metadata(folder)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    (ran && gone).then_some(()).ok_or("projects_trash_failed")
 }
 
 impl Dispatch {
@@ -165,5 +165,25 @@ mod tests {
         let gone = temp.path().join("trash");
         assert_eq!(moved(&folder, |at| fs::rename(at, &gone).is_ok()), Ok(()));
         assert!(gone.is_dir());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod command_tests {
+    use super::{Command, succeeds_on};
+
+    #[test]
+    fn the_trash_command_gets_the_folder_last_and_its_exit_is_the_answer() {
+        let folder = std::path::Path::new("/nonexistent/a b");
+        let check = |script: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", script, "sh", "-x"]);
+            succeeds_on(command, folder)
+        };
+        assert!(check(
+            r#"[ "$2" = "/nonexistent/a b" ] && [ $# = 2 ] && ! read line"#
+        ));
+        assert!(!check("exit 1"));
+        assert!(!succeeds_on(Command::new("/nonexistent/program"), folder));
     }
 }
