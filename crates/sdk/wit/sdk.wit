@@ -908,6 +908,7 @@ interface fs-types {
     readable: bool,
     repositories: list<string>,
     unfinished: bool,
+    path: option<string>,
   }
 }
 
@@ -2428,6 +2429,7 @@ interface projects-types {
     set: bool,
     readable: bool,
     unfinished: bool,
+    path: option<string>,
   }
 
   record setup-fields {

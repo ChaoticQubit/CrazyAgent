@@ -1209,7 +1209,7 @@ return { codeOf, failed, top, noted, unread };
 
 const __m9 = (() => {
 const { home } = __m2;
-const { button, list, listRow, row, stack, text } = __m4;
+const { button, clean, list, listRow, row, stack, text } = __m4;
 const { codeOf, failed, noted, top, unread } = __m8;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -1248,7 +1248,7 @@ async function draw(host      )                {
   const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
   const status = await home(host);
   if (!status.ok) return unread("Couldn't read your projects folder.");
-  const { set, readable, unfinished } = status.value;
+  const { set, readable, unfinished, path } = status.value;
   if (unfinished) {
     return stack(
       head,
@@ -1263,6 +1263,7 @@ async function draw(host      )                {
     list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
     set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
+    ...(path === null || path === undefined ? [] : [text(clean(path), "muted")]),
   );
 }
 

@@ -124,6 +124,17 @@ fn fields() -> SetupFields {
 }
 
 #[test]
+fn only_the_settings_page_is_told_where_the_projects_folder_is() {
+    let case = Case::with_home();
+    let told = case
+        .call("settings-ui", |host| projects::home(host))
+        .unwrap();
+    assert_eq!(told.path.as_deref(), case.home.to_str());
+    let other = case.call(READER, |host| projects::home(host)).unwrap();
+    assert!(other.set && other.path.is_none());
+}
+
+#[test]
 fn home_says_whether_the_projects_folder_is_set_and_found_lists_it() {
     let unset = Case::new();
     let status = unset.call(READER, |host| projects::home(host)).unwrap();

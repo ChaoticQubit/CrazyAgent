@@ -1,6 +1,6 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, failed, noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -46,7 +46,7 @@ export async function draw(host: Host): Promise<Tree> {
   const head = top("Projects folder", "CrazyAgent keeps each project in its own folder inside this one.");
   const status = await home(host);
   if (!status.ok) return unread("Couldn't read your projects folder.");
-  const { set, readable, unfinished } = status.value;
+  const { set, readable, unfinished, path } = status.value;
   if (unfinished) {
     return stack(
       head,
@@ -61,6 +61,7 @@ export async function draw(host: Host): Promise<Tree> {
     list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
     set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
+    ...(path === null || path === undefined ? [] : [text(clean(path), "muted")]),
   );
 }
 

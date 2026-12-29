@@ -97,6 +97,7 @@ pub fn found_folders(host: &dyn sdk::Host) -> Result<HomeFolders, Refusal> {
         }
         if !moved {
             return Ok(HomeFolders {
+                path: first.path,
                 generation: first.generation,
                 folders,
                 more: false,
@@ -242,8 +243,8 @@ impl Serve for Projects {
     }
 
     /// Serves `home`.
-    fn home(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<HomeStatus, Refusal> {
-        home(host)
+    fn home(&self, host: &dyn sdk::Host, caller: &'static str) -> Result<HomeStatus, Refusal> {
+        home(host, caller)
     }
 
     /// Serves `setup`.

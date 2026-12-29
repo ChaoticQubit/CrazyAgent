@@ -21,7 +21,7 @@ capability projects.found(after: option<text>, limit: u16) -> FoundPage
   needs: projects.read
   access: read
   words: "See the folders in your projects folder"
-type HomeStatus { set: bool, readable: bool, unfinished: bool }
+type HomeStatus { set: bool, readable: bool, unfinished: bool, path: option<text> }
 capability projects.home() -> HomeStatus
   tier: t1
   needs: projects.read

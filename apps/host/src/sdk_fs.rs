@@ -144,6 +144,7 @@ impl fs::Provide for FsCaps<'_> {
         let unfinished = move_home::unfinished(self.state)
             .map_err(|_| move_refusal(false, "fs_watch_failed"))?;
         Ok(HomeFolders {
+            path: saved.to_str().map(str::to_owned),
             unfinished,
             repositories,
             generation,

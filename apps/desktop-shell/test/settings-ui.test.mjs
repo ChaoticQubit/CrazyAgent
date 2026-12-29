@@ -253,6 +253,12 @@ test("Projects folder offers to choose one when none is set and to move it once 
   assert.ok(texts((await set.render({ page: "home" })).page).includes("Your projects moved to the new folder."));
 });
 
+test("Projects folder shows where your projects are when the host says", async () => {
+  const told = await loadPlugin("settings-ui", homeRead(true, true, { "projects.home": ok({ set: true, readable: true, unfinished: false, path: "/Users/ada/Projects" }) }));
+  const { desktop } = await told.renderBoth({ page: "home" });
+  assert.ok(texts(desktop.page).includes("/Users/ada/Projects"));
+});
+
 test("Projects folder says an unreadable folder, a refused move and a refused read", async () => {
   const locked = await loadPlugin("settings-ui", homeRead(true, false, { "projects.move_home": refused("home_move_nested") }));
   assert.ok(texts((await locked.render({ page: "home" })).page)

@@ -61,7 +61,12 @@ pub(crate) fn grants() -> Grants {
         subscribes: &[],
     };
     Grants::from_table(
-        &[shipped, plain(READER, READER_HOLDS), plain(BARE, &[])],
+        &[
+            shipped,
+            plain(READER, READER_HOLDS),
+            plain("settings-ui", READER_HOLDS),
+            plain(BARE, &[]),
+        ],
         &PERMISSIONS,
     )
     .expect("the test grants build")
