@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kernel_sandbox::policy::AgentPolicy;
 use sdk::Refusal;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,12 +24,26 @@ mod tests;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    State { project: String },
+    State {
+        project: String,
+    },
     Fetch {},
-    Open { project: String },
-    Progress { project: String },
-    Touch { project: String },
-    Stop { project: String },
+    Open {
+        project: String,
+    },
+    Progress {
+        project: String,
+    },
+    Touch {
+        project: String,
+    },
+    Stop {
+        project: String,
+    },
+    Keeps {
+        project: String,
+        policy: Option<String>,
+    },
 }
 
 /// The editor of one host: its build and its servers.
@@ -127,6 +142,15 @@ impl EditorHost {
                 let running = self.held(&project, true)?;
                 Ok(json!({ "running": running, "unsaved": self.servers.unsaved(&project) }))
             }
+            Action::Keeps { project, policy } => {
+                let keeps = saved(&self.state, &project)
+                    .ok()
+                    .zip(editor_policy(policy.as_deref()))
+                    .is_some_and(|((_, root), policy)| {
+                        self.servers.would_keep(&project, policy, &root)
+                    });
+                Ok(json!({ "keeps": keeps }))
+            }
             Action::Stop { project } => {
                 self.servers.stop(&project)?;
                 Ok(json!({ "running": false }))
@@ -203,14 +227,26 @@ fn saved(state: &Path, project: &str) -> Result<(Policy, PathBuf), String> {
     let storage = StorageCaps::new(&log, 0);
     let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
     let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
-    let saved = paths.policy();
-    let policy = Policy {
+    Ok((run_under(paths.policy()), root))
+}
+
+/// What an editor runs under, of a project's whole policy.
+fn run_under(saved: &AgentPolicy) -> Policy {
+    Policy {
         access: saved.access,
         network: saved.network,
         hooks: saved.ide_git_hooks,
         agent_files: saved.ide_agent_files,
+    }
+}
+
+/// What an editor would run under if this text were saved, none for one that does not read.
+fn editor_policy(text: Option<&str>) -> Option<Policy> {
+    let saved = match text {
+        None => AgentPolicy::default(),
+        Some(text) => serde_json::from_str(text).ok()?,
     };
-    Ok((policy, root))
+    Some(run_under(&saved))
 }
 
 /// The build this app ships for this computer, or why there is none. Input: whether an editor

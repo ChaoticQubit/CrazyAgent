@@ -127,6 +127,21 @@ pub fn lose_unsaved(every: bool) -> bool {
     asks(text, WORK_ON, LOSE)
 }
 
+/// Asks the owner whether a change they just confirmed may close editors with files that are
+/// not saved. Input: whether it closes every editor or one project's. Output: true only for an
+/// explicit yes.
+#[cfg(target_os = "macos")]
+pub fn ends_unsaved(every: bool) -> bool {
+    let text = if every {
+        "This change closes every open editor, and one has files that are not saved, or could \
+         not say whether it has. Close them and make the change?"
+    } else {
+        "This change closes the project's editor, which has files that are not saved, or could \
+         not say whether it has. Close it and make the change?"
+    };
+    asks(text, WORK_ON, LOSE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

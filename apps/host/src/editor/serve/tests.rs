@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use kernel_storage::fs_home::home;
 
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
+
 use crate::agents::tests::Case;
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::editor::{hide, proxy};
@@ -462,4 +464,35 @@ fn an_agent_that_runs_is_in_the_explorer_however_long_ago_it_started() {
         .map(|section| section.name.as_str())
         .collect();
     assert_eq!(first[..3], ["old", "done-200", "done-199"]);
+}
+
+#[test]
+fn a_saved_policy_is_told_apart_by_whether_the_running_editor_would_be_kept() {
+    let rig = rig();
+    let keeps = |policy: Option<String>| {
+        let action = json!({"do": "keeps", "project": rig.project, "policy": policy});
+        let reply: Value = serde_json::from_slice(&rig.dispatch.editor(action)).unwrap();
+        reply["keeps"].clone()
+    };
+    let level = |access: &str, more: &str| {
+        Some(format!(r#"{{"access":"{access}","toolchains":[]{more}}}"#))
+    };
+    assert_eq!(keeps(level("sandboxed", "")), false, "no editor runs");
+    rig.install();
+    rig.save("sandboxed", "1");
+    rig.opened();
+    assert_eq!(keeps(level("sandboxed", "")), true);
+    assert_eq!(
+        keeps(level("sandboxed", r#","tool_cache":"per_agent""#)),
+        true
+    );
+    assert_eq!(keeps(level("own_branch", "")), false);
+    assert_eq!(keeps(level("full", "")), false);
+    assert_eq!(keeps(level("sandboxed", r#","ide_git_hooks":true"#)), false);
+    assert_eq!(
+        keeps(None),
+        AgentPolicy::default().access == AgentAccess::Sandboxed
+    );
+    assert_eq!(keeps(Some("not json".into())), false);
+    assert_eq!(rig.ask("stop"), json!({"running": false}));
 }

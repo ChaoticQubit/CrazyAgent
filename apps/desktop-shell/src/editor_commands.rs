@@ -1,6 +1,8 @@
 //! The page's commands for the project editor. The page names a project and where its box is;
 //! the address, the token and the host's file paths stay in the shell.
 
+use std::sync::Arc;
+
 use host_client::session::{Lost, Phase, Session, State as Link};
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -75,7 +77,9 @@ pub struct Editor {
     host: Session,
     #[cfg(target_os = "macos")]
     keeper: keeper::Keeper<view::Shell>,
-    asking: asking::Asking,
+    asking: Arc<asking::Asking>,
+    #[cfg(target_os = "macos")]
+    held: ends::Held,
 }
 
 impl Editor {
@@ -87,7 +91,9 @@ impl Editor {
             host,
             #[cfg(target_os = "macos")]
             keeper: keeper::Keeper::new(view::Shell(app.clone())),
-            asking: asking::Asking::default(),
+            asking: Arc::default(),
+            #[cfg(target_os = "macos")]
+            held: ends::Held::default(),
         }
     }
 
@@ -200,6 +206,29 @@ pub async fn editor_leave(editor: State<'_, Editor>) -> Result<(), String> {
 }
 
 impl Editor {
+    /// Notes a plugin's call the owner is asked about, when carrying it out would end a
+    /// project's editor. Inputs: the capability, its input and the page's answer. Output: the
+    /// answer as it was.
+    pub fn asked(&self, capability: &str, input: &Value, answer: Value) -> Value {
+        #[cfg(target_os = "macos")]
+        self.held.note(capability, input, &answer);
+        #[cfg(not(target_os = "macos"))]
+        let _ = (capability, input);
+        answer
+    }
+
+    /// Whether the owner's yes to the call of a ticket may be carried out. An editor it would
+    /// end with files that may be unsaved is asked about first, in the app's own dialog.
+    pub async fn may_settle(&self, ticket: u64) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some(change) = self.held.take(ticket) {
+            return self.may_change(&change).await;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = ticket;
+        true
+    }
+
     /// Hides the editor, kept loaded, and lets no late start show it.
     pub fn leave(&self) {
         #[cfg(target_os = "macos")]
@@ -275,6 +304,8 @@ pub fn view_ended(app: &AppHandle, label: &str) {
 }
 
 mod asking;
+#[cfg(target_os = "macos")]
+mod ends;
 #[cfg(target_os = "macos")]
 mod keeper;
 #[cfg(target_os = "macos")]

@@ -52,6 +52,7 @@ async fn engine_start(updates: tauri::State<'_, Updates>) -> Result<(), String> 
 async fn host_call(
     session: tauri::State<'_, Session>,
     updates: tauri::State<'_, Updates>,
+    editor: tauri::State<'_, editor_commands::Editor>,
     plugin: String,
     phase: String,
     capability: String,
@@ -63,6 +64,7 @@ async fn host_call(
         return Err("page_closed".to_owned());
     }
     let answer = session.call(&plugin, phase, &capability, &input).await;
+    let answer = editor.asked(&capability, &input, answer);
     Ok(updates.answered(&capability, &input, answer))
 }
 
@@ -71,11 +73,13 @@ async fn host_call(
 async fn owner_answer(
     session: tauri::State<'_, Session>,
     updates: tauri::State<'_, Updates>,
+    editor: tauri::State<'_, editor_commands::Editor>,
     ticket: u64,
     approve: bool,
     key: Option<String>,
 ) -> Result<Value, String> {
     let key = key.map(zeroize::Zeroizing::new);
+    let approve = approve && editor.may_settle(ticket).await;
     let answer = session.settle(ticket, approve, key).await;
     Ok(updates.settled(ticket, approve, answer))
 }
