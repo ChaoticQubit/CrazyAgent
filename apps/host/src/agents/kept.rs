@@ -448,3 +448,6 @@ impl AgentCaps {
         held.records.note_conversation(id, note);
     }
 }
+
+#[cfg(test)]
+mod tests;
