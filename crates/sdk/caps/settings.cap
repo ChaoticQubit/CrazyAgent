@@ -29,9 +29,9 @@ type Profile { name: text, role: text, bio: text, preferred_stack: list<text>, d
 enum TurnOff { refuse_calls, stop_runs }
 type Guide { hidden: bool, project: bool, agent: bool, question: bool, accepted: bool }
 enum PluginOrigin { bundled, user }
-enum PluginState { on, off, changed }
+enum PluginState { on, off, needs_review, changed, needs_key, refused }
 type PluginPermission { name: text, words: text }
-type PluginRow { id: text, name: text, tier: text, origin: PluginOrigin, state: PluginState, essential: bool, permissions: list<PluginPermission>, used_by: list<text> }
+type PluginRow { id: text, name: text, tier: text, origin: PluginOrigin, state: PluginState, essential: bool, permissions: list<PluginPermission>, used_by: list<text>, problem: option<text> }
 type PluginPage { plugins: list<PluginRow>, more: bool, advanced: bool, essential_unlocked: bool, when_off: TurnOff }
 enum FileChange { same, added, changed }
 type ReviewFile { path: text, bytes: u64, sha256: text, change: FileChange }

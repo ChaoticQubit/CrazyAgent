@@ -2172,7 +2172,10 @@ interface settings-types {
   enum plugin-state {
     on,
     off,
+    needs-review,
     changed,
+    needs-key,
+    refused,
   }
 
   enum file-change {
@@ -2223,6 +2226,7 @@ interface settings-types {
     essential: bool,
     permissions: list<plugin-permission>,
     used-by: list<string>,
+    problem: option<string>,
   }
 
   record plugin-page {
