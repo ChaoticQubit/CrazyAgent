@@ -58,9 +58,15 @@ impl Pool {
         pool
     }
 
-    /// Reads both accounts again, later than anything held.
+    /// Reads both accounts again, after ageing every attempt so the read is the later one.
     fn read(&mut self) {
-        std::thread::sleep(Duration::from_millis(5));
+        self.host
+            .db()
+            .execute_batch(
+                "UPDATE model_reset_spends SET requested_ms=requested_ms-1000,
+                    sent_ms=sent_ms-1000, settled_ms=settled_ms-1000",
+            )
+            .unwrap();
         pass(&self.host, GAP);
         for account in [self.first, self.second] {
             self.poller.source.poll(account, Provider::Codex);

@@ -117,9 +117,15 @@ impl Spending {
             .ok()
     }
 
-    /// Reads the limits again, later than anything held.
+    /// Reads the limits again, after ageing every attempt so the read is the later one.
     fn reread(&mut self) {
-        std::thread::sleep(Duration::from_millis(5));
+        self.host
+            .db()
+            .execute_batch(
+                "UPDATE model_reset_spends SET requested_ms=requested_ms-1000,
+                    sent_ms=sent_ms-1000, settled_ms=settled_ms-1000",
+            )
+            .unwrap();
         pass(&self.host, GAP);
         ask_once(&mut self.poller, Duration::from_secs(24 * 60 * 60));
         drop(self.poller.step(Duration::from_secs(24 * 60 * 60 + 1)));
