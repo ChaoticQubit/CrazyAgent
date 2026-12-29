@@ -313,10 +313,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
         }
-        let serve = listener::serve(listener, limits, move |frame: Vec<u8>| {
+        let serve = listener::serve_peers(listener, limits, move |frame: Vec<u8>, process| {
             let requests = Arc::clone(&requests);
             async move {
-                tokio::task::spawn_blocking(move || requests.answer(frame))
+                tokio::task::spawn_blocking(move || requests.answer_from(frame, process))
                     .await
                     .unwrap_or_default()
             }

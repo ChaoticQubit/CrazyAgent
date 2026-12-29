@@ -489,3 +489,60 @@ fn a_host_served_stem_is_polled_by_a_plugin_holding_its_events() {
         KINDS_REFUSED
     );
 }
+
+/// The process id of a child that has ended and been waited for.
+#[cfg(unix)]
+fn ended_process() -> u32 {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let process = child.id();
+    child.wait().unwrap();
+    process
+}
+
+/// Opens one session for a client process. Inputs: the table and the process.
+#[cfg(unix)]
+fn opened_by(table: &mut Sessions, process: u32) -> Result<super::Secret, &'static str> {
+    let token = table.mint(FLOW, 0, AT)?;
+    table.open_by(&token, AT, Some(process))
+}
+
+/// A client that ended without a close gives its places back to the next open.
+#[cfg(unix)]
+#[test]
+fn an_ended_clients_sessions_are_given_back_to_the_next_open() {
+    let mut table = Sessions::new(system_fill);
+    let gone = ended_process();
+    let ids: Vec<_> = (0..SESSIONS_MAX)
+        .map(|_| opened_by(&mut table, gone).unwrap())
+        .collect();
+    let fresh = opened_by(&mut table, std::process::id()).unwrap();
+    assert!(table.touch(&fresh, AT).is_some());
+    assert!(ids.iter().all(|id| table.touch(id, AT).is_none()));
+}
+
+/// A client that still runs keeps every place it took, so its own opens stay limited.
+#[cfg(unix)]
+#[test]
+fn a_running_client_stays_held_to_the_limit() {
+    let mut table = Sessions::new(system_fill);
+    let own = std::process::id();
+    let ids: Vec<_> = (0..SESSIONS_MAX)
+        .map(|_| opened_by(&mut table, own).unwrap())
+        .collect();
+    assert_eq!(opened_by(&mut table, own).err().unwrap(), SESSION_LIMIT);
+    assert!(ids.iter().all(|id| table.touch(id, AT).is_some()));
+}
+
+/// Giving back one client's places leaves a running client's session open.
+#[cfg(unix)]
+#[test]
+fn a_running_clients_session_outlives_another_clients_end() {
+    let mut table = Sessions::new(system_fill);
+    let kept = opened_by(&mut table, std::process::id()).unwrap();
+    let gone = ended_process();
+    for _ in 1..SESSIONS_MAX {
+        opened_by(&mut table, gone).unwrap();
+    }
+    opened_by(&mut table, std::process::id()).unwrap();
+    assert!(table.touch(&kept, AT).is_some());
+}

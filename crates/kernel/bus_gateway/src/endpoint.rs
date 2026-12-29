@@ -131,6 +131,21 @@ pub fn pipe_name_at(path: &Path) -> io::Result<String> {
     windows::name_of(root, purpose, &published.random)
 }
 
+/// The process id of an accepted stream's client, as the kernel gives it. Input: the stream.
+/// Output: the id, or none where the system gives none.
+pub(crate) fn client_process(stream: &Stream) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        let process = stream.peer_cred().ok()?.pid()?;
+        u32::try_from(process).ok().filter(|process| *process > 0)
+    }
+    #[cfg(windows)]
+    {
+        let _ = stream;
+        None
+    }
+}
+
 /// The server side's check of an accepted stream: its client runs as this user (on Windows
 /// also in no AppContainer, unrestricted and at medium or above). Input: the stream. Output:
 /// Ok, `peer_owner_mismatch`, or the error reading the peer.

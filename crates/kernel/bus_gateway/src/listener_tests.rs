@@ -627,3 +627,26 @@ async fn an_exchange_with_no_host_is_the_connect_error() {
     let refused = listener::exchange(&path, b"ping", WAIT).await.unwrap_err();
     assert_ne!(refused.to_string(), "invalid_frame_length");
 }
+
+/// The handler of the peer serving form is told the client's process id as the kernel gives
+/// it, not as the request says it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_peer_serving_handler_is_told_the_clients_process() {
+    let folder = private_folder();
+    let path = folder.path().join("peers.sock");
+    let listener = listener::bind(&path, &ClientLimits::default())
+        .await
+        .unwrap();
+    let server = tokio::spawn(listener::serve_peers(
+        listener,
+        limits(1, ROW_TIMEOUT_MS),
+        |_, process| async move { format!("{process:?}").into_bytes() },
+    ));
+    let reply = ask(&path, b"who").await;
+    assert_eq!(
+        reply,
+        frame(format!("{:?}", Some(std::process::id())).as_bytes())
+    );
+    server.abort();
+}

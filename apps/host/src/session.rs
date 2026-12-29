@@ -147,6 +147,24 @@ pub fn secret_hex(secret: &Secret) -> Zeroizing<Vec<u8>> {
     text
 }
 
+/// Whether no process has this id any more. Input: the id. Output: the answer, false
+/// whenever the system does not say the process is gone.
+#[cfg(unix)]
+fn ended(process: u32) -> bool {
+    i32::try_from(process)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|process| {
+            rustix::process::test_kill_process(process) == Err(rustix::io::Errno::SRCH)
+        })
+}
+
+/// Windows gives the host no client process id, so no session is judged ended.
+#[cfg(not(unix))]
+fn ended(_: u32) -> bool {
+    false
+}
+
 /// The place of a presented secret among held ones. Every held secret is compared, so the
 /// time depends only on how many are held. Inputs: the held secrets and the presented one.
 /// Output: the place of the one that equals it.
@@ -174,6 +192,7 @@ struct Open {
     id: Secret,
     plugin: &'static str,
     client: u8,
+    process: Option<u32>,
     last_ms: u64,
 }
 
@@ -280,10 +299,33 @@ impl Sessions {
     ///
     /// When the random source repeats a secret already held.
     pub fn open(&mut self, token: &Secret, now_ms: u64) -> Result<Secret, &'static str> {
+        self.open_by(token, now_ms, None)
+    }
+
+    /// [`Sessions::open`] for a client process the host knows. While the table is full, the
+    /// places of processes that have ended are given back first. Inputs: the token, the time
+    /// and the client's process id as the kernel gives it, or none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Sessions::open`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Sessions::open`].
+    pub fn open_by(
+        &mut self,
+        token: &Secret,
+        now_ms: u64,
+        process: Option<u32>,
+    ) -> Result<Secret, &'static str> {
         self.expire(now_ms);
         let at = position(self.pending.iter().map(|pending| &pending.secret), token)
             .ok_or(TOKEN_REFUSED)?;
         let used = self.pending.swap_remove(at);
+        if self.open.len() >= SESSIONS_MAX {
+            self.drop_ended();
+        }
         if self.open.len() >= SESSIONS_MAX {
             return Err(SESSION_LIMIT);
         }
@@ -292,9 +334,23 @@ impl Sessions {
             id: id.copy(),
             plugin: used.plugin,
             client: used.client,
+            process,
             last_ms: now_ms,
         });
         Ok(id)
+    }
+
+    /// Drops every session whose client process has ended. A session of a process the host
+    /// does not know stays until it is closed or idles out.
+    fn drop_ended(&mut self) {
+        let confirms = &mut self.confirms;
+        self.open.retain(|open| {
+            let gone = open.process.is_some_and(ended);
+            if gone {
+                confirms.drop_session(open.id.bytes());
+            }
+            !gone
+        });
     }
 
     /// Renews an open session's idle time and names its plugin, after dropping what has idled
@@ -423,6 +479,24 @@ impl SessionStore {
     /// When the random source repeats a secret already held.
     pub fn open(&self, token: &Secret, now_ms: u64) -> Result<Secret, &'static str> {
         self.table().open(token, now_ms)
+    }
+
+    /// As [`Sessions::open_by`].
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`Sessions::open_by`].
+    ///
+    /// # Panics
+    ///
+    /// When the random source repeats a secret already held.
+    pub fn open_by(
+        &self,
+        token: &Secret,
+        now_ms: u64,
+        process: Option<u32>,
+    ) -> Result<Secret, &'static str> {
+        self.table().open_by(token, now_ms, process)
     }
 
     /// Renews an open session's idle time and names its plugin, as a poll does. Inputs: the id

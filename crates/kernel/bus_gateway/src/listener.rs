@@ -147,6 +147,31 @@ where
     .await
 }
 
+/// [`serve`] with a handler that is also told the client's process id, as the kernel gives it
+/// for the accepted stream, or none where the system gives none.
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_peers<H, F>(
+    listener: Listener,
+    limits: ClientLimits,
+    handler: H,
+) -> io::Result<()>
+where
+    H: Fn(Vec<u8>, Option<u32>) -> F + Send + Sync + 'static,
+    F: Future<Output = Vec<u8>> + Send + 'static,
+{
+    accepting(
+        listener,
+        limits,
+        HANDLER_MS_MAX,
+        handler,
+        endpoint::verify_client,
+    )
+    .await
+}
+
 /// [`serve`] with the handler's limit and the peer check given, so a row can refuse a peer of
 /// this user or cut a hung handler short. Inputs: as for [`serve`], the handler limit in
 /// milliseconds, and the check run on each accepted stream before its first read. Output: the
@@ -160,6 +185,23 @@ pub(crate) async fn serve_checked<H, F>(
 ) -> io::Result<()>
 where
     H: Fn(Vec<u8>) -> F + Send + Sync + 'static,
+    F: Future<Output = Vec<u8>> + Send + 'static,
+{
+    let handler = move |request, _| handler(request);
+    accepting(listener, limits, handler_ms, handler, peer_check).await
+}
+
+/// The accept loop behind every serving form. Inputs and output: as [`serve_checked`], with a
+/// handler told the client's process id.
+async fn accepting<H, F>(
+    listener: Listener,
+    limits: ClientLimits,
+    handler_ms: u64,
+    handler: H,
+    peer_check: fn(&Stream) -> io::Result<()>,
+) -> io::Result<()>
+where
+    H: Fn(Vec<u8>, Option<u32>) -> F + Send + Sync + 'static,
     F: Future<Output = Vec<u8>> + Send + 'static,
 {
     limits.check()?;
@@ -239,9 +281,10 @@ async fn serve_client<H, F>(
     deadlines: Deadlines,
     peer_check: fn(&Stream) -> io::Result<()>,
 ) where
-    H: Fn(Vec<u8>) -> F + Send + Sync + 'static,
+    H: Fn(Vec<u8>, Option<u32>) -> F + Send + Sync + 'static,
     F: Future<Output = Vec<u8>> + Send + 'static,
 {
+    let process = endpoint::client_process(&stream);
     let reading = async {
         peer_check(&stream)?;
         endpoint::read_frame(&mut stream, FRAME_BYTES_MAX).await
@@ -249,7 +292,7 @@ async fn serve_client<H, F>(
     let Ok(Ok(request)) = tokio::time::timeout(deadlines.io, reading).await else {
         return;
     };
-    let Ok(reply) = tokio::time::timeout(deadlines.handler, handler(request)).await else {
+    let Ok(reply) = tokio::time::timeout(deadlines.handler, handler(request, process)).await else {
         return;
     };
     let Some(mut frame) = reply_frame(reply) else {
