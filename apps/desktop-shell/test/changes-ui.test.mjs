@@ -374,7 +374,8 @@ const huge = (over = {}) => part({
   cut: true, pages: 2, total: 65, lines: "",
   files: [
     changed({ status: "added", old_path: null, new_path: "bin/run", old_mode: null, new_mode: 0o100755, hunks: 0 }),
-    changed({ status: "added", old_path: null, new_path: "link", old_mode: null, new_mode: 0o120000, hunks: 0 }),
+    changed({ status: "added", old_path: null, new_path: "link", old_mode: null, new_mode: 0o120000, hunks: 0, leads_to: "../../out" }),
+    changed({ status: "added", old_path: null, new_path: "odd", old_mode: null, new_mode: 0o120000, hunks: 0, leads_to: null }),
     changed({ status: "deleted", old_path: "gone.txt", new_path: null, new_mode: null, hunks: 0 }),
   ],
   ...over,
@@ -387,7 +388,7 @@ test("a change too large to show names its files and offers Accept without the f
   }));
   const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
   for (const { page } of [desktop, tui]) {
-    for (const want of [WARNING, "65 changed files", "Added: bin/run (Executable)", "Added: link (Symbolic link)", "Deleted: gone.txt", "Accept without the full diff"]) {
+    for (const want of [WARNING, "65 changed files", "Added: bin/run (Executable)", "Added: link (Symbolic link to ../../out)", "Added: odd (Symbolic link, where it leads could not be read)", "Deleted: gone.txt", "Accept without the full diff"]) {
       assert.ok(texts(page).includes(want), want);
     }
     assert.ok(actions(page).includes("accept:ag-1"));

@@ -533,6 +533,9 @@ fn naming(request: &Value) -> Reply {
         (Some("call"), "agent_desk.list") => {
             Reply::Say(r#"{"output":{"items":[{"id":"a1","task":"Fix the cart"}],"more":false}}"#)
         }
+        (Some("call"), "agent_desk.diff") => Reply::Say(
+            r#"{"output":{"total":65,"cut":true,"tree":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","large":{"branch":"main","links":9,"first_links":[{"path":"keys","leads_to":"../../outside"},{"path":"odd","leads_to":null}],"programs":1,"first_programs":["run.sh"],"submodules":0,"first_submodules":[]}}}"#,
+        ),
         (Some("call"), "questions.list") => Reply::Say(
             r#"{"output":{"items":[{"id":"7","question":"Which db?","options":["SQLite","Postgres"]}],"next":null}}"#,
         ),
@@ -568,9 +571,23 @@ fn the_sheet_names_the_project_the_host_holds_and_never_the_id_alone() {
             json!([
                 ["Project", "Shop"],
                 ["Agent's task", "Fix the cart"],
+                ["Goes to the branch", "main"],
+                ["Changed files", "65"],
+                ["Links", "9, of which 2 are named here"],
+                ["Link", "keys leads to ../../outside"],
+                ["Link", "odd, and where it leads could not be read"],
+                ["Programs", "1"],
+                ["Program", "run.sh"],
+                ["Submodules", "None"],
                 ["Commit message", "Add data"]
             ])
         );
+        assert!(!ask.to_string().contains("You have"));
+        let words = "They are no longer the ones you read. Nothing will be accepted";
+        let input = json!({ "id": "a1", "tree": "b".repeat(40), "message": "Add data" });
+        let ask = asked("agent_desk.accept_unshown", input).await;
+        assert_eq!(ask["rows"][2], json!(["Changed files", words]));
+        assert_eq!(ask["rows"][3], json!(["Commit message", "Add data"]));
         let input = json!({ "id": "7", "version": "1", "picks": [1], "comment": null });
         let ask = asked("questions.answer", input).await;
         assert_eq!(

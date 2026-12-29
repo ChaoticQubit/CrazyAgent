@@ -282,3 +282,42 @@ pub(super) fn sandbox(sheet: &mut Sheet, value: &Value) {
         }
     }
 }
+
+/// The rows for a change too large to show. Input: the read of its first page. Output: the
+/// rows, none when the read does not hold what they need.
+pub(super) fn large(read: &Value) -> Option<Vec<(&'static str, String)>> {
+    let large = &read["large"];
+    let branch = large["branch"].as_str()?;
+    let mut rows = vec![
+        ("Goes to the branch", branch.to_owned()),
+        (super::words::FILES, read["total"].as_u64()?.to_string()),
+    ];
+    let kinds = [
+        ("Links", "Link", "links", "first_links"),
+        ("Programs", "Program", "programs", "first_programs"),
+        ("Submodules", "Submodule", "submodules", "first_submodules"),
+    ];
+    for (many, one, count, first) in kinds {
+        let count = large[count].as_u64()?;
+        let first = large[first].as_array()?;
+        let named = u64::try_from(first.len()).ok()?;
+        let words = match count {
+            0 => "None".to_owned(),
+            _ if named < count => format!("{count}, of which {named} are named here"),
+            _ => count.to_string(),
+        };
+        rows.push((many, words));
+        for item in first {
+            let words = match (item.as_str(), &item["leads_to"]) {
+                (Some(path), _) => path.to_owned(),
+                (None, Value::String(to)) => format!("{} leads to {to}", item["path"].as_str()?),
+                _ => format!(
+                    "{}, and where it leads could not be read",
+                    item["path"].as_str()?
+                ),
+            };
+            rows.push((one, words));
+        }
+    }
+    Some(rows)
+}

@@ -75,13 +75,16 @@ function kind(mode: number | null | undefined): string {
 }
 
 /** One file of a diff that shows names only: its status, path, and what kind of file it is
- * when that is not a plain one. */
+ * when that is not a plain one, with where a link leads. */
 function named(file: DiffFile): Tree {
   const now = file.new_mode ?? file.old_mode;
   const made = file.new_mode === 0o100755 && file.old_mode == null ? "Executable" : "";
   const moved = file.old_mode != null && file.new_mode != null && file.old_mode !== file.new_mode
     ? `Mode ${file.old_mode.toString(8)} to ${file.new_mode.toString(8)}` : "";
-  const notes = [kind(now), made, moved].filter((note) => note !== "");
+  const link = file.new_mode === 0o120000
+    ? file.leads_to == null ? "Symbolic link, where it leads could not be read" : `Symbolic link to ${path(file.leads_to)}`
+    : kind(now);
+  const notes = [link, made, moved].filter((note) => note !== "");
   const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
   return text(`${STATUS[file.status] ?? visible(file.status)}: ${path(file.new_path ?? file.old_path)}${suffix}`);
 }

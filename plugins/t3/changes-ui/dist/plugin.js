@@ -277,6 +277,7 @@ function encodeDiff(value      )       {
     pages: value.pages,
     continued: value.continued,
     lines: encodeBytes(value.lines),
+    large: value.large,
   };
 }
 
@@ -293,6 +294,7 @@ function decodeDiff(value      )       {
     pages: record.pages          ,
     continued: record.continued           ,
     lines: decodeBytes(record.lines),
+    large: record.large                    ,
   };
 }
 
@@ -879,7 +881,10 @@ function named(file          )       {
   const made = file.new_mode === 0o100755 && file.old_mode == null ? "Executable" : "";
   const moved = file.old_mode != null && file.new_mode != null && file.old_mode !== file.new_mode
     ? `Mode ${file.old_mode.toString(8)} to ${file.new_mode.toString(8)}` : "";
-  const notes = [kind(now), made, moved].filter((note) => note !== "");
+  const link = file.new_mode === 0o120000
+    ? file.leads_to == null ? "Symbolic link, where it leads could not be read" : `Symbolic link to ${path(file.leads_to)}`
+    : kind(now);
+  const notes = [link, made, moved].filter((note) => note !== "");
   const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
   return text(`${STATUS[file.status] ?? visible(file.status)}: ${path(file.new_path ?? file.old_path)}${suffix}`);
 }
