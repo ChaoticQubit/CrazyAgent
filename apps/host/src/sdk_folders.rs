@@ -155,10 +155,7 @@ impl Tree {
 
 /// Makes one folder only this user can open, failing where one is there already.
 pub(crate) fn make_folder(folder: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(folder)
+    crate::layout::private_dirs().create(folder)
 }
 
 /// Puts a folder's list of names on the disk, which only Unix lets a program ask for.
@@ -413,38 +410,43 @@ mod walk {
 
     /// Opens a real path one name at a time, so no part of it can be a link.
     fn held(root: &Path) -> Result<OwnedFd, &'static str> {
-        let flags = HELD | OFlags::DIRECTORY;
-        let mut folder = open("/", flags, Mode::empty()).map_err(refusal)?;
-        for part in root.components() {
-            match part {
-                Component::RootDir => {}
+        let flags = OFlags::DIRECTORY | HELD;
+        let top = open("/", flags, Mode::empty()).map_err(refusal)?;
+        root.components()
+            .try_fold(top, |above, component| match component {
                 Component::Normal(name) => {
-                    folder = openat(&folder, name, flags, Mode::empty()).map_err(refusal)?;
+                    openat(&above, name, flags, Mode::empty()).map_err(refusal)
                 }
-                _ => return Err("folders_link"),
-            }
-        }
-        Ok(folder)
+                Component::RootDir => Ok(above),
+                _ => Err("folders_link"),
+            })
     }
 
     /// The names in a held folder, in order, within what is left of the entries.
     fn names(folder: &OwnedFd, left: &mut Left) -> Result<Vec<String>, &'static str> {
-        let mut names = Vec::new();
+        let mut listed = Vec::new();
         for entry in Dir::read_from(folder).map_err(refusal)? {
             let entry = entry.map_err(refusal)?;
-            let name = entry.file_name().to_bytes();
-            if name == b"." || name == b".." {
-                continue;
+            let raw = entry.file_name();
+            if ![c".", c".."].contains(&raw) {
+                listed.push(name_within(raw, left)?);
             }
-            left.entries = left.entries.checked_sub(1).ok_or("folders_too_large")?;
-            let name = std::str::from_utf8(name).map_err(|_| "folders_name")?;
-            if !shown(name) {
-                return Err("folders_name");
-            }
-            names.push(name.to_owned());
         }
-        names.sort();
-        Ok(names)
+        listed.sort();
+        Ok(listed)
+    }
+
+    /// One listed name as text, counted against the entries left; a name that is not text
+    /// or hides characters is refused.
+    fn name_within(raw: &std::ffi::CStr, left: &mut Left) -> Result<String, &'static str> {
+        let Some(remaining) = left.entries.checked_sub(1) else {
+            return Err("folders_too_large");
+        };
+        left.entries = remaining;
+        match raw.to_str() {
+            Ok(text) if shown(text) => Ok(text.into()),
+            _ => Err("folders_name"),
+        }
     }
 
     fn kind(stat: &Stat) -> FileType {

@@ -320,7 +320,7 @@ impl HostLayout {
 }
 
 /// A builder of folders only this user can open.
-fn private_dirs() -> fs::DirBuilder {
+pub(crate) fn private_dirs() -> fs::DirBuilder {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]

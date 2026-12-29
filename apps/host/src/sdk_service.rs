@@ -57,18 +57,12 @@ static HOOKS: Hooks = Hooks {
 };
 
 fn private_folder(path: &Path) -> Result<(), ServiceError> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    let made = builder.create(path);
-    match made.is_ok() && is_private_folder(path) {
-        true => Ok(()),
-        false => Err(ServiceError(format!(
-            "{}: not a private folder",
-            path.display()
-        ))),
+    let made = crate::layout::private_dirs().recursive(true).create(path);
+    if made.is_ok() && is_private_folder(path) {
+        return Ok(());
     }
+    let shown = path.display();
+    Err(ServiceError(format!("{shown}: not a private folder")))
 }
 
 fn is_private_folder(path: &Path) -> bool {
