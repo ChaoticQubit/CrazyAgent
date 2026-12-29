@@ -2,6 +2,6 @@ plugin = "agents-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["agent_desk.confirm", "agent_desk.read", "agent_desk.write"]
+permissions = ["agent_desk.confirm", "agent_desk.read", "agent_desk.write", "harness.read", "model.pick", "model.read"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]

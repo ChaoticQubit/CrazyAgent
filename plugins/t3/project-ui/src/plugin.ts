@@ -4,7 +4,7 @@ import { el, reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { overviewAct, overviewPage } from "./overview.ts";
 import { settingsAct, settingsPage } from "./settings.ts";
 
-const KINDS = ["projects.ProjectsChanged"];
+const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
 let page = "overview";
 

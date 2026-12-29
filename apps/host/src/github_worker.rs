@@ -12,10 +12,11 @@ use crazyagent_plugin_github::{GITHUB, PASTE_SETTLED_JOB};
 use kernel_storage::StorageError;
 use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
-use sdk::generated::github::{self, Ended, Serve as _, Work};
+use sdk::generated::github::{self, Ended, Serve as _, SignInState, Status, Work};
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
 
+use crate::agents::{Browser, system_browser};
 use crate::daemon::dispatch::{self, Security};
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::sdk_emit::HostEmits;
@@ -57,6 +58,7 @@ pub(crate) struct Worker {
     switches: HostSwitches,
     serving: Arc<Serving>,
     security: Arc<Security>,
+    browser: Browser,
 }
 
 impl Worker {
@@ -77,6 +79,7 @@ impl Worker {
             grants,
             serving: Arc::clone(serving),
             security,
+            browser: system_browser(),
         }
     }
 
@@ -107,9 +110,41 @@ impl Worker {
         else {
             return Ok(());
         };
+        let starting = self.status()?.state == SignInState::Starting;
         let mut ended = self.run(work)?;
         ended.ended_ms = now_ms();
-        finish(&self.parts(), ended)
+        finish(&self.parts(), ended)?;
+        if starting {
+            self.open_page()?;
+        }
+        Ok(())
+    }
+
+    /// Opens GitHub's page for the code a sign-in has just been given. An address that is not
+    /// GitHub's own is left unopened.
+    fn open_page(&self) -> Result<(), StorageError> {
+        let status = self.status()?;
+        if status.state == SignInState::Waiting
+            && let Some(url) = status.url.filter(|url| githubs_own(url))
+        {
+            (self.browser)(&url);
+        }
+        Ok(())
+    }
+
+    fn status(&self) -> Result<Status, StorageError> {
+        self.reading(|log| {
+            let storage = StorageCaps::new(log, Clock::System.now_ms());
+            let providers = Providers {
+                storage: &storage,
+                ..Providers::NONE
+            };
+            Gateway::new(self.grants, host_refusals(), &self.switches)
+                .bind_for(PLUGIN, &github::STATUS, |caller| {
+                    GITHUB.status(&Bound::new(caller, &providers), HOST_CALLER)
+                })
+                .map_err(refused)
+        })
     }
 
     /// Whether a job is due, found without the write lock: taking one saves a row, which a
@@ -160,6 +195,17 @@ impl Worker {
             .map_err(|_| StorageError(BEGIN.to_owned()))?;
         call(&HostLog::reading(&tx))
     }
+}
+
+/// Whether an address is a page of github.com over https, with no user and no other port.
+fn githubs_own(address: &str) -> bool {
+    url::Url::parse(address).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("github.com")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.port().is_none()
+    })
 }
 
 /// Runs the worker on a thread of its own until the host stops. The host does not wait for

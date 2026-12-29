@@ -1564,6 +1564,7 @@ interface model-types {
     input-tokens: u64,
     output-tokens: u64,
     cents: u64,
+    unpriced-tokens: u64,
   }
 
   record usage-table {

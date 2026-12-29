@@ -7,8 +7,9 @@ const money = (prices) => ok({
   main_number: "dollars", prices, project_limits: "hidden",
   spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off",
 });
-const used = (id, model, input, output, cents) => ({
+const used = (id, model, input, output, cents, unpriced = 0) => ({
   account: String(id), model, input_tokens: String(input), output_tokens: String(output), cents: String(cents),
+  unpriced_tokens: String(unpriced),
 });
 const DAY = 86_400_000;
 
@@ -57,4 +58,19 @@ test("a project with no usage says so and a refused read says it could not load"
   const down = await open({ "model.project_usage": refused("offline") });
   const { desktop } = await down.renderBoth(AT);
   assert.ok(texts(desktop.page).includes("Couldn't load usage. (offline)"));
+});
+
+test("the card follows the model events", async () => {
+  const drawn = await (await open()).render(AT);
+  assert.ok(drawn.kinds.includes("model.ModelChanged"));
+});
+
+test("a model with no price shows no cost on the card and says so, and names stay text", async () => {
+  const rows = [used(1, "<i>new</i>", 100, 50, 0, 150)];
+  const plugin = await open({
+    "model.accounts": ok({ items: [{ id: "1", provider: "claude", label: "<b>Work</b>", limited: false, five_hour: null, weekly: null, signed_in: true }], more: false }),
+  }, rows, rows);
+  const { desktop } = await plugin.renderBoth(AT);
+  assert.deepEqual(cells(desktop.page), [["<b>Work</b>", "<i>new</i>", "150", "no price", "150", "no price"]]);
+  assert.ok(texts(desktop.page).includes("150 tokens have no price, so they are left out of the dollars."));
 });

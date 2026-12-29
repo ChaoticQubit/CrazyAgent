@@ -1,4 +1,5 @@
-use super::{FOLDERS_MAX, HomeWatch, WAIT_MS_MAX, scan};
+use super::{FOLDERS_MAX, HomeWatch, LOOK_AGAIN, scan};
+use notify::Watcher;
 use std::path::PathBuf;
 
 /// A canonical, empty projects home in a fresh temp folder. Output: the guard and the home.
@@ -51,15 +52,6 @@ fn a_new_folder_raises_the_generation_and_is_listed() {
     let (after, folders) = watch.folders();
     assert!(after > before);
     assert_eq!(folders, vec!["added".to_owned()]);
-    assert_eq!(watch.wait_changed(before, 0).unwrap(), after);
-}
-
-#[test]
-fn a_wait_longer_than_30_seconds_is_refused() {
-    let (_temp, home) = home();
-    let watch = HomeWatch::start(&home).unwrap();
-    let refused = watch.wait_changed(0, WAIT_MS_MAX + 1).unwrap_err();
-    assert_eq!(refused.0, "fs_watch_invalid");
 }
 
 #[test]
@@ -73,19 +65,39 @@ fn a_removed_home_reads_unreadable() {
     assert_eq!(scan(&home).unwrap_err().0, "fs_watch_unreadable");
 }
 
-/// The full waits a folder event gets: macOS hands events over more than a minute late while
-/// other programs change many files.
-const EVENT_WAITS: usize = 8;
+/// A watch the OS sends no more events. Input: its home. Output: the watch.
+fn unwatched(home: &std::path::Path) -> HomeWatch {
+    let mut watch = HomeWatch::start(home).unwrap();
+    watch._watcher.unwatch(home).unwrap();
+    watch
+}
+
+/// Makes a watch's list as old as one that is looked at again.
+fn aged(watch: &HomeWatch) {
+    let old = LOOK_AGAIN + std::time::Duration::from_millis(1);
+    watch.lock().looked = std::time::Instant::now().checked_sub(old).unwrap();
+}
 
 #[test]
-fn an_os_folder_event_wakes_a_waiter_with_no_refresh() {
+fn a_new_folder_is_listed_when_the_os_reports_nothing() {
     let (_temp, home) = home();
-    let watch = HomeWatch::start(&home).unwrap();
+    let watch = unwatched(&home);
     let (before, _) = watch.folders();
     std::fs::create_dir(home.join("dropped")).unwrap();
-    let woke = (0..EVENT_WAITS).any(|_| watch.wait_changed(before, WAIT_MS_MAX).unwrap() > before);
-    assert!(woke, "no folder event came");
-    assert_eq!(watch.folders().1, vec!["dropped".to_owned()]);
+    aged(&watch);
+    let (after, folders) = watch.folders();
+    assert!(after > before);
+    assert_eq!(folders, vec!["dropped".to_owned()]);
+}
+
+#[test]
+fn a_removed_home_is_seen_when_the_os_reports_nothing() {
+    let (_temp, home) = home();
+    let watch = unwatched(&home);
+    assert!(watch.watching());
+    std::fs::remove_dir(&home).unwrap();
+    aged(&watch);
+    assert!(!watch.watching());
 }
 
 /// A home holding `good` and the named folder. Input: the other folder's name. Output: the

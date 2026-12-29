@@ -336,7 +336,11 @@ impl ExecCaps {
             &leaves.profile,
             &binding.paths,
         )
-        .map_err(|error| refusal_code(&error).unwrap_or(SANDBOX_REFUSED))?;
+        .map_err(|error| {
+            refusal_code(&error)
+                .or_else(|| crate::project_policy::refusal(&error))
+                .unwrap_or(SANDBOX_REFUSED)
+        })?;
         #[cfg(test)]
         let installed = if self.unconfined {
             installed.unconfined()

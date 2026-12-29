@@ -131,7 +131,7 @@ capability model.set_provider_retry(choice: text) -> unit
   words: "Change what agents do when a model provider can't be reached"
   emits: ModelChanged { changed: bool }
 type MoneySettings { main_number: text, prices: text, project_limits: text, spend_confirm: text, all_limited: text, resets_source: text }
-type ModelUsage { account: u64, model: text, input_tokens: u64, output_tokens: u64, cents: u64 }
+type ModelUsage { account: u64, model: text, input_tokens: u64, output_tokens: u64, cents: u64, unpriced_tokens: u64 }
 type UsageTable { rows: list<ModelUsage>, more: bool }
 capability model.money() -> MoneySettings
   tier: t1

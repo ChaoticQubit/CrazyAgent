@@ -265,7 +265,7 @@ fn hung() -> Pasting {
                         "storage.write",
                     ],
                 ),
-                ("screen", Tier::T3, &["github.read", "github.write"]),
+                ("screen", Tier::T3, &["github.account", "github.read"]),
             ],
             &[("github", "github")],
             &PERMISSIONS,

@@ -23,7 +23,7 @@ const PROJECT: &str = "process-1";
 pub(super) struct Folders {
     _temp: tempfile::TempDir,
     root: PathBuf,
-    layout: HostLayout,
+    pub(super) layout: HostLayout,
     pub(super) project: PathBuf,
 }
 
