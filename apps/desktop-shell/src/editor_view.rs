@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use tauri::webview::{NewWindowResponse, WebviewBuilder};
+use tauri::webview::{NewWindowResponse, PermissionResponse, WebviewBuilder};
 use tauri::{
     AppHandle, LogicalPosition, LogicalSize, Manager, Rect, Runtime, Url, Webview, WebviewUrl,
 };
@@ -73,6 +73,22 @@ impl<R: Runtime> EditorView<R> {
         self.view.set_focus().map_err(|_| "editor_view_failed")
     }
 
+    /// The name the window knows the view by.
+    pub fn label(&self) -> &str {
+        self.view.label()
+    }
+
+    /// Loads an address anew, in a new web process when the last one ended.
+    ///
+    /// # Errors
+    ///
+    /// `editor_view_failed`.
+    pub fn load(&self, address: &Url) -> Result<(), &'static str> {
+        self.view
+            .navigate(address.clone())
+            .map_err(|_| "editor_view_failed")
+    }
+
     /// Takes the view out of the window.
     ///
     /// # Errors
@@ -100,7 +116,8 @@ pub fn open<R: Runtime>(
     let server = address.clone();
     let builder = WebviewBuilder::new(label, WebviewUrl::External(address))
         .initialization_script_for_all_frames(GUARD)
-        .on_navigation(move |next| navigation_allowed(next, &server, webview_port))
+        .on_navigation(move |next| may_load(next, &server, webview_port))
+        .on_permission_request(|_, _| PermissionResponse::Deny)
         .on_new_window(|next, _| {
             if let Some(link) = link(&next, &LINKS, Instant::now()) {
                 browse(link);
@@ -115,23 +132,34 @@ pub fn open<R: Runtime>(
         )
         .map_err(|_| "editor_view_failed")?;
     view.hide().map_err(|_| "editor_view_failed")?;
+    let guarded = view.with_webview(|native| {
+        // SAFETY: Tauri runs this on the main thread with the web view it has just made.
+        unsafe { native_terminal::webview::only_pressed_links(native.inner()) };
+    });
+    guarded.map_err(|_| "editor_view_failed")?;
     Ok(EditorView { view })
 }
 
-/// Whether the editor view may load an address: the server's own origin, or one web view host
-/// `<52 characters of 0-9 and a-v>.localhost` on the web view port, both plain http with no
-/// user name or password.
-fn navigation_allowed(next: &Url, server: &Url, webview_port: u16) -> bool {
-    if next.scheme() != "http" || !next.username().is_empty() || next.password().is_some() {
+/// Whether the editor view may load an address. Allowed are the editor server's own origin and
+/// the hosts its web views are served on, `<52 characters of 0-9 and a-v>.localhost` at the web
+/// view port, over plain http and without a user name or password.
+fn may_load(next: &Url, server: &Url, webview_port: u16) -> bool {
+    let named = !next.username().is_empty() || next.password().is_some();
+    if named || next.scheme() != "http" {
         return false;
     }
-    let webview_host = || {
-        let label = next.host_str()?.strip_suffix(".localhost")?;
-        let base32 = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'v').contains(&byte);
-        Some(label.len() == WEBVIEW_HOST_CHARS && label.bytes().all(base32))
+    if next.origin() == server.origin() {
+        return true;
+    }
+    let host = next.host_str().unwrap_or_default();
+    let Some((label, "localhost")) = host.split_once('.') else {
+        return false;
     };
-    next.origin() == server.origin()
-        || (next.port() == Some(webview_port) && webview_host() == Some(true))
+    next.port() == Some(webview_port)
+        && label.len() == WEBVIEW_HOST_CHARS
+        && label
+            .chars()
+            .all(|each| matches!(each, '0'..='9' | 'a'..='v'))
 }
 
 /// The link to hand to the browser, if it is `http` or `https` and none went within
@@ -151,8 +179,21 @@ fn link(next: &Url, last: &Mutex<Option<Instant>>, now: Instant) -> Option<Strin
     }
 }
 
-/// Opens a link in the owner's browser.
+/// Opens a link in the owner's browser. A debug build whose environment names a file in
+/// `CRAZYAGENT_TEST_LINKS` writes the link there instead.
 fn browse(link: String) {
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os("CRAZYAGENT_TEST_LINKS") {
+        use std::io::Write;
+        let opened = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(file);
+        if let Ok(mut opened) = opened {
+            let _ = writeln!(opened, "{link}");
+        }
+        return;
+    }
     std::thread::spawn(move || {
         let _ = std::process::Command::new("/usr/bin/open")
             .arg(link)

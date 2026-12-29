@@ -1,10 +1,9 @@
-//! The one editor view the shell keeps, and the app menu while it is shown.
+//! How an editor is opened and closed in the main window, and the app menu while one is shown.
 
 use std::fs::File;
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use host_client::session::{Lost, Phase};
@@ -14,8 +13,10 @@ use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Runtime, Url, Wry};
 use zeroize::Zeroizing;
 
+use super::keeper::{Pane, Window, all_saved};
 use super::{Editor, refusal};
 use crate::editor_view::{self, EditorView};
+use crate::updates::dialog;
 
 /// The characters of one launch's token.
 const TOKEN_CHARS: usize = 64;
@@ -23,6 +24,12 @@ const TOKEN_CHARS: usize = 64;
 const START_WAIT: Duration = Duration::from_secs(120);
 /// The pause before asking again whether a start has ended.
 const START_PAUSE: Duration = Duration::from_millis(500);
+/// How often the servers of the loaded views are kept from idling.
+const BEAT: Duration = Duration::from_secs(60);
+/// How long the editors are asked whether they hold unsaved files before the owner is.
+const SAVED_WAIT: Duration = Duration::from_secs(2);
+/// The pause before looking again at views another thread changes.
+const LOADED_PAUSE: Duration = Duration::from_millis(20);
 
 /// What the editor view is opened on.
 pub(super) struct Workbench {
@@ -158,25 +165,6 @@ where
     }
 }
 
-/// Locks a mutex whose holder cannot leave it half written.
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The one kept view and the project the owner last asked for.
-#[derive(Default)]
-pub struct Views {
-    wanted: Option<String>,
-    held: Option<Held>,
-}
-
-/// An open editor view.
-struct Held {
-    project: String,
-    view: EditorView<Wry>,
-    shown: bool,
-}
-
 /// The app menu while the editor is shown: the default one without the items whose keys the
 /// editor uses, which would otherwise take them before any page.
 fn editor_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
@@ -233,103 +221,83 @@ fn set_menu(app: &AppHandle, editor: bool) {
     }
 }
 
-/// Takes a view out of the window, giving the menu back if it was shown.
-fn close(app: &AppHandle, held: Held) {
-    if held.shown {
-        set_menu(app, false);
+impl Pane for EditorView<Wry> {
+    fn label(&self) -> String {
+        self.label().to_owned()
     }
-    if let Err(code) = held.view.close() {
-        eprintln!("{code}");
+    fn place(&self, rect: [f64; 4], viewport: f64, covered: bool) -> Result<(), &'static str> {
+        self.place(rect, viewport, covered)
+    }
+    fn focus(&self) -> Result<(), &'static str> {
+        self.focus()
+    }
+    fn load(&self, address: &Url) -> Result<(), &'static str> {
+        self.load(address)
+    }
+    fn close(self) -> Result<(), &'static str> {
+        self.close()
+    }
+}
+
+/// The app's main window.
+pub(super) struct Shell(pub(super) AppHandle);
+
+impl Window for Shell {
+    type View = EditorView<Wry>;
+    fn open(&self, found: &Workbench) -> Result<Self::View, &'static str> {
+        editor_view::open(&self.0, found.address.clone(), found.webview_port)
+    }
+    fn menu(&self, editor: bool) {
+        set_menu(&self.0, editor);
     }
 }
 
 impl Editor {
-    pub(super) async fn open(&self, app: &AppHandle, project: &str) -> Result<(), String> {
-        let kept = {
-            let mut views = locked(&self.views);
-            views.wanted = Some(project.to_owned());
-            if let Some(other) = views.held.take_if(|held| held.project != project) {
-                close(app, other);
-            }
-            views.held.is_some()
-        };
-        if kept {
-            let touched = self
-                .ask(Phase::Render, json!({ "do": "touch", "project": project }))
-                .await
-                .map_err(|lost| lost.code().to_owned())?;
-            if touched["running"] == true {
-                return Ok(());
-            }
-            self.drop_view(app, project);
-        }
-        let ask = |phase, action| self.ask(phase, action);
-        let wanted = || locked(&self.views).wanted.as_deref() == Some(project);
-        let reply: Value = started(ask, project, wanted, START_WAIT, START_PAUSE).await?;
+    pub(super) async fn open(&self, project: &str) -> Result<(), String> {
         let root =
             host_data_root_from(|name| std::env::var_os(name)).ok_or("editor_state_unavailable")?;
-        let found = workbench(&reply, &root)?;
-        let mut views = locked(&self.views);
-        if views.wanted.as_deref() != Some(project) {
-            return Err("editor_open_left".to_owned());
-        }
-        if views.held.is_none() {
-            let view = editor_view::open(app, found.address, found.webview_port)?;
-            views.held = Some(Held {
-                project: project.to_owned(),
-                view,
-                shown: false,
-            });
-        }
-        Ok(())
+        let ask = |phase, action| self.ask(phase, action);
+        self.keeper
+            .open(ask, project, &root, START_WAIT, START_PAUSE)
+            .await
     }
 
-    pub(super) fn place(
-        &self,
-        app: &AppHandle,
-        project: &str,
-        rect: [f64; 4],
-        viewport: f64,
-        covered: bool,
-    ) -> Result<(), String> {
-        let mut views = locked(&self.views);
-        let held = views
-            .held
-            .as_mut()
-            .filter(|held| held.project == project)
-            .ok_or("editor_view_missing")?;
-        held.view.place(rect, viewport, covered)?;
-        if held.shown == covered {
-            held.shown = !covered;
-            set_menu(app, held.shown);
-            if held.shown {
-                held.view.focus()?;
+    /// Closes a project's editor, its view and its server, unless the owner keeps it when
+    /// asked. Output: the host's reply, or that the editor still runs.
+    pub(super) async fn close(&self, project: &str) -> Result<Value, String> {
+        let ask = |phase, action| self.ask(phase, action);
+        let saved = all_saved(ask, &[project.to_owned()]).await;
+        let question = || dialog::lose_unsaved(false);
+        if !saved && !tokio::task::spawn_blocking(question).await.unwrap_or(false) {
+            return Ok(json!({ "running": true }));
+        }
+        let stop = json!({ "do": "stop", "project": project });
+        let stopped = self.ask(Phase::Act, stop).await;
+        self.keeper.drop_view(project);
+        stopped.map_err(|lost| lost.code().to_owned())
+    }
+
+    /// Keeps the servers of the loaded views from idling for as long as the app runs.
+    pub(super) async fn keep(&self) {
+        loop {
+            tokio::time::sleep(BEAT).await;
+            self.keeper
+                .beat(|phase, action| self.ask(phase, action))
+                .await;
+        }
+    }
+
+    /// Whether every loaded editor may close. It asks the owner unless each is known to hold
+    /// nothing unsaved, and must not run on the main thread.
+    pub(super) fn may_all_close(&self) -> bool {
+        let loaded = loop {
+            match self.keeper.loaded() {
+                Some(loaded) => break loaded,
+                None => std::thread::sleep(LOADED_PAUSE),
             }
-        }
-        Ok(())
-    }
-
-    pub(super) fn hide(&self, app: &AppHandle) {
-        let mut views = locked(&self.views);
-        views.wanted = None;
-        let Some(held) = views.held.as_mut() else {
-            return;
         };
-        if held.shown {
-            held.shown = false;
-            if let Err(code) = held.view.place([0.0; 4], 1.0, true) {
-                eprintln!("{code}");
-            }
-            set_menu(app, false);
-        }
-    }
-
-    pub(super) fn drop_view(&self, app: &AppHandle, project: &str) {
-        let taken = locked(&self.views)
-            .held
-            .take_if(|held| held.project == project);
-        if let Some(held) = taken {
-            close(app, held);
-        }
+        let ask = |phase, action| self.ask(phase, action);
+        let asked = async { tokio::time::timeout(SAVED_WAIT, all_saved(ask, &loaded)).await };
+        tauri::async_runtime::block_on(asked).unwrap_or(false) || dialog::lose_unsaved(true)
     }
 }
