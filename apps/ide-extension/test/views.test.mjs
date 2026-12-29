@@ -76,6 +76,8 @@ test("a message goes to its agent and says it went", async (t) => {
   assert.equal(validateInput("  "), "Type a message.");
   assert.equal(validateInput("é".repeat(8193)), "The message is too long.");
   assert.equal(validateInput("é".repeat(8192)), undefined);
+  assert.equal(validateInput("a\n".repeat(257)), "The message has too many lines.");
+  assert.equal(validateInput("a\n".repeat(256)), undefined);
 });
 
 test("a message that was refused or unconfirmed says which in plain words", async (t) => {
