@@ -15,6 +15,7 @@ use before::Before;
 use in_the_way::Tracked;
 
 mod before;
+pub(super) mod below;
 mod in_the_way;
 
 /// The most bytes of the first task line a commit message quotes.

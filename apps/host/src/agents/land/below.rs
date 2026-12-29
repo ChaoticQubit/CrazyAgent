@@ -1,0 +1,291 @@
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{self, ErrorKind};
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::Path;
+
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, RenameFlags, Stat};
+use rustix::io::Errno;
+use serde::{Deserialize, Serialize};
+
+const FOLDER: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const FILE: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+
+/// What tells a file or link as it stood from any other and from itself after a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct Mark {
+    device: u64,
+    number: u64,
+    size: u64,
+    written: (i64, i64),
+}
+
+impl Mark {
+    #[allow(clippy::unnecessary_cast)]
+    fn of(found: &Stat) -> Self {
+        Self {
+            device: found.st_dev as u64,
+            number: found.st_ino as u64,
+            size: found.st_size as u64,
+            written: (found.st_mtime as i64, found.st_mtime_nsec as i64),
+        }
+    }
+
+    /// Whether both are one file, written to since or not.
+    pub(crate) fn one_file(&self, other: &Self) -> bool {
+        (self.device, self.number) == (other.device, other.number)
+    }
+}
+
+/// What stands at a path: a folder with its mode, or anything else with its mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stood {
+    Nothing,
+    Folder(u32),
+    Thing(Mark),
+}
+
+/// An open folder and everything below it. Every path is relative to it, every part of a
+/// path is opened from the one before, and no link is followed at any level, so nothing
+/// outside the folder is read, written or moved.
+pub(crate) struct Below(OwnedFd);
+
+/// A path as the parts before its last one, and the last one, or an error for a path that
+/// could name anything but an entry below.
+fn split(path: &[u8]) -> io::Result<(&[u8], &[u8])> {
+    let plain = |part: &[u8]| !matches!(part, b"" | b"." | b"..") && !part.contains(&0);
+    if !path.split(|byte| *byte == b'/').all(plain) {
+        return Err(ErrorKind::InvalidInput.into());
+    }
+    let at = path.iter().rposition(|byte| *byte == b'/');
+    Ok(at.map_or((b"".as_slice(), path), |at| (&path[..at], &path[at + 1..])))
+}
+
+/// Every folder a path is in, the outermost first.
+pub(crate) fn folders_of(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let ends = path.iter().enumerate().filter(|(_, byte)| **byte == b'/');
+    ends.map(|(end, _)| &path[..end])
+}
+
+/// A path with its last part replaced.
+pub(crate) fn beside(path: &[u8], leaf: &[u8]) -> Vec<u8> {
+    let at = path.iter().rposition(|byte| *byte == b'/');
+    [at.map_or(b"".as_slice(), |at| &path[..=at]), leaf].concat()
+}
+
+impl Below {
+    /// Opens a folder that is no link itself. Input: its path. Output: it, or the error.
+    pub(crate) fn open(folder: &Path) -> io::Result<Self> {
+        Ok(Self(rustix::fs::open(folder, FOLDER, Mode::empty())?))
+    }
+
+    /// The folder at a path, the folder itself for an empty one. Output: it, or none when a
+    /// part is absent or is no folder, a link included.
+    fn folder(&self, path: &[u8]) -> io::Result<Option<OwnedFd>> {
+        let mut at = rustix::fs::openat(&self.0, ".", FOLDER, Mode::empty())?;
+        for part in path
+            .split(|byte| *byte == b'/')
+            .filter(|part| !part.is_empty())
+        {
+            at = match rustix::fs::openat(&at, part, FOLDER, Mode::empty()) {
+                Ok(next) => next,
+                Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+        }
+        Ok(Some(at))
+    }
+
+    /// The folder at a path as one everything is reached below, none when there is none.
+    pub(crate) fn below(&self, path: &[u8]) -> io::Result<Option<Self>> {
+        split(path)?;
+        Ok(self.folder(path)?.map(Self))
+    }
+
+    /// What stands at a path, a link as itself.
+    #[allow(clippy::useless_conversion)]
+    pub(crate) fn stood(&self, path: &[u8]) -> io::Result<Stood> {
+        let (parent, leaf) = split(path)?;
+        let Some(parent) = self.folder(parent)? else {
+            return Ok(Stood::Nothing);
+        };
+        match rustix::fs::statat(&parent, leaf, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::Directory => {
+                let mode = Mode::from_raw_mode(found.st_mode);
+                Ok(Stood::Folder(u32::from(mode.bits())))
+            }
+            Ok(found) => Ok(Stood::Thing(Mark::of(&found))),
+            Err(Errno::NOENT) => Ok(Stood::Nothing),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The names in the folder at a path with their file numbers, none for no folder.
+    pub(crate) fn names(&self, path: &[u8]) -> io::Result<Vec<(Vec<u8>, u64)>> {
+        let Some(folder) = self.folder(path)? else {
+            return Ok(Vec::new());
+        };
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&folder)? {
+            let entry = entry?;
+            let name = entry.file_name().to_bytes();
+            if !matches!(name, b"." | b"..") {
+                names.push((name.to_vec(), entry.ino()));
+            }
+        }
+        Ok(names)
+    }
+
+    /// The plain file at a path, open to read, none when there is none.
+    pub(crate) fn file(&self, path: &[u8]) -> io::Result<Option<File>> {
+        let (parent, leaf) = split(path)?;
+        let Some(parent) = self.folder(parent)? else {
+            return Ok(None);
+        };
+        match rustix::fs::openat(&parent, leaf, FILE, Mode::empty()) {
+            Ok(file) => {
+                let file = File::from(file);
+                Ok(file.metadata()?.is_file().then_some(file))
+            }
+            Err(Errno::NOENT | Errno::LOOP) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// What the link at a path leads to, as it is written, none when there is no link.
+    pub(crate) fn link(&self, path: &[u8]) -> io::Result<Option<Vec<u8>>> {
+        let (parent, leaf) = split(path)?;
+        let Some(parent) = self.folder(parent)? else {
+            return Ok(None);
+        };
+        match rustix::fs::readlinkat(&parent, leaf, Vec::new()) {
+            Ok(target) => Ok(Some(target.into_bytes())),
+            Err(Errno::NOENT | Errno::INVAL) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Makes a new empty file at a path of the host's own.
+    pub(crate) fn create(&self, path: &[u8]) -> io::Result<File> {
+        const NEW: OFlags = OFlags::WRONLY
+            .union(OFlags::CREATE)
+            .union(OFlags::EXCL)
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::CLOEXEC);
+        let (parent, leaf) = split(path)?;
+        let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        let made = rustix::fs::openat(&parent, leaf, NEW, Mode::from_raw_mode(0o644))?;
+        Ok(File::from(made))
+    }
+
+    /// Makes each folder of a path that is absent. Inputs: the path and the mode each gets,
+    /// none for the usual one. Output: the error when something else stands in the way.
+    pub(crate) fn make(&self, path: &[u8], mode: impl Fn(&[u8]) -> Option<u32>) -> io::Result<()> {
+        split(path)?;
+        for folder in folders_of(path).chain([path]) {
+            let (parent, leaf) = split(folder)?;
+            let parent = self.folder(parent)?.ok_or(ErrorKind::NotADirectory)?;
+            match rustix::fs::mkdirat(&parent, leaf, Mode::from_raw_mode(0o777)) {
+                Ok(()) => {}
+                Err(Errno::EXIST) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            if let Some(mode) = mode(folder) {
+                let made = rustix::fs::openat(&parent, leaf, FOLDER, Mode::empty())?;
+                #[allow(clippy::useless_conversion)]
+                let raw = mode.try_into().map_err(|_| ErrorKind::InvalidInput)?;
+                rustix::fs::fchmod(&made, Mode::from_raw_mode(raw))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Renames what stands at a path to a path below another folder, whose folders are
+    /// there, replacing nothing. Output: the error, `AlreadyExists` for a taken path.
+    pub(crate) fn rename(&self, from: &[u8], other: &Self, to: &[u8]) -> io::Result<()> {
+        let ((from, old), (to, new)) = (split(from)?, split(to)?);
+        let from = self.folder(from)?.ok_or(ErrorKind::NotFound)?;
+        let to = other.folder(to)?.ok_or(ErrorKind::NotADirectory)?;
+        match rustix::fs::renameat_with(&from, old, &to, new, RenameFlags::NOREPLACE) {
+            Err(Errno::INVAL | Errno::NOTSUP | Errno::NOSYS) => {
+                match rustix::fs::statat(&to, new, AtFlags::SYMLINK_NOFOLLOW) {
+                    Err(Errno::NOENT) => Ok(rustix::fs::renameat(&from, old, &to, new)?),
+                    Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+                    Err(error) => Err(error.into()),
+                }
+            }
+            renamed => Ok(renamed?),
+        }
+    }
+
+    /// Renames a file over another in one folder.
+    pub(crate) fn replace(&self, from: &[u8], to: &[u8]) -> io::Result<()> {
+        let ((folder, old), (same, new)) = (split(from)?, split(to)?);
+        assert_eq!(folder, same, "a file is replaced within one folder");
+        let folder = self.folder(folder)?.ok_or(ErrorKind::NotFound)?;
+        Ok(rustix::fs::renameat(&folder, old, &folder, new)?)
+    }
+
+    /// Removes the folder at a path when it is empty.
+    pub(crate) fn remove_empty(&self, path: &[u8]) -> io::Result<()> {
+        self.unlinked(path, AtFlags::REMOVEDIR)
+    }
+
+    /// Removes the file or link at a path of the host's own.
+    pub(crate) fn remove_own(&self, path: &[u8]) -> io::Result<()> {
+        self.unlinked(path, AtFlags::empty())
+    }
+
+    /// Removes a folder of the host's own with everything in it.
+    pub(crate) fn remove_all_own(&self, path: &[u8]) -> io::Result<()> {
+        for (name, _) in self.names(path)? {
+            let path = [path, b"/", &name].concat();
+            match self.stood(&path)? {
+                Stood::Folder(_) => self.remove_all_own(&path)?,
+                Stood::Thing(_) => self.remove_own(&path)?,
+                Stood::Nothing => {}
+            }
+        }
+        match self.remove_empty(path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        }
+    }
+
+    fn unlinked(&self, path: &[u8], flags: AtFlags) -> io::Result<()> {
+        let (parent, leaf) = split(path)?;
+        let parent = self.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        Ok(rustix::fs::unlinkat(parent.as_fd(), leaf, flags)?)
+    }
+}
+
+/// The names folders hold, each folder read once.
+#[derive(Default)]
+pub(crate) struct Names(BTreeMap<Vec<u8>, Vec<(Vec<u8>, u64)>>);
+
+impl Names {
+    /// The name the disk has for what stands at a path, which can differ from the path's in
+    /// letter case or accent form. Inputs: the folder and the path. Output: the name.
+    pub(crate) fn real(&mut self, below: &Below, path: &[u8]) -> io::Result<Vec<u8>> {
+        let (parent, leaf) = split(path)?;
+        if !self.0.contains_key(parent) {
+            self.0.insert(parent.to_vec(), below.names(parent)?);
+        }
+        let held = &self.0[parent];
+        if held.iter().any(|(name, _)| name == leaf) {
+            return Ok(leaf.to_vec());
+        }
+        let folder = below.folder(parent)?.ok_or(ErrorKind::NotFound)?;
+        let found = rustix::fs::statat(&folder, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+        #[allow(clippy::unnecessary_cast)]
+        let number = found.st_ino as u64;
+        let same = held.iter().find(|(_, held)| *held == number);
+        Ok(same.map_or_else(|| leaf.to_vec(), |(name, _)| name.clone()))
+    }
+}
