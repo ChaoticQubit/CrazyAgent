@@ -19,6 +19,7 @@ use crate::agents::AgentCaps;
 use crate::agents::desk::HostDesk;
 use crate::agents::host::{HostAccounts, HostProjects};
 use crate::gateway;
+use crate::github_worker;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::owner_auth::Identity;
@@ -215,6 +216,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             None => dispatch,
         };
         let installs = dispatch.installs();
+        let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();
         let asked = Mutex::new(Some(asked));
         let requests =
@@ -260,6 +262,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         let working =
             agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
+        if let Err(error) = github_worker::start(layout.state_root(), &running, security) {
+            eprintln!("host_github_worker_unavailable {}", error.0);
+        }
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");

@@ -46,14 +46,13 @@ use crate::switches::HostSwitches;
 use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
-use security::Security;
 
 mod owner_pick;
 mod owner_trash;
 mod paste;
 mod running;
 mod security;
-pub(crate) use security::SavedKeys;
+pub(crate) use security::{SavedKeys, Security};
 
 #[cfg(test)]
 mod paste_tests;
@@ -103,6 +102,22 @@ pub enum Phase {
     Act,
 }
 
+/// Lends the secret store and network providers of one job the host's own GitHub worker
+/// runs, built here so no other file reaches them. Inputs: the parts and the job. Output:
+/// what the job answers.
+pub(crate) fn lend<T>(
+    security: &Security,
+    job: impl FnOnce(&SecretsCaps<'_>, &NetCaps<'_>) -> T,
+) -> T {
+    let secrets = SecretsCaps(security.secrets(None));
+    let net = NetCaps(Requests::new(
+        &secrets.0,
+        security.egress(),
+        security.rules(),
+    ));
+    job(&secrets, &net)
+}
+
 /// The host's calls of a session's plugin through the gateway: the state root every read
 /// call opens its own read connection on, the one write connection every write call takes
 /// in turn, the grant table the gateway checks, the owner's plugin switches as they stood
@@ -114,7 +129,7 @@ pub struct Dispatch {
     writer: Mutex<Connection>,
     serving: Arc<Serving>,
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
-    security: Security,
+    security: Arc<Security>,
     exec: Option<ExecCaps>,
     #[cfg(unix)]
     agents: Option<Arc<AgentCaps>>,
@@ -132,7 +147,7 @@ impl Dispatch {
         writer: Connection,
         serving: Arc<Serving>,
     ) -> Self {
-        let security = Security::new(&state_root);
+        let security = Arc::new(Security::new(&state_root));
         Self {
             exec: None,
             #[cfg(unix)]
