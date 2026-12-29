@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 18] = [
+const PERMISSIONS_ALLOWED: [&str; 22] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
@@ -22,6 +22,10 @@ const PERMISSIONS_ALLOWED: [&str; 18] = [
     "allow-terminal-input",
     "allow-terminal-send",
     "allow-window-theme",
+    "allow-editor-ask",
+    "allow-editor-open",
+    "allow-editor-place",
+    "allow-editor-leave",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
