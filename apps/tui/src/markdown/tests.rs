@@ -947,3 +947,28 @@ fn every_kind_of_escape_string_is_removed_whole() {
     }
     assert_eq!(sanitize("a\u{1b}[38;5;1mb\u{1b}Mc\u{1b}"), "abc");
 }
+
+#[test]
+fn no_mix_of_escapes_controls_and_marks_reaches_the_screen() {
+    let parts = [
+        "\u{1b}", "[", "]", "P", "_", "^", "\\", "\u{7}", "m", " ", "\n", "\t", "\r", "\u{0}",
+        "\u{7f}", "\u{9b}", "\u{9d}", "\u{202e}", "\u{2066}", "\u{200b}", "\u{e0041}", "#", "-",
+        "`", "(", ")", "<", "https://a.b",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |bound: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % bound as u64).expect("below the bound")
+    };
+    let hidden = |c: char| ::ui::is_refused_control(c) || ::ui::is_bidi_control(c) || c == '\u{1b}';
+    for _ in 0..5_000 {
+        let text: String = (0..next(16)).map(|_| parts[next(parts.len())]).collect();
+        let clean = sanitize(&text);
+        assert!(!clean.chars().any(|c| c != '\n' && hidden(c)), "{text:?}");
+        for line in render(&text, 12) {
+            assert!(!line_text(&line).chars().any(hidden), "{text:?}");
+        }
+    }
+}
