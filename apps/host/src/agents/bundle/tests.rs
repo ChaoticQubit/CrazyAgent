@@ -978,9 +978,7 @@ fn a_server_by_url_is_given_only_where_the_network_choice_reaches_it() {
         true => vec![],
         false => vec!["local", "name"],
     };
-    let with = |first: &[&'static str], here: &[&'static str]| {
-        [first, here, &["notes"]].concat()
-    };
+    let with = |first: &[&'static str], here: &[&'static str]| [first, here, &["notes"]].concat();
     assert_eq!(named(None), ["web", "port", "local", "name", "notes"]);
     assert_eq!(
         named(Some(AgentNetwork::Open)),
