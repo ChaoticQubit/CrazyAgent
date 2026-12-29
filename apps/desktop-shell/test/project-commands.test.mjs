@@ -22,13 +22,17 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
   "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
   "projects.roadmap": ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" }),
+  "project_policy.shell": ok(null),
   ...fixtures,
 });
 const commandCalls = (plugin) => plugin.calls.filter(([name]) => name === "projects.commands");
 const drawn = (page) => page.nodes.filter((node) => node.component.kind === "text").map((node) => node.component.text);
 
-async function onInstall(commands) {
-  const plugin = await open({ "projects.commands": commands });
+const runs = (page) => actions(page).filter((id) => id.startsWith("term:"));
+const shellCalls = (plugin) => plugin.calls.filter(([name]) => name === "project_policy.shell");
+
+async function onInstall(commands, fixtures = {}) {
+  const plugin = await open({ "projects.commands": commands, ...fixtures });
   await plugin.render(AT);
   await plugin.act("tab:install_and_use");
   return { plugin, pages: await plugin.renderBoth(AT) };
@@ -42,7 +46,7 @@ test("the commands are read only on Install & use", async () => {
   assert.deepEqual(commandCalls(picked).at(-1), ["projects.commands", { project: "p1" }]);
 });
 
-test("each command is drawn byte for byte on its own row, with no button for it", async () => {
+test("each command is drawn byte for byte on its own row", async () => {
   const long = `echo ${"a".repeat(507)}`;
   const spaced = "git commit -m 'two  spaces'";
   const { pages } = await onInstall(listed([line(spaced), line(long), line("a && b", "chaining")]));
@@ -50,8 +54,55 @@ test("each command is drawn byte for byte on its own row, with no button for it"
     for (const text of [spaced, long, "a && b"]) assert.equal(drawn(page).filter((each) => each === text).length, 1, text);
     assert.ok(drawn(page).includes("Not offered: it chains, pipes or runs in the background."));
     assert.ok(texts(page).includes("Commands"));
-    assert.deepEqual(actions(page).filter((id) => !id.startsWith("tab:") && id !== "edit"), []);
   }
+});
+
+test("each offered line has a Run button that names the list and the line, never its text", async () => {
+  const { pages } = await onInstall(listed([line("make build"), line("a && b", "chaining"), line("make test")], "7"));
+  assert.deepEqual(runs(pages.desktop.page), ["term:run:p1:7:0", "term:run:p1:7:2"]);
+  assert.ok(!JSON.stringify(actions(pages.desktop.page)).includes("make"));
+  const labels = pages.desktop.page.nodes.filter((node) => node.component.kind === "button"
+    && node.component.action.id.startsWith("term:")).map((node) => node.component.label);
+  assert.deepEqual(labels, ["Run", "Run"]);
+});
+
+test("the terminal app offers no Run and says where it is", async () => {
+  const { pages } = await onInstall(listed([line("make")]));
+  assert.deepEqual(runs(pages.tui.page), []);
+  assert.ok(drawn(pages.tui.page).includes("To run a command, use the desktop app."));
+  assert.ok(!drawn(pages.desktop.page).includes("To run a command, use the desktop app."));
+});
+
+test("with commands off there is no Run and the reason is said once", async () => {
+  const off = ok({ items: [line("make"), line("make test")], mode: "off", version: "3" });
+  const { plugin, pages } = await onInstall(off);
+  assert.deepEqual(runs(pages.desktop.page), []);
+  const said = "Running commands is turned off for this project.";
+  assert.equal(drawn(pages.desktop.page).filter((each) => each === said).length, 1);
+  assert.deepEqual(shellCalls(plugin), []);
+});
+
+test("where no shell can open there is no Run and the reason is said once", async () => {
+  for (const [code, said] of [
+    ["terminal_shell_unserved", "Run is not offered: project shells run only on macOS in this version."],
+    ["something_new", "Run is not offered: a project shell cannot open on this computer."],
+  ]) {
+    const { pages } = await onInstall(listed([line("make"), line("make test")]), { "project_policy.shell": ok(code) });
+    assert.deepEqual(runs(pages.desktop.page), [], code);
+    assert.equal(drawn(pages.desktop.page).filter((each) => each === said).length, 1, code);
+  }
+});
+
+test("a refused answer about the shell hides Run and offers another try", async () => {
+  const { pages } = await onInstall(listed([line("make")]), { "project_policy.shell": refused("storage_unavailable") });
+  assert.deepEqual(runs(pages.desktop.page), []);
+  assert.ok(actions(pages.desktop.page).includes("retry"));
+  assert.equal(drawn(pages.desktop.page).filter((each) => each === "make").length, 1);
+});
+
+test("a list with nothing to run asks nothing about the shell", async () => {
+  const { plugin } = await onInstall(listed([line("a && b", "chaining")]));
+  assert.deepEqual(shellCalls(plugin), []);
 });
 
 test("every reason the list can give has words", async () => {

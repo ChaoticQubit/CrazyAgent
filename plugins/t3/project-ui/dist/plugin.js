@@ -2426,8 +2426,9 @@ return { HEAD_KINDS, headPage, headAct };
 })();
 
 const __m10 = (() => {
+const { shell } = __m4;
 const { commands } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
 const REASONS                                                   = {
   part_of_longer_command: "it may be part of a longer command above it.",
@@ -2450,21 +2451,48 @@ const REASONS                                                   = {
   not_a_program: "it does not start with a program's name.",
 };
 
-async function commandsSection(host      , project        , selected        )                  {
+const OFF = "Running commands is turned off for this project.";
+const ELSEWHERE = "To run a command, use the desktop app.";
+const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
+const NO_SHELL = "Run is not offered: a project shell cannot open on this computer.";
+
+async function offer(host      , project        , desktop         )                                                           {
+  const no = (...why        ) => ({ run: false, why });
+  if (!desktop) return no(text(ELSEWHERE, "muted"));
+  if (!actionable(project)) return no();
+  const read = await shell(host, project);
+  if (!read.ok) {
+    const words = `Couldn't tell whether commands can run here. (${clean(codeOf(read.refusal))})`;
+    return no(el({ kind: "load_error", text: words }), button("Try again", "retry"));
+  }
+  if (read.value === null) return { run: true, why: [] };
+  return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
+}
+
+async function commandsSection(host      , project        , selected        , desktop         )                  {
   if (selected !== "install_and_use") return [];
   const read = await commands(host, project);
   if (!read.ok) {
     const words = `Couldn't load the commands. (${clean(codeOf(read.refusal))})`;
     return [el({ kind: "load_error", text: words }), button("Try again", "retry")];
   }
-  const { items, version } = read.value;
+  const { items, mode, version } = read.value;
   if (version === 0n) return [];
-  const rows = items.map((item) =>
-    row(text(item.text), ...(item.problem === null ? [] : [text(`Not offered: ${REASONS[item.problem]}`, "muted")])),
+  const offered = items.some((item) => item.problem === null);
+  const { run, why } = !offered ? { run: false, why: [] }
+    : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
+    : await offer(host, project, desktop);
+  const rows = items.map((item, at) =>
+    row(
+      text(item.text),
+      ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
+        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+    ),
   );
   return [
     stack(
       heading("Commands"),
+      ...why,
       ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
     ),
   ];
@@ -2770,7 +2798,7 @@ function refused(what        , result                 )       {
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
 }
 
-async function overviewPage(host      , id        )                {
+async function overviewPage(host      , id        , desktop         )                {
   if (id !== project) {
     project = id;
     selected = "quick_info";
@@ -2791,7 +2819,7 @@ async function overviewPage(host      , id        )                {
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
-    ...(read.ok ? await commandsSection(host, id, selected) : []),
+    ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
     plan.tree,
     await usageCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),
@@ -3530,7 +3558,7 @@ async function render(host      , input             )                       {
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   return reply(page === "settings"
     ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
-    : await overviewPage(host, input.target.id), KINDS);
+    : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
 }
 
 async function act(host      , action                                                                              )                {
