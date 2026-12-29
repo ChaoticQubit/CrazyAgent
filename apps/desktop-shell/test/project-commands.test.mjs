@@ -97,6 +97,7 @@ test("a refused answer about the shell hides Run and offers another try", async 
   const { pages } = await onInstall(listed([line("make")]), { "project_policy.shell": refused("storage_unavailable") });
   assert.deepEqual(runs(pages.desktop.page), []);
   assert.ok(actions(pages.desktop.page).includes("retry"));
+  assert.ok(!JSON.stringify(pages.desktop.page).includes("storage_unavailable"), "no raw code");
   assert.equal(drawn(pages.desktop.page).filter((each) => each === "make").length, 1);
 });
 

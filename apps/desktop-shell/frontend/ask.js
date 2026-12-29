@@ -29,7 +29,7 @@ const MODES = Object.freeze({
 const CHANGED = "This changed since you confirmed it, so nothing ran. Check it again.";
 const UNTRUSTED = "An agent or this project wrote this line. CrazyAgent can't tell what it does. Run it only if you trust it.";
 const UNBOUNDED = "This project has Full access: the command runs with your user's permissions and no sandbox.";
-const UNSEEN = "Scroll to the end to run it.";
+const UNSEEN = "Scroll to the end first.";
 
 /** The frame's sheet for what only the owner may do. One sheet shows at a time and the rest
  * wait in order. An ask not answered within ASK_MS_MAX of being raised is declined, which is
@@ -147,7 +147,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
     }
     if (event.key !== "Tab") return;
     event.preventDefault();
-    const { stops } = sheet;
+    const stops = sheet.stops.filter((node) => !sheet.skips || node.getAttribute("disabled") === null);
     const at = stops.indexOf(doc.activeElement);
     const step = event.shiftKey ? -1 : 1;
     stops[at < 0 ? 0 : (at + step + stops.length) % stops.length].focus();
@@ -255,7 +255,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       if (Watch !== undefined) new Watch(enable).observe(body);
     }
     const stops = [body, summary, field, cancel, approve].filter((node) => node !== null);
-    sheet = { entry, backdrop, field, timer, stops, opener: doc.activeElement ?? null };
+    sheet = { entry, backdrop, field, timer, stops, skips: runs, opener: doc.activeElement ?? null };
     root.append(backdrop);
     changed();
     (field ?? cancel).focus();

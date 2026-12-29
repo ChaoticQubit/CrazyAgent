@@ -53,13 +53,16 @@ const RUN_REFUSED = Object.freeze({
   terminal_shell_refused: NO_SHELL,
   terminal_shells_full: "Too many terminals are open. Close one first.",
   terminal_limit: "Too many terminals are open. Close one first.",
-  agents_project_unknown: "This project is no longer in CrazyAgent, so nothing ran.",
+  agents_project_unknown: "The project's folder could not be found, so nothing ran.",
   agents_project_missing: "The project's folder is missing. Put it back, then try again.",
   agents_network_unavailable: NO_NETWORK,
   agents_proxy_unavailable: NO_NETWORK,
   agents_endpoint_refused: NO_NETWORK,
   agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
 });
+/** How long a confirmed command waits for the Terminals tab's box before it is dropped. */
+const RUN_WAIT_MS = 10_000;
+const TOO_LATE = "The terminal did not open in time, so nothing ran.";
 const NOT_READ = "The command could not be read, so nothing ran. Try again.";
 const UNSURE = "The command may not have run. Check the project's Terminals tab before trying again.";
 
@@ -193,7 +196,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       const answer = await page.ask({ kind: "run", ...plan, changed: replaced });
       if (answer.approve !== true) return;
       const again = () => review(asked, { ...page, say: (words) => { message = words; changed(); } }, true);
-      pending = { target: { kind: "command", ...asked, digest: plan.digest }, title: "Command", again };
+      pending = { target: { kind: "command", ...asked, digest: plan.digest }, title: "Command", again, since: Date.now() };
       page.go(asked.project);
       changed();
       reveal();
@@ -207,6 +210,11 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
 
   /** Opens a target in the box, once the box has a place. */
   async function launch() {
+    if (pending?.again && Date.now() - pending.since > RUN_WAIT_MS) {
+      pending = null;
+      message = TOO_LATE;
+      changed();
+    }
     const at = measure();
     if (pending === null || opening !== null || at === null || at.rect[2] < 1 || at.rect[3] < 1) return;
     const { target, title: asked, again } = pending;

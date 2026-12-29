@@ -40,8 +40,7 @@ async function offer(host: Host, project: string, desktop: boolean): Promise<{ r
   if (!actionable(project)) return no();
   const read = await shell(host, project);
   if (!read.ok) {
-    const words = `Couldn't tell whether commands can run here. (${clean(codeOf(read.refusal))})`;
-    return no(el({ kind: "load_error", text: words }), button("Try again", "retry"));
+    return no(el({ kind: "load_error", text: "Couldn't tell whether commands can run here." }), button("Try again", "retry"));
   }
   if (read.value === null) return { run: true, why: [] };
   return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { actions, loadPlugin, texts } from "./fake-host.mjs";
-import { FRONTEND, recording, texts as drawn, trusted, where } from "./frame-support.mjs";
+import { FRONTEND, keyPress, recording, texts as drawn, trusted, where } from "./frame-support.mjs";
 
 const { commandForAction, createTerminals, sentence, targetForAction } = await import("../frontend/terminals.js");
 const { ARM_MS, createAsk } = await import(new URL("ask.js", FRONTEND).href);
@@ -424,10 +424,43 @@ test("Run stays off until the end of a sheet too tall for the window has been in
   arm();
   assert.equal(button("Run").attrs.has("disabled"), true);
   button("Run").listeners.get("click")(trusted());
-  assert.ok(drawn(root).includes("Scroll to the end to run it."));
+  assert.ok(drawn(root).includes("Scroll to the end first."));
   body.scrollTop = 200;
   body.listeners.get("scroll")();
   assert.equal(button("Run").attrs.has("disabled"), false);
   button("Run").listeners.get("click")(trusted());
   assert.deepEqual(await answer, { approve: true });
+});
+
+test("a confirmed command whose box never appears is dropped, not run later", async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const { terminals, sent, box } = runRig();
+  const page = { ask: async () => ({ approve: true }), say: () => {}, go: () => {} };
+  terminals.run("project-ui", RUN, page);
+  await settle();
+  await settle();
+  terminals.appear(null);
+  now += 10_001;
+  await terminals.moved();
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  box.at = { rect: [0, 0, 600, 400], viewport: 800, covered: false };
+  await terminals.moved();
+  await settle();
+  assert.ok(sent("terminal_open").every((args) => args.target.kind !== "command"));
+});
+
+test("Tab reaches the sheet's body while Run is off, so the keyboard can scroll to it", () => {
+  const { doc, root, button, arm } = runSheet({ ...PLAN, mode: "type_only" });
+  const [body] = where(root, (node) => node.className === "ask-body");
+  Object.assign(body, { scrollHeight: 400, clientHeight: 200, scrollTop: 0 });
+  arm();
+  assert.ok(drawn(root).includes("Scroll to the end first."));
+  const [backdrop] = where(root, (node) => node.listeners.has("keydown"));
+  const tab = () => backdrop.listeners.get("keydown")(keyPress("Tab"));
+  assert.equal(doc.activeElement, button("Cancel"));
+  tab();
+  assert.equal(doc.activeElement, body);
+  tab();
+  assert.equal(doc.activeElement, button("Cancel"));
 });
