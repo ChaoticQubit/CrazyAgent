@@ -5,7 +5,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   agents_terminal_asking: "The agent is waiting for a choice in its terminal. Answer that first.",
   agents_terminal_not_ready: "The agent is still starting. Try again in a moment.",
   agents_terminal_draft:
-    "The input box in the agent's terminal is not empty. Send or clear what is there first.",
+    "The input box in the agent's terminal holds text, yours or a suggestion of the agent's. Send or clear yours first, or type this message there.",
   agents_terminal_unread:
     "CrazyAgent cannot tell whether you have something half typed in the agent's terminal. Type this message there.",
   agents_not_running: "The agent has stopped. Start it again in CrazyAgent.",
