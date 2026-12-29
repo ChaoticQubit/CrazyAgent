@@ -50,6 +50,8 @@ test("Delete asks first, then deletes that item", async () => {
   assert.deepEqual(plugin.calls.at(-1), ["context.delete_item", { project: "p1", from: "graph", id: "a b" }]);
 });
 
+const marked = (page) => page.nodes.map((node) => node.component)
+  .filter((component) => component.kind === "list_row" && component.current === true).map((component) => component.action.id);
 const reads = (plugin) => plugin.calls.filter(([name]) => name === "context.item").map(([, input]) => input);
 
 test("the first item is open, and a picked row opens that item", async () => {
@@ -57,13 +59,14 @@ test("the first item is open, and a picked row opens that item", async () => {
   const first = await plugin.renderBoth(project);
   for (const page of [first.desktop.page, first.tui.page]) {
     assert.ok(texts(page).includes("text of notes") && !texts(page).includes("text of a b"));
-    assert.ok(texts(page).includes("▸ notes") && texts(page).includes("a b"));
+    assert.deepEqual(marked(page), ["pick:0"]);
+    assert.ok(texts(page).includes("notes") && texts(page).includes("a b") && !texts(page).some((words) => words.includes("▸")));
     assert.equal(nodes(page, "split").length, 1);
   }
   assert.deepEqual(reads(plugin)[0], { project: "p1", from: "context-ui", id: "notes" });
   await plugin.act("pick:1");
   const page = (await plugin.render(project)).page;
-  assert.ok(texts(page).includes("text of a b") && texts(page).includes("▸ a b"));
+  assert.ok(texts(page).includes("text of a b") && marked(page).join() === "pick:1");
   assert.deepEqual(reads(plugin).at(-1), { project: "p1", from: "graph", id: "a b" });
 });
 
