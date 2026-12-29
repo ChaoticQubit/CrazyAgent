@@ -139,6 +139,7 @@ export async function passProfile(app) {
   await app.send("key", "Ada");
   await app.tap("Save and continue", ".frame-main");
   await app.shows("Choose your projects folder");
+  await settled(app);
 }
 
 /** Turns publishing off on the New project form, as an owner without a GitHub sign-in does,
