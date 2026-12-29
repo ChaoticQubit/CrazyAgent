@@ -1,3 +1,4 @@
+use super::written::{WRITTEN_BYTES_MAX, written};
 use kernel_security::secret::{SecretString, Zeroizing};
 use std::io::{Read, Write};
 use std::ops::Range;
@@ -8,76 +9,38 @@ pub(super) const KEY_CHARS_MIN: usize = 8;
 const LINE_WAITS_MAX: usize = 64 * 1024;
 const COVER: u8 = b'*';
 
-/// Covers a server's keys in what it answers. A key is found as it is, as JSON writes it and
-/// percent-encoded; one in any other encoding, or in pieces, is not.
+/// Covers a server's keys in what it answers. A key is found however each of its characters
+/// is written: as it is, as JSON escapes it, percent-encoded, or as HTML names or numbers
+/// it. One written through two of these at once, in another encoding such as base64, or in
+/// pieces, is not.
 pub(super) struct Mask {
-    forms: Vec<Zeroizing<Vec<u8>>>,
+    keys: Vec<Zeroizing<Vec<u8>>>,
     longest: usize,
-}
-
-/// The ways a key can stand in a reply as itself.
-fn forms_of(key: &str) -> Vec<Zeroizing<Vec<u8>>> {
-    let written = |each: &dyn Fn(u8, &mut Vec<u8>)| {
-        let mut out = Zeroizing::new(Vec::with_capacity(key.len() * 3));
-        key.bytes().for_each(|byte| each(byte, &mut out));
-        out
-    };
-    let percent = |byte: u8, digits: &[u8; 16], out: &mut Vec<u8>| {
-        out.extend([
-            b'%',
-            digits[usize::from(byte >> 4)],
-            digits[usize::from(byte & 15)],
-        ]);
-    };
-    let json = |byte: u8, slash: bool, out: &mut Vec<u8>| {
-        if matches!(byte, b'"' | b'\\') || (slash && byte == b'/') {
-            out.push(b'\\');
-        }
-        out.push(byte);
-    };
-    let kept = |byte: u8, marks: &[u8]| byte.is_ascii_alphanumeric() || marks.contains(&byte);
-    let mut forms = vec![
-        written(&|byte, out| out.push(byte)),
-        written(&|byte, out| json(byte, false, out)),
-        written(&|byte, out| json(byte, true, out)),
-    ];
-    for marks in [b"-._~".as_slice(), b"-._*", b"-._~!'()*"] {
-        for digits in [b"0123456789ABCDEF", b"0123456789abcdef"] {
-            forms.push(written(&|byte, out| match kept(byte, marks) {
-                true => out.push(byte),
-                false => percent(byte, digits, out),
-            }));
-        }
-    }
-    forms.sort_by(|a, b| a.as_slice().cmp(b.as_slice()));
-    forms.dedup_by(|a, b| a.as_slice() == b.as_slice());
-    forms
 }
 
 impl Mask {
     /// The mask of some keys. Output: it, or none when one of them is too short to be told
     /// apart from a reply's own words.
     pub(super) fn of<'a>(keys: impl Iterator<Item = &'a SecretString>) -> Option<Self> {
-        let mut forms = Vec::new();
+        let mut kept = Vec::new();
         for key in keys {
             if key.expose().len() < KEY_CHARS_MIN {
                 return None;
             }
-            forms.extend(forms_of(key.expose()));
+            kept.push(Zeroizing::new(key.expose().as_bytes().to_vec()));
         }
-        let longest = forms.iter().map(|form| form.len()).max()?;
-        Some(Self { forms, longest })
+        let longest = kept.iter().map(|key| key.len()).max()? * WRITTEN_BYTES_MAX;
+        assert!(longest < LINE_WAITS_MAX);
+        Some(Self {
+            keys: kept,
+            longest,
+        })
     }
 
     fn found(&self, bytes: &[u8]) -> Vec<Range<usize>> {
         let mut found = Vec::new();
-        for form in &self.forms {
-            let first = form[0];
-            for at in 0..(bytes.len() + 1).saturating_sub(form.len()) {
-                if bytes[at] == first && bytes[at..].starts_with(form) {
-                    found.push(at..at + form.len());
-                }
-            }
+        for key in &self.keys {
+            written(key, bytes, &mut found);
         }
         found
     }
@@ -94,19 +57,22 @@ impl Mask {
         let mut chunk = Zeroizing::new(vec![0_u8; 16 * 1024]);
         let mut waiting = Zeroizing::new(Vec::new());
         let mut left = most;
+        let mut carried = 0;
         while let Ok(count) = body.read(&mut chunk) {
             let count = count.min(left);
             left -= count;
             waiting.extend_from_slice(&chunk[..count]);
-            let found = self.found(&waiting);
+            let grown = chunk[..count].iter().any(|byte| b"\n\r".contains(byte));
+            if count > 0 && !grown && waiting.len() <= LINE_WAITS_MAX {
+                continue;
+            }
             let ready = match count {
                 0 => waiting.len(),
-                _ => self.ready(&waiting, &found),
+                _ => self.ready(&waiting),
             };
+            let mut found = self.found(&waiting);
             let rest = Zeroizing::new(waiting.split_off(ready));
-            for each in found.into_iter().filter(|each| each.end <= ready) {
-                waiting[each].fill(COVER);
-            }
+            carried = cover(&mut waiting, &mut found, carried);
             let sent = to.write_all(&waiting).and_then(|()| to.flush());
             if sent.is_err() || count == 0 {
                 return;
@@ -117,7 +83,7 @@ impl Mask {
 
     /// How many of the waiting bytes can go out: all whole lines, or of one too long to wait
     /// for, all but the end a key could still be growing in.
-    fn ready(&self, waiting: &[u8], found: &[Range<usize>]) -> usize {
+    fn ready(&self, waiting: &[u8]) -> usize {
         let ended = waiting
             .iter()
             .rposition(|byte| matches!(byte, b'\n' | b'\r'));
@@ -125,11 +91,24 @@ impl Mask {
         if waiting.len() - whole <= LINE_WAITS_MAX {
             return whole;
         }
-        let mut cut = waiting.len() - (self.longest - 1);
-        while let Some(across) = found.iter().find(|each| each.start < cut && cut < each.end) {
-            cut = across.start;
-        }
+        let cut = waiting.len() - (self.longest - 1);
         assert!(cut >= whole);
         cut
     }
+}
+
+/// Covers the bytes about to go out: the first `carried`, which end a key found before, and
+/// every place found that begins in them. Output: how many of the bytes after them still end
+/// one of those.
+fn cover(going: &mut [u8], found: &mut [Range<usize>], carried: usize) -> usize {
+    let length = going.len();
+    going[..carried.min(length)].fill(COVER);
+    found.sort_unstable_by_key(|each| each.start);
+    let mut covered = carried;
+    for each in found.iter().take_while(|each| each.start < length) {
+        let from = each.start.max(covered).min(length);
+        going[from..each.end.clamp(from, length)].fill(COVER);
+        covered = covered.max(each.end);
+    }
+    covered.saturating_sub(length)
 }

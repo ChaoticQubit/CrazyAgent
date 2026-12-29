@@ -2,6 +2,8 @@ mod address;
 mod connections;
 mod forward;
 mod mask;
+#[cfg(test)]
+mod mask_tests;
 mod place;
 mod ports;
 mod reply;
@@ -9,6 +11,7 @@ mod request;
 mod servers;
 #[cfg(all(test, unix))]
 mod servers_tests;
+mod written;
 
 use address::{Upstream, confined, upstream};
 use connections::{CONNECTIONS_MAX, Connections, Open};
