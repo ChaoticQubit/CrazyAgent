@@ -335,7 +335,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); border-color: var(--border-input); }
 .ui-list-row { display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); text-align: left; }
 .ui-grid > * { min-width: 0; }
-.frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-heading:first-child { font-size: var(--font-title); line-height: var(--leading-title); font-weight: var(--weight-title); letter-spacing: -0.01em; }
+.frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-heading:first-child,
+.frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-row:first-child > .ui-heading:first-child { font-size: var(--font-title); line-height: var(--leading-title); font-weight: var(--weight-title); letter-spacing: -0.01em; }
 .markdown-plugin-link { color: var(--text); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; cursor: pointer; }
 .markdown-plugin-link:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 2px; }
 .ui-diff { display: grid; overflow: auto; max-height: 60vh; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-panel); background: var(--surface); font-family: var(--mono); font-size: var(--font-secondary); line-height: 18px; }
@@ -499,14 +500,18 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row > :not(.icon) { grid-column: 1; }
 .frame-main .ui-list-row > .icon { color: var(--text-2); }
 .frame-main .ui-has-icon > :not(.icon) { grid-column: 2; }
-.frame-main .ui-list-row > :is(.badge, .btn, .ui-menu, .ui-row:has(> :is(.btn, .ui-menu)):not(:first-child)) { grid-column: -2; grid-row: 1 / span 6; justify-self: end; margin-left: var(--space-4); }
+.frame-main .ui-list-row > :is(.badge, .btn, .ui-menu, .ui-row:has(> :is(.btn, .ui-menu):first-child):not(:first-child)) { grid-column: -2; grid-row: 1 / span 6; justify-self: end; margin-left: var(--space-4); }
 .frame-main .ui-list-row > :is(.field, .segmented-field):not(:has(> .textarea)) { display: contents; }
 .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(label, .label) { grid-column: 1; font-weight: var(--weight-ui); }
 .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(.input, .select, .segmented) { grid-column: 2; grid-row: 1 / span 6; justify-self: end; align-self: center; width: auto; margin-left: var(--space-4); }
+.frame-main .ui-list-row > :is(.field, .segmented-field):only-child > :is(label, .label) { grid-row: 1 / span 6; }
 .frame-main .ui-list-row > .field > :is(.input, .select) { width: 260px; max-width: 100%; }
 .frame-main .ui-list-row > :is(.field:has(> .textarea), .ui-table, .ui-list, .empty-state) { grid-column: 1 / -1; max-width: none; }
 .frame-main .ui-list-row > .switch-label { grid-column: 1 / -1; flex-direction: row-reverse; justify-content: space-between; }
 .frame-main .ui-card > :is(.ui-list, .ui-table) { margin: var(--space-1) calc(-1 * var(--space-4)) calc(-1 * var(--space-3)); width: auto; border-width: 1px 0 0; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.frame-main .ui-card > .ui-row:first-child:has(> .icon:first-child) { flex-wrap: nowrap; }
+.frame-main .ui-row > .icon { flex: none; }
+.frame-main .ui-row > .ui-tone-muted + .icon { color: var(--text-2); }
 .frame-main .ui-card > .ui-row:first-child > .icon:first-child { box-sizing: content-box; padding: 6px; border-radius: var(--radius-control); background: var(--accent-soft); color: var(--accent-text); }
 .frame-main .ui-table { border: 1px solid var(--border); border-radius: var(--radius-panel); border-collapse: separate; border-spacing: 0; background: var(--surface); }
 .frame-main .ui-table th { font-size: var(--font-secondary); color: var(--text-3); }
@@ -617,5 +622,6 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
   .frame-main:has([data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-column > *) { grid-template-columns: minmax(0, 1fr) 300px; grid-template-rows: repeat(3, max-content) 1fr; }
   .frame-main:has([data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-column > *) > * { grid-column: 1; }
   .frame-main:has(.ui-column > *) > [data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"]:has(.ui-column > *) { grid-column: 2; grid-row: 1 / span 4; align-self: start; }
+  .frame-main [data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-list-row > .btn { grid-column: 2; grid-row: auto; justify-self: start; margin: var(--space-2) 0 0; }
 }
 .frame-main:has(> [data-plugin="terminals-ui"] .terminal-box) { padding-bottom: var(--space-3); }

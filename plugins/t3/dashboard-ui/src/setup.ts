@@ -1,12 +1,12 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import { list as harnesses } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import type { HarnessRow } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
-import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { firstAccounts, firstRun } from "../../first-run-ui/src/steps.ts";
 
@@ -25,7 +25,7 @@ export type Setup = {
 export async function readSetup(host: Host): Promise<Setup> {
   const owned = await firstAccounts(host);
   const grouped = await pools(host);
-  const listed = await list(host);
+  const listed = await harnesses(host);
   const tools = await status(host);
   const left = await skipped(host);
   const folder = await home(host);
@@ -48,8 +48,8 @@ function accountBody(owned: readonly Account[]): string {
 }
 
 function step(title: string, done: boolean, body: string, action: string, id: string | null): Tree {
-  return el(
-    { kind: "card", action: null },
+  return listRow(
+    done ? "circle-check" : "circle-dashed",
     row(heading(title), el({ kind: "status_chip", text: done ? "Done" : "To do", tone: done ? "success" : "muted" })),
     text(body, "muted"),
     ...(id === null ? [] : [button(action, id)]),
@@ -81,15 +81,15 @@ export function setupPanel(setup: Setup, linked: boolean): Tree[] {
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
   const harnessesDone = setup.harnesses !== null && setup.harnesses.length > 0 && setup.harnesses.every((one) => one.path !== null);
   if (accountsDone && poolsDone && toolsDone !== false) return [];
-  const steps: { done: boolean; card: Tree }[] = [
-    { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
-    { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
-    ...(setup.harnesses === null ? [] : [{ done: harnessesDone, card: step("Check your harnesses", harnessesDone, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
-    ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
+  const steps: { done: boolean; line: Tree }[] = [
+    { done: accountsDone, line: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
+    { done: poolsDone, line: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
+    ...(setup.harnesses === null ? [] : [{ done: harnessesDone, line: step("Check your harnesses", harnessesDone, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.tools === null ? [] : [{ done: toolsDone === true, line: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
   ];
   return [stack(
     heading("Get set up"),
     text(`${steps.filter((one) => one.done).length} of ${steps.length} done`, "muted"),
-    ...steps.map((one) => one.card),
+    list(...steps.map((one) => one.line)),
   )];
 }
