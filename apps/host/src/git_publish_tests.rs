@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Provide as _, Scan};
+use sdk::generated::git_publish::{Committed, Provide as _, Scan};
 
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
@@ -157,19 +157,28 @@ impl Case {
             }
         };
         let done = self.with_steps(&|| false, &at, |publish| {
-            publish.commit(
-                CALLER,
-                PROJECT.into(),
-                owned(written),
-                false,
-                self.head(),
-                0,
-                "octo".into(),
-                7,
-            )
+            self.commit_through(publish, written)
         });
         assert!(reached.get(), "the commit never reached {point}");
         done.map(|done| done.commit).map_err(code)
+    }
+
+    /// Commits through a provider what the project is now.
+    fn commit_through(
+        &self,
+        publish: &GitPublish<'_>,
+        written: &[&str],
+    ) -> Result<Committed, Refusal> {
+        publish.commit(
+            CALLER,
+            PROJECT.into(),
+            owned(written),
+            false,
+            self.head(),
+            0,
+            "octo".into(),
+            7,
+        )
     }
 
     fn scan(&self, written: &[&str]) -> Result<Scan, Refusal> {
