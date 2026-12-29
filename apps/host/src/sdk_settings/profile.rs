@@ -1,4 +1,4 @@
-use super::{failed, record};
+use super::{failed, record, rejected};
 use rusqlite::Transaction;
 use sdk::Refusal;
 use sdk::generated::settings::{AnswerDetail, Initiative, Profile};
@@ -13,20 +13,27 @@ const STACK_ITEMS_MAX: usize = 12;
 const STACK_ITEM_BYTES_MAX: usize = 40;
 
 /// The saved profile. Input: an open transaction on the host's state. Output: it; an empty
-/// one, short replies and ask first, before the first save or when the record cannot be read.
+/// one, short replies and ask first, before the first save.
+///
+/// # Errors
+///
+/// `owner_profile_unreadable` when a record is kept but does not parse or fails the check, so
+/// no page shows it as empty and saves over it; else the store's refusal of the read.
 pub(super) fn read(tx: &Transaction<'_>) -> Result<Profile, Refusal> {
-    let saved = record(tx, KEY).map_err(failed)?;
-    let saved = saved.and_then(|bytes| serde_json::from_slice::<Profile>(&bytes).ok());
-    Ok(saved
-        .filter(|profile| check(profile).is_ok())
-        .unwrap_or_else(|| Profile {
+    let Some(bytes) = record(tx, KEY).map_err(failed)? else {
+        return Ok(Profile {
             name: String::new(),
             role: String::new(),
             bio: String::new(),
             preferred_stack: Vec::new(),
             detail: AnswerDetail::Terse,
             initiative: Initiative::AskFirst,
-        }))
+        });
+    };
+    serde_json::from_slice::<Profile>(&bytes)
+        .ok()
+        .filter(|profile| check(profile).is_ok())
+        .ok_or_else(|| rejected("owner_profile_unreadable"))
 }
 
 /// Checks every field of a typed profile. Input: the profile. Output: Ok, or the code of the

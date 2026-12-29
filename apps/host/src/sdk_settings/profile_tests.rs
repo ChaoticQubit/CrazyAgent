@@ -32,7 +32,7 @@ fn a_saved_profile_reads_back_as_typed() {
 }
 
 #[test]
-fn before_a_save_and_after_an_unreadable_record_the_profile_is_empty() {
+fn before_a_save_the_profile_is_empty_and_an_unreadable_record_is_refused() {
     let (_temp, mut db) = store();
     let empty = Profile {
         name: String::new(),
@@ -46,10 +46,25 @@ fn before_a_save_and_after_an_unreadable_record_the_profile_is_empty() {
         call(&mut db, |host| settings::profile(host)).unwrap(),
         empty
     );
+    let unreadable = Err(Refusal::Rejected {
+        code: "owner_profile_unreadable".to_owned(),
+    });
     seed(&mut db, super::profile::KEY, b"not a profile");
     assert_eq!(
-        call(&mut db, |host| settings::profile(host)).unwrap(),
-        empty
+        call(&mut db, |host| settings::profile(host)),
+        unreadable,
+        "a record that does not parse"
+    );
+    let hidden = Profile {
+        name: "A\u{202e}da".to_owned(),
+        ..ada()
+    };
+    let bytes = serde_json::to_vec(&hidden).unwrap();
+    seed(&mut db, super::profile::KEY, &bytes);
+    assert_eq!(
+        call(&mut db, |host| settings::profile(host)),
+        unreadable,
+        "a record that fails the check"
     );
 }
 
