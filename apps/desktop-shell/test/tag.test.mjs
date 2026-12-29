@@ -35,7 +35,21 @@ test("only the agents page's own tag press is served, and only on a project's pa
   assert.deepEqual(typed, []);
 });
 
-test("a box that can't take it is said", () => {
+const settle = () => new Promise((done) => setImmediate(done));
+
+test("with no message box the tag is copied for the owner to paste, and the button says so", async () => {
+  const copied = [];
+  const note = { textContent: "", ownerDocument: { defaultView: { navigator: { clipboard: { writeText: async (words) => { copied.push(words); } } } } } };
+  const button = { previousElementSibling: { textContent: "src/a.rs" }, textContent: "Add to message" };
+  const terminals = { tag: () => false };
+  assert.equal(tagPressed("agents-ui", "tag:terminal:1:0", button, terminals, { name: "project", id: "p1" }, note), true);
+  await settle();
+  assert.deepEqual(copied, ["@src/a.rs "]);
+  assert.equal(button.textContent, "Copied, paste it");
+  assert.match(note.textContent, /paste/u);
+});
+
+test("a name that cannot be typed is not copied either, and no clipboard is said", () => {
   const { note, press } = world(false);
   press("a.rs");
   assert.match(note.textContent, /Couldn't add it/u);

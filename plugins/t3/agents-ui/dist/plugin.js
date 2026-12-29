@@ -1118,20 +1118,23 @@ function result(path        , at        , task               , message          
   return row(text(path), ...to);
 }
 
+function results(task               , message                )         {
+  if (!found.asked) return [];
+  if (found.problem !== "") return [el({ kind: "notice", text: found.problem, tone: "warning" })];
+  if (found.paths.length === 0) return [text(found.cut ? "The search was cut short. Type more of the name." : "No file matches.", "muted")];
+  return [
+    ...found.paths.map((path, at) => result(path, at, task, message)),
+    ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+  ];
+}
+
 function finder(task               , message                )         {
   if (task === null && message === null) return [];
   const form = el(
     { kind: "form", id: "find", label: "Find", submit: { id: "find", inputs: ["find.query"] } },
     el({ kind: "field", id: "find.query", label: "Find a file", value: found.query, multiline: false }),
   );
-  if (!found.asked) return [form];
-  if (found.problem !== "") return [form, el({ kind: "notice", text: found.problem, tone: "warning" })];
-  if (found.paths.length === 0) return [form, text(found.cut ? "The search was cut short. Type more of the name." : "No file matches.", "muted")];
-  return [
-    form,
-    ...found.paths.map((path, at) => result(path, at, task, message)),
-    ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
-  ];
+  return [el({ kind: "fold", title: "Tag a file", open: found.asked }, form, ...results(task, message))];
 }
 return { forgetFiles, find, pathOf, isPath, tagged, finder };
 })();

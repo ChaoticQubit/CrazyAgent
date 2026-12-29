@@ -25,8 +25,9 @@ async function agents(host: Host): Promise<Tree[]> {
   const read = await counts(host);
   if (!read.ok) return [];
   const rows: Tree[] = [];
-  for (const { project, running } of read.value.places) {
-    if (running === 0 || !actionable(project)) continue;
+  const busy = [...read.value.items, ...read.value.places].filter(({ running }) => running > 0);
+  for (const project of new Set(busy.map((count) => count.project))) {
+    if (!actionable(project)) continue;
     const listed = await list(host, project, 0);
     if (!listed.ok) continue;
     for (const agent of listed.value.items) {
