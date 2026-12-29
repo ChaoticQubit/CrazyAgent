@@ -52,12 +52,16 @@ enum Want {
 pub(super) enum Folder {
     SetHome,
     New,
+    NewDemo,
     MoveHome,
     CopyIn,
     KeepPlace,
     Trash,
     KeepCopy,
 }
+
+/// The demo project's folder name, as the host makes it.
+const DEMO_FOLDER: &str = "CrazyAgent demo";
 
 /// The move capability, whose target only the owner's dialog fills in.
 const MOVE_HOME: &str = "projects.move_home";
@@ -68,6 +72,7 @@ impl Folder {
         match capability {
             "owner.set_projects_folder" => Some(Self::SetHome),
             "owner.new_project_folder" => Some(Self::New),
+            "owner.new_demo_folder" => Some(Self::NewDemo),
             "owner.copy_folder_in" => Some(Self::CopyIn),
             "owner.add_folder_in_place" => Some(Self::KeepPlace),
             "owner.trash_project" => Some(Self::Trash),
@@ -84,7 +89,7 @@ impl Folder {
             Self::CopyIn => Some(Title::CopyIn),
             Self::KeepPlace => Some(Title::KeepPlace),
             Self::KeepCopy => Some(Title::KeepCopy),
-            Self::New | Self::Trash => None,
+            Self::New | Self::NewDemo | Self::Trash => None,
         }
     }
 }
@@ -273,7 +278,8 @@ impl Session {
                 Some(name) => name.to_owned(),
                 None => return answered(failed("sdk_input_invalid")),
             },
-            Folder::SetHome
+            Folder::NewDemo
+            | Folder::SetHome
             | Folder::MoveHome
             | Folder::CopyIn
             | Folder::KeepPlace
@@ -288,6 +294,7 @@ impl Session {
         let ticket = asks.last;
         let rows = match folder {
             Folder::New => json!([["Folder name", detail]]),
+            Folder::NewDemo => json!([["Folder name", DEMO_FOLDER]]),
             _ => json!([]),
         };
         let kind = match folder.title() {
@@ -468,6 +475,7 @@ impl Session {
             Want::Folder { folder, chosen } => {
                 let value = match folder {
                     Folder::New => Some(held.input),
+                    Folder::NewDemo => Some(String::new()),
                     Folder::SetHome
                     | Folder::MoveHome
                     | Folder::CopyIn
@@ -499,6 +507,7 @@ impl Session {
         let picking = match folder {
             Folder::SetHome => "set_home",
             Folder::New => "new_folder",
+            Folder::NewDemo => "new_demo_folder",
             Folder::MoveHome => "move_home",
             Folder::CopyIn => "copy_in",
             Folder::KeepPlace => "keep_place",

@@ -156,6 +156,8 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The folder you pick holds your projects from now on." [];
     "owner.new_project_folder" "Make a new project folder"
         "An empty folder with this name is made in your projects folder." [];
+    "owner.new_demo_folder" "Make the demo project's folder"
+        "A small web page is made in a new folder in your projects folder." [];
     "owner.copy_folder_in" "Copy a folder into your projects folder"
         "The folder you pick is copied into your projects folder." [];
     "owner.add_folder_in_place" "Add a folder as a project"
