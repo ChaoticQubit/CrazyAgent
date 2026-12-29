@@ -463,6 +463,21 @@ impl<'r> Secrets<'r> {
         Ok(value)
     }
 
+    /// A git `credential.helper` value for a kept token of the calling plugin, as the user
+    /// `x-access-token`. Inputs: the plugin, the id and the host git will ask for. Output:
+    /// the value, which holds no secret, or a refusal for another plugin's handle, a held
+    /// value, which no other process can read, or a host outside the token's set.
+    pub fn git_helper(
+        &self,
+        caller: &'static str,
+        id: u64,
+        host: &str,
+    ) -> Result<String, StoreError> {
+        let found = self.lock().resolve(caller, id)?.clone();
+        self.value(caller, id, host)?;
+        self.store.git_credential_helper(&found, "x-access-token")
+    }
+
     /// The handles the calling plugin may still be given. Input: the plugin. Output: the
     /// count.
     pub fn free_handles(&self, caller: &'static str) -> usize {
@@ -593,7 +608,7 @@ fn framed(
 /// opening space, as written before host keys were stored, has no keys and is the secret
 /// whole. Input: the item. Output: the keys
 /// and the secret, or `credential_secret_invalid`.
-fn unframed(item: SecretString) -> Result<(Vec<String>, SecretString), StoreError> {
+pub(crate) fn unframed(item: SecretString) -> Result<(Vec<String>, SecretString), StoreError> {
     let text = item.expose();
     let Some((list, secret)) = text
         .strip_prefix(HOSTS_HEADER)
