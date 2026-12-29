@@ -1,21 +1,118 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { queued } from "../../../../crates/sdk/ts/src/generated/installer.ts";
+import { last, queued } from "../../../../crates/sdk/ts/src/generated/installer.ts";
 import { run, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { job, jobLines, marker, refusalWords } from "./jobs.ts";
+import { job, jobLines, refusalWords } from "./jobs.ts";
+import type { Job } from "./jobs.ts";
 
 const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 export const toolName = (id: string): string => NAMES.get(id) ?? clean(id);
 
-async function card(host: Host, one: Tool, waiting: readonly string[] | null): Promise<Tree> {
-  const found = one.id === STATUS_ONLY ? null : await job(host, one.id, waiting ?? []);
+const STALL_MS = 20 * 60 * 1000;
+const ALREADY_UNDER_WAY = "installer_queued";
+const CAUSES: ReadonlyMap<string, string> = new Map([
+  ["install_uv_missing", " because uv isn't installed"],
+  ["install_installer_missing", " because Node.js isn't installed"],
+]);
+
+const asked = new Map<string, string>();
+let recalled = false;
+let progressed = Date.now();
+let drawing = false;
+
+const endedAt = (ended: { readonly ended_ms: bigint } | null): string => String(ended?.ended_ms ?? "");
+
+/** Takes back the installs asked for before the page was left or the app closed. Input: the
+ * text the client kept for this page. Output: none. */
+export function recall(kept: string | undefined): void {
+  if (recalled) return;
+  recalled = true;
+  progressed = Date.now();
+  let rows: unknown;
+  try {
+    rows = JSON.parse(kept ?? "[]");
+  } catch {
+    return;
+  }
+  if (!Array.isArray(rows)) return;
+  for (const one of rows) {
+    if (Array.isArray(one) && typeof one[0] === "string" && typeof one[1] === "string") asked.set(one[0], one[1]);
+  }
+}
+
+/** The installs asked for and not yet seen to end, as text for the client to keep. Output: the
+ * text, empty when there are none. */
+export function held(): string {
+  return asked.size === 0 ? "" : JSON.stringify([...asked]);
+}
+
+/** Starts a draw that waits on nothing. */
+export function forgetInstalls(): void {
+  drawing = false;
+}
+
+/** Marks this draw as waiting on something no event tells of. */
+export function keepDrawing(): void {
+  drawing = true;
+}
+
+/** Whether a section drawn since [`forgetInstalls`] waits. Output: the answer. */
+export const installing = (): boolean => drawing;
+
+/** Reads how each install last ended, before it is asked for. Inputs: the bound host and the
+ * ids. Output: what to call for each id the host accepted. */
+export async function ask(host: Host, ids: readonly string[]): Promise<(id: string) => void> {
+  const before = new Map<string, string>();
+  for (const id of ids) {
+    const read = await last(host, id);
+    before.set(id, endedAt(read.ok ? read.value : null));
+  }
+  return (id) => {
+    asked.set(id, before.get(id) ?? "");
+    progressed = Date.now();
+  };
+}
+
+/** Where an asked install stands: one that left the queue and has not ended is running. Inputs:
+ * the id, what the host reads of it and whether the program is found. Output: the job. */
+export function follow(id: string, found: Job, present: boolean): Job {
+  const before = asked.get(id);
+  if (before === undefined) return found;
+  if (present || endedAt(found.ended) !== before) {
+    asked.delete(id);
+    progressed = Date.now();
+    return found;
+  }
+  return found.state === "idle" ? { state: "installing", ended: found.ended } : found;
+}
+
+/** The sentence for an install that ended badly. Inputs: the name and the code. Output: it. */
+export function failedWords(name: string, code: string | null): string {
+  return `Couldn't install ${name}${CAUSES.get(code ?? "") ?? ""}.`;
+}
+
+/** Says an install has not moved for longer than the host lets one run. Inputs: the names still
+ * waiting or installing, in queue order, and what else the page offers. Output: the line, or nothing. */
+export function stallLines(names: readonly string[], onward: string): Tree[] {
+  const first = names[0];
+  if (first === undefined) progressed = Date.now();
+  if (first === undefined || Date.now() - progressed <= STALL_MS) return [];
+  return [text(`${first} is taking longer than usual${onward}.`, "warning")];
+}
+
+type Drawn = { readonly tree: Tree; readonly busy: string | null; readonly missing: boolean; readonly failed: boolean };
+
+async function card(host: Host, one: Tool, waiting: readonly string[] | null): Promise<Drawn> {
   const present = one.path !== null;
-  const offer = !present && one.installable && one.id !== STATUS_ONLY && waiting !== null && found?.state === "idle";
-  return el(
+  const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
+  const busy = !present && found !== null && found.state !== "idle";
+  const missing = !present && one.installable && one.id !== STATUS_ONLY;
+  const failed = missing && !busy && found?.ended?.ok === false;
+  const tree = el(
     { kind: "card", action: null },
     row(heading(toolName(one.id)), el({
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
@@ -27,28 +124,48 @@ async function card(host: Host, one: Tool, waiting: readonly string[] | null): P
       ]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
-    ...(found === null ? [] : jobLines(found)),
-    ...(offer ? [button(`Install ${toolName(one.id)}`, `tool:${one.id}`)] : []),
+    ...(busy ? jobLines(found) : []),
+    ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
   );
+  return { tree, busy: busy ? toolName(one.id) : null, missing, failed };
 }
 
-export async function toolSection(host: Host): Promise<Tree> {
+/** The tools the agents need, each with where its install stands, and one press that installs
+ * every missing one. Inputs: the bound host and what a stalled install's sentence adds. Output:
+ * the section. */
+export async function toolSection(host: Host, onward = ""): Promise<Tree> {
   const read = await status(host);
   if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
   const waiting = await queued(host);
-  const cards: Tree[] = [];
+  const cards: Drawn[] = [];
   for (const one of read.value.filter((tool) => actionable(tool.id))) {
     cards.push(await card(host, one, waiting.ok ? waiting.value : null));
   }
-  return stack(heading("Tools"), ...cards);
+  const busy = cards.flatMap((one) => (one.busy === null ? [] : [one.busy]));
+  if (busy.length > 0) keepDrawing();
+  const offer = waiting.ok && busy.length === 0 && cards.some((one) => one.missing);
+  return stack(
+    heading("Tools"),
+    ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : []),
+    ...stallLines(busy, onward),
+    ...cards.map((one) => one.tree),
+  );
 }
 
-/** Queues one tool's install. Inputs: the bound host and the tool id. Output: what to tell,
- * or "". */
-export async function installTool(host: Host, id: string): Promise<string> {
-  const keep = await marker(host, [id]);
-  const done = await run(host, id);
-  if (!done.ok) return refusalWords(done.refusal);
-  keep();
-  return "";
+/** Queues the install of every missing tool the app can install. Inputs: the bound host and the
+ * pressed id's rest. Output: what to tell, or "". */
+export async function installTool(host: Host, _id: string): Promise<string> {
+  const read = await status(host);
+  if (!read.ok) return "Couldn't check tools.";
+  const ids = read.value
+    .filter((one) => one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
+    .map((one) => one.id);
+  const accepted = await ask(host, ids);
+  let note = "";
+  for (const id of ids) {
+    const done = await run(host, id);
+    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(id);
+    else note ||= refusalWords(done.refusal);
+  }
+  return note;
 }

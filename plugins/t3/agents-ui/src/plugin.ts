@@ -1,6 +1,6 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import {
-  finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop,
+  finished, interrupt, leftovers, list, open, remove, removeLeftover, restart, send, start, stop,
 } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
@@ -28,6 +28,7 @@ const STATES: { readonly [state: string]: { readonly word: string; readonly tone
 const page = {
   project: "",
   open: null as string | null,
+  screen: null as string | null,
   given: null as string | null,
   problem: "",
   poolless: false,
@@ -67,6 +68,9 @@ function buttons(agent: Agent): Tree[] {
   const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
   const given = page.given === id
     ? button("Hide instructions", "hide-given") : button("Show instructions", `given:${id}`);
+  if (agent.state === "running" && agent.terminal) {
+    return [...(page.desktop ? [button("Show terminal", `screen:${id}`)] : []), given, button("Stop", `stop:${id}`)];
+  }
   if (agent.state === "running") return [output, given, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
   const kept = page.read.has(id) ? [output, given] : [given];
   if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
@@ -143,6 +147,7 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
+  const shown = all.value.items.find((agent) => agent.id === page.screen && agent.state === "running" && agent.terminal);
   const git = await gitStep(host, project, "git");
   const block = git.length > 0 ? null : await blocker(host, project, open);
   page.boxed = page.desktop && git.length === 0 && block === null;
@@ -155,8 +160,8 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless || page.blocked ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
-    ...(git.length > 0 ? git : [block
-      ?? el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "session" }), startForm()]),
+    ...(git.length > 0 ? git : [shown === undefined && block !== null ? block
+      : el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: shown?.id ?? "session" }), startForm()]),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
     ...pager("open", all.value.more && open.length === LIST_PAGE),
@@ -177,6 +182,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   if (input.target.id !== page.project) {
     page.project = input.target.id;
     page.open = null;
+    page.screen = null;
     page.problem = "";
     page.read.clear();
     page.skip = { open: 0, done: 0, left: 0 };
@@ -211,10 +217,12 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
     page.problem = "Write what the agent should do.";
     return;
   }
-  const started = await start(host, page.project, harness, task);
+  const onScreen = page.desktop;
+  const started = await (onScreen ? open : start)(host, page.project, harness, task);
   if (settled(started, harness) && started.ok) {
     page.turn += 1;
-    page.open = started.value.id;
+    if (onScreen) page.screen = started.value.id;
+    else page.open = started.value.id;
   }
 }
 
@@ -230,6 +238,7 @@ export async function act(
     const [which = "", at = ""] = parts;
     if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
   } else if (verb === "show") page.open = id;
+  else if (verb === "screen") page.screen = id;
   else if (verb === "hide") page.open = null;
   else if (verb === "given") page.given = id;
   else if (verb === "hide-given") page.given = null;

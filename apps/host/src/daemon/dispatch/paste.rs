@@ -1,4 +1,5 @@
-use super::Dispatch;
+use super::model_keys::Deferred;
+use super::{Dispatch, secrets_of};
 use crate::github_worker;
 use crate::security_caps::{SecretsCaps, absent};
 use bus_gateway::Confirmed;
@@ -12,15 +13,21 @@ use std::cell::Cell;
 /// The refusal a provider answers when a call needs a key the owner has not pasted.
 const KEY_MISSING: &str = "secret_owner_entry_missing";
 
+/// The refusal of a paste handed over under the store's write lock.
+const PASTE_UNSERVED: &str = "secret_paste_unserved";
+
 /// The owner's side of one call's secrets: the paste the call carried, and the plugin that
 /// asked for a key when it carried none.
 #[derive(Default)]
 pub(super) struct Turn {
     paste: Cell<Option<OwnerEntry>>,
     asked: Cell<Option<&'static str>>,
+    pub(super) keys: Deferred,
     /// Set for a call of [`STORED_AFTER_COMMIT`]: whether it carried a paste.
     later: Cell<Option<bool>>,
     wanted: Cell<Option<(&'static str, String)>>,
+    /// Whether the call's paste is in reach of a write that holds the store's lock.
+    locked: Cell<bool>,
 }
 
 impl Turn {
@@ -35,6 +42,14 @@ impl Turn {
     /// The paste, once.
     pub(super) fn take_paste(&self) -> Option<OwnerEntry> {
         self.paste.take()
+    }
+
+    /// Marks the call as running under the store's write lock, so a paste it still carries
+    /// reaches no keychain.
+    pub(super) fn lock_store(&self) {
+        let entry = self.paste.take();
+        self.locked.set(entry.is_some());
+        self.paste.set(entry);
     }
 
     /// The plugin that asked for a key, when one did.
@@ -65,7 +80,16 @@ impl secrets::Provide for Asking<'_, '_> {
             }
             None => {}
         }
-        let put = self.inner.put_from_owner(caller, name);
+        let put =
+            self.turn
+                .keys
+                .put(caller, &name)
+                .unwrap_or_else(|| match self.turn.locked.get() {
+                    true => Err(Refusal::Rejected {
+                        code: PASTE_UNSERVED.to_owned(),
+                    }),
+                    false => self.inner.put_from_owner(caller, name),
+                });
         if matches!(&put, Err(Refusal::Rejected { code } | Refusal::Failed { code }) if code == KEY_MISSING)
         {
             self.turn.asked.set(Some(caller));
@@ -76,14 +100,22 @@ impl secrets::Provide for Asking<'_, '_> {
     fn find(&self, caller: &'static str, name: String) -> Result<Option<Secret>, Refusal> {
         match self.turn.later.get() {
             Some(_) => Err(absent()),
-            None => self.inner.find(caller, name),
+            None => self
+                .turn
+                .keys
+                .find(caller, &name)
+                .unwrap_or_else(|| self.inner.find(caller, name)),
         }
     }
 
     fn forget(&self, caller: &'static str, secret: Secret) -> Result<(), Refusal> {
         match self.turn.later.get() {
             Some(_) => Err(absent()),
-            None => self.inner.forget(caller, secret),
+            None => self
+                .turn
+                .keys
+                .forget()
+                .unwrap_or_else(|| self.inner.forget(caller, secret)),
         }
     }
 }
@@ -122,7 +154,7 @@ impl Dispatch {
             return super::reply(Err(busy), true);
         }
         turn.later.set(Some(entry.is_some()));
-        let secrets = self.secrets(entry);
+        let secrets = secrets_of(&self.security, entry);
         let (reply, committed) = self.write(plugin, capability, input, confirmed, turn);
         let Some((caller, name)) = turn.wanted.take().filter(|_| committed) else {
             return reply;

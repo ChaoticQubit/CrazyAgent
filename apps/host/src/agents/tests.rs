@@ -495,21 +495,6 @@ fn an_agent_says_when_it_started_and_is_counted_only_while_it_runs() {
 }
 
 #[test]
-fn a_start_on_a_terminal_is_not_served_yet_and_starts_nothing() {
-    let case = Case::new();
-    assert_eq!(
-        case.caps
-            .open(PLUGIN, "p1".into(), "claude-code".into(), "t".into())
-            .expect_err("refused"),
-        Refusal::Rejected {
-            code: "agents_terminal_unserved".into()
-        }
-    );
-    assert!(case.accounts.0.lock().expect("log").is_empty());
-    assert_eq!(case.caps.running().expect("none"), 0);
-}
-
-#[test]
 fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     let case = Case::new();
     let agent = case.start().expect("started");

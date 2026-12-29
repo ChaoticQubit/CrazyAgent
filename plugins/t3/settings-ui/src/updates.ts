@@ -120,9 +120,8 @@ export async function draw(host: Host): Promise<Tree> {
     : [
       el({ kind: "segmented", id: "channel", label: "Update channel",
         choices: CHANNELS.map(([value, label]) => ({ value, label })),
-        selected: channel === "dev" ? 1 : 0 }),
+        selected: channel === "dev" ? 1 : 0, change: { id: "updates:channel", inputs: ["channel"] } }),
       text("Stable gets tested releases. Dev gets every change as soon as it's merged.", "muted"),
-      button("Change channel", "updates:channel", ["channel"]),
     ];
   return stack(
     title,

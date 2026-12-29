@@ -47,13 +47,17 @@ use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
 
+mod model_keys;
 mod owner_pick;
 mod owner_trash;
 mod paste;
 mod running;
 mod security;
+pub(crate) use model_keys::LeftKeys;
 pub(crate) use security::{SavedKeys, Security};
 
+#[cfg(test)]
+mod model_keys_tests;
 #[cfg(test)]
 mod paste_tests;
 #[cfg(test)]
@@ -102,6 +106,12 @@ pub enum Phase {
     Act,
 }
 
+/// The `secrets` provider over the host's parts. Inputs: the parts and the owner's paste when
+/// a call carried one. Output: the provider.
+fn secrets_of(security: &Security, paste: Option<OwnerEntry>) -> SecretsCaps<'_> {
+    SecretsCaps(security.secrets(paste))
+}
+
 /// Lends the secret store and network providers of one job the host's own GitHub worker
 /// runs, built here so no other file reaches them. Inputs: the parts and the job. Output:
 /// what the job answers.
@@ -109,7 +119,7 @@ pub(crate) fn lend<T>(
     security: &Security,
     job: impl FnOnce(&SecretsCaps<'_>, &NetCaps<'_>) -> T,
 ) -> T {
-    let secrets = SecretsCaps(security.secrets(None));
+    let secrets = secrets_of(security, None);
     let net = NetCaps(Requests::new(
         &secrets.0,
         security.egress(),
@@ -249,6 +259,9 @@ impl Dispatch {
             .any(|known| known.name == capability && known.access == Access::Write);
         let reply = match (writes, phase) {
             (true, Phase::Render) => return refused(CALL_IN_RENDER),
+            (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
+                self.keyed(plugin, capability, input, confirmed, turn)
+            }
             (true, Phase::Act) if paste::STORED_AFTER_COMMIT.contains(&capability) => {
                 self.stored_after_commit(plugin, capability, input, confirmed, turn)
             }
@@ -315,6 +328,7 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
         turn: &Turn,
     ) -> (Vec<u8>, bool) {
+        turn.lock_store();
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
             return (refused(STORE_FAILED), false);
@@ -329,12 +343,6 @@ impl Dispatch {
             return (refused(STORE_FAILED), false);
         }
         (reply(result, healthy), commits)
-    }
-
-    /// The `secrets` provider of one call. Input: the owner's paste when the call carried
-    /// one. Output: the provider.
-    fn secrets(&self, paste: Option<OwnerEntry>) -> SecretsCaps<'_> {
-        SecretsCaps(self.security.secrets(paste))
     }
 
     /// Runs the call through the gateway bound to the plugin, over the providers of this
@@ -353,7 +361,7 @@ impl Dispatch {
         let storage = StorageCaps::new(log, at_ms);
         let watch = self.live_watch(log.tx(), capability);
         let fs = FsCaps::new(log.tx(), watch.as_deref(), &TICKETS);
-        let secrets = self.secrets(turn.take_paste());
+        let secrets = secrets_of(&self.security, turn.take_paste());
         let asking = Asking {
             inner: &secrets,
             turn,

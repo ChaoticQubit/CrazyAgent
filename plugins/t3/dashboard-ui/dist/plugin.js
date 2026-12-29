@@ -1912,11 +1912,14 @@ function firstRun(
   owned                           ,
   tools                        ,
   skipped                   ,
+  picked = false,
 )           {
   const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done                                 = {
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
-    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    harnesses: harnesses === null
+      ? null
+      : harnesses.every((one) => one.path !== null) || picked,
     accounts: signedIn,
   };
   const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));
