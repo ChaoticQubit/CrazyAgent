@@ -1,42 +1,62 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
+use kernel_sandbox::paths;
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 use kernel_sandbox::toolchains::Toolchain;
 
-/// What a running agent or shell was started with: its level, network and toolchains, and
-/// for an agent its shared folders choice.
+use crate::project_policy::LaunchPaths;
+
+/// What a running agent or shell was started with: its level, network, toolchains, hidden
+/// folders and extra read folders, and for an agent its shared folders choice.
 pub(super) struct Began {
     access: AgentAccess,
     network: AgentNetwork,
     toolchains: Vec<Toolchain>,
     shared: Option<SharedFolders>,
+    hidden: Vec<PathBuf>,
+    reads: Vec<PathBuf>,
 }
 
 impl Began {
-    /// What a launch under a policy gets. Inputs: the policy and the project's folder.
-    pub(super) fn under(policy: &AgentPolicy, project: &Path) -> Self {
+    /// What a launch gets. Inputs: the launch's paths and the project's folder.
+    pub(super) fn under(paths: &LaunchPaths, project: &Path) -> Self {
+        let policy = paths.policy();
         Self {
             access: policy.access,
             network: policy.network,
             toolchains: policy.allowed(project),
             shared: Some(policy.shared_folders.clone()),
+            hidden: settled(paths.hidden_folders()),
+            reads: settled(paths.read_folders()),
         }
     }
 
+    /// Narrows the folders choice to what a sandbox granted. Input: whether it opened any
+    /// shared folder to writes. Output: the same, holding no writing when it opened none.
+    pub(super) fn granted(mut self, writable: bool) -> Self {
+        if let Some(shared) = &mut self.shared
+            && !writable
+        {
+            shared.access = SharedAccess::ReadOnly;
+        }
+        self
+    }
+
     /// What the owner's project shell gets, which no shared folders choice limits. Inputs:
-    /// the policy and the project's folder.
-    pub(super) fn shell(policy: &AgentPolicy, project: &Path) -> Self {
+    /// the launch's paths and the project's folder.
+    pub(super) fn shell(paths: &LaunchPaths, project: &Path) -> Self {
         Self {
             shared: None,
-            ..Self::under(policy, project)
+            ..Self::under(paths, project)
         }
     }
 
     /// Whether this holds more than a launch would get now. Input: what it would get.
     /// Output: true for a wider level and, unless the level now is Full access, which
     /// limits none of them, for a wider network, a toolchain no longer allowed, a folder or
-    /// shared-back secret no longer shared, or folders that are now Read-only.
+    /// shared-back secret no longer shared, folders that are now Read-only, a folder now
+    /// hidden that was open, or an extra read folder no longer covered by one that is left.
     pub(super) fn wider_than(&self, now: &Self) -> bool {
         if self.access.wider_than(now.access) {
             return true;
@@ -48,8 +68,25 @@ impl Began {
                     .toolchains
                     .iter()
                     .any(|each| !now.toolchains.contains(each))
-                || matches!((&self.shared, &now.shared), (Some(held), Some(next)) if more(held, next)))
+                || matches!((&self.shared, &now.shared), (Some(held), Some(next)) if more(held, next))
+                || beyond(&now.hidden, &self.hidden)
+                || beyond(&self.reads, &now.reads))
     }
+}
+
+/// Each saved folder as the disk names it now, one that cannot be resolved as written.
+fn settled(folders: &[String]) -> Vec<PathBuf> {
+    folders
+        .iter()
+        .map(|text| paths::canonical(Path::new(text)).unwrap_or_else(|_| PathBuf::from(text)))
+        .collect()
+}
+
+/// Whether one of `folders` is neither one of `covering` nor inside one.
+fn beyond(folders: &[PathBuf], covering: &[PathBuf]) -> bool {
+    folders
+        .iter()
+        .any(|folder| !covering.iter().any(|above| folder.starts_with(above)))
 }
 
 /// Whether the choice `held` reaches anything the choice `now` does not: a folder, writing
@@ -74,6 +111,8 @@ fn more(held: &SharedFolders, now: &SharedFolders) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use kernel_sandbox::policy::AgentPolicy;
+
     use super::*;
 
     #[test]
@@ -81,7 +120,7 @@ mod tests {
         let folder = tempfile::tempdir().expect("a folder");
         let under = |text: &str| {
             let policy = serde_json::from_str::<AgentPolicy>(text).expect("a policy");
-            Began::under(&policy, folder.path())
+            Began::under(&LaunchPaths::under(policy), folder.path())
         };
         let on = r#"{"access":"sandboxed","toolchains":[{"toolchain":"rust","allowed":true}]}"#;
         let off = r#"{"access":"sandboxed","toolchains":[{"toolchain":"rust","allowed":false}]}"#;
@@ -101,7 +140,7 @@ mod tests {
         let text =
             format!(r#"{{"access":"{access}","toolchains":[],"shared_folders":{{{shared}}}}}"#);
         let policy = serde_json::from_str::<AgentPolicy>(&text).expect("a policy");
-        Began::under(&policy, folder.path())
+        Began::under(&LaunchPaths::under(policy), folder.path())
     }
 
     #[test]
@@ -154,8 +193,46 @@ mod tests {
                 r#"{{"access":"sandboxed","toolchains":[],"shared_folders":{{"scope":"{scope}"}}}}"#
             );
             let policy = serde_json::from_str::<AgentPolicy>(&text).expect("a policy");
-            Began::shell(&policy, folder.path())
+            Began::shell(&LaunchPaths::under(policy), folder.path())
         };
         assert!(!under("all").wider_than(&under("none")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_spelled_another_way_is_the_same_folder() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let root = paths::canonical(folder.path()).expect("resolves");
+        std::fs::create_dir_all(root.join("private/inner")).expect("folders");
+        std::os::unix::fs::symlink("private", root.join("link")).expect("a link");
+        let under = |hidden: &str| {
+            let hidden = root.join(hidden).display().to_string();
+            let policy = AgentPolicy {
+                access: AgentAccess::Sandboxed,
+                ..AgentPolicy::default()
+            };
+            Began::under(&LaunchPaths::under_hiding(policy, &hidden), &root)
+        };
+        assert!(!under("link").wider_than(&under("private")));
+        assert!(!under("link").wider_than(&under("private/inner")));
+        assert!(under("private/inner").wider_than(&under("link")));
+        assert!(under("private").wider_than(&under("private-too")));
+    }
+
+    #[test]
+    fn a_read_write_choice_that_opened_no_folder_loses_nothing_to_read_only() {
+        let written = r#""scope":"all","access":"read_write""#;
+        let read = r#""scope":"all""#;
+        let held = || launched("sandboxed", written);
+        assert!(
+            held()
+                .granted(true)
+                .wider_than(&launched("sandboxed", read))
+        );
+        assert!(
+            !held()
+                .granted(false)
+                .wider_than(&launched("sandboxed", read))
+        );
     }
 }

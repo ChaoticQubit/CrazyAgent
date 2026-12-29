@@ -104,7 +104,7 @@ impl Dispatch {
                 let id = agents.typed_shell(
                     &project,
                     &planned.root,
-                    &planned.paths,
+                    planned.paths.policy(),
                     size,
                     &planned.keys,
                 )?;

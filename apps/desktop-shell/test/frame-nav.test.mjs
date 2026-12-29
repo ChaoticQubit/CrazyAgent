@@ -160,7 +160,8 @@ test("an agent event redraws the sidebar and moves neither the focus nor the scr
   side.reply(named("Alpha"));
   const region = withClass(root, "frame-nav-pages")[0];
   const second = () => where(region, (node) => node.tag === "button")[1];
-  second().focus();
+  const before = second();
+  before.focus();
   await armed.find((timer) => timer.ms === PULL_MS).run();
   const asked = [];
   const focus = Node.prototype.focus;
@@ -173,8 +174,8 @@ test("an agent event redraws the sidebar and moves neither the focus nor the scr
   } finally {
     Node.prototype.focus = focus;
   }
-  assert.equal(second().doc.activeElement, second(), "the focus stays on the project");
-  assert.deepEqual(asked, [["go:project:overview:b", { preventScroll: true }]], "and does not scroll to it");
+  assert.ok(second() === before && before.doc.activeElement === before, "the focus stays on the project");
+  assert.deepEqual(asked, [], "and never leaves it, so nothing scrolls to it");
   assert.ok(texts(region).includes("2"), "the number follows the event");
 });
 

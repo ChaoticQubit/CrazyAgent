@@ -5,8 +5,9 @@ export function invariant(condition, message) {
 
 /** One view node: plain data the mount turns into an element. Inputs: the tag, the key
  * among its siblings, the class list and the optional attrs, style, text, on, kids, arg (the
- * data its handler reads), input (the live value it holds), value (a property to set) and ns
- * (the namespace its element is made in, null for HTML). */
+ * data its handler reads), input (the live value it holds), value (a property to set), ns
+ * (the namespace its element is made in, null for HTML) and loose (null when its key is an
+ * identity, else the kind of node that may follow it under another key). */
 export function h(tag, key, cls, parts = {}) {
   const node = {
     tag,
@@ -21,6 +22,7 @@ export function h(tag, key, cls, parts = {}) {
     input: parts.input ?? null,
     value: parts.value ?? null,
     ns: parts.ns ?? null,
+    loose: parts.loose ?? null,
   };
   invariant(node.text === null || node.kids.length === 0, "a node holds text or children");
   return node;
@@ -257,6 +259,22 @@ function settled(input, old, typing) {
   return choice ? offeredValue(input, kept) : kept;
 }
 
+/** The held entries of folds and menus that only changed their name, by the new name: when as
+ * many of one title came as went, they pair in order. Inputs: the tree's inputs and the held
+ * values. Output: a map from new name to old entry. */
+function renamed(inputs, held) {
+  const ids = new Set(inputs.map((input) => input.id));
+  const went = [...held].filter(([id, entry]) => entry.title !== undefined && !ids.has(id)).map(([, entry]) => entry);
+  const came = inputs.filter((input) => input.title !== undefined && !held.has(input.id));
+  const found = new Map();
+  for (const title of new Set(went.map((entry) => entry.title))) {
+    const olds = went.filter((entry) => entry.title === title);
+    const news = came.filter((input) => input.title === title);
+    if (olds.length === news.length) news.forEach((input, at) => found.set(input.id, olds[at]));
+  }
+  return found;
+}
+
 /** Brings the held values up to date with a new view tree: a new input starts at its first
  * value, a held value stays while its first value is unchanged, a pick the choices no longer
  * offer falls back to the selected choice, and an input the tree no longer holds is dropped.
@@ -264,9 +282,12 @@ function settled(input, old, typing) {
  * the tree, the map of input id to {first, value} and the focused input's id, if any. */
 export function settle(tree, held, typing) {
   const next = new Map();
-  for (const input of inputsOf(tree, [])) {
+  const inputs = inputsOf(tree, []);
+  const olds = renamed(inputs, held);
+  for (const input of inputs) {
     invariant(!next.has(input.id), "input ids are unique");
-    next.set(input.id, { first: input.first, value: settled(input, held.get(input.id), typing) });
+    const value = settled(input, held.get(input.id) ?? olds.get(input.id), typing);
+    next.set(input.id, { first: input.first, value, title: input.title });
   }
   held.clear();
   for (const [id, entry] of next) held.set(id, entry);

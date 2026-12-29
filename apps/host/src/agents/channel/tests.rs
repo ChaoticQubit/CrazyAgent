@@ -288,8 +288,9 @@ fn each_harness_is_given_the_same_one_server() {
     assert_eq!(server.claude["args"], json!(["-c", BRIDGE, "sh", socket]));
     assert!(!server.claude.to_string().contains(channel.token()));
     let codex: toml::Table = toml::from_str(&server.codex).expect("toml");
-    assert_eq!(codex["args"][1].as_str(), Some(BRIDGE));
-    assert_eq!(codex["args"][3].as_str(), Some(socket.as_str()));
+    assert_eq!(codex["args"][0].as_str(), Some("-p"));
+    assert_eq!(codex["args"][2].as_str(), Some(BRIDGE));
+    assert_eq!(codex["args"][4].as_str(), Some(socket.as_str()));
     assert_eq!(codex["env_vars"][0].as_str(), Some(TOKEN_ENV));
     assert_eq!(codex["tool_timeout_sec"].as_integer(), Some(31_536_000));
     assert!(!server.codex.contains(channel.token()));
@@ -302,7 +303,7 @@ const ASK: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"na
 fn asking(codex: bool) -> String {
     let find = if codex {
         format!(
-            "sock=$(/usr/bin/sed -n 's/^args = .*, \"sh\", \"\\([^\"]*\\)\"\\]$/\\1/p' \"$CODEX_HOME/config.toml\")\n\
+            "sock=$(printf '%s\\n' \"$@\" | /usr/bin/sed -n 's/^mcp_servers=.*, \"sh\", \"\\([^\"]*\\)\"\\].*/\\1/p')\n\
              bridge=$(/bin/cat <<'BRIDGE'\n{BRIDGE}\nBRIDGE\n)\n"
         )
     } else {
