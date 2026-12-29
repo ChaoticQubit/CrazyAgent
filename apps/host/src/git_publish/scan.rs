@@ -9,11 +9,13 @@ use sdk::generated::git_publish::{Finding, Scan};
 
 use super::FAILED;
 use super::confined::{Call, STORE, Work};
+use super::ignores;
 use super::secrets::{self, FILE_FINDINGS_MAX, Hits, NAMED_VALUE, Pace};
 
 const PATH_INVALID: &str = "github_publish_path_invalid";
 pub(super) const TOO_LARGE: &str = "github_publish_too_large";
 
+const PRIVATE: &str = "github_publish_private_folder";
 pub(super) const FILES_MAX: usize = 20_000;
 pub(super) const BYTES_MAX: u64 = 200 << 20;
 pub(super) const LISTING_BYTES_MAX: u64 = 16 << 20;
@@ -212,13 +214,15 @@ fn objects(
 }
 
 /// Scans everything the commit reaches. Inputs: the work, whose store holds exactly those
-/// objects, the commit, its tree and the branch it is pushed to. Output: the findings, or the
-/// refusal.
+/// objects, the commit, its tree, the branch it is pushed to and whether the owner chose to
+/// publish the docs. Output: the findings, or the refusal, one of which is a path of the
+/// app's own in any commit.
 pub(super) fn scan(
     work: &Work<'_>,
     commit: &str,
     tree: &str,
     branch: &str,
+    docs: bool,
 ) -> Result<Scan, &'static str> {
     let listing = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree];
     let files = work.read(Call::new(STORE, &listing))?;
@@ -238,6 +242,10 @@ pub(super) fn scan(
         "--",
     ];
     let named = named(&work.read(Call::new(STORE, &history))?)?;
+    let own = |path: &String| ignores::private(path.as_bytes(), docs);
+    if named.paths.iter().any(own) {
+        return Err(PRIVATE);
+    }
     let give_up = || work.give_up();
     let pace = Pace::new(&give_up);
     let mut found = Found::default();

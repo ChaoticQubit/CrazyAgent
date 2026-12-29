@@ -154,19 +154,37 @@ impl Case {
             }
         };
         let done = self.with_steps(&|| false, &at, |publish| {
-            publish.commit(CALLER, PROJECT.into(), owned(written), "octo".into(), 7)
+            publish.commit(
+                CALLER,
+                PROJECT.into(),
+                owned(written),
+                false,
+                "octo".into(),
+                7,
+            )
         });
         assert!(reached.get(), "the commit never reached {point}");
         done.map(|done| done.commit).map_err(code)
     }
 
     fn scan(&self, written: &[&str]) -> Result<Scan, Refusal> {
-        self.with(|publish| publish.scan(CALLER, PROJECT.into(), owned(written)))
+        self.with(|publish| publish.scan(CALLER, PROJECT.into(), owned(written), false))
     }
 
     fn commit(&self, written: &[&str]) -> Result<String, String> {
+        self.commit_choosing(written, false)
+    }
+
+    fn commit_choosing(&self, written: &[&str], docs: bool) -> Result<String, String> {
         self.with(|publish| {
-            publish.commit(CALLER, PROJECT.into(), owned(written), "octo".into(), 7)
+            publish.commit(
+                CALLER,
+                PROJECT.into(),
+                owned(written),
+                docs,
+                "octo".into(),
+                7,
+            )
         })
         .map(|done| {
             assert_eq!(done.branch, "main");
@@ -493,7 +511,8 @@ fn prepare_makes_the_repository_and_writes_only_plain_files() {
     assert!(local.repository && !local.history && !local.workflows);
     assert_eq!(local.branch.as_deref(), Some("main"));
     assert!(local.gitignore.ends_with(b"target/\n*.log\n"));
-    case.commit(&[".gitignore"]).expect("committed");
+    case.commit_choosing(&[".gitignore"], true)
+        .expect("committed");
     assert!(
         case.git(&["ls-files"])
             .contains(".crazyagent/context/notes.md")

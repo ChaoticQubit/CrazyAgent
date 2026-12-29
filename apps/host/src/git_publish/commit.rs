@@ -172,6 +172,7 @@ fn add_whole(
     work: &Work<'_>,
     project: &Project,
     repository: &Repository,
+    choice: &Choice<'_>,
     folders: &mut Folders<'_>,
     stream: &mut Stream,
 ) -> Result<(), &'static str> {
@@ -179,7 +180,7 @@ fn add_whole(
     work.publish.reached("listed");
     let paths: Vec<&[u8]> = paths
         .split(|byte| *byte == 0)
-        .filter(|path| !path.is_empty())
+        .filter(|path| !path.is_empty() && !ignores::private(path, choice.docs))
         .collect();
     if paths.iter().any(|path| path.ends_with(b"/")) {
         return Err(NESTED);
@@ -196,6 +197,12 @@ fn add_whole(
         }
     }
     Ok(())
+}
+
+/// What the owner chose to publish: the files written for it and whether the docs go too.
+struct Choice<'c> {
+    written: Vec<&'c str>,
+    docs: bool,
 }
 
 /// What a publish would push, made and scanned but not yet in the project.
@@ -218,12 +225,12 @@ fn known(written: &[String]) -> Result<Vec<&str>, &'static str> {
 /// Makes the commit a publish would push and scans everything it reaches. With the owner's
 /// history only the written files are added to HEAD's tree; without it the whole folder is
 /// taken as the ignore rules leave it. Inputs: the work, the project and its repository, the
-/// written paths and the author. Output: the commit, with nothing in the project changed.
+/// choice and the author. Output: the commit, with nothing in the project changed.
 fn build(
     work: &Work<'_>,
     project: &Project,
     repository: &Repository,
-    written: &[&str],
+    choice: &Choice<'_>,
     author: (&str, &str),
 ) -> Result<Built, &'static str> {
     let base = repository.head.as_deref();
@@ -245,15 +252,15 @@ fn build(
     let mut stream = Stream::new(to, MADE, author, MESSAGE, base)?;
     let mut folders = Folders::new(project.top.as_fd());
     if history {
-        for path in written {
+        for path in &choice.written {
             files::plain(project.top.as_fd(), path).map_err(|_| FILE_INVALID)?;
         }
         work.publish.reached("listed");
-        for path in written {
+        for path in &choice.written {
             stream.add(&mut folders, path.as_bytes())?;
         }
     } else {
-        add_whole(work, project, repository, &mut folders, &mut stream)?;
+        add_whole(work, project, repository, choice, &mut folders, &mut stream)?;
     }
     stream.end()?;
     let making = ["fast-import", "--quiet", "--done", "--date-format=now"];
@@ -273,7 +280,7 @@ fn build(
                 .trim_ascii_end(),
         )?,
     };
-    let scan = scan::scan(work, &commit, &tree, &repository.branch)?;
+    let scan = scan::scan(work, &commit, &tree, &repository.branch, choice.docs)?;
     Ok(Built {
         history,
         commit,
@@ -359,19 +366,23 @@ fn without_sign_in(address: &str) -> String {
     format!("{scheme}{}", &rest[start..])
 }
 
-/// Scans what a publish would push. Inputs: the provider, the project and the written
-/// paths. Output: the findings, with nothing in the project changed.
+/// Scans what a publish would push. Inputs: the provider, the project, the written paths
+/// and whether the docs go too. Output: the findings, with nothing in the project changed.
 pub(super) fn scan(
     publish: &GitPublish<'_>,
     project: &str,
     written: &[String],
+    docs: bool,
 ) -> Result<Scan, &'static str> {
-    let written = known(written)?;
+    let choice = Choice {
+        written: known(written)?,
+        docs,
+    };
     let project = Project::open(publish, project)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
     let work = Work::new(publish, &project.path)?;
     let author = ("scan", "scan@localhost");
-    Ok(build(&work, &project, &repository, &written, author)?.scan)
+    Ok(build(&work, &project, &repository, &choice, author)?.scan)
 }
 
 /// A lock file in the project's git folder, removed unless it took its place.
@@ -471,15 +482,19 @@ fn hand_over(work: &Work<'_>, repository: &Repository, commit: &str) -> Result<(
 /// Commits what a publish pushes, once its scan finds nothing: the objects that were scanned
 /// go into the project, the branch moves only from the HEAD it was built on, and the owner's
 /// index, held from before it is read, is put to match. Inputs: the provider, the project,
-/// the written paths and the account's login and id. Output: the branch and the commit, or
+/// the written paths, whether the docs go too and the account's login and id. Output: the branch and the commit, or
 /// the refusal with HEAD, the branch and the index as they were.
 pub(super) fn commit(
     publish: &GitPublish<'_>,
     project: &str,
     written: &[String],
+    docs: bool,
     (login, id): (&str, u64),
 ) -> Result<Committed, &'static str> {
-    let written = known(written)?;
+    let choice = Choice {
+        written: known(written)?,
+        docs,
+    };
     let plain = !login.is_empty()
         && login.len() <= LOGIN_BYTES_MAX
         && login
@@ -502,7 +517,7 @@ pub(super) fn commit(
         &repository.branch,
         &index.file,
     )?;
-    let built = build(&work, &project, &repository, &written, (login, &email))?;
+    let built = build(&work, &project, &repository, &choice, (login, &email))?;
     if !built.scan.findings.is_empty() {
         return Err(SECRET);
     }
@@ -516,7 +531,7 @@ pub(super) fn commit(
         return Ok(done);
     }
     publish.reached("scanned");
-    let after = index_after(&work, git, &built, &written)?;
+    let after = index_after(&work, git, &built, &choice.written)?;
     publish.reached("indexed");
     index.fill(&after)?;
     held.ready(commit)?;

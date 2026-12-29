@@ -1,4 +1,5 @@
-//! What the owner's own git would ignore beside the project's files: whether names match in
+//! What stays out of a publish whatever the project's own files say: the app's folder, and
+//! what the owner's own git would ignore: whether names match in
 //! any case, and the ignore file for all projects. git reads private copies of the settings
 //! with every include left out, and of all they name only the ignore file is opened.
 
@@ -17,6 +18,21 @@ const CONFIG: &str = "config";
 const IGNORE: &str = "ignore";
 const IGNORE_BYTES_MAX: u64 = 1 << 20;
 const FALSE: [&str; 5] = ["", "false", "no", "off", "0"];
+
+/// The folder of a project that is the app's own, and the one below it the owner may choose
+/// to publish.
+const APP_FOLDER: &[u8] = b".crazyagent";
+const DOCS: &[u8] = b".crazyagent/context/";
+
+/// Whether a path is the app's own and stays out. Inputs: the path from the project's folder
+/// and whether the owner chose to publish the docs.
+pub(super) fn private(path: &[u8], docs: bool) -> bool {
+    if docs && let Some(below) = path.strip_prefix(DOCS) {
+        return private(below, false);
+    }
+    path.split(|byte| *byte == b'/')
+        .any(|part| part.eq_ignore_ascii_case(APP_FOLDER))
+}
 
 /// The keys and values of a git config, in order. A key with no value has none. Inputs: the
 /// work and the config's bytes, of which no copy is left.

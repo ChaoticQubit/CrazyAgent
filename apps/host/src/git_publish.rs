@@ -142,8 +142,9 @@ impl git_publish::Provide for GitPublish<'_> {
         _: &'static str,
         project: String,
         written: Vec<String>,
+        docs: bool,
     ) -> Result<Scan, Refusal> {
-        commit::scan(self, &project, &written).map_err(refused)
+        commit::scan(self, &project, &written, docs).map_err(refused)
     }
 
     fn prepare(
@@ -170,10 +171,11 @@ impl git_publish::Provide for GitPublish<'_> {
         _: &'static str,
         project: String,
         written: Vec<String>,
+        docs: bool,
         login: String,
         user_id: u64,
     ) -> Result<Committed, Refusal> {
-        commit::commit(self, &project, &written, (&login, user_id)).map_err(refused)
+        commit::commit(self, &project, &written, docs, (&login, user_id)).map_err(refused)
     }
 }
 
@@ -183,7 +185,7 @@ impl git_publish::Provide for GitPublish<'_> {
         Err(refused("github_publish_unsupported"))
     }
 
-    fn scan(&self, _: &'static str, _: String, _: Vec<String>) -> Result<Scan, Refusal> {
+    fn scan(&self, _: &'static str, _: String, _: Vec<String>, _: bool) -> Result<Scan, Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 
@@ -204,6 +206,7 @@ impl git_publish::Provide for GitPublish<'_> {
         _: &'static str,
         _: String,
         _: Vec<String>,
+        _: bool,
         _: String,
         _: u64,
     ) -> Result<Committed, Refusal> {

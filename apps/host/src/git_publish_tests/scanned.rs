@@ -91,7 +91,7 @@ fn a_file_at_many_paths_is_looked_through_once() {
     let since = std::time::Instant::now();
     let stopping = || since.elapsed() > std::time::Duration::from_secs(120);
     let scan = case.with_stop(&stopping, |publish| {
-        publish.scan(CALLER, PROJECT.into(), Vec::new())
+        publish.scan(CALLER, PROJECT.into(), Vec::new(), false)
     });
     assert_eq!(scan.map(|scan| scan.findings.len()).map_err(code), Ok(0));
 }

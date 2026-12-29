@@ -4062,15 +4062,16 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
+        docs: bool,
     ) -> Result<sdk::generated::git_publish::Scan, Refusal> {
         self.caller.call(
             &git_publish::SCAN,
-            (project, written),
-            |(project, written)| git_publish::check_scan_input(project, written),
-            |(project, written)| {
+            (project, written, docs),
+            |(project, written, docs)| git_publish::check_scan_input(project, written, docs),
+            |(project, written, docs)| {
                 self.providers
                     .git_publish
-                    .scan(self.caller.plugin(), project, written)
+                    .scan(self.caller.plugin(), project, written, docs)
             },
             git_publish::check_scan_output,
         )
@@ -4112,20 +4113,22 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
+        docs: bool,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {
         self.caller.call(
             &git_publish::COMMIT,
-            (project, written, login, user_id),
-            |(project, written, login, user_id)| {
-                git_publish::check_commit_input(project, written, login, user_id)
+            (project, written, docs, login, user_id),
+            |(project, written, docs, login, user_id)| {
+                git_publish::check_commit_input(project, written, docs, login, user_id)
             },
-            |(project, written, login, user_id)| {
+            |(project, written, docs, login, user_id)| {
                 self.providers.git_publish.commit(
                     self.caller.plugin(),
                     project,
                     written,
+                    docs,
                     login,
                     user_id,
                 )

@@ -58,6 +58,7 @@ fn each_none_provider_answers_provider_absent() {
             "plugin",
             String::new(),
             Vec::new(),
+            false,
         )
         .map(drop),
     );
@@ -79,6 +80,7 @@ fn each_none_provider_answers_provider_absent() {
             "plugin",
             String::new(),
             Vec::new(),
+            false,
             String::new(),
             1,
         )

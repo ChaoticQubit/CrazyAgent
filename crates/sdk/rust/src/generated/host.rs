@@ -574,6 +574,7 @@ pub trait Host {
         &self,
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
+        docs: bool,
     ) -> Result<git_publish::Scan, Refusal>;
 
     /// Calls git_publish.prepare (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -591,6 +592,7 @@ pub trait Host {
         &self,
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
+        docs: bool,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<git_publish::Committed, Refusal>;

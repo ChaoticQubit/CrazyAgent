@@ -118,3 +118,58 @@ fn an_ignore_file_that_cannot_be_read_alone_is_refused() {
         assert_eq!(case.commit(&[]), Err(INVALID.into()), "{number}");
     }
 }
+
+#[test]
+fn no_rule_of_the_project_publishes_the_apps_folder() {
+    for (docs, expected) in [
+        (false, &["app.txt"][..]),
+        (true, &[".crazyagent/context/notes.md", "app.txt"][..]),
+    ] {
+        let case = Case::repository();
+        case.write(".git/info/exclude", "!.crazyagent/\n!*\n/.gitignore\n");
+        case.write(".gitignore", "!.crazyagent/\n!.CrazyAgent/\n!*\n");
+        case.write("app.txt", "a\n");
+        case.write(".crazyagent/context/notes.md", "n\n");
+        case.write(".crazyagent/state", "s\n");
+        case.write("part/.CrazyAgent/state", "s\n");
+        let inner = case.project.join(".crazyagent/worktrees/one");
+        fs::create_dir_all(&inner).expect("a folder");
+        let made = Command::new("/usr/bin/git")
+            .args(["init", "-q"])
+            .current_dir(&inner)
+            .status();
+        assert!(made.expect("git runs").success());
+        case.commit_choosing(&[], docs).expect("committed");
+        let listed = case.git(&["ls-tree", "-r", "--name-only", "HEAD"]);
+        let listed: Vec<&str> = listed
+            .lines()
+            .filter(|path| *path != ".gitignore")
+            .collect();
+        assert_eq!(listed, expected, "{docs}");
+    }
+}
+
+#[test]
+fn a_history_that_holds_the_apps_folder_is_refused_by_name() {
+    for (path, docs, refused) in [
+        (".crazyagent/state", true, true),
+        (".crazyagent/context/notes.md", false, true),
+        (".crazyagent/context/notes.md", true, false),
+    ] {
+        let case = Case::repository();
+        case.write(path, "s\n");
+        case.git(&["add", "-f", path]);
+        case.git(&["commit", "-q", "-m", "one"]);
+        case.git(&["rm", "-q", path]);
+        case.git(&["commit", "-q", "-m", "gone"]);
+        case.write(".gitignore", "*.log\n");
+        let before = case.state_of();
+        let done = case.commit_choosing(&[".gitignore"], docs);
+        if refused {
+            assert_eq!(done, Err("github_publish_private_folder".into()), "{path}");
+            assert_eq!(case.state_of(), before);
+        } else {
+            done.expect("committed");
+        }
+    }
+}

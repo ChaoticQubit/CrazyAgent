@@ -74,6 +74,7 @@ impl core::convert::From<super::super::git_publish::Local> for InspectOutput {
 pub struct ScanInput {
     pub project: alloc::string::String,
     pub written: alloc::vec::Vec<alloc::string::String>,
+    pub docs: bool,
 }
 
 impl ScanInput {
@@ -84,8 +85,9 @@ impl ScanInput {
     ) -> (
         alloc::string::String,
         alloc::vec::Vec<alloc::string::String>,
+        bool,
     ) {
-        (self.project, self.written)
+        (self.project, self.written, self.docs)
     }
 }
 
@@ -150,6 +152,7 @@ impl core::convert::From<alloc::vec::Vec<alloc::string::String>> for PrepareOutp
 pub struct CommitInput {
     pub project: alloc::string::String,
     pub written: alloc::vec::Vec<alloc::string::String>,
+    pub docs: bool,
     pub login: alloc::string::String,
     pub user_id: crate::wire::U64,
 }
@@ -162,10 +165,17 @@ impl CommitInput {
     ) -> (
         alloc::string::String,
         alloc::vec::Vec<alloc::string::String>,
+        bool,
         alloc::string::String,
         u64,
     ) {
-        (self.project, self.written, self.login, self.user_id.0)
+        (
+            self.project,
+            self.written,
+            self.docs,
+            self.login,
+            self.user_id.0,
+        )
     }
 }
 

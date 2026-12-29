@@ -715,9 +715,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "git_publish.scan" => {
-            let (p0, p1) = crate::wire::call_input::<git_publish::ScanInput>(input)?.into_parts();
+            let (p0, p1, p2) =
+                crate::wire::call_input::<git_publish::ScanInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_publish_scan(p0, p1)
+                host.git_publish_scan(p0, p1, p2)
                     .map(git_publish::ScanOutput::from),
             )
         }
@@ -730,10 +731,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "git_publish.commit" => {
-            let (p0, p1, p2, p3) =
+            let (p0, p1, p2, p3, p4) =
                 crate::wire::call_input::<git_publish::CommitInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_publish_commit(p0, p1, p2, p3)
+                host.git_publish_commit(p0, p1, p2, p3, p4)
                     .map(git_publish::CommitOutput::from),
             )
         }

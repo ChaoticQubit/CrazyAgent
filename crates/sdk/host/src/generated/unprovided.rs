@@ -428,6 +428,7 @@ impl git_publish::Provide for Unprovided {
         _caller: &'static str,
         _project: alloc::string::String,
         _written: alloc::vec::Vec<alloc::string::String>,
+        _docs: bool,
     ) -> Result<sdk::generated::git_publish::Scan, Refusal> {
         Err(unprovided())
     }
@@ -449,6 +450,7 @@ impl git_publish::Provide for Unprovided {
         _caller: &'static str,
         _project: alloc::string::String,
         _written: alloc::vec::Vec<alloc::string::String>,
+        _docs: bool,
         _login: alloc::string::String,
         _user_id: u64,
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {

@@ -7,7 +7,7 @@ capability git_publish.inspect(project: text) -> Local
   needs: git_publish.read
   access: read
   words: "Read whether a project is a git repository and what it ignores"
-capability git_publish.scan(project: text, written: list<text>) -> Scan
+capability git_publish.scan(project: text, written: list<text>, docs: bool) -> Scan
   tier: kernel
   needs: git_publish.read
   access: read
@@ -17,7 +17,7 @@ capability git_publish.prepare(project: text, lines: text, docs: bool, dependabo
   needs: git_publish.write
   access: write
   words: "Write the ignore and repository files a publish needs into a project"
-capability git_publish.commit(project: text, written: list<text>, login: text, user_id: u64) -> Committed
+capability git_publish.commit(project: text, written: list<text>, docs: bool, login: text, user_id: u64) -> Committed
   tier: kernel
   needs: git_publish.write
   access: write

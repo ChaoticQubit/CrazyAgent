@@ -879,7 +879,11 @@ interface git-publish {
 
   inspect: func(project: string) -> result<local, refusal>;
 
-  scan: func(project: string, written: list<string>) -> result<git-publish-scan, refusal>;
+  scan: func(
+    project: string,
+    written: list<string>,
+    docs: bool,
+  ) -> result<git-publish-scan, refusal>;
 
   prepare: func(
     project: string,
@@ -892,6 +896,7 @@ interface git-publish {
   commit: func(
     project: string,
     written: list<string>,
+    docs: bool,
     login: string,
     user-id: u64,
   ) -> result<committed, refusal>;
