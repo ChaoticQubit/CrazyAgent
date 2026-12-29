@@ -6,6 +6,7 @@ extern crate alloc;
 
 mod launch;
 mod rules;
+mod secrets;
 mod servers;
 
 use alloc::string::String;
@@ -33,6 +34,17 @@ pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal
 /// Whether no agent is given a port of this computer, as an address is judged when saved.
 pub fn port_kept(port: u16) -> bool {
     rules::port_kept(port)
+}
+
+/// Records that a key's value was stored, and tells the screens. Inputs: the host bound to
+/// this plugin, the server and the name the value is stored under.
+pub fn key_stored(host: &dyn sdk::Host, id: &str, kept: &str) -> Result<(), Refusal> {
+    told(host, secrets::stored(&mut Live(host), id, kept))
+}
+
+/// Every name a server's values may be stored under, each with whether it is saved.
+pub fn kept(host: &dyn sdk::Host, id: &str) -> Vec<(String, bool)> {
+    secrets::kept(&Live(host), id)
 }
 
 struct Live<'a>(&'a dyn sdk::Host);
@@ -142,5 +154,29 @@ impl Serve for Mcp {
             host,
             servers::approve(&mut Live(host), &id, shown, project.as_deref(), version),
         )
+    }
+
+    /// Serves mcp.save_secret. The value is the owner's paste, which the plugin never reads.
+    fn save_secret(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        name: String,
+        reaches: String,
+    ) -> Result<(), Refusal> {
+        let kept = secrets::begin(&mut Live(host), &id, &name, &reaches)?;
+        sdk::secrets::put_from_owner(host, kept).map(drop)
+    }
+
+    /// Serves mcp.forget_secret.
+    fn forget_secret(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        name: String,
+    ) -> Result<(), Refusal> {
+        told(host, secrets::forget(&mut Live(host), &id, &name))
     }
 }

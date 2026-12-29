@@ -999,6 +999,21 @@ pub trait Host {
         version: u64,
     ) -> Result<(), Refusal>;
 
+    /// Calls mcp.save_secret (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_save_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+        reaches: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.forget_secret (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_forget_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
         &self,

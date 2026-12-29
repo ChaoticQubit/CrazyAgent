@@ -1285,6 +1285,31 @@ impl mcp::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn save_secret(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _name: alloc::string::String,
+        _reaches: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn forget_secret(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -6027,6 +6052,57 @@ impl sdk::Host for Bound<'_, '_> {
                 )
             },
             mcp::check_approve_output,
+        )
+    }
+
+    /// Calls mcp.save_secret (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_save_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+        reaches: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::SAVE_SECRET,
+            (id, name, reaches),
+            |(id, name, reaches)| mcp::check_save_secret_input(id, name, reaches),
+            |provider, (id, name, reaches)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .mcp
+                    .save_secret(&host, self.caller.plugin(), id, name, reaches)
+            },
+            mcp::check_save_secret_output,
+        )
+    }
+
+    /// Calls mcp.forget_secret (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_forget_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::FORGET_SECRET,
+            (id, name),
+            |(id, name)| mcp::check_forget_secret_input(id, name),
+            |provider, (id, name)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .mcp
+                    .forget_secret(&host, self.caller.plugin(), id, name)
+            },
+            mcp::check_forget_secret_output,
         )
     }
 

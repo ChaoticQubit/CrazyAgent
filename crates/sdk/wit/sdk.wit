@@ -1524,6 +1524,10 @@ interface mcp {
     project: option<string>,
     version: u64,
   ) -> result<_, refusal>;
+
+  save-secret: func(id: string, name: string, reaches: string) -> result<_, refusal>;
+
+  forget-secret: func(id: string, name: string) -> result<_, refusal>;
 }
 
 interface message-rows-types {

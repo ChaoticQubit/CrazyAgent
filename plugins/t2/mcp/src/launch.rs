@@ -19,7 +19,7 @@ pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Bundle, Refu
                 .iter()
                 .map(|name| Key {
                     name: name.clone(),
-                    kept: None,
+                    kept: record.kept(name),
                 })
                 .collect();
             let runs = match (record.form.runs, record.form.url) {

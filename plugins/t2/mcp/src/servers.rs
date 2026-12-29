@@ -37,6 +37,22 @@ pub(crate) struct Form {
     pub(crate) keys: Vec<String>,
 }
 
+/// A key the owner began to save: its name, the number its value is stored under and
+/// whether that store ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) name: String,
+    pub(crate) slot: u64,
+    pub(crate) saved: bool,
+}
+
+impl Held {
+    /// The name the key's value is stored under, which no later key takes.
+    pub(crate) fn kept(&self) -> String {
+        format!("key-{}", self.slot)
+    }
+}
+
 /// One server as stored.
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
@@ -47,10 +63,17 @@ pub(crate) struct Record {
     off_in: Vec<String>,
     /// Exactly what the owner last approved.
     approved: Option<Form>,
-    version: u64,
+    pub(crate) version: u64,
+    pub(crate) held: Vec<Held>,
 }
 
 impl Record {
+    /// The name a key's value is stored under, when it is saved.
+    pub(crate) fn kept(&self, key: &str) -> Option<String> {
+        let held = self.held.iter().find(|held| held.saved && held.name == key);
+        held.map(Held::kept)
+    }
+
     /// Whether the server is on for a project.
     pub(crate) fn reaches(&self, project: &str) -> bool {
         self.on
@@ -69,6 +92,10 @@ pub(crate) fn approved(record: &Record) -> bool {
 
 fn optional(text: Option<&str>) -> Json {
     text.map_or_else(Json::null, Json::text)
+}
+
+fn number(value: u64) -> Json {
+    Json::number(i64::try_from(value).unwrap_or(i64::MAX))
 }
 
 fn form_json(form: &Form) -> Json {
@@ -96,9 +123,16 @@ fn written(record: &Record) -> Vec<u8> {
             "approved",
             record.approved.as_ref().map_or_else(Json::null, form_json),
         ),
+        ("version", number(record.version)),
         (
-            "version",
-            Json::number(i64::try_from(record.version).unwrap_or(i64::MAX)),
+            "held",
+            Json::list(record.held.iter().map(|held| {
+                Json::object([
+                    ("name", Json::text(&held.name)),
+                    ("slot", number(held.slot)),
+                    ("saved", Json::bool(held.saved)),
+                ])
+            })),
         ),
     ])
     .write()
@@ -130,6 +164,14 @@ fn form_of(value: &Json) -> Option<Form> {
     })
 }
 
+fn held_of(value: &Json) -> Option<Held> {
+    Some(Held {
+        name: value.field("name")?.as_text()?.into(),
+        slot: value.field("slot")?.as_unsigned()?,
+        saved: value.field("saved")?.as_bool()?,
+    })
+}
+
 fn read(bytes: &[u8]) -> Option<Record> {
     let value = json::read(bytes).ok()?;
     let approved = value.field("approved")?;
@@ -143,6 +185,9 @@ fn read(bytes: &[u8]) -> Option<Record> {
             false => Some(form_of(approved)?),
         },
         version: value.field("version")?.as_unsigned()?,
+        held: value.field("held").map_or(Some(Vec::new()), |held| {
+            held.items()?.map(held_of).collect()
+        })?,
     })
 }
 
@@ -207,7 +252,13 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
                 .form
                 .keys
                 .into_iter()
-                .map(|name| ServerKey { saved: false, name })
+                .map(|name| ServerKey {
+                    saved: record
+                        .held
+                        .iter()
+                        .any(|held| held.saved && held.name == name),
+                    name,
+                })
                 .collect(),
         })
         .collect())
@@ -240,6 +291,7 @@ pub(crate) fn add(
             url: draft.url,
             keys: draft.keys,
         },
+        held: Vec::new(),
         on: true,
         off_in: Vec::new(),
         approved: None,
@@ -269,6 +321,7 @@ pub(crate) fn change(
     if form == record.form {
         return Ok(());
     }
+    record.held.retain(|held| form.keys.contains(&held.name));
     record.form = form;
     record.approved = None;
     record.version = record.version.saturating_add(1);

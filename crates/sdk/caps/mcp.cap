@@ -39,3 +39,15 @@ capability mcp.approve(id: text, runs: option<list<text>>, url: option<text>, ke
   confirm: owner
   words: "Approve the MCP server shown, so the agents you start get it"
   emits: McpChanged { changed: bool }
+capability mcp.save_secret(id: text, name: text, reaches: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Keep a key you type for an MCP server"
+  emits: McpChanged { changed: bool }
+capability mcp.forget_secret(id: text, name: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Delete a key kept for an MCP server"
+  emits: McpChanged { changed: bool }

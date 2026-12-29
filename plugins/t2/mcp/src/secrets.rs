@@ -1,0 +1,81 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use sdk::Refusal;
+
+use crate::rules::refused;
+use crate::servers::{Held, Store, record, save};
+
+#[cfg(test)]
+mod tests;
+
+/// Where the number of the next key is stored.
+const NEXT: &str = "next-key";
+
+/// Takes a number no key has had.
+fn number(store: &mut dyn Store) -> Result<u64, Refusal> {
+    let next = store
+        .get(NEXT)?
+        .and_then(|bytes| String::from_utf8(bytes).ok()?.parse::<u64>().ok())
+        .unwrap_or(1);
+    let after = next
+        .checked_add(1)
+        .ok_or_else(|| refused("mcp_key_limit"))?;
+    store.put(NEXT, format!("{after}").into_bytes())?;
+    Ok(next)
+}
+
+/// Readies one key to be stored. Inputs: the server, the key's name and the command line the
+/// owner's dialog shows. Output: the name its value is stored under, or a refusal for a
+/// server that does not run exactly that or is given no key of that name.
+pub(crate) fn begin(
+    store: &mut dyn Store,
+    id: &str,
+    name: &str,
+    reaches: &str,
+) -> Result<String, Refusal> {
+    let mut found = record(store, id)?;
+    let runs = found.form.runs.as_ref().map(|words| words.join(" "));
+    if runs.as_deref() != Some(reaches) || !found.form.keys.iter().any(|key| key == name) {
+        return Err(refused("mcp_server_changed"));
+    }
+    if let Some(held) = found.held.iter().find(|held| held.name == name) {
+        return Ok(held.kept());
+    }
+    let held = Held {
+        name: name.into(),
+        slot: number(store)?,
+        saved: false,
+    };
+    let kept = held.kept();
+    found.held.push(held);
+    save(store, id, &found)?;
+    Ok(kept)
+}
+
+/// Records that a key's value was stored. Inputs: the server and the name the value is
+/// stored under. Output: Ok, or a refusal once the server no longer takes that key.
+pub(crate) fn stored(store: &mut dyn Store, id: &str, kept: &str) -> Result<(), Refusal> {
+    let mut found = record(store, id)?;
+    let held = found.held.iter_mut().find(|held| held.kept() == kept);
+    held.ok_or_else(|| refused("mcp_server_changed"))?.saved = true;
+    save(store, id, &found)
+}
+
+/// Records that a key is no longer saved.
+pub(crate) fn forget(store: &mut dyn Store, id: &str, name: &str) -> Result<(), Refusal> {
+    let mut found = record(store, id)?;
+    let held = found.held.iter_mut().find(|held| held.name == name);
+    held.ok_or_else(|| refused("mcp_key_missing"))?.saved = false;
+    save(store, id, &found)
+}
+
+/// Every name a server's values may be stored under, each with whether it is saved; none for
+/// a server that is not stored.
+pub(crate) fn kept(store: &dyn Store, id: &str) -> Vec<(String, bool)> {
+    let held = record(store, id)
+        .map(|found| found.held)
+        .unwrap_or_default();
+    held.iter().map(|held| (held.kept(), held.saved)).collect()
+}
