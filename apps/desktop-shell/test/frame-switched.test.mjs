@@ -45,11 +45,11 @@ test("a switched-off plugin's page is not in the sidebar, the tabs or Settings",
 
 test("a link to a switched-off page says so, with a way to App plugins, and starts nothing", async () => {
   const { root, workers, set } = await switched("#/metrics", "usage-ui");
-  assert.ok(said(root).includes("Metrics page is switched off."));
+  assert.ok(said(root).includes('The plugin "Metrics page" is switched off.'));
   assert.deepEqual(toSettings(root), ["#/settings/app-plugins"]);
   assert.equal(running(workers).includes("usage-ui"), false);
   await set();
-  assert.equal(said(root).includes("Metrics page is switched off."), false);
+  assert.equal(said(root).includes('The plugin "Metrics page" is switched off.'), false);
   assert.equal(running(workers).includes("usage-ui"), true);
 });
 
@@ -58,7 +58,7 @@ test("the page the owner stands on says it is off once it is switched off", asyn
   assert.equal(running(workers).includes("agents-ui"), true);
   await set("agents-ui");
   assert.equal(location.hash, "#/project/p1/agents");
-  assert.ok(said(root).includes("Agents pages is switched off."));
+  assert.ok(said(root).includes('The plugin "Agents pages" is switched off.'));
   assert.equal(running(workers).includes("agents-ui"), false);
   assert.equal(running(workers).includes("guide-ui"), false);
 });

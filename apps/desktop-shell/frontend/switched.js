@@ -62,9 +62,9 @@ export function createSwitched({ places, settings, read, changed }) {
     const name = away(route);
     if (name === null) return null;
     const box = document.createElement("section");
-    box.className = "frame-page";
+    box.className = "frame-page frame-off";
     const words = document.createElement("p");
-    words.textContent = `${name} is switched off.`;
+    words.textContent = `The plugin "${name}" is switched off.`;
     const link = document.createElement("a");
     link.className = "btn";
     link.setAttribute("href", APP_PLUGINS);
