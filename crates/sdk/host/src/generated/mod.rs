@@ -1620,6 +1620,17 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn commands(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::CommandList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn overview_save(
         &self,
         _host: &dyn sdk::Host,
@@ -7132,6 +7143,30 @@ impl sdk::Host for Bound<'_, '_> {
                     .overview(&host, self.caller.plugin(), project)
             },
             projects::check_overview_output,
+        )
+    }
+
+    /// Calls projects.commands (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_commands(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::projects::CommandList, Refusal> {
+        self.caller.serve(
+            &projects::COMMANDS,
+            project,
+            |project| projects::check_commands_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .commands(&host, self.caller.plugin(), project)
+            },
+            projects::check_commands_output,
         )
     }
 

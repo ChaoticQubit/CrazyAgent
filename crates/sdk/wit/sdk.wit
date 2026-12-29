@@ -2128,6 +2128,33 @@ interface projects-types {
     tested,
   }
 
+  enum command-problem {
+    part-of-longer-command,
+    too-long,
+    line-break,
+    hidden-character,
+    look-alike-character,
+    chaining,
+    redirect,
+    variable,
+    substitution,
+    backslash,
+    wildcard,
+    comment,
+    history,
+    open-quote,
+    leading-dash,
+    assignment,
+    keyword,
+    not-a-program,
+  }
+
+  enum command-mode {
+    type-and-run,
+    type-only,
+    off,
+  }
+
   type home-pick = u64;
 
   record project-view {
@@ -2227,6 +2254,17 @@ interface projects-types {
     proposal-version: u64,
   }
 
+  record project-command {
+    text: string,
+    problem: option<command-problem>,
+  }
+
+  record command-list {
+    items: list<project-command>,
+    mode: command-mode,
+    version: u64,
+  }
+
   record projects-changed {
     changed: bool,
   }
@@ -2236,6 +2274,7 @@ interface projects {
   use sdk-types.{refusal};
   use projects-types.{
     card-page,
+    command-list,
     found-page,
     home-pick,
     home-status,
@@ -2290,6 +2329,8 @@ interface projects {
   overview-refresh: func(project: string) -> result<_, refusal>;
 
   overview: func(project: string) -> result<projects-overview, refusal>;
+
+  commands: func(project: string) -> result<command-list, refusal>;
 
   overview-save: func(
     project: string,
