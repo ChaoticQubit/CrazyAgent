@@ -41,7 +41,7 @@ impl App {
     /// and whether it is open.
     pub(crate) fn sections(&self) -> Vec<(Item, String, bool)> {
         match &self.route {
-            Route::Home => Vec::new(),
+            Route::Home | Route::Clone => Vec::new(),
             Route::Project { tab: open, .. } => self.project_sections(open),
             Route::Settings { area: open } => {
                 let areas = self.places.groups.iter().flat_map(|group| &group.areas);
@@ -61,8 +61,8 @@ impl App {
         }
     }
 
-    /// The project tabs that have a page, each with whether it is the open one. Input: the
-    /// open tab.
+    /// The project tabs that have a page, each with whether it is the open one: every section
+    /// of a project's Settings has the Settings tab open. Input: the open tab.
     pub(super) fn project_sections(&self, open: &str) -> Vec<(Item, String, bool)> {
         let mut found: Vec<(Item, String, bool)> = Vec::new();
         for row in self.places.rows.iter().filter(|row| row.slot == "tabs") {
@@ -74,7 +74,8 @@ impl App {
             let item = Item::Tab(tab.to_owned());
             if self.places.rows.iter().any(placed) && found.iter().all(|(other, ..)| *other != item)
             {
-                found.push((item, row.label.clone(), tab == open));
+                let open = tab == open || (tab == "settings" && open.starts_with("settings-"));
+                found.push((item, row.label.clone(), open));
             }
         }
         found

@@ -1,6 +1,8 @@
 events "Follow your agents starting and stopping"
 
 type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64 }
+type Activity { at_ms: u64, agent: text, kind: text, goal: text, text: text }
+type ActivityList { items: list<Activity>, more: bool }
 type AgentList { items: list<Agent>, more: bool }
 type AgentCount { project: text, running: u32 }
 type AgentCounts { items: list<AgentCount>, more: bool }
@@ -18,7 +20,7 @@ type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 enum DiffStatus { added, deleted, modified, renamed, copied }
 type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32 }
 type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes }
-type GivenText { chunks: list<text>, more: bool }
+type GivenText { chunks: list<text>, more: bool, unsent: bool }
 capability agent_desk.start(project: text, harness: text, task: text) -> Agent
   tier: t2
   needs: agent_desk.write
@@ -171,3 +173,8 @@ capability agent_desk.remove_leftover(project: text, name: text) -> unit
   access: write
   confirm: owner
   words: "Remove agent work and commit your own files"
+capability agent_desk.activity(project: text, after: u32) -> ActivityList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"

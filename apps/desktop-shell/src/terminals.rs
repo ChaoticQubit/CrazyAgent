@@ -71,6 +71,15 @@ pub enum Target {
     Session { project: String, harness: String },
     /// A login shell confined to a project.
     Shell { project: String },
+    /// A new shell of a project with one command of its Install and use tab typed into it.
+    /// The command is named by the list's version, its place there and the digest of the
+    /// plan the owner confirmed; no text of it comes from the page.
+    Command {
+        project: String,
+        version: u64,
+        line: u32,
+        digest: String,
+    },
     /// A terminal that is already open, seen again.
     Open { terminal: String },
 }
@@ -78,6 +87,14 @@ pub enum Target {
 /// Whether a text the page sent is a plain name: 1 to `most` bytes with no control character.
 fn plain(text: &str, most: usize) -> bool {
     !text.is_empty() && text.len() <= most && !text.chars().any(char::is_control)
+}
+
+/// Whether a text is a SHA-256 digest in lowercase hex.
+fn is_digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 impl Target {
@@ -121,6 +138,18 @@ impl Target {
                 checked(project),
                 Some(json!({ "do": "shell", "project": project, "rows": rows, "cols": cols })),
             ),
+            Self::Command {
+                project,
+                version,
+                line,
+                digest,
+            } => (
+                checked(project) && is_digest(digest),
+                Some(json!({
+                    "do": "command", "project": project, "version": version, "line": line,
+                    "digest": digest, "rows": rows, "cols": cols,
+                })),
+            ),
             Self::Open { terminal } => (checked(terminal), None),
         };
         if valid {
@@ -138,7 +167,8 @@ impl Target {
             Self::Project { project, .. }
             | Self::Attach { project, .. }
             | Self::Session { project, .. }
-            | Self::Shell { project } => Some(project),
+            | Self::Shell { project }
+            | Self::Command { project, .. } => Some(project),
             Self::Agent { project, .. } => project.as_deref(),
             Self::Open { .. } => None,
         }
@@ -199,7 +229,7 @@ impl Terminals {
             title,
             view,
             project: target.project().map(str::to_owned),
-            shell: matches!(target, Target::Shell { .. }),
+            shell: matches!(target, Target::Shell { .. } | Target::Command { .. }),
         };
         held.insert(terminal.to_owned(), listed);
     }
@@ -260,6 +290,69 @@ fn refusal(reply: &Value) -> Option<String> {
                 .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
     });
     Some(shaped.unwrap_or("host_reply_malformed").to_owned())
+}
+
+/// What the owner is shown of one command before it runs, and the digest that confirms it.
+#[derive(Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Plan {
+    pub line: String,
+    pub folder: String,
+    pub access: String,
+    pub network: String,
+    pub mode: String,
+    pub digest: String,
+}
+
+/// The most bytes of a command's line and of a project folder's path.
+const LINE_BYTES_MAX: usize = 512;
+const FOLDER_BYTES_MAX: usize = 4096;
+
+/// The plan in a reply of the host, taken only when the sheet can say all of it.
+///
+/// # Errors
+///
+/// The host's refusal code, or `host_reply_malformed` for a line that is not 1 to 512
+/// printable ASCII bytes, an empty or too long folder, an unknown access level, network or
+/// mode, or a digest that is not one.
+pub fn plan_of(reply: &Value) -> Result<Plan, String> {
+    if let Some(code) = refusal(reply) {
+        return Err(code);
+    }
+    let malformed = || "host_reply_malformed".to_owned();
+    let plan = Plan::deserialize(&reply["plan"]).map_err(|_| malformed())?;
+    let line = (1..=LINE_BYTES_MAX).contains(&plan.line.len())
+        && plan.line.bytes().all(|byte| (b' '..=b'~').contains(&byte));
+    let said = matches!(plan.access.as_str(), "sandboxed" | "full")
+        && matches!(plan.network.as_str(), "open" | "https" | "none")
+        && matches!(plan.mode.as_str(), "type_and_run" | "type_only");
+    let folder = (1..=FOLDER_BYTES_MAX).contains(&plan.folder.len());
+    if line && said && folder && is_digest(&plan.digest) {
+        Ok(plan)
+    } else {
+        Err(malformed())
+    }
+}
+
+/// Asks the host for its plan of one command of a project.
+///
+/// # Errors
+///
+/// As [`plan_of`], or the reason the host could not be asked.
+pub async fn plan_host(
+    session: &Session,
+    project: &str,
+    version: u64,
+    line: u32,
+) -> Result<Plan, String> {
+    if !plain(project, NAME_BYTES_MAX) {
+        return Err("terminal_target_invalid".to_owned());
+    }
+    let action =
+        json!({ "do": "command_plan", "project": project, "version": version, "line": line });
+    let reply = ask(session, Phase::Act, &action)
+        .await
+        .map_err(|lost| lost.code().to_owned())?;
+    plan_of(&reply)
 }
 
 /// What the host's opening answered: the terminal's id, and whether its program already

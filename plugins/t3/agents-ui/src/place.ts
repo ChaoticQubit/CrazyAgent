@@ -1,0 +1,86 @@
+import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
+import { given } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
+import { actionable, button, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { SESSION_TASK, chip, named, ranWith } from "./list.ts";
+import { follow, shown, transcript } from "./output.ts";
+import type { Transcript } from "./output.ts";
+
+/** What is shown beside the list: the agent, or none before the project's own terminal ever
+ * ran, whether it is that terminal, what stops one from starting, and whether every
+ * place is taken, when Stop is on the rows. */
+export type Shown = {
+  readonly agent: Agent | undefined; readonly session: boolean; readonly block: Tree | null;
+  readonly desktop: boolean; readonly full: boolean; readonly unserved: ReadonlySet<string>; readonly turn: number;
+};
+
+const CLOSED: { readonly [state: string]: string } = {
+  accepted: "Its changes were accepted.",
+  discarded: "Its changes were discarded.",
+};
+const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+const box = (handle: string, title: string): Tree =>
+  el({ kind: "desktop_only", feature: "terminal", title, handle });
+
+const blank = (): Tree => text("");
+
+/** The line over what is shown: the agent's name, its state, what it runs with and one button.
+ * It always holds four parts, so the terminal after it keeps its place in the page and is not
+ * drawn anew. Inputs: the agent, or none, whether every place is taken and now. Output: the
+ * line. */
+function head(agent: Agent | undefined, full: boolean, now: number): Tree {
+  if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
+  const over = agent.state === "stopped" || agent.state === "finished";
+  const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
+    : over && agent.task !== SESSION_TASK && actionable(agent.project)
+      ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
+  return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
+}
+
+/** The transcript of an agent with no screen, read on while it runs, and the way to write to
+ * it. Inputs: the host, the agent, what is shown and the transcripts read so far. */
+async function printed(host: Host, agent: Agent, place: Shown, read: Map<string, Transcript>): Promise<Tree[]> {
+  const held = read.get(agent.id) ?? transcript();
+  if (agent.state !== "running") {
+    const start = place.unserved.has(agent.harness) || !actionable(agent.id) ? [] : [row(button("Start again", `restart:${agent.id}`))];
+    return [...start, ...(held.entries.length === 0 ? [] : [shown(held)])];
+  }
+  read.set(agent.id, held);
+  await follow(host, agent.id, held);
+  if (!actionable(agent.id)) return [shown(held)];
+  const field = `message.${place.turn}`;
+  return [shown(held), el(
+    { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
+    el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
+  )];
+}
+
+/** Draws the picked agent: its live terminal on the desktop, its transcript when it has no
+ * screen, how it ended, or what stops the project's terminal from starting. Inputs: the
+ * bound host, what is shown, the transcripts read so far and now. Output: the tree. */
+export async function placeOf(host: Host, place: Shown, read: Map<string, Transcript>, now: number): Promise<Tree> {
+  const { agent, session, block, desktop } = place;
+  const top = head(agent, place.full, now);
+  const closed = agent === undefined ? undefined : CLOSED[agent.state];
+  if (closed !== undefined) return stack(top, text(closed, "muted"));
+  if (agent !== undefined && !agent.terminal) return stack(top, ...await printed(host, agent, place, read));
+  if (!desktop) return stack(top, text("This agent works in a terminal. Open the desktop app to see it.", "muted"));
+  if (agent?.state !== "running" && block !== null) return stack(top, block);
+  const handle = session || agent === undefined ? "session" : agent.id;
+  return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
+}
+
+/** The task of an agent whose program was not ready for it in time, to copy into its
+ * terminal. Inputs: the bound host and the shown agent. Output: the note, or nothing. */
+export async function untyped(host: Host, agent: Agent | undefined): Promise<Tree[]> {
+  if (agent?.state !== "running" || !agent.terminal || agent.task === SESSION_TASK || !actionable(agent.id)) return [];
+  const read = await given(host, agent.id);
+  if (!read.ok || !read.value.unsent) return [];
+  return [stack(
+    el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed: copy it into the terminal.", tone: "warning" }),
+    el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
+    row(button("Done", `typed:${agent.id}`)),
+  )];
+}

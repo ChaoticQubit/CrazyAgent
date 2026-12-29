@@ -1,9 +1,10 @@
 use super::{CONFIRMED, PERMISSIONS, UI_PERMISSIONS, ui_held};
+use crate::generated::permissions::BUNDLED_GRANTS;
 use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
 /// owner's confirmation: each with exactly those verbs and why a screen may call them.
-const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 5] = [
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 6] = [
     (
         "agent_desk.write",
         &[
@@ -54,6 +55,11 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 5] = [
         ],
         "signing this app in and out; the code is approved on GitHub's own page and a token is \
          pasted into the frame's sheet",
+    ),
+    (
+        "github.clone",
+        &["github.repos_load"],
+        "lists the signed-in account's repositories and changes nothing",
     ),
     (
         "projects.write",
@@ -152,4 +158,33 @@ fn a_ui_manifest_gets_the_github_sign_in_and_nothing_else_that_writes() {
             "github.sign_out",
         ]
     );
+}
+
+#[test]
+fn cloning_has_a_screen_word_of_its_own_held_by_the_github_page_and_home() {
+    let mut cloning: Vec<&str> = PERMISSIONS
+        .iter()
+        .filter(|row| row.needs == "github.clone")
+        .map(|row| row.name)
+        .collect();
+    cloning.sort_unstable();
+    assert_eq!(
+        cloning,
+        [
+            "github.clone",
+            "github.clone_status",
+            "github.repos",
+            "github.repos_load"
+        ]
+    );
+    assert!(
+        CONFIRMED.contains(&"github.clone"),
+        "a clone asks the owner"
+    );
+    let holders: Vec<&str> = BUNDLED_GRANTS
+        .iter()
+        .filter(|grant| grant.permissions.contains(&"github.clone"))
+        .map(|grant| grant.plugin)
+        .collect();
+    assert_eq!(holders, ["github-ui", "projects-ui"]);
 }

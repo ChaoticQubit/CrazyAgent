@@ -45,6 +45,10 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::questions::Provide::dismiss_many(questions, "plugin", Vec::new()).map(drop),
     );
     seen(
+        sdk::generated::agents::Provide::activity(none.agents, "plugin", String::new(), 0)
+            .map(drop),
+    );
+    seen(
         sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
     );
     agents_absent::calls(&none, &seen);
@@ -161,6 +165,14 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     project_policy_absent::calls(&none, &seen);
+    seen(
+        sdk::generated::project_policy::Provide::shell(
+            none.project_policy,
+            "plugin",
+            String::new(),
+        )
+        .map(drop),
+    );
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
     seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
     seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
@@ -382,6 +394,11 @@ fn each_none_provider_answers_provider_absent() {
         )
         .map(drop),
     );
+    seen(sdk::generated::model_store::Provide::limit_reads(none.model_store, "plugin").map(drop));
+    seen(sdk::generated::model_store::Provide::ask_limits(
+        none.model_store,
+        "plugin",
+    ));
     seen(
         sdk::generated::model_store::Provide::set_reset(
             none.model_store,
@@ -596,5 +613,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 142);
+    assert_eq!(kernel, 146);
 }

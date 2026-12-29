@@ -1,4 +1,4 @@
-import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
+import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import { createRepository, repository } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { adopt, home, saveSetup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
@@ -8,6 +8,7 @@ import { actionable, button, clean, el, heading, row, stack, text } from "../../
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
+import { blocker } from "./reasons.ts";
 import { startInput } from "./runs.ts";
 import { start } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 
@@ -177,13 +178,12 @@ async function firstCommit(host: Host, project: string): Promise<boolean> {
   return state === "ready" || (await createRepository(host, project, commit, left_out, digest)).ok;
 }
 
-async function finish(host: Host, draft: Draft, project: Added): Promise<Flow> {
-  const pool = chosenPool(draft);
-  const pooled = pool === null ? null : await assignPool(host, project.id, pool);
+async function finish(host: Host, draft: Draft, project: Added, pooled: Result<unknown> | null): Promise<Flow> {
   const note = pooled === null || pooled.ok ? "" : problem("The project was added, but its pool wasn't saved.", pooled.refusal);
   const committed = await firstCommit(host, project.id);
   const wanted = draft.research.length > 0;
-  const researched = wanted && committed && pooled !== null && pooled.ok
+  const researched = wanted && committed && chosenPool(draft) !== null && pooled?.ok === true
+    && await blocker(host, project.id) === null
     && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
   return { step: "created", id: project.id, name: project.name, missed, note, open: true };
@@ -203,17 +203,18 @@ async function create(host: Host, draft: Draft, made: string | null, added: Adde
     if (!adopted.ok) return back(problem("Couldn't add the project.", adopted.refusal), draft.name, null);
     project = { id: adopted.value.id, name: adopted.value.name };
   }
+  const pooled = draft.pool === "" ? null : await assignPool(host, project.id, chosenPool(draft));
   const saved = await saveSetup(host, project.id, fields(draft));
   if (!saved.ok) {
     const why = problem("", saved.refusal);
     return back(clean(`${project.name} was added, but its details weren't saved. ${why}`.trim()), made, project);
   }
-  return finish(host, draft, project);
+  return finish(host, draft, project, pooled);
 }
 
 /** Opens, closes or submits New project. One submit makes the folder through the frame's own
- * sheet, adds it as a project, saves its setup, puts it in the chosen pool, asks for its
- * first commit and starts the research left on. The first submit that adds the project is
+ * sheet, adds it as a project, puts it in the chosen pool or, with Choose later, in none, saves
+ * its setup, asks for its first commit and starts the research left on. The first submit that adds the project is
  * the only one that can: later ones go on with it. Inputs: the bound host, the action id and
  * the named inputs. Output: none. */
 export async function createAct(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {

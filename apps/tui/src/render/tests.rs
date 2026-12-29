@@ -948,6 +948,21 @@ fn a_chart_draws_its_numbers_as_a_table() {
 }
 
 #[test]
+fn a_meter_draws_its_label_and_words_on_one_line() {
+    let meter = Component::Meter {
+        label: "Weekly".to_owned(),
+        percent: 88,
+        text: "88% used".to_owned(),
+        tone: Tone::Warning,
+    };
+    let drawn: Vec<String> = leaf_lines(&meter, 40, &plain(), &UNICODE)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(drawn, ["Weekly: 88% used"]);
+}
+
+#[test]
 fn a_menu_and_a_fold_are_drawn_as_a_title_over_their_children() {
     let button = Component::Button {
         label: "inside".into(),

@@ -181,6 +181,19 @@ impl Rig {
             .collect()
     }
 
+    /// The block, the reason and whether Retry is offered, of each held run.
+    fn reasons(&self) -> Vec<(String, String, bool)> {
+        self.store()
+            .write(&workflow::RESUME, |host| {
+                crazyagent_plugin_workflow::recovery::recovery_banner(host, PROJECT)
+            })
+            .expect("the banner")
+            .runs
+            .into_iter()
+            .map(|run| (run.block, run.reason, run.retry))
+            .collect()
+    }
+
     /// The saved and proposed texts: each overview tab's proposal, then the roadmap's.
     fn proposals(&self) -> (Vec<(OverviewTabId, String)>, Option<String>) {
         let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
@@ -372,6 +385,59 @@ fn research_and_planning_end_in_overview_and_roadmap_proposals() {
     assert_eq!(rig.bindings().all().count(), 0);
 }
 
+fn planner_held(reason: &str) -> Vec<(String, String, bool)> {
+    vec![("planner".to_owned(), reason.to_owned(), true)]
+}
+
+#[test]
+fn a_refused_start_names_its_code_on_the_held_run() {
+    for (refusal, held) in [
+        ("agents_project_no_pool", "agents_project_no_pool"),
+        ("token sk-abc: refused", "workflow_run_failed"),
+    ] {
+        let rig = Rig::new();
+        let fake = Arc::new(Fake::default());
+        *fake.refusing.lock().unwrap() = Some(refusal);
+        rig.start("planning", &[]);
+        rig.runner(fake).pass(&rig.store()).expect("a pass");
+        assert_eq!(rig.reasons(), planner_held(held));
+    }
+}
+
+#[test]
+fn a_reply_of_the_wrong_shape_names_what_it_lacks() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    fake.output.lock().unwrap().insert(
+        "ag-0".to_owned(),
+        b"{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"words\"}\n".to_vec(),
+    );
+    rig.start("planning", &[]);
+    let mut runner = rig.runner(fake);
+    runner.pass(&rig.store()).expect("a pass");
+    runner.pass(&rig.store()).expect("a pass");
+    assert_eq!(rig.reasons(), planner_held("workflow_reply_has_no_roadmap"));
+}
+
+#[test]
+fn a_failed_item_is_still_named_when_a_later_item_succeeds() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    for (agent, subtype) in [("ag-0", "error_during_execution"), ("ag-1", "success")] {
+        fake.output.lock().unwrap().insert(
+            agent.to_owned(),
+            format!("{{\"type\":\"result\",\"subtype\":\"{subtype}\",\"result\":\"facts\"}}\n")
+                .into_bytes(),
+        );
+    }
+    rig.start("research", &["market_research", "competitor_research"]);
+    let mut runner = rig.runner(fake);
+    runner.pass(&rig.store()).expect("a pass");
+    runner.pass(&rig.store()).expect("a pass");
+    let reasons: Vec<String> = rig.reasons().into_iter().map(|held| held.1).collect();
+    assert_eq!(reasons, ["workflow_agent_reported_an_error"]);
+}
+
 #[test]
 fn an_agent_that_dies_fails_the_step_and_recovery_holds_the_run() {
     let host = Host::new(DIES);
@@ -379,7 +445,10 @@ fn an_agent_that_dies_fails_the_step_and_recovery_holds_the_run() {
     rig.start("planning", &[]);
     let mut runner = rig.runner(host.agents());
     rig.until(&mut runner, |rig| !rig.held().is_empty());
-    assert_eq!(rig.held(), ["planner"]);
+    assert_eq!(
+        rig.reasons(),
+        planner_held("workflow_agent_ended_without_a_result")
+    );
 }
 
 #[test]

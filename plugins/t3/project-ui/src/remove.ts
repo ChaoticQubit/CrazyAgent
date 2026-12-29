@@ -1,6 +1,6 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { remove } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf } from "./common.ts";
 
@@ -19,29 +19,29 @@ let removed = false;
 let trashed = false;
 let note = "";
 
-/** Forgets what the last removal left. Input: none. Output: none. */
-export function forgetRemove(): void {
-  removed = false;
-  trashed = false;
-  note = "";
-}
-
-/** The page in place of a removed project's settings, or null while the project is there.
- * Input: none. Output: the tree or null. */
-export function removedPage(): Tree | null {
-  if (!removed) return null;
+function gone(): Tree {
   const left = trashed ? "Its folder is in the Trash." : "Its folder stays on disk.";
   return stack(el({ kind: "empty", text: `Project removed. ${left}` }), button("Back to Home", "go:home"));
 }
 
-/** The remove section of the settings. Input: none. Output: the section's tree. */
-export function removeSection(): Tree {
+/** The Remove project section, or what is left to say once the project is removed. Input: none.
+ * Output: the section's tree. */
+export async function removeSection(): Promise<Tree> {
+  if (removed) return gone();
   return stack(
     heading("Remove project"),
     text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
-    text("Removing keeps the project folder on disk, with every file in it. Moving it to the Trash takes the folder too; you can put it back from the Trash.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    row(button("Remove from dashboard (keep files)", "remove"), button("Move folder to Trash", "trash")),
+    el(
+      { kind: "card" },
+      text("The project folder stays on disk, with every file in it."),
+      button("Remove from dashboard (keep files)", "remove"),
+    ),
+    el(
+      { kind: "card" },
+      text("The project folder goes too. You can put it back from the Trash."),
+      button("Move folder to Trash", "trash", [], { look: "danger" }),
+    ),
   );
 }
 

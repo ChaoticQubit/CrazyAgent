@@ -37,6 +37,8 @@ export const PAGE_MAIN = "main";
 export const SPLIT_RATIO_MIN = 10;
 /** The largest share, in percent, a split gives its first child. */
 export const SPLIT_RATIO_MAX = 90;
+/** The largest share, in percent, a meter shows. */
+export const PERCENT_MAX = 100;
 /** The most columns one grid may set its children in. */
 export const GRID_COLUMNS_MAX = 4;
 /** The most series one chart may stack. */
@@ -248,6 +250,10 @@ function component(value: Component, at: number): void {
     case "split":
       if (value.ratio < SPLIT_RATIO_MIN || value.ratio > SPLIT_RATIO_MAX) refuse("ui_bad_ratio", at);
       return;
+    case "meter":
+      if (value.percent > PERCENT_MAX) refuse("ui_bad_ratio", at);
+      text(value.label, at);
+      return text(value.text, at);
     case "table": return table(value.columns, value.rows, at);
     case "chart": return chart(value.title, value.series, value.bars, at);
     case "kv":

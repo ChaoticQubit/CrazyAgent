@@ -11,7 +11,7 @@ export const DRAWN_KINDS = Object.freeze([
   "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message", "icon", "chart",
+  "diff", "message", "icon", "chart", "meter",
 ]);
 
 const NOTICE_ICONS = Object.freeze({ warn: "triangle-alert", info: "info", ok: "circle-check", danger: "circle-alert" });
@@ -19,6 +19,7 @@ const GAP_CLASS_MAX = 6;
 const DEPTH_GUARD = 64;
 const BUTTON_ICON = 15;
 const NAME_WORDS = 64;
+const NUMBER = /^(?:[$<~]*\d[\d.,]*\s?[KMBT%]?|None)$/u;
 const WORKING = /^(Running|Signing in\.\.\.|Starting|Thinking\.\.\.|Writing|Working|Installing|Reading|Downloading|Adding|Checking|Finishing|Deleting|Agent is updating|Agent is fixing conflicts with main)$/u;
 const NOT_READY_BODY = "This part of CrazyAgent's engine isn't in this build yet. Nothing here is saved or shown until it is.";
 
@@ -113,8 +114,34 @@ function keyList(key, component) {
   });
 }
 
+/** The class of each table column: "num" when it has a number and holds nothing else, so its
+ * digits line up. Input: the component. Output: the classes in column order. */
+function columnClasses({ columns, rows }) {
+  return columns.map((_, at) => {
+    const cells = rows.map((row) => row.cells[at]);
+    return cells.some((cell) => /\d/u.test(cell)) && cells.every((cell) => NUMBER.test(cell)) ? "num" : "";
+  });
+}
+
+/** One share of a whole: its label and the words that say it over a bar that long, which a
+ * screen reader skips since the words hold the same. Inputs: the key and the component. */
+function meter(key, { label, percent, text, tone }) {
+  invariant(percent >= 0 && percent <= 100, "a meter shows a share of at most a hundred");
+  return h("div", key, "ui-meter", {
+    kids: [
+      h("span", "label", "ui-meter-label", { text: label }),
+      h("span", "text", "ui-meter-text", { text }),
+      h("span", "track", "ui-meter-track", {
+        attrs: { "aria-hidden": "true" },
+        kids: [h("i", "fill", `ui-meter-${badgeTone(tone)}`, { style: { width: `${percent}%` } })],
+      }),
+    ],
+  });
+}
+
 function table(key, component) {
-  const head = component.columns.map((column, at) => h("th", `th${at}`, "", { text: column.label }));
+  const classes = columnClasses(component);
+  const head = component.columns.map((column, at) => h("th", `th${at}`, classes[at], { text: column.label }));
   const seen = new Map();
   const rows = component.rows.map((row) => {
     const { cls, parts } = rowParts(row.action);
@@ -122,7 +149,7 @@ function table(key, component) {
     return h("tr", numbered(seen, name), cls, {
       ...parts,
       loose: row.action ? null : "row",
-      kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, "", { text: cell })),
+      kids: row.cells.map((cell, cellAt) => h("td", `c${cellAt}`, classes[cellAt], { text: cell })),
     });
   });
   return h("table", key, "ui-table", {
@@ -295,6 +322,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "table": return table(key, component);
     case "chart": return chart(key, component);
     case "kv": return kv(key, component);
+    case "meter": return meter(key, component);
     case "desktop_only":
       if (component.feature === "terminal") {
         return h("section", key, "terminal-box", {

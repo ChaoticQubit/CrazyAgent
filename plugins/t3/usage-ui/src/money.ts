@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { money, setMoney } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { MoneySettings } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { el } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 export type Field = "main_number" | "prices" | "project_limits" | "spend_confirm" | "all_limited" | "resets_source";
@@ -32,11 +32,10 @@ export function segmented(id: string, label: string, options: readonly Option[],
   return el({ kind: "segmented", id, label, choices, selected, change: { id: action, inputs: [id] } });
 }
 
-/** One stored setting as a control, over its help line if it has one. Inputs: the field, its
- * name, the stored value and the help line. Output: the tree. */
-export function choice(field: Field, label: string, value: string, help = ""): Tree {
-  const control = segmented(field, label, OPTIONS[field], value, `money:${field}`);
-  return help === "" ? control : stack(control, text(help, "muted"));
+/** One stored setting as a control. Inputs: the field, its name and the stored value. Output:
+ * the control. */
+export function choice(field: Field, label: string, value: string): Tree {
+  return segmented(field, label, OPTIONS[field], value, `money:${field}`);
 }
 
 /** The line a refused save leaves, or nothing. */

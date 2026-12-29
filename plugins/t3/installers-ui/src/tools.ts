@@ -118,10 +118,10 @@ async function card(host: Host, one: Tool, waiting: readonly string[] | null): P
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
     })),
     ...(present
-      ? [
-        text(one.version === null ? "Version unknown." : clean(`Version ${one.version}.`)),
-        text(clean(`Found at ${one.path}`), "muted"),
-      ]
+      ? [el({ kind: "kv", rows: [
+        { key: "Version", value: one.version === null ? "Unknown" : clean(one.version), tone: "normal" },
+        { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
+      ] })]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
@@ -145,8 +145,7 @@ export async function toolSection(host: Host, onward = ""): Promise<Tree> {
   if (busy.length > 0) keepDrawing();
   const offer = waiting.ok && busy.length === 0 && cards.some((one) => one.missing);
   return stack(
-    heading("Tools"),
-    ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : []),
+    row(heading("Tools"), ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : [])),
     ...stallLines(busy, onward),
     ...cards.map((one) => one.tree),
   );

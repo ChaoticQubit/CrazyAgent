@@ -25,7 +25,7 @@ use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::layout::installed_layout;
-use crate::model_rows::ModelRows;
+use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
@@ -48,6 +48,8 @@ use crate::workflow_graphs::Graphs;
 use super::requests::refused;
 
 mod model_keys;
+#[cfg(unix)]
+mod owner_command;
 mod owner_pick;
 mod owner_trash;
 mod paste;
@@ -56,6 +58,8 @@ mod security;
 pub(crate) use model_keys::LeftKeys;
 pub(crate) use security::{SavedKeys, Security};
 
+#[cfg(test)]
+mod first_pool_tests;
 #[cfg(test)]
 mod model_keys_tests;
 #[cfg(test)]
@@ -280,6 +284,9 @@ impl Dispatch {
             && let Some(agents) = self.agents.as_deref()
         {
             agents.enforce_access();
+            if capability == PROJECT_REMOVE {
+                agents.forget_activity(input);
+            }
         }
         match turn.asked() {
             Some(asker) => asking(reply, asker, &paste::hosts_of(capability, input)),
@@ -288,9 +295,11 @@ impl Dispatch {
     }
 
     /// Serves one action of the owner's terminals. Input: the action. Output: the reply.
-    pub(super) fn terminal(&self, action: serde_json::Value) -> Vec<u8> {
+    pub(crate) fn terminal(&self, action: serde_json::Value) -> Vec<u8> {
         #[cfg(unix)]
-        return crate::agents::terminal::serve(self.agents.as_deref(), action);
+        return self
+            .command(&action)
+            .unwrap_or_else(|| crate::agents::terminal::serve(self.agents.as_deref(), action));
         #[cfg(not(unix))]
         {
             let _ = action;
@@ -432,12 +441,19 @@ impl Dispatch {
             gateway = gateway.confirming(confirmed);
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
+        let known = (capability == PROJECT_ADOPT)
+            .then(|| first_pool::projects(log.tx()))
+            .transpose()?;
         let output = call_wire(&host, capability, input)?;
         if capability == PROJECT_REMOVE {
-            project_policy::forget(&storage, input)?;
+            let removed = project_policy::forget(&storage, input)?;
+            first_pool::leave(log.tx(), &removed)?;
         }
-        if capability == PROJECT_ADOPT {
-            project_policy::start(&storage, &output)?;
+        if let Some(known) = known {
+            let added = project_policy::start(&storage, &output)?;
+            if !known.contains(&added) {
+                first_pool::join(log.tx(), &added)?;
+            }
         }
         Ok(output)
     }

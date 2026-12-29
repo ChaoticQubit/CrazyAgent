@@ -903,3 +903,20 @@ fn both_checkers_name_the_same_icons() {
     assert_eq!(named, crate::ICON_NAMES);
     assert!(crate::ICON_NAMES.is_sorted());
 }
+
+#[test]
+fn a_meter_is_a_leaf_the_tui_draws_and_holds_a_share_of_at_most_a_hundred() {
+    let meter = |percent: u8| {
+        component(json!({
+            "kind": "meter", "label": "Weekly", "percent": percent, "text": "used", "tone": "warning",
+        }))
+    };
+    assert!(!meter(0).is_container());
+    assert_eq!(meter(100).tui_form(), TuiForm::Drawn);
+    for (percent, refused) in [(0, false), (100, false), (101, true), (u8::MAX, true)] {
+        let reply = json!({ "page": { "root": 0, "nodes": [{ "component": meter(percent) }] }, "kinds": [] });
+        let checked = decode_reply(reply.to_string().as_bytes());
+        let code = checked.err().map(|refusal| refusal.code);
+        assert_eq!(code, refused.then_some("ui_bad_ratio"), "{percent}");
+    }
+}

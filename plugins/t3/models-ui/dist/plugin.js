@@ -9,6 +9,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -36,7 +39,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m1 = (() => {
@@ -662,6 +665,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -960,6 +1005,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -970,7 +1035,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m5 = (() => {
@@ -1320,9 +1385,13 @@ const doneWith = (account        , name        , line        )       =>
   ({ kind: "done", account, name, line, pool: { kind: "offer" } });
 
 async function pooled(host      , at                                 )                           {
-  if (at.pool.kind === "offer") return [row(button("Add to a pool", "add-pool-open"))];
   if (at.pool.kind === "added") return [text(`Added to ${clean(at.pool.name)}.`, "success")];
   const read = await pools(host);
+  if (at.pool.kind === "offer") {
+    const held = read.ok ? read.value.pools.find((pool) => pool.members.includes(at.account)) : undefined;
+    return held === undefined ? [row(button("Add to a pool", "add-pool-open"))]
+      : [text(`Added to ${clean(held.name)}.`, "success")];
+  }
   if (!read.ok) return [el({ kind: "notice", text: "Couldn't load pools.", tone: "danger" })];
   const open = read.value.pools
     .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));
@@ -1994,6 +2063,8 @@ const { allAccounts, andList, failed, field, form, hint, note, picker, pickRefus
 const { retrySection, saveRetry } = __m12;
 const { ELSEWHERE } = __m5;
 const MEMBERS_MAX = 15;
+const FIRST_POOL = "first-pool";
+const MADE = "CrazyAgent made this pool when you had one account, and you can rename it, change its accounts or delete it.";
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
 let selected                = null;
@@ -2127,6 +2198,7 @@ function detail(
   return stack(
     heading(clean(pool.name)),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
+    ...(pool.id === FIRST_POOL ? [hint(MADE)] : []),
     ...(confirming === pool.id ? [confirmDelete(pool)] : []),
     form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
     ...order,

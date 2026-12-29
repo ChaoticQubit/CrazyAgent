@@ -19,8 +19,8 @@ use kernel_security::secret::SecretString;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
-    CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
+    self, Accepted, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
+    ChangeList, CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
 };
 use sdk::launch::Role;
 
@@ -30,6 +30,7 @@ use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
+mod activity;
 mod began;
 mod brief;
 mod briefed;
@@ -72,6 +73,7 @@ use account_home::Credential;
 pub(crate) use account_home::{
     STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in,
 };
+use activity::{Event, Stop};
 use briefed::Given;
 use channel::Channel;
 use desk::Desk;
@@ -112,6 +114,12 @@ pub(crate) static SEQ: AtomicU64 = AtomicU64::new(1 << 32);
 pub trait Projects: Send + Sync {
     /// The folder of a project. Input: the project id. Output: the folder, when known.
     fn root(&self, project: &str) -> Option<PathBuf>;
+
+    /// Whether the host no longer lists a project. Input: the project id. Output: true only
+    /// when that is known, not for a folder that cannot be reached.
+    fn removed(&self, project: &str) -> bool {
+        self.root(project).is_none()
+    }
 
     /// The project's saved read and hidden folders, as `project_policy::launch_paths`
     /// answers them. Input: the project id. Output: them, or the refusal, on which no agent
@@ -227,7 +235,7 @@ impl AgentCaps {
     ) -> io::Result<Self> {
         let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
         kept::sweep(layout.state_root(), &records);
-        Ok(Self {
+        let caps = Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
             runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
@@ -243,7 +251,9 @@ impl AgentCaps {
                 shells: terminal::Shells::new(),
                 closing: false,
             }),
-        })
+        };
+        caps.settle_cut_off();
+        Ok(caps)
     }
 
     /// Gives every agent started from here the owner's instructions. Input: the desk that
@@ -422,7 +432,7 @@ impl AgentCaps {
             }
             let written = Self::record(held, &id).and_then(|mut record| {
                 record.state = state;
-                Self::put(held, record)
+                Self::put_stopping(held, record, Some(Stop::Failed))
             });
             kept = kept.and(written);
         }
@@ -509,7 +519,7 @@ impl AgentCaps {
             ended = ended.and(self.end_run(shell.run.0, shell.run.1));
         }
         for id in running {
-            ended = ended.and(self.halt(&mut held, &id));
+            ended = ended.and(self.halt_for(&mut held, &id, Some(Stop::Closed)));
         }
         held.closing = ended.is_ok();
         ended
@@ -525,8 +535,14 @@ impl AgentCaps {
         }
     }
 
-    /// Ends an agent's harness, removes its run files and gives its account back.
+    /// Stops an agent as the owner does.
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        self.halt_for(held, id, Some(Stop::Owner))
+    }
+
+    /// Ends an agent's harness, removes its run files and gives its account back. Inputs:
+    /// what is held, the agent and why its run stops, none inside an act with its own row.
+    fn halt_for(&self, held: &mut Held, id: &str, stop: Option<Stop>) -> Result<(), Refusal> {
         let reaped = self.reap(held);
         let mut ended = Ok(());
         if let Some(live) = held.live.remove(id) {
@@ -552,15 +568,78 @@ impl AgentCaps {
         let mut record = Self::record(held, id)?;
         if record.state == State::Running {
             record.state = State::Stopped;
-            Self::put(held, record)?;
+            Self::put_stopping(held, record, stop)?;
         }
         ended.and(reaped)
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
+        Self::put_stopping(held, record, None)
+    }
+
+    /// Saves a record, then tells the project's activity what changed.
+    fn put_stopping(held: &mut Held, record: Record, stop: Option<Stop>) -> Result<(), Refusal> {
+        let before = held.records.get(&record.id).cloned();
         held.records
-            .put(record)
-            .map_err(|_| failed("agents_record_write_failed"))
+            .put(record.clone())
+            .map_err(|_| failed("agents_record_write_failed"))?;
+        if let Some(event) = before.and_then(|before| activity::change(&before, &record, stop)) {
+            Self::log_activity(held, &record, event);
+        }
+        Ok(())
+    }
+
+    /// Writes a row, unless the agent is an untouched session or a workflow run's.
+    fn log_activity(held: &Held, record: &Record, event: Event) {
+        if held.records.untouched(&record.id) || held.records.workflow(&record.id) {
+            return;
+        }
+        if let Some(state_root) = held.records.folder().parent() {
+            activity::note(state_root, record, event, now_ms());
+        }
+    }
+
+    /// Saves as stopped every agent an ended host left running, and tells of it once.
+    fn settle_cut_off(&self) {
+        let mut held = self.held();
+        for id in held.records.take_cut_off() {
+            if let Some(record) = held.records.get(&id).cloned()
+                && held.records.put(record.clone()).is_ok()
+            {
+                Self::log_activity(&held, &record, Event::Stopped(Stop::Crashed));
+            }
+        }
+    }
+
+    /// Keeps that the owner typed in a session, whose activity begins with the first time.
+    fn typed_in(held: &mut Held, id: &str) -> Result<(), Refusal> {
+        let first = held.records.untouched(id);
+        held.records
+            .set_untouched(id, false)
+            .map_err(|_| failed("agents_record_write_failed"))?;
+        if first
+            && let Some(record) = held.records.get(id)
+            && record.state == State::Running
+        {
+            Self::log_activity(held, record, Event::Started);
+        }
+        Ok(())
+    }
+
+    /// Removes a removed project's activity. Input: the `projects.remove` input envelope. A
+    /// project the host still has keeps it.
+    pub(crate) fn forget_activity(&self, input: &[u8]) {
+        #[derive(serde::Deserialize)]
+        struct Removed {
+            project: String,
+        }
+        let Ok(removed) = serde_json::from_slice::<Removed>(input) else {
+            return;
+        };
+        let _held = self.held();
+        if self.projects.removed(&removed.project) {
+            activity::forget(self.layout.state_root(), &removed.project);
+        }
     }
 }
 
@@ -634,7 +713,11 @@ impl agents::Provide for AgentCaps {
         let mut chunks = crazyagent_plugin_context::chunks(&kept);
         let more = chunks.len() > sdk::LIST_ITEMS_MAX;
         chunks.truncate(sdk::LIST_ITEMS_MAX);
-        Ok(GivenText { chunks, more })
+        Ok(GivenText {
+            chunks,
+            more,
+            unsent: typing::is_unsent(self.layout.state_root(), &id),
+        })
     }
 
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
@@ -720,7 +803,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.start_again(&id)
+        self.start_again(&mut self.held(), &id)
             .inspect_err(|refusal| start_refused("restart", refusal))
     }
 
@@ -807,6 +890,17 @@ impl agents::Provide for AgentCaps {
         Ok(Self::listed(&held, &project, after, |record| {
             !at_work(record)
         }))
+    }
+
+    fn activity(
+        &self,
+        _: &'static str,
+        project: String,
+        after: u32,
+    ) -> Result<ActivityList, Refusal> {
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        Ok(activity::page(self.layout.state_root(), &project, after))
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -929,7 +1023,7 @@ impl AgentCaps {
             .map(|(id, _)| id.clone())
             .collect();
         for id in agents {
-            if let Err(refusal) = self.halt(&mut held, &id) {
+            if let Err(refusal) = self.halt_for(&mut held, &id, Some(Stop::Access)) {
                 eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
             }
         }
@@ -990,30 +1084,29 @@ impl AgentCaps {
 
     /// Starts the harness of an agent that is neither accepted nor discarded again. Input:
     /// its id. Output: nothing, or the refusal.
-    fn start_again(&self, id: &str) -> Result<(), Refusal> {
-        let mut held = self.held();
-        let record = Self::record(&held, id)?;
+    fn start_again(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        let record = Self::record(held, id)?;
         if matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_already_closed"));
         }
         if record.task == terminal::SESSION_TASK {
             return Err(rejected("agents_terminal_only"));
         }
-        self.halt(&mut held, id)?;
+        self.halt_for(held, id, None)?;
         let picked = self
             .accounts
             .pick(&record.harness, &record.project, &record.task)
             .map_err(failed)?;
-        let mut record = Self::record(&held, id)?;
+        let mut record = Self::record(held, id)?;
         record.account = picked.id;
         record.terminal = false;
         record.started_ms = now_ms();
-        if let Err(refusal) = self.launch(&mut held, &record, &picked, None) {
+        if let Err(refusal) = self.launch(held, &record, &picked, None) {
             self.accounts.release(picked.id);
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(&mut held, record)
+        Self::put(held, record)
     }
 
     /// The rest of a start once an account is picked: record, worktree, harness.

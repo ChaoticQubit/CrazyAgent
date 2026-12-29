@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+
+const RUNS = { page: "runs", target: { kind: "project", id: "p1" } };
+const claude = (path) => ok([{ id: "claude-code", path }]);
+const PICKED = ok({ account: "1" });
+const account = (signed_in) => ({
+  id: "1", provider: "claude", label: "Mine", limited: false, signed_in, five_hour: null, weekly: null,
+});
+const held = (items) => ok({ items, more: false });
+const stuck = (reason, retry = true) => ok({ runs: [{ run: "7", project: "p1", workflow: "planning", block: "planner", reason, retry }] });
+
+const open = (more = {}) => loadPlugin("projects-ui", {
+  "agent_desk.repository": ok({ state: "ready", files: 1, commit: [], left_out: [], digest: "d" }),
+  "workflow.runs": ok({ runs: [], more: false }),
+  "workflow.recovery": ok({ runs: [] }),
+  "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
+  "harness.list": claude("/bin/claude"),
+  "model.pick": PICKED,
+  "model.pools": ok({ pools: [] }),
+  "model.accounts": held([]),
+  ...more,
+});
+const page = async (plugin) => (await plugin.render(RUNS)).page;
+const called = (plugin, name) => plugin.calls.filter(([capability]) => capability === name);
+
+const POOL = "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.";
+
+for (const [reason, sentence, fix] of [
+  ["agents_project_no_pool", POOL, "go:settings:pools"],
+  ["agents_no_account", "No account in this project's pool is signed in for this harness. Check the pool's accounts.", "go:settings:pools"],
+  ["agents_sign_in_expired", "The account's sign-in has expired. Sign it in again under Settings, Accounts.", "go:settings:accounts"],
+  ["exec_program_missing", "Claude Code wasn't found on this computer.", "go:settings:harnesses"],
+  ["shared_folders_link", "A folder chosen for agents is now a link, so nothing started. Make it a real folder or choose the shared folders again.", "go:project:settings-sandbox:p1"],
+  ["agents_sandbox_refused", "The agent sandbox couldn't start, so the agent didn't.", null],
+  ["workflow_agent_ended_without_a_result", "The agent stopped before it replied.", null],
+  ["workflow_agent_reported_an_error", "Claude Code reported an error instead of a reply.", null],
+  ["workflow_reply_has_no_roadmap", "The agent's reply had no roadmap.", null],
+  ["workflow_run_failed", "A step of this run failed.", null],
+  ["never_heard_of_it", "That didn't work (never_heard_of_it).", null],
+]) {
+  test(`a run failed with ${reason} says so in words, with what fixes it`, async () => {
+    const drawn = await page(await open({ "workflow.recovery": stuck(reason) }));
+    assert.ok(texts(drawn).includes(sentence), texts(drawn).join("|"));
+    assert.deepEqual(actions(drawn), ["run:retry:7", "run:dismiss:7", ...(fix === null ? [] : [fix])]);
+  });
+}
+
+for (const [name, fixtures, sentence, fix] of [
+  ["no harness", { "harness.list": claude(null) }, "Install Claude Code to run research and planning.", "go:settings:harnesses"],
+  ["no account", { "model.pick": refused("model_rows_pool") }, "Sign in to an account to start agents.", "go:settings:accounts"],
+  ["no pool", { "model.pick": refused("model_rows_pool"), "model.accounts": held([account(true)]) }, "No pool. Pick a pool to start.", "go:settings:pools"],
+  ["a signed-out account", { "model.pick": refused("model_pick_none"), "model.accounts": held([account(false)]) }, "Sign in to an account to start agents.", "go:settings:accounts"],
+]) {
+  test(`with ${name} nothing offers to start a run, and a stale press starts none`, async () => {
+    const plugin = await open({ "workflow.recovery": stuck("workflow_run_failed"), ...fixtures });
+    const drawn = await page(plugin);
+    assert.ok(texts(drawn).includes(sentence), texts(drawn).join("|"));
+    assert.deepEqual(actions(drawn), ["run:dismiss:7", fix]);
+    await plugin.act("run:planning:p1");
+    await plugin.act("run:retry:7");
+    assert.deepEqual([...called(plugin, "workflow.start"), ...called(plugin, "workflow.retry")], []);
+  });
+}
+
+test("a read that cannot answer leaves the start buttons", async () => {
+  const drawn = await page(await open({ "harness.list": refused(), "model.pick": refused("offline") }));
+  assert.deepEqual(actions(drawn), ["run:planning:p1"]);
+});
+
+test("Home names a project's failed run and why", async () => {
+  const plugin = await open({
+    "projects.cards": ok({ cards: [{ id: "p1", name: "Alpha" }], more: false }),
+    "projects.found": refused(),
+    "agent_desk.counts": held([]),
+    "questions.counts": ok({ counts: [], next: null }),
+    "workflow.recovery": stuck("agents_project_no_pool"),
+  });
+  const { page: drawn, kinds } = await plugin.render({ page: "home", target: { kind: "none" } });
+  assert.ok(texts(drawn).includes(`Roadmap planning failed. ${POOL}`), texts(drawn).join("|"));
+  assert.ok(kinds.includes("workflow.WorkflowRunEnded"), kinds.join());
+});

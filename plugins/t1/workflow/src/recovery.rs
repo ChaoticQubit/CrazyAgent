@@ -13,12 +13,14 @@ use crate::serve::{GRAPH_CHANGED, emitted, end, failed, load, rejected, run_key}
 use crate::state::merge;
 use crate::transit::{Event, Outcome, announces};
 use crate::{NAME_BYTES_MAX, VALUE_BYTES_MAX};
+use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::storage;
 use sdk::generated::workflow::{self, Emitted, RecoveryBanner, RecoveryItem, WorkflowRunEnded};
 
-/// Why a run whose last block failed is paused; such a run can be retried.
+/// Why a run whose last block failed is paused, and the reason listed for one whose failure
+/// named no code; such a run can be retried.
 pub const RUN_FAILED: &str = "workflow_run_failed";
 
 /// The reason a dismissed run ends with.
@@ -37,6 +39,12 @@ const RECORD_KEY: &str = "recovery";
 /// the block a retry sent out again.
 const TRIES_KEY: &str = "recovery/tries";
 
+/// The record of the code each run's latest failed step gave, per run.
+const CODES_KEY: &str = "recovery/codes";
+
+/// The most bytes of one codes entry: the run and the length-prefixed code.
+const CODE_BYTES_MAX: usize = 8 + 4 + PAUSED_BYTES_MAX;
+
 /// The bytes of one tries entry: the run, the item mask and the block.
 const TRY_BYTES: usize = 8 + 8 + 1;
 
@@ -44,6 +52,7 @@ const TRY_BYTES: usize = 8 + 8 + 1;
 const NO_BLOCK: u8 = u8::MAX;
 
 const _: () = assert!(RUNS_LIVE_MAX as usize * TRY_BYTES <= VALUE_BYTES_MAX);
+const _: () = assert!(RUNS_LIVE_MAX as usize * CODE_BYTES_MAX <= VALUE_BYTES_MAX);
 
 /// What one run has tried: a bit per failed item of its current fan-out, and the block a
 /// retry sent out again, [`NO_BLOCK`] for none.
@@ -91,9 +100,60 @@ fn tried(host: &dyn sdk::Host, run: u64) -> Result<Tried, Refusal> {
         .map_or(Tried::NONE, |(_, tried)| tried))
 }
 
+/// Whether a text is a code a record may hold: lowercase letters, digits and underscores,
+/// never a message.
+fn is_code(text: &str) -> bool {
+    (1..=PAUSED_BYTES_MAX).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Reads the codes record. Input: the host. Output: its entries.
+fn codes(host: &dyn sdk::Host) -> Result<Vec<(u64, String)>, Refusal> {
+    let Some(bytes) = storage::get(host, CODES_KEY.into())? else {
+        return Ok(Vec::new());
+    };
+    let mut reader = Reader::new(&bytes);
+    let count = usize::from(reader.u8().map_err(failed)?);
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let run = u64::from_le_bytes(reader.array().map_err(failed)?);
+        entries.push((run, reader.text(PAUSED_BYTES_MAX).map_err(failed)?));
+    }
+    reader.finish().map_err(failed)?;
+    Ok(entries)
+}
+
+/// Sets or drops the code of a run's failed step, writing only on a change. Inputs: the
+/// host, the run and the code. Output: Ok, or the bus refusal.
+fn keep_code(host: &dyn sdk::Host, run: u64, code: Option<&str>) -> Result<(), Refusal> {
+    let mut entries = codes(host)?;
+    let held = entries.iter().position(|(known, _)| *known == run);
+    if held.map(|at| entries[at].1.as_str()) == code {
+        return Ok(());
+    }
+    if let Some(at) = held {
+        entries.remove(at);
+    }
+    if let Some(code) = code {
+        entries.push((run, code.into()));
+    }
+    let mut out = Vec::new();
+    out.push(u8::try_from(entries.len()).expect("one entry per live run"));
+    for (run, code) in &entries {
+        out.extend_from_slice(&run.to_le_bytes());
+        put_text(&mut out, code);
+    }
+    storage::put(host, CODES_KEY.into(), out)
+}
+
 /// Sets what a run has tried, dropping its entry when nothing is, and writes only on a
 /// change. Inputs: the host, the run and the value. Output: Ok, or the bus refusal.
 fn keep_tried(host: &dyn sdk::Host, run: u64, value: Tried) -> Result<(), Refusal> {
+    if value == Tried::NONE {
+        keep_code(host, run, None)?;
+    }
     let mut entries = tries(host)?;
     let at = entries.iter().position(|(known, _)| *known == run);
     match (at, value == Tried::NONE) {
@@ -138,7 +198,7 @@ fn read(host: &dyn sdk::Host) -> Result<Vec<RecoveryItem>, Refusal> {
         let workflow = reader.text(HEAD_WORKFLOW_BYTES_MAX).map_err(failed)?;
         let block = reader.text(NAME_BYTES_MAX).map_err(failed)?;
         let reason = reader.text(PAUSED_BYTES_MAX).map_err(failed)?;
-        let retry = reason == RUN_FAILED;
+        let retry = reason != GRAPH_CHANGED;
         items.push(RecoveryItem {
             run,
             project,
@@ -188,7 +248,7 @@ fn remember(
         workflow: workflow.into(),
         block: block.into(),
         reason: reason.into(),
-        retry: reason == RUN_FAILED,
+        retry: reason != GRAPH_CHANGED,
     });
     write(host, &items)?;
     Ok(true)
@@ -210,8 +270,9 @@ pub(crate) fn remember_changed(
 /// The run ends instead when the block already had its one retry, when the step limit ends
 /// it, since a retry would meet it again, or when the banner is full. An `ask_owner` block
 /// the owner dismissed is no failure. Inputs: the host, the run, its graph, the head before
-/// the step, the head after it and the step's events. Output: the head to commit and the
-/// events to emit.
+/// the step, the head after it, the step's events and the code a failed block gave. The run
+/// is listed under that code, or under the latest one an item of its fan-out gave. Output:
+/// the head to commit and the events to emit.
 pub(crate) fn hold_failed(
     host: &dyn sdk::Host,
     run: u64,
@@ -219,6 +280,7 @@ pub(crate) fn hold_failed(
     before: &Head,
     next: Option<Head>,
     mut events: Vec<Event>,
+    code: Option<&str>,
 ) -> Result<(Option<Head>, Vec<Event>), Refusal> {
     let finished = events.iter().find_map(|event| match event {
         Event::Stepped {
@@ -245,6 +307,7 @@ pub(crate) fn hold_failed(
         Event::RunEnded { reason } => EndReason::of_code(reason),
         _ => None,
     });
+    let code = code.filter(|code| failure && is_code(code));
     let mut tried = tried(host, run)?;
     let Some(reason) = reason else {
         let advanced = events
@@ -256,12 +319,22 @@ pub(crate) fn hold_failed(
             tried.failed |= bit;
         }
         keep_tried(host, run, tried)?;
+        if !advanced && code.is_some() {
+            keep_code(host, run, code)?;
+        }
         return Ok((next, events));
     };
     let mask = tried.failed | bit;
     let hold =
         (failure || mask != 0) && !asks && reason != EndReason::StepLimit && tried.retried != block;
     let name = &graph.blocks[usize::from(block)].name;
+    let listed = match code {
+        Some(code) => Some(code.into()),
+        None => codes(host)?
+            .into_iter()
+            .find(|(known, _)| *known == run)
+            .map(|(_, code)| code),
+    };
     if !hold
         || !remember(
             host,
@@ -269,7 +342,7 @@ pub(crate) fn hold_failed(
             &before.project,
             &before.workflow,
             name,
-            RUN_FAILED,
+            listed.as_deref().unwrap_or(RUN_FAILED),
         )?
     {
         keep_tried(host, run, Tried::NONE)?;

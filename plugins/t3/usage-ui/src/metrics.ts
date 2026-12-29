@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { accounts, projectUsage, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { accounts, limitReads, projectUsage, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, ModelUsage, UsageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -17,6 +17,7 @@ const VALUE_MAX = 4_294_967_295n;
 const DAY_MS = 86_400_000;
 
 const RANGES: readonly Option[] = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
+const SPAN: Readonly<Record<string, string>> = { today: "Used today", "7d": "Used in the last 7 days", "30d": "Used in the last 30 days", all: "Used so far" };
 const DAYS_BACK: Readonly<Record<string, number>> = { today: 0, "7d": 6, "30d": 29 };
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -73,7 +74,7 @@ function chart(rows: readonly ModelUsage[], all: readonly Account[], inDollars: 
 }
 
 function table(usage: UsageTable, all: readonly Account[], priced: boolean): Tree {
-  const columns = ["Account", "Model", "Input tokens, cache included", "Output tokens", ...(priced ? ["Cost"] : [])];
+  const columns = ["Account", "Model", "Input with cache", "Output tokens", ...(priced ? ["Cost"] : [])];
   return el({
     kind: "table",
     columns: columns.map((label) => ({ label })),
@@ -98,8 +99,11 @@ function usageSection(usage: UsageTable, all: readonly Account[], priced: boolea
   const inDollars = dollarsAsked && (unpriced === 0n || unpriced < all_tokens);
   const cut = usage.more || usage.rows.length > ROWS_MAX;
   return [
-    heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
-    ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    el({ kind: "card" },
+      text(SPAN[range] ?? "Used", "muted"),
+      heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
+      ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    ),
     chart(usage.rows, all, inDollars),
     table(usage, all, priced),
     ...(cut ? [text("There are more rows than this page shows, so the total is partial.", "muted")] : []),
@@ -136,7 +140,7 @@ async function byProject(host: Host, since: bigint, total: UsageTable, listed: r
   ];
 }
 
-/** The app Metrics page: the range and money choices in one row, the project filter, what each account and model
+/** The app Metrics page: the range, the money choices and the project filter in one row, what each account and model
  * used, and each account's used share of its windows, which a picked project hides until the
  * owner shows them. Every project also splits the total by project. Inputs: the host and the
  * kept project pick. Output: the tree and the pick to keep. */
@@ -147,13 +151,15 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
+  const reads = await limitReads(host);
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
     ...(settings === null ? [] : [choice("prices", "Prices", settings.prices)]),
     ...(settings === null || !priced ? [] : [choice("main_number", "Main number", settings.main_number)]),
+    ...filter,
   );
-  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), choices, ...filter];
+  const head = [heading("Metrics"), choices];
   if (settings === null || !usage.ok || all === null) {
     return { ...asked, tree: stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry")) };
   }
@@ -167,7 +173,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
-    ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }
 

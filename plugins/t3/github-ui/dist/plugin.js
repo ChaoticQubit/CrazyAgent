@@ -178,6 +178,30 @@ function decodeStatus(value      )         {
   };
 }
 
+function encodeRepoPage(value          )       {
+  return {
+    items: value.items,
+    more: value.more,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeRepoPage(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_repo_page");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                   ,
+    more: record.more           ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
 function encodeEnded(value       )       {
   return {
     job: value.job,
@@ -265,17 +289,27 @@ function signOut(host      )                        {
 const REPOS             = {
   name: "github.repos",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.clone",
 };
 
 function repos(host      , page        )                            {
-  return call(host, REPOS, { page }, (value) => value            );
+  return call(host, REPOS, { page }, decodeRepoPage);
+}
+
+const REPOS_LOAD             = {
+  name: "github.repos_load",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function reposLoad(host      , page        )                        {
+  return call(host, REPOS_LOAD, { page }, () => null);
 }
 
 const CLONE             = {
   name: "github.clone",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.clone",
 };
 
 function clone(host      , full_name        )                        {
@@ -285,7 +319,7 @@ function clone(host      , full_name        )                        {
 const CLONE_STATUS             = {
   name: "github.clone_status",
   tier: "t2",
-  needs: "github.read",
+  needs: "github.clone",
 };
 
 function cloneStatus(host      )                               {
@@ -487,7 +521,7 @@ function decodeGithubEvent(kind        , body      )                     {
       return null;
   }
 }
-return { encodeStatus, decodeStatus, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
+return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
 })();
 
 const __m2 = (() => {
@@ -501,6 +535,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -528,11 +565,214 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
-const { cancelSignIn, saveToken, signIn, signOut, status } = __m1;
+const __m3 = (() => {
+const { clone, cloneStatus, repos, reposLoad, status } = __m1;
 const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const KINDS = ["github.GithubChanged"];
+const PAGES_WALKED_MAX = 20;
+const ROWS_MAX = 200;
+const FULL_NAME = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9_.-]{1,100})$/u;
+const HOME_CODES = ["projects_home_unset", "projects_home_missing"];
+const BY_HAND = "Clone it yourself, then add the folder from Home.";
+
+const SENTENCES                                      = {
+  github_not_signed_in: "You're not signed in to GitHub. Sign in on the GitHub settings page.",
+  github_repo_page_invalid: "That page of repositories doesn't exist. Press Load again.",
+  github_repo_name_invalid: "That repository name isn't valid. Load the list again and pick it there.",
+  github_repo_name_unsupported: "CrazyAgent can't clone a name that starts with a dot or dash, ends in .git or has characters other than letters, digits, dots, dashes and underscores. Rename it on GitHub, or clone it yourself and add the folder.",
+  github_reply_invalid: "GitHub's answer couldn't be read. Try again in a few minutes.",
+  github_unreachable: "Couldn't reach GitHub. Check your connection and try again.",
+  github_rate_limited: "GitHub is limiting requests from your account. Wait a few minutes and try again.",
+  github_token_refused: "GitHub no longer accepts your sign-in. Sign out and sign in again on the GitHub settings page.",
+  github_access_refused: "GitHub refused access. If an organization owns the repository, allow this sign-in for it on GitHub, then try again.",
+  github_repo_not_found: "GitHub no longer shows this repository to your account. Load the list again.",
+  github_clone_too_large: `This repository is larger than 8 GB, which CrazyAgent doesn't clone. ${BY_HAND}`,
+  github_clone_failed: "Git couldn't clone it. Nothing was kept. Try again.",
+  github_clone_stopped: "Cloning stopped before it finished. Nothing was kept. Try again.",
+  github_clone_timed_out: "Cloning took too long and was stopped. Nothing was kept. Try again, or clone it yourself and add the folder.",
+  github_clone_unsupported: `Cloning isn't available on this computer yet. ${BY_HAND}`,
+  github_clone_busy: "Another clone is still running. Wait for it to finish, then try again.",
+  github_job_stale: "A newer request replaced that one. Press it again.",
+  github_job_invalid: "The app couldn't run that request. Press it again.",
+  github_not_granted: "GitHub isn't allowed to do that. Turn the GitHub plugin on in Settings and try again.",
+  github_not_ready: "This isn't in this build yet. Update CrazyAgent and try again.",
+  github_input_too_large: `That repository name is too long. ${BY_HAND}`,
+  github_git_missing: "Git isn't installed on this computer. Install git, then try again.",
+  clone_destination_exists: "Your projects folder already has a folder with this repository's name. Rename or move that folder, then clone again.",
+  projects_home_unset: "Choose your projects folder first, then clone again.",
+  home_move_in_progress: "Your projects folder is being moved. Wait for that to finish, then clone again.",
+  projects_home_missing: "Your projects folder isn't there. Choose it again, then clone again.",
+  cap_provider_absent: `This computer can't clone from inside the app yet. ${BY_HAND}`,
+};
+
+const sentence = (code        )         =>
+  (Object.hasOwn(SENTENCES, code) ? SENTENCES[code]           : "That didn't work. Try again.");
+const codeOf = (refusal         )         => ("code" in refusal ? refusal.code : refusal.kind);
+const notice = (words        , tone                                   = "danger")       => el({ kind: "notice", text: words, tone });
+const homeSettings = (code        )                  =>
+  (HOME_CODES.includes(code) ? [row(button("Choose projects folder", "go:settings:home"))] : []);
+
+let query = "";
+let failed = "";
+
+async function loaded(host      )                          {
+  const first = await repos(host, 1);
+  if (!first.ok) return first.refusal;
+  const items = new Map(first.value.items.map((item) => [item.full_name, item]));
+  let last = first.value;
+  let pages = 1;
+  let loadingNext = false;
+  let problem = first.value.problem ?? "";
+  while (last.read_ms !== null && last.more && pages < PAGES_WALKED_MAX) {
+    const next = await repos(host, pages + 1);
+    if (!next.ok) break;
+    if (next.value.read_ms === null || next.value.loading || next.value.problem !== null) {
+      loadingNext = next.value.loading;
+      problem = next.value.problem ?? problem;
+    }
+    if (next.value.read_ms === null) break;
+    for (const item of next.value.items) items.set(item.full_name, item);
+    last = next.value;
+    pages += 1;
+  }
+  return {
+    items: [...items.values()],
+    readMs: first.value.read_ms,
+    more: last.read_ms !== null && last.more && pages < PAGES_WALKED_MAX,
+    pages,
+    loadingFirst: first.value.loading,
+    loadingNext,
+    problem,
+  };
+}
+
+function readAgo(at        , now        )         {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "Read just now.";
+  if (minutes < 60) return `Read ${minutes} min ago.`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `Read ${hours} h ago.`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "Read yesterday." : `Read ${days} days ago.`;
+}
+
+function progress(read             )                  {
+  const name = clean(read.full_name ?? "");
+  if (read.state === "running") {
+    return [row(el({ kind: "status_chip", tone: "accent", text: "Working" })), text(`Cloning ${name}. You can leave this page; it carries on.`)];
+  }
+  if (read.state === "done") {
+    return [
+      notice(`${name} is cloned into ${clean(read.folder ?? "your projects folder")}.`, "success"),
+      text('It is on Home under "In your projects folder".'),
+      row(button("Go to Home", "go:home", [], { look: "primary" })),
+    ];
+  }
+  if (read.state !== "stopped") return [];
+  const code = read.code ?? "";
+  return [notice(`Couldn't clone ${name}. ${sentence(code)}`)];
+}
+
+function repoRow(repo      , busy         )       {
+  const parts = FULL_NAME.exec(repo.full_name);
+  const offer = busy || repo.refused !== null || parts === null
+    ? [] : [button("Clone", `clone:${parts[1]}:${parts[2]}`)];
+  return el(
+    { kind: "list_row", action: null },
+    row(
+      text(clean(repo.full_name), "accent"),
+      ...(repo.is_private ? [el({ kind: "status_chip", tone: "normal", text: "Private" })] : []),
+      ...offer,
+    ),
+    ...(repo.refused === null ? [] : [text(sentence(repo.refused), "warning")]),
+  );
+}
+
+function matches(list      , busy         )                  {
+  if (list.items.length === 0) return list.readMs === null ? [] : [text("No repositories on this account.", "muted")];
+  const needle = query.toLowerCase();
+  const found = list.items.filter((repo) => repo.full_name.toLowerCase().includes(needle));
+  const search = el(
+    { kind: "form", id: "find", label: "Search", submit: { id: "search", inputs: ["query"] } },
+    el({ kind: "field", id: "query", label: "Search your repositories", value: query, multiline: false }),
+  );
+  return [
+    search,
+    ...(query === "" ? [] : [row(button("Clear search", "clear", [], { look: "quiet" }))]),
+    ...(query !== "" && list.more ? [text(`Search covers the ${list.items.length} loaded.`, "muted")] : []),
+    ...(found.length === 0 ? [text(`No repositories match "${clean(query)}".`, "muted")] : []),
+    el({ kind: "list", selectable: false }, ...found.slice(0, ROWS_MAX).map((repo) => repoRow(repo, busy))),
+    ...(found.length > ROWS_MAX ? [text(`Showing ${ROWS_MAX} of ${found.length}. Search to find the others.`, "muted")] : []),
+  ];
+}
+
+function listing(list      , busy         )                  {
+  const loading = list.loadingFirst ? [text("Loading your repositories from GitHub...")] : [];
+  const problem = list.problem === "" ? [] : [notice(sentence(list.problem))];
+  const read = list.readMs === null ? [] : [text(readAgo(Number(list.readMs), Date.now()), "muted")];
+  const reload = list.loadingFirst ? []
+    : [button(list.readMs === null ? "Load your repositories" : "Load again", "reload", [],
+      { look: list.readMs === null ? "primary" : "quiet" })];
+  const more = list.loadingNext ? [text("Loading more...")]
+    : list.more && !list.loadingFirst ? [row(button("Show more", `load:${list.pages + 1}`))] : [];
+  return [...loading, ...problem, row(...read, ...reload), ...matches(list, busy), ...more];
+}
+
+function signedOut()                  {
+  return [
+    text("Sign in to GitHub to see your repositories."),
+    row(button("Go to GitHub settings", "go:settings:github", [], { look: "primary" })),
+  ];
+}
+
+async function body(host      )                {
+  const account = await status(host);
+  if (!account.ok) {
+    return { trees: [el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." }), row(button("Try again", "retry"))], done: false };
+  }
+  if (account.value.state !== "signed_in") return { trees: signedOut(), done: false };
+  const cloning = await cloneStatus(host);
+  const list = await loaded(host);
+  const busy = cloning.ok && cloning.value.state === "running";
+  const top = [
+    text(`Signed in as ${clean(account.value.login ?? "")}. A repository you pick is cloned into your projects folder.`, "muted"),
+    ...(failed === "" ? [] : [notice(sentence(failed))]),
+    ...(cloning.ok ? progress(cloning.value) : []),
+    ...homeSettings(HOME_CODES.includes(failed) || !cloning.ok ? failed : cloning.value.code ?? ""),
+  ];
+  const done = cloning.ok && cloning.value.state === "done";
+  if ("kind" in list) {
+    return { trees: [...top, notice(sentence(codeOf(list))), row(button("Try again", "reload"))], done };
+  }
+  return { trees: [...top, ...listing(list, busy)], done };
+}
+
+async function clonePage(host      )                       {
+  const shown = await body(host);
+  const home = shown.done ? [] : [row(button("Back to Home", "go:home", [], { look: "quiet" }))];
+  return reply(stack(...home, heading("Clone from GitHub"), ...shown.trees), KINDS);
+}
+
+async function cloneAct(host      , id        , inputs                                  )                {
+  failed = "";
+  if (id === "search") query = (inputs["query"] ?? "").trim();
+  if (id === "clear") query = "";
+  const [verb, first = "", second = ""] = id.split(":");
+  const done = verb === "reload" ? await reposLoad(host, 1)
+    : verb === "load" ? await reposLoad(host, Number(first))
+    : verb === "clone" ? await clone(host, `${first}/${second}`)
+    : null;
+  if (done !== null && !done.ok && codeOf(done.refusal) !== "owner_declined") failed = codeOf(done.refusal);
+}
+return { clonePage, cloneAct };
+})();
+
+const { cancelSignIn, reposLoad, saveToken, signIn, signOut, status } = __m1;
+const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const { cloneAct, clonePage } = __m3;
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -571,6 +811,7 @@ const notice = (words        , tone       = "danger")                  =>
 
 let failed = "";
 let copied = "";
+let toClone = false;
 
 function signedOut()                  {
   return [
@@ -616,7 +857,7 @@ function body(read        , client        )                  {
     return [
       text(`Signed in as ${clean(read.login ?? "")}`),
       text(read.method === null ? "" : METHODS[read.method], "muted"),
-      row(button("Sign out of GitHub", "sign-out", [], { look: "danger" })),
+      row(button("Clone a repository", "clone-open", [], { look: "primary" }), button("Sign out of GitHub", "sign-out", [], { look: "danger" })),
     ];
   }
   if (read.state === "starting") return [...problem, text("Asking GitHub for a code..."), cancel()];
@@ -626,15 +867,20 @@ function body(read        , client        )                  {
 }
 
 async function render(host      , input             )                       {
+  if (input.page === "clone") return clonePage(host);
   const read = await status(host);
   if (!read.ok) {
     return reply(stack(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." })), KINDS);
   }
-  return reply(stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client)), KINDS);
+  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client));
+  return reply(tree, KINDS, toClone ? { go: "go:clone" } : {});
 }
 
-async function act(host      , press                         )                {
+async function act(host      , press                                                                             )                {
   failed = "";
+  toClone = press.id === "clone-open";
+  if (toClone) await reposLoad(host, 1);
+  await cloneAct(host, press.id, press.inputs ?? {});
   copied = press.id.startsWith("copy:") ? press.id.slice("copy:".length) : "";
   const calls = { "sign-in": signIn, "cancel-sign-in": cancelSignIn, "save-token": saveToken, "sign-out": signOut };
   if (!Object.hasOwn(calls, press.id)) return;

@@ -1,4 +1,4 @@
-//! Where the terminal client is: home, one project's tab or one Settings area. The rules of
+//! Where the terminal client is: home, the clone page, one project's tab or a Settings area. The rules of
 //! the desktop shell's `route.js` and `go.js`.
 
 const ID_BYTES_MAX: usize = 256;
@@ -11,6 +11,7 @@ pub const DEFAULT_AREA: &str = "accounts";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Route {
     Home,
+    Clone,
     Project { id: String, tab: String },
     Settings { area: String },
 }
@@ -24,7 +25,7 @@ fn is_segment(word: &str) -> bool {
 
 impl Route {
     /// The route an action id asks for. Input: the id. Output: the route of a `go:home`,
-    /// `go:settings:<area>` or `go:project:<tab>:<id>` id, none for any other id.
+    /// `go:clone`, `go:settings:<area>` or `go:project:<tab>:<id>` id, none for any other id.
     pub fn of_action(id: &str) -> Option<Self> {
         let asked = id.strip_prefix("go:")?;
         let mut parts = asked.splitn(3, ':');
@@ -33,6 +34,7 @@ impl Route {
         let rest = parts.next();
         match (name, segment, rest) {
             ("home", None, None) => Some(Self::Home),
+            ("clone", None, None) => Some(Self::Clone),
             ("settings", Some(area), None) if is_segment(area) => {
                 Some(Self::Settings { area: area.into() })
             }
@@ -52,6 +54,7 @@ impl Route {
     pub fn key(&self) -> String {
         match self {
             Self::Home => "home".into(),
+            Self::Clone => "clone".into(),
             Self::Project { tab, .. } => format!("project/{tab}"),
             Self::Settings { area } => format!("settings/{area}"),
         }
@@ -71,6 +74,8 @@ mod tests {
     #[test]
     fn a_go_action_names_its_route_and_anything_else_names_none() {
         assert_eq!(Route::of_action("go:home"), Some(Route::Home));
+        assert_eq!(Route::of_action("go:clone"), Some(Route::Clone));
+        assert!(Route::Clone.matches("clone") && !Route::Clone.matches("home"));
         assert_eq!(
             Route::of_action("go:settings:github"),
             Some(Route::Settings {
@@ -86,6 +91,7 @@ mod tests {
         );
         for refused in [
             "go:home:x",
+            "go:clone:x",
             "go:settings",
             "go:settings:Bad",
             "go:settings:-a",

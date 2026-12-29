@@ -13,7 +13,7 @@ use sdk::secrets::{self, Secret};
 use super::paste::Turn;
 use super::security::Security;
 use super::{Dispatch, now_ms, refused, reply, secrets_of};
-use crate::model_rows::{ModelRows, PLUGIN};
+use crate::model_rows::{ModelRows, PLUGIN, first_pool};
 use crate::sdk_emit::HostEmits;
 use crate::security_caps::SecretsCaps;
 use crate::serving::{self, Serving};
@@ -127,6 +127,12 @@ fn end_step(tx: &Transaction<'_>, account: i64, end: End) -> Result<bool, &'stat
             .map_err(|_| STORE_FAILED)?;
     }
     Ok(ended == 1)
+}
+
+/// The account an add made. Input: the call's output. Output: its seq, or none when the output
+/// names no account.
+fn added_account(output: &[u8]) -> Option<i64> {
+    serde_json::from_slice::<String>(output).ok()?.parse().ok()
 }
 
 /// Marks the account a call wants a keychain step for. The write of a removal is taken back,
@@ -254,7 +260,17 @@ impl Dispatch {
             return Err(reply(result, healthy));
         }
         let step = match turn.keys.wanted.take() {
-            None => None,
+            None => {
+                let added = (capability == ADD)
+                    .then(|| result.as_deref().ok().and_then(added_account))
+                    .flatten();
+                match added {
+                    Some(account) => first_pool::arrive(&tx, account),
+                    None => first_pool::make(&tx),
+                }
+                .map_err(|refusal| reply(Err(refusal), true))?;
+                None
+            }
             Some((caller, name)) => {
                 let account = name
                     .strip_prefix("account-")
@@ -302,8 +318,9 @@ impl Dispatch {
     }
 }
 
-/// Ends an account's step in one write, which tells watchers of the accounts. Inputs: a
-/// writing connection, the serving flag, the account and how its step ended. Output: as
+/// Ends an account's step in one write, which makes the first pool when it is due, fills it
+/// when a saved key calls for that and tells watchers of the accounts. Inputs: a writing
+/// connection, the serving flag, the account and how its step ended. Output: as
 /// [`end_step`].
 fn settled(
     db: &mut Connection,
@@ -315,6 +332,11 @@ fn settled(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORE_FAILED)?;
     let ended = end_step(&tx, account, end)?;
+    match end {
+        End::Saved if ended => first_pool::arrive(&tx, account),
+        _ => first_pool::make(&tx),
+    }
+    .map_err(|_| STORE_FAILED)?;
     {
         let log = serving::writing(&tx, serving);
         let told = HostEmits::bundled(&log, now_ms()).emitted(PLUGIN, &[CHANGED]);

@@ -1,13 +1,16 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { recovery } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
+import { reposLoad } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import { found, home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, icon, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
 import { adding, existingAct, existingPage } from "./existing.ts";
 import { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } from "./nav.ts";
 import type { Card, Counts } from "./nav.ts";
-import { runAct, runsSection } from "./runs.ts";
+import { sentence } from "./reasons.ts";
+import { runAct, runsSection, title } from "./runs.ts";
 
 const KINDS = ["projects.ProjectsChanged"];
 const RUN_KINDS = [
@@ -15,9 +18,10 @@ const RUN_KINDS = [
   "workflow.WorkflowBlockStarted",
   "workflow.WorkflowStepped",
   "workflow.WorkflowRunEnded",
+  "model.ModelChanged",
 ];
 
-const HOME_KINDS = [...NAV_KINDS, "window.Focused"];
+const HOME_KINDS = [...NAV_KINDS, ...RUN_KINDS, "window.Focused"];
 
 const COLUMNS = 3;
 const FOLDERS_PAGE = 64;
@@ -25,6 +29,7 @@ const FOLDER_PAGES = 8;
 const FOLDERS_LISTED_MAX = 512;
 
 let after: string | null = null;
+let cloning = false;
 
 /** The names of the cards' projects whose folder is not there. Nothing is claimed unless the
  * whole folder list was read from a saved, readable folder with no move left unfinished.
@@ -47,20 +52,29 @@ async function folderless(host: Host, cards: readonly Card[]): Promise<ReadonlyS
   return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
 }
 
-function card(project: Card, agents: Counts | null, asked: number, gone: boolean): Tree {
+/** Each failed run of a project, named with why. Inputs: the host and the project id. Output:
+ * the lines, none when the read is refused. */
+async function failures(host: Host, project: string): Promise<Tree[]> {
+  const read = await recovery(host, project);
+  if (!read.ok) return [];
+  return read.value.runs.map((run) => text(`${title(run.workflow)} failed. ${sentence(run.reason)}`, "warning"));
+}
+
+function card(project: Card, agents: Counts | null, asked: number, gone: boolean, stuck: readonly Tree[]): Tree {
   const action = actionable(project.id) ? { id: opens(project.id) } : null;
   const working = agents?.get(project.id) ?? 0;
   const lost = gone
     ? [el({ kind: "status_chip", tone: "warning", text: "Folder missing" }), text("Its folder can't be found.", "warning")]
     : [];
-  const live = liveParts(working, asked);
+  const live = [liveParts(working, 0), liveParts(0, asked)].filter((parts) => parts.length > 0);
   return el(
     { kind: "card", action },
-    heading(clean(project.name)),
+    row(icon("folder"), heading(clean(project.name))),
     ...lost,
+    ...stuck,
     ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
-    ...(live.length > 0 ? [row(...live)] : []),
-    text("Open project", "muted"),
+    ...live.map((parts) => row(...parts)),
+    row(text("Open project", "muted"), icon("chevron-right")),
   );
 }
 
@@ -71,12 +85,16 @@ function failed(): Tree {
 async function grid(host: Host): Promise<Tree> {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(button("New project", "new:open", [], { look: "primary" }), button("Add an existing folder", "existing:open"));
+  const create = [
+    button("New project", "new:open", [], { look: "primary", icon: "plus" }),
+    button("Clone from GitHub", "clone:open", [], { icon: "git-branch" }),
+    button("Add an existing folder", "existing:open", [], { icon: "folder-input" }),
+  ];
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
       text("Create a project, or add a folder from your projects folder.", "muted"),
-      create,
+      row(...create),
     );
   }
   const last = page.cards.at(-1)?.id;
@@ -86,8 +104,12 @@ async function grid(host: Host): Promise<Tree> {
   const agents = await agentsRunning(host);
   const questions = await questionsWaiting(host);
   const gone = await folderless(host, page.cards);
-  const cards = page.cards.map((project) => card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name)));
-  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
+  const cards: Tree[] = [];
+  for (const project of page.cards) {
+    const stuck = await failures(host, project.id);
+    cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name), stuck));
+  }
+  return stack(row(heading("Projects"), ...create), el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }
 
 /** Draws the sidebar's project list for the page "nav", a project's open runs for "runs",
@@ -101,13 +123,15 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     return reply(tree, KINDS, go === null ? {} : { go });
   }
   if (adding()) return reply(existingPage(), KINDS);
-  return reply(await grid(host), HOME_KINDS);
+  return reply(await grid(host), HOME_KINDS, cloning ? { go: "go:clone" } : {});
 }
 
-/** Runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
+/** Opens the clone page with its list being read, runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
  * reads again. Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
-  if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  cloning = action.id === "clone:open";
+  if (cloning) await reposLoad(host, 1);
+  else if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
   else if (action.id.startsWith("existing:")) await existingAct(host, action.id);
   else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;

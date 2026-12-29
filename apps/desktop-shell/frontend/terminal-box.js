@@ -69,6 +69,7 @@ function chrome(document, box, terminals) {
   tabs.setAttribute("role", "group");
   tabs.setAttribute("aria-label", "Open terminals");
   const tools = make("div", "terminal-tools");
+  const close = press("Close terminal", () => terminals.close());
   const jump = press("Jump to latest", () => terminals.ask("jump"));
   jump.hidden = true;
   tools.append(
@@ -76,7 +77,7 @@ function chrome(document, box, terminals) {
     press("Copy output", () => terminals.ask("output")),
     press("Paste", () => terminals.ask("paste")),
     jump,
-    press("Close terminal", () => terminals.close()),
+    close,
   );
   const status = make("p", "terminal-status muted");
   status.setAttribute("role", "status");
@@ -85,7 +86,7 @@ function chrome(document, box, terminals) {
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Terminal");
   box.append(tabs, tools, status, fix, screen);
-  return { box, tabs, tools, jump, status, fix, screen, press };
+  return { box, tabs, tools, close, jump, status, fix, screen, press };
 }
 
 function fill(parts, state) {
@@ -95,11 +96,13 @@ function fill(parts, state) {
     tab.setAttribute("aria-pressed", String(item.terminal === state.selected));
     parts.tabs.append(tab);
   }
+  parts.tabs.hidden = state.named;
+  parts.close.hidden = state.named;
   parts.tools.hidden = state.selected === null;
   parts.jump.hidden = !state.behind;
   parts.screen.hidden = !state.used;
   const idle = state.opening ? "Opening the terminal." : "No terminal is open.";
-  parts.status.textContent = state.message || (state.items.length === 0 ? idle : "");
+  parts.status.textContent = state.message || (state.selected === null ? idle : "");
   parts.fix.textContent = "";
   if (state.fix !== null) parts.fix.append(parts.press(state.fix.label, () => parts.mend()));
 }
@@ -167,7 +170,7 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
     if (box !== null && !pages.has(box)) pages.set(box, projectPage(window.location.hash));
     if (listed) {
       const page = box === null ? null : pages.get(box);
-      terminals.appear(page === null ? null : { ...page, handle: box.getAttribute("data-run") ?? "" });
+      terminals.appear(page === null ? null : { ...page, handle: box.getAttribute("data-run") ?? "", title: box.getAttribute("aria-label") });
     }
     fit();
     terminals.moved();

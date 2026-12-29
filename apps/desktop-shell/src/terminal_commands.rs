@@ -49,6 +49,22 @@ fn placed(rect: [f64; 4], viewport: f64) -> Result<(), &'static str> {
     }
 }
 
+/// What the owner is shown of one command of a project before it runs, read by the host from
+/// the saved tab. The page names the command by the list's version and its place there.
+///
+/// # Errors
+///
+/// As [`terminals::plan_host`].
+#[tauri::command]
+pub async fn terminal_plan(
+    session: State<'_, Session>,
+    project: String,
+    version: u64,
+    line: u32,
+) -> Result<terminals::Plan, String> {
+    terminals::plan_host(&session, &project, version, line).await
+}
+
 /// Applies calls to one of the calling window's views on the main thread.
 pub(crate) async fn apply(
     app: &AppHandle,
@@ -262,5 +278,77 @@ mod tests {
         ] {
             assert_eq!(placed(rect, viewport), Err("native_terminal_rect_invalid"));
         }
+    }
+
+    fn command(digest: &str) -> Target {
+        serde_json::from_value(json!({
+            "kind": "command", "project": "p1", "version": 3, "line": 0, "digest": digest,
+        }))
+        .expect("a command target")
+    }
+
+    #[test]
+    fn a_command_opens_by_its_ids_and_digest_and_takes_no_text() {
+        let digest = "ab".repeat(32);
+        let action = command(&digest).action(24, 80).expect("valid");
+        assert_eq!(
+            action,
+            Some(json!({
+                "do": "command", "project": "p1", "version": 3, "line": 0,
+                "digest": digest, "rows": 24, "cols": 80,
+            }))
+        );
+        assert_eq!(command(&digest).project(), Some("p1"));
+        for wrong in [
+            "",
+            "AB",
+            &"AB".repeat(32),
+            &"ab".repeat(33),
+            &"g".repeat(64),
+        ] {
+            assert_eq!(
+                command(wrong).action(24, 80),
+                Err("terminal_target_invalid")
+            );
+        }
+        let texted = json!({
+            "kind": "command", "project": "p1", "version": 3, "line": 0,
+            "digest": digest, "text": "make",
+        });
+        assert!(serde_json::from_value::<Target>(texted).is_err());
+    }
+
+    #[test]
+    fn a_plan_is_taken_only_when_the_sheet_can_say_all_of_it() {
+        let whole = json!({
+            "line": "make build", "folder": "/projects/shop", "access": "sandboxed",
+            "network": "open", "mode": "type_and_run", "digest": "ab".repeat(32),
+        });
+        let taken = terminals::plan_of(&json!({ "plan": whole })).expect("a plan");
+        assert_eq!(taken.line, "make build");
+        for (field, value) in [
+            ("line", json!("")),
+            ("line", json!("a\nb")),
+            ("line", json!("\u{202e}")),
+            ("line", json!("a".repeat(513))),
+            ("folder", json!("")),
+            ("access", json!("root")),
+            ("access", json!("own_branch")),
+            ("network", json!("lan")),
+            ("mode", json!("off")),
+            ("digest", json!("ab")),
+        ] {
+            let mut plan = whole.clone();
+            plan[field] = value;
+            assert_eq!(
+                terminals::plan_of(&json!({ "plan": plan })),
+                Err("host_reply_malformed".to_owned()),
+                "{field}"
+            );
+        }
+        assert_eq!(
+            terminals::plan_of(&json!({ "refused": "terminal_command_changed" })),
+            Err("terminal_command_changed".to_owned())
+        );
     }
 }

@@ -517,3 +517,13 @@ fn the_heads_bound_is_the_namespace_record_bound() {
         namespace::RECORDS_PER_PLUGIN_MAX
     );
 }
+
+#[test]
+fn a_head_key_names_its_project_and_no_other_key_does() {
+    use crazyagent_plugin_projects::{head_id, head_key};
+    let key = head_key("site-1").unwrap();
+    assert_eq!(head_id(&key), Some("site-1"));
+    for other in ["s/site-1", "p/", "p/Site", "p/a/b", "site-1"] {
+        assert_eq!(head_id(other), None, "{other}");
+    }
+}

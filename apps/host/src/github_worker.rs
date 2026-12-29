@@ -3,6 +3,7 @@
 //! and the network are reached only while a job runs, on a read connection that holds no
 //! write lock.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -12,8 +13,9 @@ use crazyagent_plugin_github::{GITHUB, PASTE_SETTLED_JOB};
 use kernel_storage::StorageError;
 use kernel_storage::fs_home::home;
 use kernel_storage::state_log::Clock;
-use rusqlite::{Connection, TransactionBehavior};
-use sdk::generated::github::{self, Ended, Serve as _, SignInState, Status, Work};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use sdk::generated::github::{self, CloneState, Ended, Serve as _, SignInState, Status, Work};
+use sdk::generated::storage;
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
 
@@ -64,7 +66,11 @@ pub(crate) struct Worker {
     security: Arc<Security>,
     browser: Browser,
     installs: Arc<Installs>,
+    cloning: Cloning,
 }
+
+/// Makes a job's clone setup from the state folder and the saved projects folder.
+type Cloning = Box<dyn Fn(&Path, Option<PathBuf>) -> Setup + Send + Sync>;
 
 impl Worker {
     /// The worker of one host. Inputs: the state folder, a write connection of its own, the
@@ -86,7 +92,15 @@ impl Worker {
             security,
             browser: system_browser(),
             installs: Arc::default(),
+            cloning: Box::new(Setup::github),
         }
+    }
+
+    /// Clones as a test says. Production has no way to change where a clone comes from.
+    #[cfg(test)]
+    fn cloning_with(mut self, cloning: Cloning) -> Self {
+        self.cloning = cloning;
+        self
     }
 
     /// Counts this worker's clones in `installs`, which a stopping host asks about. Input:
@@ -96,9 +110,14 @@ impl Worker {
         self
     }
 
-    /// The projects folder as saved now, when one is.
-    fn projects_home(&self) -> Result<Option<PathBuf>, StorageError> {
-        home::home(&store::reader(&self.state_root)?)
+    /// The projects folder as saved now, when one is, and whether a move of it is on
+    /// record, both read from one view of the store.
+    fn projects_home(&self) -> Result<(Option<PathBuf>, bool), StorageError> {
+        let mut db = store::reader(&self.state_root)?;
+        let tx = db
+            .transaction()
+            .map_err(|_| StorageError(BEGIN.to_owned()))?;
+        Ok((home::home(&tx)?, home::pending(&tx)?.is_some()))
     }
 
     fn parts(&self) -> Parts<'_> {
@@ -118,7 +137,11 @@ impl Worker {
     ///
     /// The refusal code of the store, the gateway or the plugin.
     pub(crate) fn pass(&self, now_ms: &dyn Fn() -> u64) -> Result<(), StorageError> {
-        if !self.switches.is_on(PLUGIN) || !self.due(now_ms())? {
+        if !self.switches.is_on(PLUGIN) {
+            return Ok(());
+        }
+        self.record_placed(now_ms());
+        if !self.due(now_ms())? {
             return Ok(());
         }
         let now = now_ms();
@@ -131,11 +154,46 @@ impl Worker {
         let starting = self.status()?.state == SignInState::Starting;
         let mut ended = self.run(work)?;
         ended.ended_ms = now_ms();
-        finish(&self.parts(), ended)?;
+        if !self.commit(&ended) {
+            return Ok(());
+        }
+        git_remote::forget_placed(&self.state_root);
         if starting {
             self.open_page()?;
         }
         Ok(())
+    }
+
+    /// Records how a job ended, trying again until it commits or the host stops. Output:
+    /// whether it committed.
+    fn commit(&self, ended: &Ended) -> bool {
+        self.serving
+            .until_done(
+                RETRY,
+                || finish(&self.parts(), ended.clone()),
+                |error| eprintln!("host_github_job_unrecorded {}", error.0),
+            )
+            .is_some()
+    }
+
+    /// Records as done a clone that was put in place while its end was not recorded, which
+    /// is what a host stopped in between leaves. Input: the clock in milliseconds.
+    fn record_placed(&self, now_ms: u64) {
+        let Some((job, folder)) = git_remote::placed(&self.state_root) else {
+            return;
+        };
+        let ended = Ended {
+            job,
+            project: None,
+            code: None,
+            output: serde_json::json!({ "folder": folder })
+                .to_string()
+                .into_bytes(),
+            ended_ms: now_ms,
+        };
+        if self.commit(&ended) {
+            git_remote::forget_placed(&self.state_root);
+        }
     }
 
     /// Opens GitHub's page for the code a sign-in has just been given. An address that is not
@@ -185,33 +243,37 @@ impl Worker {
 
     /// Runs a job's secret store and network calls on a read connection.
     fn run(&self, work: Work) -> Result<Ended, StorageError> {
-        let home = self.projects_home()?;
+        let (home, moving) = self.projects_home()?;
         let stopping = || !self.serving.is_on();
-        self.reading(|log| {
-            let storage = StorageCaps::new(log, Clock::System.now_ms());
-            let root_of = git_publish::saved_projects(&self.state_root);
-            let publish = GitPublish::host(&root_of, &self.installs, &stopping);
-            dispatch::lend(&self.security, |secrets, net| {
-                let remote = GitRemote::new(
-                    &secrets.0,
-                    Setup::github(&self.state_root, home),
-                    &self.installs,
-                    &stopping,
-                );
-                let providers = Providers {
-                    storage: &storage,
-                    secrets,
-                    net,
-                    git_remote: &remote,
-                    git_publish: &publish,
-                    ..Providers::NONE
-                };
-                Gateway::new(self.grants, host_refusals(), &self.switches)
-                    .bind_for(PLUGIN, &github::RUN, |caller| {
-                        GITHUB.run(&Bound::new(caller, &providers), HOST_CALLER, work)
-                    })
-                    .map_err(refused)
-            })
+        let storage = EachRead {
+            db: RefCell::new(store::reader(&self.state_root)?),
+            at_ms: Clock::System.now_ms(),
+        };
+        let job = work.job.clone();
+        let root_of = git_publish::saved_projects(&self.state_root);
+        let publish = GitPublish::host(&root_of, &self.installs, &stopping);
+        dispatch::lend(&self.security, |secrets, net| {
+            let remote = GitRemote::new(
+                &secrets.0,
+                (self.cloning)(&self.state_root, home),
+                &self.installs,
+                &stopping,
+            )
+            .for_job(&job)
+            .while_home_moves(moving);
+            let providers = Providers {
+                storage: &storage,
+                secrets,
+                net,
+                git_remote: &remote,
+                git_publish: &publish,
+                ..Providers::NONE
+            };
+            Gateway::new(self.grants, host_refusals(), &self.switches)
+                .bind_for(PLUGIN, &github::RUN, |caller| {
+                    GITHUB.run(&Bound::new(caller, &providers), HOST_CALLER, work)
+                })
+                .map_err(refused)
         })
     }
 
@@ -225,6 +287,76 @@ impl Worker {
             .map_err(|_| StorageError(BEGIN.to_owned()))?;
         call(&HostLog::reading(&tx))
     }
+}
+
+/// The storage of a running job: each call reads in a transaction of its own, so no read
+/// of the store stays open while the job waits on the secret store, the network or git, and
+/// the store's log can be emptied meanwhile. A write is refused as on any read.
+struct EachRead {
+    db: RefCell<Connection>,
+    at_ms: u64,
+}
+
+impl EachRead {
+    fn read<T>(
+        &self,
+        call: impl FnOnce(&StorageCaps<'_, '_, '_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut db = self.db.borrow_mut();
+        let tx = db.transaction().map_err(|_| Refusal::Failed {
+            code: BEGIN.to_owned(),
+        })?;
+        call(&StorageCaps::new(&HostLog::reading(&tx), self.at_ms))
+    }
+}
+
+impl storage::Provide for EachRead {
+    fn get(&self, caller: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
+        self.read(|storage| storage.get(caller, key))
+    }
+
+    fn put(&self, caller: &'static str, key: String, value: Vec<u8>) -> Result<(), Refusal> {
+        self.read(|storage| storage.put(caller, key, value))
+    }
+
+    fn remove(&self, caller: &'static str, key: String) -> Result<bool, Refusal> {
+        self.read(|storage| storage.remove(caller, key))
+    }
+
+    fn keys(
+        &self,
+        caller: &'static str,
+        after: Option<String>,
+    ) -> Result<storage::KeyPage, Refusal> {
+        self.read(|storage| storage.keys(caller, after))
+    }
+}
+
+/// Whether a clone is queued or running, as the plugin says it; none is while the plugin is
+/// off. Inputs: a view of the store and the switches.
+///
+/// # Errors
+///
+/// The refusal code of the gateway or the plugin.
+pub(crate) fn clone_under_way(
+    tx: &Transaction<'_>,
+    switches: &dyn Switches,
+) -> Result<bool, StorageError> {
+    if !switches.is_on(PLUGIN) {
+        return Ok(false);
+    }
+    let log = HostLog::reading(tx);
+    let storage = StorageCaps::new(&log, Clock::System.now_ms());
+    let providers = Providers {
+        storage: &storage,
+        ..Providers::NONE
+    };
+    let status = Gateway::new(bundled_grants(), host_refusals(), switches)
+        .bind_for(PLUGIN, &github::CLONE_STATUS, |caller| {
+            GITHUB.clone_status(&Bound::new(caller, &providers), HOST_CALLER)
+        })
+        .map_err(refused)?;
+    Ok(status.state == CloneState::Running)
 }
 
 /// Whether an address is a page of github.com over https, with no user and no other port.

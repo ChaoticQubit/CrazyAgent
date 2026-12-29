@@ -4,7 +4,7 @@ export const KEYS_HELP = Object.freeze({ plugin: "keys-help", page: "keys-help" 
 const PLACES_MAX = 64;
 const TEXT_MAX = 64;
 const PLUGIN = /^[a-z0-9-]{1,64}$/u;
-const ROUTE = /^(\*|home|metrics|project\/\*|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
+const ROUTE = /^(\*|home|metrics|clone|project\/\*|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
 const KEYS = ["route", "slot", "plugin", "page", "label", "target"];
 
 /** The order of a project's tabs, the only place it is set: Overview first, Settings last. A
@@ -33,6 +33,32 @@ export function projectTabs(places) {
     found.set(segment, { segment, label: place.label, icon: PROJECT_TAB_ICONS[segment] });
   }
   return [...found.values()];
+}
+
+const SETTINGS_TAB = "settings";
+
+/** The tab an address belongs to: every section of a project's Settings belongs to Settings,
+ * any other tab to itself. Input: the address's tab. Output: the tab. */
+export const tabOf = (tab) => (tab.startsWith(`${SETTINGS_TAB}-`) ? SETTINGS_TAB : tab);
+
+/** The sections of a project's Settings, in the table's order: the page placed on the tab
+ * itself, then one for each "settings-" address. Input: a checked placement table. Output: each
+ * section's segment and label. */
+export function projectSections(places) {
+  const found = new Map();
+  for (const { route, slot, label } of places) {
+    const [family, segment] = route.split("/");
+    if (slot !== "main" || family !== "project" || tabOf(segment) !== SETTINGS_TAB || found.has(segment)) continue;
+    found.set(segment, { segment, label });
+  }
+  return [...found.values()];
+}
+
+/** The tab a project opens for an asked one: Settings when the asked section has no page, else
+ * the asked one. Inputs: the placement table and the asked tab. Output: the tab. */
+export function openTab(places, asked) {
+  if (tabOf(asked) === asked) return asked;
+  return projectSections(places).some(({ segment }) => segment === asked) ? asked : SETTINGS_TAB;
 }
 
 /** Throws when a placement belief is broken. Inputs: the belief and what it says. */
@@ -90,6 +116,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "project/process", slot: "tabs", plugin: "context-ui", page: "process", label: "Process", target: null }),
   Object.freeze({ route: "project/process", slot: "main", plugin: "context-ui", page: "process", label: "Process", target: "id" }),
   Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
+  Object.freeze({ route: "clone", slot: "main", plugin: "github-ui", page: "clone", label: "Clone from GitHub", target: null }),
   Object.freeze({ route: "settings/github", slot: "main", plugin: "github-ui", page: "account", label: "GitHub", target: null }),
   Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
   Object.freeze({ route: "settings/notifications", slot: "main", plugin: "settings-ui", page: "notify", label: "Notifications", target: null }),
@@ -111,8 +138,13 @@ export const PLACES = Object.freeze(checkPlaces([
     route: "project/settings", slot: "tabs", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
   }),
   Object.freeze({
-    route: "project/settings", slot: "main", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
+    route: "project/settings", slot: "main", plugin: "project-ui", page: "settings", label: "General", target: "id",
   }),
+  Object.freeze({ route: "project/settings-overview", slot: "main", plugin: "project-ui", page: "settings-overview", label: "Overview", target: "id" }),
+  Object.freeze({ route: "project/settings-pool", slot: "main", plugin: "project-ui", page: "settings-pool", label: "Pool", target: "id" }),
+  Object.freeze({ route: "project/settings-access", slot: "main", plugin: "project-ui", page: "settings-access", label: "Agent access", target: "id" }),
+  Object.freeze({ route: "project/settings-sandbox", slot: "main", plugin: "project-ui", page: "settings-sandbox", label: "Sandbox", target: "id" }),
+  Object.freeze({ route: "project/settings-remove", slot: "main", plugin: "project-ui", page: "settings-remove", label: "Remove project", target: "id" }),
   Object.freeze({ route: "project/terminals", slot: "tabs", plugin: "terminals-ui", page: "tab", label: "Terminals", target: "id" }),
   Object.freeze({ route: "project/terminals", slot: "main", plugin: "terminals-ui", page: "terminals", label: "Terminals", target: "id" }),
   Object.freeze({ route: "metrics", slot: "main", plugin: "usage-ui", page: "metrics", label: "Metrics", target: null }),

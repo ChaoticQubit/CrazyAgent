@@ -7,7 +7,7 @@ import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { createPresses } from "./press.js";
-import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
+import { KEYS_HELP, PLACES, checkPlaces, openTab, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { createSections } from "./sections.js";
 import { openArea, shownGroups } from "./settings.js";
@@ -316,6 +316,11 @@ export function createFrame(env) {
         }
         copyForAction(id, doc, entry.note);
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
+        if (env.terminals?.run(place.plugin, id, {
+          ask: (plan) => ask.open(plan, entry.plugin),
+          say: (words) => { entry.note.textContent = words; entry.note.scrollIntoView?.({ block: "nearest" }); },
+          go: (project) => goHash(hashForAction(`go:project:terminals:${project}`)),
+        })) return true;
         const from = formatRoute(route);
         if (!pick && presses.hold(entry.plugin, { id, inputs, offered, from, at: now() })) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
@@ -396,6 +401,7 @@ export function createFrame(env) {
     const before = formatRoute(route);
     route = parseRoute(hash);
     if (route.name === "settings") route = { name: "settings", area: openArea(route.area === THEME_AREA ? settings : places, route.area) };
+    if (route.name === "project") route = { ...route, tab: openTab(places, route.tab) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();

@@ -14,6 +14,9 @@ export function el(component: Component, ...kids: readonly Tree[]): Tree {
 
 export const stack = (...kids: readonly Tree[]): Tree => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 export const row = (...kids: readonly Tree[]): Tree => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+export const list = (...rows: readonly Tree[]): Tree => el({ kind: "list", selectable: false }, ...rows);
+export const listRow = (icon: string | null, ...kids: readonly Tree[]): Tree => el({ kind: "list_row", action: null, icon }, ...kids);
+export const icon = (name: string): Tree => el({ kind: "icon", name });
 export const heading = (text: string): Tree => el({ kind: "heading", text });
 export const text = (value: string, tone: Tone = "normal"): Tree => el({ kind: "text", text: value, tone });
 export const button = (

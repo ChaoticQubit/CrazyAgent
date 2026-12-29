@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { actions, loadPlugin, texts } from "./fake-host.mjs";
 
-const { createTerminals, sentence, targetForAction } = await import("../frontend/terminals.js");
+const { commandForAction, createTerminals, sentence, targetForAction } = await import("../frontend/terminals.js");
 const { isCovered, screenHeight } = await import("../frontend/terminal-box.js");
 
 const project = { page: "terminals", target: { kind: "project", id: "p1" } };
@@ -193,4 +193,191 @@ test("anything of the page over the box covers it", () => {
   assert.equal(isCovered(aside.document, aside.screen), false, "a dialog beside it");
   const corner = page({ over: (x, y) => x > 90 && y > 90 });
   assert.equal(isCovered(corner.document, corner.screen), true, "a toast over one corner");
+});
+
+const DIGEST = "ab".repeat(32);
+const PLAN = Object.freeze({
+  line: "make build", folder: "/Users/o/projects/shop", access: "sandboxed", network: "open",
+  mode: "type_and_run", digest: DIGEST,
+});
+const RUN = "term:run:p1:3:0";
+
+function runRig({ plans = [PLAN], opens = [], answers = [true] } = {}) {
+  const calls = [];
+  const sheets = [];
+  const said = [];
+  const went = [];
+  const box = { at: null };
+  const next = (list) => (list.length > 1 ? list.shift() : list[0]);
+  const terminals = createTerminals({
+    invoke: async (command, args) => {
+      calls.push([command, args]);
+      if (command === "terminal_plan") {
+        const plan = next(plans);
+        if (typeof plan === "string") throw plan;
+        return plan;
+      }
+      if (command !== "terminal_open") return null;
+      const refused = opens.shift();
+      if (refused !== undefined) throw refused;
+      return { view: 1, terminal: "shell-1" };
+    },
+    channel: () => ({ onmessage: null }),
+    measure: () => box.at,
+    draw: () => {},
+    reveal: () => {},
+  });
+  const page = {
+    ask: async (sheet) => {
+      sheets.push(sheet);
+      return { approve: next(answers) };
+    },
+    say: (words) => said.push(words),
+    go: (project) => {
+      went.push(project);
+      terminals.appear({ project, tab: "terminals", handle: "shell" });
+      box.at = { rect: [0, 0, 600, 400], viewport: 800, covered: false };
+    },
+  };
+  const press = async (plugin = "project-ui", id = RUN) => {
+    const taken = terminals.run(plugin, id, page);
+    for (let turn = 0; turn < 4; turn += 1) await settle();
+    await terminals.moved();
+    for (let turn = 0; turn < 4; turn += 1) await settle();
+    return taken;
+  };
+  const sent = (command) => calls.filter(([name]) => name === command).map(([, args]) => args);
+  return { terminals, calls, sheets, said, went, box, press, sent };
+}
+
+test("a run press is a project, a list version and a line, and never an opening target", () => {
+  assert.deepEqual(commandForAction(RUN), { project: "p1", version: 3, line: 0 });
+  for (const id of ["term:run:p1:3", "term:run:p1:3:0:x", "term:run:p1:-1:0", "term:run:p1:03:0",
+    "term:run:p1:3:1000", "term:run:p1:99999999999999999999:0", "term:run::3:0", "term:shell:p1", 7]) {
+    assert.equal(commandForAction(id), null, String(id));
+  }
+  assert.equal(targetForAction(RUN), null);
+});
+
+test("the same action id from another plugin asks nothing and opens nothing", async () => {
+  const { press, calls } = runRig();
+  for (const plugin of ["agents-ui", "terminals-ui", "context-ui"]) assert.equal(await press(plugin), false, plugin);
+  assert.deepEqual(calls, []);
+});
+
+test("a confirmed command opens by its ids and digest, with no command text", async () => {
+  const { press, sent, sheets, went, terminals } = runRig();
+  assert.equal(await press(), true);
+  assert.deepEqual(sent("terminal_plan"), [{ project: "p1", version: 3, line: 0 }]);
+  assert.deepEqual(sheets, [{ kind: "run", ...PLAN, changed: false }]);
+  assert.deepEqual(went, ["p1"]);
+  const [{ target }] = sent("terminal_open");
+  assert.deepEqual(target, { kind: "command", project: "p1", version: 3, line: 0, digest: DIGEST });
+  assert.ok(!JSON.stringify(sent("terminal_open")).includes("make build"));
+  assert.deepEqual(terminals.state().items.map((item) => item.title), ["Command"]);
+  await terminals.moved();
+  terminals.mend();
+  terminals.appear(null);
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  await terminals.moved();
+  await settle();
+  const kinds = sent("terminal_open").map((args) => args.target.kind);
+  assert.deepEqual(kinds, ["command", "open"], "sent once, and the Terminals tab opens no second shell");
+});
+
+test("Cancel opens nothing and goes nowhere", async () => {
+  const { press, sent, went } = runRig({ answers: [false] });
+  await press();
+  assert.deepEqual(sent("terminal_open"), []);
+  assert.deepEqual(went, []);
+});
+
+test("a second press while the first is being asked is ignored", async () => {
+  const { terminals, sent, box } = runRig();
+  const page = { ask: () => new Promise(() => {}), say: () => {}, go: () => {} };
+  box.at = null;
+  terminals.run("project-ui", RUN, page);
+  terminals.run("project-ui", RUN, page);
+  await settle();
+  assert.equal(sent("terminal_plan").length, 1);
+});
+
+test("a command that changed since the sheet is not run and is shown again", async () => {
+  const later = { ...PLAN, access: "full", digest: "cd".repeat(32) };
+  const { press, sent, sheets, terminals } = runRig({
+    plans: [PLAN, later], opens: ["terminal_command_changed"], answers: [true, false],
+  });
+  await press();
+  assert.equal(sent("terminal_open").length, 1);
+  assert.deepEqual(sheets[1], { kind: "run", ...later, changed: true });
+  assert.match(terminals.state().message, /changed.*Nothing ran/u);
+  assert.equal(terminals.state().fix, null);
+});
+
+test("a changed line that cannot be shown again says where to look, with no retry", async () => {
+  const { press, sent, sheets, terminals } = runRig({
+    plans: [PLAN, "terminal_command_changed"], opens: ["terminal_command_changed"],
+  });
+  await press();
+  assert.equal(sheets.length, 1);
+  assert.equal(sent("terminal_plan").length, 2);
+  assert.match(terminals.state().message, /Install & use/u);
+  assert.equal(terminals.state().fix, null);
+  terminals.mend();
+  await settle();
+  assert.equal(sent("terminal_open").length, 1);
+});
+
+test("every refusal of a run is said in plain words and shows no code", async () => {
+  const codes = ["terminal_command_changed", "terminal_command_unknown", "terminal_command_refused",
+    "terminal_command_off", "terminal_shell_unserved", "terminal_shell_refused", "terminal_shells_full",
+    "terminal_limit", "terminal_unserved", "terminal_refused", "terminal_target_invalid",
+    "terminal_action_invalid", "host_reply_malformed", "agents_project_unknown", "agents_project_missing",
+    "agents_network_unavailable", "agents_proxy_unavailable", "agents_endpoint_refused",
+    "agents_host_stopping", "never_heard_of"];
+  for (const code of codes) {
+    const planned = runRig({ plans: [code] });
+    await planned.press();
+    const opened = runRig({ opens: [code], answers: [true, false] });
+    await opened.press();
+    for (const words of [planned.said[0], opened.terminals.state().message]) {
+      assert.ok(words.length > 20 && !words.includes("_") && !words.includes(code), `${code}: ${words}`);
+    }
+    assert.deepEqual(planned.sheets, []);
+    assert.equal(opened.terminals.state().fix, null, code);
+  }
+  const lost = runRig({ opens: ["never_heard_of"] });
+  await lost.press();
+  assert.match(lost.terminals.state().message, /may not have run/u);
+});
+
+test("leaving for another project before the box appears drops the command", async () => {
+  const { terminals, sent, box } = runRig();
+  const page = { ask: async () => ({ approve: true }), say: () => {}, go: () => {} };
+  terminals.run("project-ui", RUN, page);
+  await settle();
+  await settle();
+  terminals.appear({ project: "p2", tab: "terminals", handle: "shell" });
+  box.at = { rect: [0, 0, 600, 400], viewport: 800, covered: false };
+  await terminals.moved();
+  await settle();
+  assert.ok(sent("terminal_open").every((args) => args.target.kind !== "command"));
+});
+
+test("a confirmed command whose box never appears is dropped, not run later", async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const { terminals, sent, box } = runRig();
+  const page = { ask: async () => ({ approve: true }), say: () => {}, go: () => {} };
+  terminals.run("project-ui", RUN, page);
+  await settle();
+  await settle();
+  terminals.appear(null);
+  now += 10_001;
+  await terminals.moved();
+  terminals.appear({ project: "p1", tab: "terminals", handle: "shell" });
+  box.at = { rect: [0, 0, 600, 400], viewport: 800, covered: false };
+  await terminals.moved();
+  await settle();
+  assert.ok(sent("terminal_open").every((args) => args.target.kind !== "command"));
 });

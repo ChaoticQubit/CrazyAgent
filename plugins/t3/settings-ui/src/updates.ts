@@ -5,7 +5,7 @@ import {
   install as installVersion, linkCli, progress as readProgress, restart as restartApp, settings as readUpdates,
 } from "../../../../crates/sdk/ts/src/generated/update.ts";
 import type { UpdateChannel, UpdateProgress } from "../../../../crates/sdk/ts/src/generated/update.ts";
-import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, failed, noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -73,9 +73,11 @@ function found(installs: boolean): Tree[] {
     ...(notes === null ? [] : [text(clean(notes), "muted")]),
     ...(installs ? [
       text("CrazyAgent keeps running while it installs. Finish what is running before you restart, since a restart can stop it.", "muted"),
-      button("Download and install", "updates:install"),
     ] : []),
-    button("Check again", "updates:check"),
+    row(
+      ...(installs ? [button("Download and install", "updates:install", [], { look: "primary" })] : []),
+      button("Check again", "updates:check"),
+    ),
   ];
 }
 
@@ -125,13 +127,14 @@ export async function draw(host: Host): Promise<Tree> {
     ];
   return stack(
     title,
-    text(clean(`CrazyAgent ${current_version}`)),
-    ...switcher,
-    ...status(progress),
+    el({ kind: "card" }, heading(clean(`CrazyAgent ${current_version}`)), ...status(progress)),
     ...noted(note),
+    list(listRow(null, ...switcher)),
     heading("Command line tool"),
-    text("Use crazyagent in Terminal to open this app's terminal screens.", "muted"),
-    button("Install command line tool", "updates:cli"),
+    list(listRow("terminal", row(
+      text("Use crazyagent in Terminal to open this app's terminal screens."),
+      button("Install command line tool", "updates:cli"),
+    ))),
     ...noted(terminal),
   );
 }

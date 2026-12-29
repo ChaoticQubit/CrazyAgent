@@ -26,6 +26,7 @@ use crate::github_worker;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::limits;
+use crate::model_rows::first_pool;
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
@@ -43,6 +44,8 @@ use crate::workflow_agents;
 mod background;
 pub(crate) mod dispatch;
 mod requests;
+#[cfg(unix)]
+mod signals;
 
 use dispatch::Dispatch;
 use requests::{HostOwner, Requests, SocketCheck};
@@ -148,6 +151,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
     if let Err(refusal) = move_home::recover(&writer, layout.state_root()) {
         eprintln!("home_move_recover_failed code={}", refusal.0);
     }
+    if let Err(refusal) = first_pool::start(&writer) {
+        eprintln!("host_first_pool_not_made {refusal:?}");
+    }
     let calls = match store::open(layout.state_root()) {
         Ok(db) => db,
         Err(refusal) => return refusal.0,
@@ -249,6 +255,16 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
                 return format!("host_stdin_watch_unavailable {error}");
             }
         };
+        #[cfg(unix)]
+        let terminated = match signals::terminated(Arc::clone(&running), Arc::clone(&installs)) {
+            Ok(report) => Some(report),
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_signal_watch_unavailable {error}");
+            }
+        };
+        #[cfg(not(unix))]
+        let terminated = None;
         let resumed = HostSwitches::load(&resumer);
         let jobs = Tick::new(tick::prune_job(writer)).with(tick::resume_job(
             resumer,
@@ -293,7 +309,11 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
                     .unwrap_or_default()
             }
         });
-        let served = until(Some(stopped_by_owner), until(parent, serve)).await;
+        let served = until(
+            Some(stopped_by_owner),
+            until(parent, until(terminated, serve)),
+        )
+        .await;
         running.stop();
         let _ = ticking.await;
         git_remote::drain(&installs);
@@ -313,8 +333,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         match served {
             None => STOPPED_BY_OWNER.to_owned(),
             Some(None) => "host_stdin_closed".to_owned(),
-            Some(Some(Ok(()))) => "host_serve_ended".to_owned(),
-            Some(Some(Err(error))) => format!("host_accept_failed {error}"),
+            Some(Some(None)) => "host_terminated".to_owned(),
+            Some(Some(Some(Ok(())))) => "host_serve_ended".to_owned(),
+            Some(Some(Some(Err(error)))) => format!("host_accept_failed {error}"),
         }
     })
 }

@@ -9,6 +9,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -36,7 +39,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m1 = (() => {
@@ -222,6 +225,48 @@ function decodeAgent(value      )        {
     target: record.target          ,
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
+  };
+}
+
+function encodeActivity(value          )       {
+  return {
+    at_ms: encodeU64(value.at_ms),
+    agent: value.agent,
+    kind: value.kind,
+    goal: value.goal,
+    text: value.text,
+  };
+}
+
+function decodeActivity(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity");
+  }
+  const record = value                                    ;
+  return {
+    at_ms: decodeU64(record.at_ms),
+    agent: record.agent          ,
+    kind: record.kind          ,
+    goal: record.goal          ,
+    text: record.text          ,
+  };
+}
+
+function encodeActivityList(value              )       {
+  return {
+    items: value.items.map(encodeActivity),
+    more: value.more,
+  };
+}
+
+function decodeActivityList(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeActivity),
+    more: record.more           ,
   };
 }
 
@@ -622,6 +667,20 @@ function removeLeftover(host      , project        , name        )              
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
 
+const ACTIVITY             = {
+  name: "agent_desk.activity",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function activity(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, ACTIVITY, { project, after }, decodeActivityList);
+}
+
 const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
 
 function decodeAgentDeskEvent(kind        , body      )                        {
@@ -632,7 +691,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m3 = (() => {
@@ -963,6 +1022,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -1261,6 +1362,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -1271,7 +1392,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m4 = (() => {
@@ -1410,6 +1531,16 @@ function instructionFile(
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
 
+const SHELL             = {
+  name: "project_policy.shell",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function shell(host      , project        )                                 {
+  return call(host, SHELL, { project }, (value) => value                 );
+}
+
 const README             = {
   name: "project_policy.readme",
   tier: "kernel",
@@ -1419,7 +1550,7 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, README, readme };
 })();
 
 const __m5 = (() => {
@@ -2152,6 +2283,7 @@ return { TICK };
 
 const __m8 = (() => {
 const { list } = __m5;
+const { button, clean, el, heading, row, text } = __m0;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -2187,6 +2319,22 @@ function codeOf(refusal         )         {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
 }
 
+function unread(what        , refusal         )         {
+  return [el({ kind: "load_error", text: `Couldn't load ${what}. (${clean(codeOf(refusal))})` }), button("Try again", "retry")];
+}
+
+const titled = (name        , saved         )       =>
+  (saved ? row(heading(name), text("Saved", "success")) : heading(name));
+
+const option = (label        , means        , on         , id        )       =>
+  el(
+    { kind: "card", action: { id, inputs: [] } },
+    row(text(label), ...(on ? [el({ kind: "status_chip", text: "Selected", tone: "normal" })] : [])),
+    text(means, "muted"),
+  );
+
+const declined = (code        )          => code === "owner_declined" || code === "confirm_refused";
+
 function utf8(value        )             {
   const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
   const bytes           = [];
@@ -2204,7 +2352,7 @@ function utf8(value        )             {
 function fromUtf8(bytes            )         {
   return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
 }
-return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
+return { PLATFORMS, projectName, prose, codeOf, unread, titled, option, declined, utf8, fromUtf8 };
 })();
 
 const __m9 = (() => {
@@ -2213,7 +2361,7 @@ const { pools } = __m3;
 const { choices } = __m4;
 const { setup } = __m5;
 const { counts: asked } = __m6;
-const { actionable, button, clean, el, heading, stack, text } = __m0;
+const { actionable, button, clean, el, heading, text } = __m0;
 const { TICK } = __m7;
 const { codeOf, projectName, prose } = __m8;
 const HEAD_KINDS = [
@@ -2237,6 +2385,8 @@ const LEVELS                                        = {
   full: "Full access",
 };
 
+const SESSION_TASK = "Interactive session";
+
 let project                = null;
 let asking = false;
 let drawn                    = [];
@@ -2254,15 +2404,18 @@ const chip = (words        , tone                       )       => el({ kind: "s
 
 async function runningAgents(host      , id        )                          {
   const ids           = [];
+  let sessions = 0;
   let after = 0;
   for (let page = 0; page < AGENT_PAGES; page += 1) {
     const read = await list(host, id, after);
     if (!read.ok) return null;
-    ids.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agent.id));
+    const running = read.value.items.filter((agent) => agent.state === "running");
+    ids.push(...running.map((agent) => agent.id));
+    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
     after += read.value.items.length;
-    if (!read.value.more || read.value.items.length === 0) return { ids, more: false };
+    if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }
-  return { ids, more: true };
+  return { ids, sessions, more: true };
 }
 
 async function waitingIn(host      , id        )                         {
@@ -2316,26 +2469,28 @@ async function description(host      , id        )                  {
   )];
 }
 
-function fact(icon        , value        )       {
-  const shown = [...value].length <= FACT_SHOWN
-    ? text(value, "muted")
-    : el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted"));
-  return line(1, el({ kind: "icon", name: icon }), shown);
+function fact(icon        , value        , section        , id        )       {
+  if ([...value].length > FACT_SHOWN) {
+    return line(1, el({ kind: "icon", name: icon }), el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted")));
+  }
+  return actionable(id)
+    ? button(value, `go:project:${section}:${id}`, [], { look: "quiet", icon })
+    : line(1, el({ kind: "icon", name: icon }), text(value, "muted"));
 }
 
 async function accessFact(host      , id        )                {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable");
+  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
-  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`);
+  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);
 }
 
 async function poolFact(host      , id        )                  {
   const read = await pools(host);
-  if (!read.ok) return [fact("users", "Pool unavailable")];
+  if (!read.ok) return [fact("users", "Pool unavailable", "settings-pool", id)];
   const held = read.value.pools.find((pool) => pool.projects.includes(id));
-  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`)];
+  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`, "settings-pool", id)];
 }
 
 function menu(id        , running                )       {
@@ -2348,16 +2503,39 @@ function menu(id        , running                )       {
   );
 }
 
+function stopWords(running         )                                                                              {
+  const agents = running.ids.length - running.sessions;
+  const count = many(agents, "agent");
+  if (running.sessions === 0) {
+    return {
+      title: "Stop all agents?",
+      body: `This stops ${count} in this project, open terminal sessions included. Their changes are kept.`,
+      confirm: `Stop ${count}`,
+    };
+  }
+  if (agents === 0) {
+    return {
+      title: "Stop the terminal?",
+      body: "This stops the project's terminal session. Its changes are kept.",
+      confirm: "Stop terminal",
+    };
+  }
+  return {
+    title: "Stop all?",
+    body: `This stops ${count} and the project's terminal session. Their changes are kept.`,
+    confirm: "Stop all",
+  };
+}
 function question(running         )       {
-  const count = many(running.ids.length, "agent");
+  const ask = stopWords(running);
   return el(
-    { kind: "dialog", title: "Stop all agents?", close: "head:stop-cancel" },
-    text(`This stops ${count} in this project, open terminal sessions included. Their changes are kept.`),
+    { kind: "dialog", title: ask.title, close: "head:stop-cancel" },
+    text(ask.body),
     ...(running.more ? [text("More are running. Choose Stop all again for the rest.", "muted")] : []),
     line(
       2,
       button("Cancel", "head:stop-cancel"),
-      button(`Stop ${count}`, "head:stop-confirm", [], { look: "danger" }),
+      button(ask.confirm, "head:stop-confirm", [], { look: "danger" }),
     ),
   );
 }
@@ -2416,8 +2594,9 @@ return { HEAD_KINDS, headPage, headAct };
 })();
 
 const __m10 = (() => {
+const { shell } = __m4;
 const { commands } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { codeOf } = __m8;
 const REASONS                                                   = {
   part_of_longer_command: "it may be part of a longer command above it.",
@@ -2440,22 +2619,48 @@ const REASONS                                                   = {
   not_a_program: "it does not start with a program's name.",
 };
 
-async function commandsSection(host      , project        , selected        )                  {
+const OFF = "Running commands is turned off for this project.";
+const ELSEWHERE = "To run a command, use the desktop app.";
+const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
+const NO_SHELL = "Run is not offered: a project shell cannot open on this computer.";
+
+async function offer(host      , project        , desktop         )                                                           {
+  const no = (...why        ) => ({ run: false, why });
+  if (!desktop) return no(text(ELSEWHERE, "muted"));
+  if (!actionable(project)) return no();
+  const read = await shell(host, project);
+  if (!read.ok) {
+    return no(el({ kind: "load_error", text: "Couldn't tell whether commands can run here." }), button("Try again", "retry"));
+  }
+  if (read.value === null) return { run: true, why: [] };
+  return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
+}
+
+async function commandsSection(host      , project        , selected        , desktop         )                  {
   if (selected !== "install_and_use") return [];
   const read = await commands(host, project);
   if (!read.ok) {
     const words = `Couldn't load the commands. (${clean(codeOf(read.refusal))})`;
     return [el({ kind: "load_error", text: words }), button("Try again", "retry")];
   }
-  const { items, version } = read.value;
+  const { items, mode, version } = read.value;
   if (version === 0n) return [];
-  const rows = items.map((item) =>
-    row(text(item.text), ...(item.problem === null ? [] : [text(`Not offered: ${REASONS[item.problem]}`, "muted")])),
+  const offered = items.some((item) => item.problem === null);
+  const { run, why } = !offered ? { run: false, why: [] }
+    : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
+    : await offer(host, project, desktop);
+  const rows = items.map((item, at) =>
+    listRow("terminal", row(
+      text(item.text),
+      ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
+        : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
+    )),
   );
   return [
     stack(
       heading("Commands"),
-      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : rows),
+      ...why,
+      ...(rows.length === 0 ? [text("No commands found. They are read from shell code blocks.", "muted")] : [list(...rows)]),
     ),
   ];
 }
@@ -2499,7 +2704,15 @@ let shown                                                                 = null
 let reviewing = false;
 let note = "";
 
+const OWN_TITLE = /^\s*#[ \t]+(?:project[ \t]+)?roadmap[ \t]*(?:\r?\n|$)/iu;
+
 const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
+
+const saved = (bytes            )       => {
+  const whole = prose(fromUtf8(bytes));
+  const rest = whole.replace(OWN_TITLE, "");
+  return el({ kind: "markdown", text: rest.trim() === "" ? whole : rest });
+};
 
 function proposed(read         , proposal            )       {
   if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
@@ -2525,14 +2738,14 @@ async function roadmapSection(host      , project        )                      
   if (!read.ok) {
     shown = null;
     const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
-    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
+    return { tree: el({ kind: "card" }, heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
   }
   shown = { project, roadmap: read.value };
   const { proposal } = read.value;
   if (proposal === null) reviewing = false;
-  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
+  const written = read.value.text.length > 0 ? saved(read.value.text) : text("Not written yet.", "muted");
   return {
-    tree: stack(
+    tree: el({ kind: "card" },
       heading("Roadmap"),
       ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
       ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
@@ -2655,7 +2868,7 @@ return { usageCard };
 
 const __m14 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { commandsSection } = __m10;
 const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
 const { readmePanel } = __m11;
@@ -2689,15 +2902,21 @@ function body(value        )       {
   return el({ kind: "markdown", text: prose(value) });
 }
 
+function tabs()       {
+  const choices = [...TABS.map(({ id, label }) => ({ value: id          , label })), { value: "readme", label: "README" }];
+  const at = Math.max(0, choices.findIndex((each) => each.value === selected));
+  return el({ kind: "segmented", id: "tab", label: "Overview", choices, selected: at, change: { id: "tab", inputs: ["tab"] } });
+}
+
 function facts(fields             )       {
   const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
-  return el({
+  return el({ kind: "card" }, heading("Details"), el({
     kind: "kv",
     rows: [
       { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
       { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
     ],
-  });
+  }));
 }
 
 function editor(tab             , draft               )       {
@@ -2726,6 +2945,14 @@ function proposed(tab             , proposal            )       {
   );
 }
 
+function unwritten(off         )         {
+  if (!off) return [text("Not written yet.", "muted")];
+  const leads = project !== null && actionable(project)
+    ? [row(button("Open Overview settings", `go:project:settings-overview:${project}`))]
+    : [];
+  return [text("Overview tabs are off for this project.", "muted"), ...leads];
+}
+
 function panel(read          , about        )       {
   const tab = read.tabs.find((each) => each.tab === selected) ?? null;
   shown = tab;
@@ -2737,22 +2964,20 @@ function panel(read          , about        )       {
   const own = selected === "quick_info" && about.trim() !== "" ? [heading("About"), body(about)] : [];
   const written = tab.text.length > 0
     ? [body(fromUtf8(tab.text))]
-    : [text(read.refresh.overview === "off" ? "Overview tabs are off in Project settings." : "Not written yet.", "muted")];
+    : unwritten(read.refresh.overview === "off");
   return stack(
     ...own,
     ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),
     ...(tab.proposal !== null && reviewing ? [] : written),
-    row(button("Edit", "edit")),
   );
 }
 
 function queue(read          , roadmapWaits         )         {
   const tabs = TABS.filter((each) => read.tabs.some((tab) => tab.tab === each.id && tab.proposal !== null));
-  const buttons = [
-    ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
-    ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
-  ];
-  return buttons.length === 0 ? [] : [stack(heading("Proposals waiting for you"), row(...buttons))];
+  const line = (label        , id        ) =>
+    listRow("file-text", row(text(`${label} has a proposed change.`), button(`Review ${label}`, `waiting:${id}`)));
+  const lines = [...tabs.map((each) => line(each.label, each.id)), ...(roadmapWaits ? [line("Roadmap", "roadmap")] : [])];
+  return lines.length === 0 ? [] : [stack(heading("Proposals waiting for you"), list(...lines))];
 }
 
 function refused(what        , result                 )       {
@@ -2760,7 +2985,7 @@ function refused(what        , result                 )       {
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
 }
 
-async function overviewPage(host      , id        )                {
+async function overviewPage(host      , id        , desktop         )                {
   if (id !== project) {
     project = id;
     selected = "quick_info";
@@ -2771,20 +2996,20 @@ async function overviewPage(host      , id        )                {
   const read = await overview(host, id);
   const fields = await setup(host, id);
   const plan = await roadmapSection(host, id);
-  const tabs = [...TABS, { id: "readme", label: "README" }].map((each) => button(each.label, `tab:${each.id}`));
   const current = TABS.find((each) => each.id === selected)?.label ?? "README";
   const file = selected === "readme" ? await readmePanel(host, id) : null;
-  if (file !== null) shown = null;
+  if (file !== null || !read.ok) shown = null;
+  const main = file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read));
   return stack(
+    heading("Overview"),
+    tabs(),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
-    row(...tabs),
-    heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
-    ...(read.ok ? await commandsSection(host, id, selected) : []),
+    el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
+    ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
+    fields.ok ? facts(fields.value) : refused("project details", fields),
     plan.tree,
     await usageCard(host, id),
-    fields.ok ? facts(fields.value) : refused("project details", fields),
     ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
   );
 }
@@ -2807,8 +3032,8 @@ async function overviewAct(host      , id        , inputs                       
     reviewing = true;
     return;
   }
-  if (id.startsWith("tab:")) {
-    const wanted = id.slice("tab:".length);
+  if (id === "tab") {
+    const wanted = inputs.tab;
     selected = wanted === "readme" ? wanted : (TABS.find((each) => each.id === wanted)?.id ?? selected);
     editing = null;
     reviewing = false;
@@ -2837,148 +3062,215 @@ return { overviewPage, overviewAct };
 })();
 
 const __m15 = (() => {
-const { choices, save, saveFullAccess } = __m4;
-const { button, clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m8;
+const { choices, get, save, saveFullAccess } = __m4;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf, declined, option, titled, unread } = __m8;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
+const CHANGED = "Agent access changed since you opened it. The page now shows the saved access; make your change again.";
 
 const LEVELS                   = [
-  { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
-  { value: "own_branch", label: "Own branch", means: "Own branch: full git on its own branch in its own git folder; its work reaches your branch only when you Accept." },
-  { value: "full", label: "Full access", means: `Full access: ${FULL_ACCESS_WARNING}` },
+  { value: "sandboxed", label: "Sandboxed", means: "Edits only its own worktree and makes no git commits. Your keys and other folders stay out of reach." },
+  { value: "own_branch", label: "Own branch", means: "Full git on its own branch in its own git folder. Its work reaches your branch only when you Accept." },
+  { value: "full", label: "Full access", means: "Agents run with your user's permissions: they can read your keys and change any file." },
 ];
 const NETWORKS                   = [
-  { value: "open", label: "Open", means: "Open: public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
-  { value: "https", label: "Port 443 only", means: "Port 443 only: public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
-  { value: "none", label: "None", means: "None: only the model the agent runs on." },
+  { value: "open", label: "Open", means: "Public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
+  { value: "https", label: "Port 443 only", means: "Public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
+  { value: "none", label: "None", means: "Only the model the agent runs on." },
 ];
 
-let shown                       = null;
+let shown               = null;
+let draft                                                                                                       = null;
 let note = "";
-
-function forgetChoices()       {
-  shown = null;
-  note = "";
-}
+let saved               = null;
 
 const offered = (read               )                   =>
   LEVELS.filter((level) => read.levels.some((each) => each.id === level.value && each.unavailable === ""));
 
-const usage = (row              )         => {
-  if (row.used) return row.installed ? "used by this project" : "used by this project, not found in your home folder";
-  return row.installed ? "installed, not used by this project" : "not found";
+const usage = (tool              )         => {
+  if (tool.used) return tool.installed ? "Used by this project." : "Used by this project, not found in your home folder.";
+  return tool.installed ? "Installed, not used by this project." : "Not found.";
 };
 
-function segmented(id        , label        , list                  , value        )       {
-  return el({
-    kind: "segmented", id, label, choices: list.map((each) => ({ value: each.value, label: each.label })),
-    selected: Math.max(0, list.findIndex((each) => each.value === value)),
-  });
+const stored = (read               )         => ({
+  access: read.access,
+  network: read.network,
+  allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
+});
+
+const same = (a        , b        )          =>
+  a.access === b.access && a.network === b.network && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+
+const cards = (group       , list                  , value        )         =>
+  list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
+
+const saving = (group       )         => (draft?.group !== group ? [] : [row(
+  button("Save agent access", "access-save", [], { look: "primary" }),
+  button("Undo", "access-undo"),
+  text("Not saved yet.", "muted"),
+)]);
+
+function toolchains(rows                         , allowed                     )         {
+  if (rows.length === 0) return [];
+  return [
+    titled("Toolchains", saved === "toolchains"),
+    el({ kind: "card" }, ...rows.map((each) => row(
+      el({
+        kind: "switch", id: `toolchain-${each.id}`, label: clean(each.label), on: allowed.has(each.id),
+        change: { id: `toolchain:${each.id}`, inputs: [`toolchain-${each.id}`] },
+      }),
+      text(usage(each), "muted"),
+    ))),
+  ];
 }
 
-async function choicesSection(host      , project        )                {
+async function accessSection(host      , project        )                {
+  shown = null;
+  const held = await get(host, project);
+  if (!held.ok) return stack(heading("Agent access"), ...unread("agent access", held.refusal));
   const read = await choices(host, project);
-  if (!read.ok) {
-    shown = null;
-    return stack(
-      heading("Access level and network"),
-      el({ kind: "load_error", text: `Couldn't load the access level. (${clean(codeOf(read.refusal))})` }),
-      button("Try again", "retry"),
-    );
+  if (!read.ok) return stack(heading("Agent access"), ...unread("the access level", read.refusal));
+  shown = { held: held.value, read: read.value };
+  if (draft !== null && draft.version !== held.value.version) {
+    draft = null;
+    note = CHANGED;
   }
-  shown = read.value;
   const levels = offered(read.value);
+  const picked = draft?.picked ?? stored(read.value);
+  const full = picked.access === "full";
   const unoffered = read.value.levels.filter((each) => each.unavailable !== "");
   const stale = levels.every((each) => each.value !== read.value.access);
   return stack(
-    heading("Access level and network"),
+    titled("Agent access", saved === "access"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
-    segmented("access", "Access", levels, read.value.access),
-    ...levels.map((each) => text(each.means, "muted")),
+    ...cards("access", levels, picked.access),
     ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
-    segmented("network", "Network", NETWORKS, read.value.network),
-    ...NETWORKS.map((each) => text(each.means, "muted")),
-    text("Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
-    text("Full access runs agents without a sandbox, so the network choice and the folders below do not apply to it.", "muted"),
-    text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed. Programs a Full access agent started outside its terminal may live on.", "muted"),
-    text("Toolchains agents may use", "muted"),
-    ...read.value.toolchains.map((row) =>
-      el({ kind: "switch", id: `toolchain-${row.id}`, label: `${clean(row.label)} (${usage(row)})`, on: row.allowed })),
-    text("A change reaches each agent and shell when it next starts.", "muted"),
-    button("Save access", "access-save", ["access", "network", ...read.value.toolchains.map((row) => `toolchain-${row.id}`)]),
+    ...(full ? [el({ kind: "notice", text: FULL_ACCESS_WARNING, tone: "warning" })] : []),
+    ...saving("access"),
+    titled("Network", saved === "network"),
+    text(full
+      ? "Full access runs agents without a sandbox, so this choice and the Sandbox folders don't apply."
+      : "Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
+    ...cards("network", NETWORKS, picked.network),
+    ...saving("network"),
+    ...toolchains(read.value.toolchains, picked.allowed),
+    ...saving("toolchains"),
+    el(
+      { kind: "fold", title: "What a change does to running agents", open: false },
+      text("A change reaches each agent and shell when it next starts.", "muted"),
+      text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
+    ),
+    ...(full || levels.every((each) => each.value !== "full") ? [] : [el(
+      { kind: "fold", title: "What Full access allows", open: false },
+      text(FULL_ACCESS_WARNING, "muted"),
+    )]),
   );
 }
 
-function composed(held              , read               , inputs                                    )         {
+function composed({ held, read }       , picked        )         {
   const before = (held.policy === null ? {} : JSON.parse(held.policy))          ;
   const changed = read.toolchains
-    .filter((row) => inputs[`toolchain-${row.id}`] !== undefined && (inputs[`toolchain-${row.id}`] === "true") !== row.allowed)
-    .map((row) => ({ toolchain: row.id, allowed: !row.allowed }));
+    .filter((each) => picked.allowed.has(each.id) !== each.allowed)
+    .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
   const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
-  return JSON.stringify({
-    ...before,
-    access: inputs.access ?? read.access,
-    network: inputs.network ?? read.network,
-    toolchains: [...kept, ...changed],
-  });
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed] });
 }
 
-async function saveChoices(host      , project        , held              , inputs                                    )                {
-  if (shown === null) return;
-  note = "";
-  const policy = composed(held, shown, inputs);
-  const raised = inputs.access === "full" && shown.access !== "full";
-  const saved = raised
+function change({ held, read }       , group       , next                 )       {
+  const picked = { ...(draft?.picked ?? stored(read)), ...next };
+  draft = same(picked, stored(read)) ? null : { picked, version: held.version, group };
+}
+
+function pick(at       , group                    , value        , inputs                                    )       {
+  if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
+  if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
+  if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
+  const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
+  if (inputs[`toolchain-${value}`] === "true") allowed.add(value);
+  else allowed.delete(value);
+  change(at, "toolchains", { allowed });
+}
+
+async function commit(host      , project        , at       , picked        , group       )                {
+  const { held, read } = at;
+  const policy = composed(at, picked);
+  const raised = picked.access === "full" && read.access !== "full";
+  const done = raised
     ? await saveFullAccess(host, FULL_ACCESS_WARNING, project, policy, held.read_paths, held.hidden_paths, held.version)
     : await save(host, project, policy, held.read_paths, held.hidden_paths, held.version);
-  if (saved.ok) return;
-  const code = codeOf(saved.refusal);
+  if (done.ok) {
+    draft = null;
+    saved = group;
+    return;
+  }
+  const code = codeOf(done.refusal);
+  if (declined(code)) return;
+  if (code === "stale_revision") draft = null;
   note = code === "sandbox_full_unavailable_windows"
     ? "Full access isn't available on Windows in this version."
-    : code === "stale_revision"
-    ? "Agent access changed since you opened it. The page now shows the saved access; make your change again."
-    : `The access wasn't saved (${clean(code)}).`;
+    : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
 }
-return { forgetChoices, choicesSection, saveChoices };
+
+async function accessAct(host      , project        , id        , inputs                                    )                {
+  if (shown === null) return;
+  note = "";
+  saved = null;
+  const at = id.indexOf(":");
+  if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
+  if (id === "access-undo") draft = null;
+  if (id === "access-save" && draft !== null) await commit(host, project, shown, draft.picked, draft.group);
+}
+return { accessSection, accessAct };
 })();
 
 const __m16 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { choicesSection, forgetChoices, saveChoices } = __m15;
-const { codeOf } = __m8;
+const { codeOf, declined, titled, unread } = __m8;
 const LISTS
 
     = [
   {
-    kind: "read", title: "Extra read-only folders", none: "No extra folders.", add: "Add folder", save: "Save folders",
+    kind: "read", title: "Extra read-only folders", means: "Agents can read these folders and never change them.",
+    none: "No extra folders.", add: "Add folder", save: "Save folders",
     changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
   {
-    kind: "hidden", title: "Folders agents can't open", none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
+    kind: "hidden", title: "Folders agents can't open", means: "Folders inside this project that Git ignores and agents can't see into.",
+    none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
     changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
   },
 ];
 
 const FAILURES                                      = {
   stale_revision: "Agent access changed since you opened it. The page now shows the saved access; make your change again.",
+  read_path_not_absolute: "Type the full path of a folder.",
+  read_path_missing: "That folder isn't there on this computer.",
+  read_path_not_folder: "That path is a file. Add a folder.",
+  read_path_holds_home: "Agents can't read your whole home folder. Add a folder inside it.",
+  read_path_credentials: "That folder holds or sits in a place for keys or sign-ins, such as .ssh or .aws, so agents can never read it.",
+  read_path_engine_data: "That folder holds CrazyAgent's own data, so agents can never read it.",
   read_path_refused: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
+  read_path_owner_unknown: "CrazyAgent couldn't find your home folder, so it can't check that path.",
+  read_paths_too_many: "A project can share at most 8 extra folders.",
+  hidden_path_not_absolute: "Type the full path of a folder.",
+  hidden_path_missing: "That folder isn't there. Pick a folder that exists.",
+  hidden_path_not_folder: "That path isn't a folder. Pick a folder.",
+  hidden_path_outside_project: "A hidden folder must be inside the project. Pick a folder within it.",
   hidden_path_not_plain: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
-  hidden_paths_too_many: "That list holds too many folders. Remove one and save again.",
+  hidden_path_tracked: "Git tracks files in that folder. Pick a folder Git ignores.",
+  hidden_path_unchecked: "CrazyAgent couldn't check that folder against Git. Try again.",
+  hidden_path_name_unchecked: "A folder path with non-English letters or symbols can't be checked against Git on this system yet. Pick another.",
+  hidden_paths_need_macos: "Hidden folders work only on macOS for now. Remove them all and save.",
+  hidden_paths_too_many: "A project can hide at most 8 folders. Remove one and save again.",
 };
 
 let shown                      = null;
 let drafts                             = {};
 let typed = 0;
 let note = "";
-
-function forgetAccess()       {
-  shown = null;
-  drafts = {};
-  note = "";
-  forgetChoices();
-}
+let saved = false;
 
 const stored = (held              , kind      )                    =>
   kind === "read" ? held.read_paths : held.hidden_paths;
@@ -2992,25 +3284,27 @@ function folders(held              , each                        )       {
   const field = `${each.kind}-path-${typed}`;
   return stack(
     heading(each.title),
-    ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
-      row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
-    el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
-    row(
-      button(each.add, `${each.kind}-add`, [field]),
-      ...(draft === undefined ? [] : [button(each.save, `${each.kind}-save`)]),
+    text(each.means, "muted"),
+    el(
+      { kind: "card" },
+      ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
+        row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
+      el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
+      row(button(each.add, `${each.kind}-add`, [field])),
     ),
+    ...(draft === undefined ? [] : [row(
+      button(each.save, `${each.kind}-save`, [], { look: "primary" }),
+      button("Undo", `${each.kind}-undo`),
+      text("Not saved yet.", "muted"),
+    )]),
   );
 }
 
-async function accessSection(host      , project        , mac         )                {
+async function foldersSection(host      , project        , mac         )                {
   const read = await get(host, project);
   if (!read.ok) {
     shown = null;
-    return stack(
-      heading("Agent access"),
-      el({ kind: "load_error", text: `Couldn't load agent access. (${clean(codeOf(read.refusal))})` }),
-      button("Try again", "retry"),
-    );
+    return stack(heading("Sandbox"), ...unread("agent access", read.refusal));
   }
   shown = read.value;
   for (const each of LISTS) {
@@ -3021,8 +3315,7 @@ async function accessSection(host      , project        , mac         )         
     }
   }
   return stack(
-    heading("Agent access"),
-    await choicesSection(host, project),
+    titled("Sandbox", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     folders(read.value, LISTS[0] ),
     folders(read.value, LISTS[1] ),
@@ -3039,7 +3332,7 @@ function change(held              , kind      , list                   )       {
 async function commit(host      , project        , held              , kind      )                {
   const draft = drafts[kind];
   if (draft === undefined) return;
-  const saved = await save(
+  const done = await save(
     host,
     project,
     held.policy,
@@ -3047,20 +3340,22 @@ async function commit(host      , project        , held              , kind     
     kind === "hidden" ? draft.list : held.hidden_paths,
     held.version,
   );
-  if (saved.ok) {
+  if (done.ok) {
     delete drafts[kind];
+    saved = true;
     return;
   }
-  const code = codeOf(saved.refusal);
+  const code = codeOf(done.refusal);
+  if (declined(code)) return;
   if (code === "stale_revision") drafts = {};
   note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
 }
 
-async function accessAct(host      , project        , id        , inputs                                    )                {
-  if (id === "access-save" && shown !== null) await saveChoices(host, project, shown, inputs);
+async function foldersAct(host      , project        , id        , inputs                                    )                {
   const kind              = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
   if (kind === null || shown === null) return;
   note = "";
+  saved = false;
   const list = drafts[kind]?.list ?? stored(shown, kind);
   if (id === `${kind}-add`) {
     const path = (inputs[`${kind}-path-${typed}`] ?? "").trim();
@@ -3075,9 +3370,10 @@ async function accessAct(host      , project        , id        , inputs        
     const at = Number(id.slice(`${kind}-remove:`.length));
     change(shown, kind, list.filter((_, index) => index !== at));
   }
+  if (id === `${kind}-undo`) delete drafts[kind];
   if (id === `${kind}-save`) await commit(host, project, shown, kind);
 }
-return { forgetAccess, accessSection, accessAct };
+return { foldersSection, foldersAct };
 })();
 
 const __m17 = (() => {
@@ -3086,8 +3382,8 @@ const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
-  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
-  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
@@ -3170,16 +3466,14 @@ const __m18 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { words } = __m17;
-const MODES                                                                     = [
-  { value: "squash", label: "Squash" },
-  { value: "merge", label: "Merge commit" },
+const { codeOf, declined, option, titled } = __m8;
+const MODES                                                                                             = [
+  { value: "squash", label: "Squash", means: "Each accepted change set lands as one commit." },
+  { value: "merge", label: "Merge commit", means: "Every agent commit stays in your history." },
 ];
 
 let note = "";
-
-function forgetLanding()       {
-  note = "";
-}
+let saved = false;
 
 async function landingSection(host      , project        )                {
   const read = await landing(host, project);
@@ -3187,56 +3481,106 @@ async function landingSection(host      , project        )                {
     return stack(
       heading("Accepted work"),
       el({ kind: "load_error", text: `Couldn't load where accepted work lands. ${words(read.refusal)}` }),
-      button("Try again", "retry"),
+      button("Try again", "retry:landing"),
     );
   }
-  const branch = read.value.branch ?? "";
   return stack(
-    heading("Accepted work"),
+    titled("Accepted work", saved),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    el({ kind: "field", id: "land-on", label: "Land on", value: clean(branch), multiline: false }),
-    text("Empty lands on the branch each agent started from. A named branch can be one that is checked out nowhere: then your project folder's files stay as they are. New agents start from its tip.", "muted"),
-    el({
-      kind: "segmented", id: "landing-mode", label: "Landing",
-      choices: MODES.map(({ value, label }) => ({ value, label })),
-      selected: Math.max(0, MODES.findIndex((each) => each.value === read.value.mode)),
-    }),
-    text("Squash lands each accepted change set as one commit. Merge commit keeps every agent commit in your history.", "muted"),
-    row(button("Save", "save-landing", ["land-on", "landing-mode"])),
+    ...MODES.map((each) => option(each.label, each.means, each.value === read.value.mode, `landing:${each.value}`)),
+    el({ kind: "field", id: "land-on", label: "Land on", value: clean(read.value.branch ?? ""), multiline: false }),
+    text("Empty lands on the branch each agent started from. New agents start from a named branch's tip.", "muted"),
+    row(button("Save branch", "save-landing", ["land-on"])),
   );
 }
 
 async function landingAct(host      , project        , id        , inputs                                    )                {
-  if (id !== "save-landing") return;
-  const mode = MODES.find((each) => each.value === inputs["landing-mode"])?.value;
-  if (mode === undefined) return;
-  const branch = (inputs["land-on"] ?? "").trim();
-  const saved = await saveLanding(host, project, { branch: branch === "" ? null : branch, mode });
-  note = saved.ok ? "" : words(saved.refusal);
+  note = "";
+  saved = false;
+  const mode = MODES.find((each) => id === `landing:${each.value}`)?.value;
+  if (mode === undefined && id !== "save-landing") return;
+  const held = await landing(host, project);
+  if (!held.ok) {
+    note = words(held.refusal);
+    return;
+  }
+  if (mode === held.value.mode) return;
+  const typed = (inputs["land-on"] ?? "").trim();
+  const branch = mode === undefined ? (typed === "" ? null : typed) : held.value.branch;
+  const done = await saveLanding(host, project, { branch, mode: mode ?? held.value.mode });
+  saved = done.ok;
+  note = done.ok || declined(codeOf(done.refusal)) ? "" : words(done.refusal);
 }
-return { forgetLanding, landingSection, landingAct };
+return { landingSection, landingAct };
 })();
 
 const __m19 = (() => {
-const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+const { saveSetup, setup } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
+const { landingAct, landingSection } = __m18;
+const FAILURES                                      = {
+  project_about_invalid: "The description is too long or has characters that can't be saved.",
+  tech_stack_too_long: "Pick at most 32 tech stack items.",
+  tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
+};
 
-const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+let last                                                           = null;
 
-function picks() {
-  const saved = new Map                ();
-  return {
-    drawn(key        , stored        )       {
-      if (saved.get(key) !== stored) saved.delete(key);
-    },
-    older(key        , seen                    , stored        )          {
-      return seen !== stored && saved.get(key) !== stored;
-    },
-    wrote(key        , value        )       {
-      saved.set(key, value);
-    },
-  };
+const refusal = (part      )         =>
+  (last?.part === part && last.refused !== "" ? [el({ kind: "notice", text: last.refused, tone: "warning" })] : []);
+const isSaved = (part      )          => last?.part === part && last.refused === "";
+
+function details(fields             )         {
+  return [
+    titled("General", isSaved("details")),
+    ...refusal("details"),
+    el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
+    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
+    row(button("Save changes", "save-setup", ["about", "tech"])),
+    titled("Platforms", isSaved("platforms")),
+    ...refusal("platforms"),
+    el({ kind: "card" }, ...PLATFORMS.map((each) => el({
+      kind: "switch", id: `platform-${each.value}`, label: each.label, on: fields.platforms.includes(each.value),
+      change: { id: `platform:${each.value}`, inputs: [`platform-${each.value}`] },
+    }))),
+  ];
 }
-return { ELSEWHERE, UNWRITTEN, picks };
+
+async function generalSection(host      , project        )                {
+  const read = await setup(host, project);
+  return stack(
+    ...(read.ok ? details(read.value) : [heading("General"), ...unread("project details", read.refusal)]),
+    await landingSection(host, project),
+    text(`Project id for support: ${clean(project)}`, "muted"),
+  );
+}
+
+async function store(host      , project        , part      , change                                             )                {
+  const held = await setup(host, project);
+  const done = held.ok ? await saveSetup(host, project, { ...held.value, ...change(held.value) }) : held;
+  const code = done.ok ? "" : codeOf(done.refusal);
+  last = { part, refused: done.ok ? "" : FAILURES[code] ?? `That wasn't saved (${clean(code)}). Try again.` };
+}
+
+async function generalAct(host      , project        , id        , inputs                                    )                {
+  last = null;
+  if (id === "save-setup") {
+    await store(host, project, "details", (held) => ({
+      about: inputs.about ?? held.about,
+      tech_stack: (inputs.tech ?? "").split("\n").map((line) => line.trim()).filter((line) => line !== ""),
+    }));
+  }
+  const platform = PLATFORMS.find((each) => id === `platform:${each.value}`)?.value;
+  if (platform !== undefined) {
+    const on = inputs[`platform-${platform}`] === "true";
+    await store(host, project, "platforms", ({ platforms }) => ({
+      platforms: on ? [...platforms.filter((each) => each !== platform), platform] : platforms.filter((each) => each !== platform),
+    }));
+  }
+  await landingAct(host, project, id, inputs);
+}
+return { generalSection, generalAct };
 })();
 
 const __m20 = (() => {
@@ -3291,8 +3635,104 @@ return { poolSection, assignPool, savePoolChoice };
 })();
 
 const __m21 = (() => {
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+
+function picks() {
+  const saved = new Map                ();
+  return {
+    drawn(key        , stored        )       {
+      if (saved.get(key) !== stored) saved.delete(key);
+    },
+    older(key        , seen                    , stored        )          {
+      return seen !== stored && saved.get(key) !== stored;
+    },
+    wrote(key        , value        )       {
+      saved.set(key, value);
+    },
+  };
+}
+return { ELSEWHERE, UNWRITTEN, picks };
+})();
+
+const __m22 = (() => {
+const { overview, saveRefresh } = __m5;
+const { el, heading, stack, text } = __m0;
+const { ELSEWHERE, UNWRITTEN, picks } = __m21;
+const { titled, unread } = __m8;
+const WRITTEN                                                                     = [
+  { value: "after_landing", label: "After each landed change set and Refresh" },
+  { value: "refresh_only", label: "Refresh only" },
+  { value: "off", label: "Off" },
+];
+const APPLIED                                                                   = [
+  { value: "always_ask", label: "Always ask me" },
+  { value: "when_unedited", label: "Apply when I have not edited the tab" },
+];
+
+let unsaved = "";
+let saved = false;
+const made = picks();
+
+async function refreshSection(host      , project        )                {
+  const read = await overview(host, project);
+  if (!read.ok) return stack(heading("Overview"), ...unread("the Overview settings", read.refusal));
+  const settings = read.value.refresh;
+  made.drawn("written", settings.overview);
+  made.drawn("applied", settings.apply);
+  return stack(
+    titled("Overview", saved),
+    text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
+    el({
+      kind: "segmented", id: "written", label: "Overview tabs", choices: WRITTEN,
+      selected: WRITTEN.findIndex((each) => each.value === settings.overview),
+      change: { id: `overview:written:${settings.overview}`, inputs: ["written"] },
+    }),
+    el({
+      kind: "segmented", id: "applied", label: "Refreshed tabs", choices: APPLIED,
+      selected: APPLIED.findIndex((each) => each.value === settings.apply),
+      change: { id: `overview:applied:${settings.apply}`, inputs: ["applied"] },
+    }),
+    ...(unsaved === "" ? [] : [el({ kind: "notice", text: unsaved, tone: "warning" })]),
+  );
+}
+
+async function pick(
+  host      ,
+  project        ,
+  which                    ,
+  seen                    ,
+  inputs                                    ,
+)                  {
+  const offered = which === "written" ? WRITTEN : APPLIED;
+  const field = which === "written" ? "overview" : "apply";
+  const value = offered.find((each) => each.value === inputs[which ?? ""])?.value;
+  if (which === undefined || value === undefined) return "";
+  const read = await overview(host, project);
+  if (!read.ok) return UNWRITTEN;
+  const stored = read.value.refresh[field];
+  if (value === stored) return "";
+  if (made.older(which, seen, stored)) return ELSEWHERE;
+  const done = await saveRefresh(host, project, { ...read.value.refresh, [field]: value });
+  if (!done.ok) return UNWRITTEN;
+  made.wrote(which, value);
+  saved = true;
+  return "";
+}
+
+async function refreshAct(host      , project        , id        , inputs                                    )                {
+  unsaved = "";
+  saved = false;
+  const [name, which, seen] = id.split(":");
+  if (name === "overview") unsaved = await pick(host, project, which, seen, inputs);
+}
+return { refreshSection, refreshAct };
+})();
+
+const __m23 = (() => {
 const { remove } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
 const TRASH                                   = {
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
@@ -3309,25 +3749,27 @@ let removed = false;
 let trashed = false;
 let note = "";
 
-function forgetRemove()       {
-  removed = false;
-  trashed = false;
-  note = "";
-}
-
-function removedPage()              {
-  if (!removed) return null;
+function gone()       {
   const left = trashed ? "Its folder is in the Trash." : "Its folder stays on disk.";
   return stack(el({ kind: "empty", text: `Project removed. ${left}` }), button("Back to Home", "go:home"));
 }
 
-function removeSection()       {
+async function removeSection()                {
+  if (removed) return gone();
   return stack(
     heading("Remove project"),
     text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
-    text("Removing keeps the project folder on disk, with every file in it. Moving it to the Trash takes the folder too; you can put it back from the Trash.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    row(button("Remove from dashboard (keep files)", "remove"), button("Move folder to Trash", "trash")),
+    el(
+      { kind: "card" },
+      text("The project folder stays on disk, with every file in it."),
+      button("Remove from dashboard (keep files)", "remove"),
+    ),
+    el(
+      { kind: "card" },
+      text("The project folder goes too. You can put it back from the Trash."),
+      button("Move folder to Trash", "trash", [], { look: "danger" }),
+    ),
   );
 }
 
@@ -3350,165 +3792,62 @@ async function removeAct(host      , project        , id        )               
     note = `${moved} project wasn't removed (${clean(codeOf(done.refusal))}).`;
   }
 }
-return { forgetRemove, removedPage, removeSection, removeAct };
+return { removeSection, removeAct };
 })();
 
-const __m22 = (() => {
-const { overview, saveRefresh, saveSetup, setup } = __m5;
-const { button, clean, el, heading, stack, text } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m16;
-const { forgetLanding, landingAct, landingSection } = __m18;
-const { ELSEWHERE, UNWRITTEN, picks } = __m19;
-const { PLATFORMS, codeOf, prose } = __m8;
+const __m24 = (() => {
+const { actionable, button, el, row, stack, text } = __m0;
+const { accessAct, accessSection } = __m15;
+const { foldersAct, foldersSection } = __m16;
+const { generalAct, generalSection } = __m19;
 const { poolSection, savePoolChoice } = __m20;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m21;
-const WRITTEN                                                                     = [
-  { value: "after_landing", label: "After each landed change set and Refresh" },
-  { value: "refresh_only", label: "Refresh only" },
-  { value: "off", label: "Off" },
+const { refreshAct, refreshSection } = __m22;
+const { removeAct, removeSection } = __m23;
+let poolNote = "";
+
+const SECTIONS                     = [
+  { page: "settings", label: "General", draw: generalSection, act: generalAct },
+  { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
+  {
+    page: "settings-pool",
+    label: "Pool",
+    async draw(host, project) {
+      const drawn = await poolSection(host, project);
+      return poolNote === "" ? drawn : stack(drawn, el({ kind: "notice", text: poolNote, tone: "warning" }));
+    },
+    async act(host, project, id, inputs) {
+      poolNote = id === "save-pool" ? await savePoolChoice(host, project, inputs) : "";
+    },
+  },
+  { page: "settings-access", label: "Agent access", draw: accessSection, act: accessAct },
+  { page: "settings-sandbox", label: "Sandbox", draw: foldersSection, act: foldersAct },
+  { page: "settings-remove", label: "Remove project", draw: removeSection, act: removeAct },
 ];
-const APPLIED                                                                   = [
-  { value: "always_ask", label: "Always ask me" },
-  { value: "when_unedited", label: "Apply when I have not edited the tab" },
-];
 
-const FAILURES                                      = {
-  project_about_invalid: "The description is too long or has characters that can't be saved.",
-  tech_stack_too_long: "Pick at most 32 tech stack items.",
-  tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
-};
+let open                                                                 = null;
 
-let project                = null;
-let note = "";
-let unsaved = "";
-const made = picks();
+const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
 
-const failed = (result                 )         => {
-  if (result.ok) return "";
-  const code = codeOf(result.refusal);
-  return FAILURES[code] ?? `That wasn't saved (${clean(code)}). Try again.`;
-};
+const links = (project        , page        )       => row(...SECTIONS.map((section) =>
+  section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`)));
 
-function general(id        , fields             )       {
-  return stack(
-    heading("General"),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
-    text("Platforms", "muted"),
-    ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: fields.platforms.includes(each.value) })),
-    button("Save changes", "save-setup", ["about", "tech", ...PLATFORMS.map((each) => `platform-${each.value}`)]),
-    text(`Project id for support: ${clean(id)}`, "muted"),
-  );
+async function settingsPage(host      , page        , project        , client                                                       )                {
+  const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;
+  open = { section, project };
+  const drawn = await section.draw(host, project, client.mac);
+  return client.terminal && actionable(project) ? stack(links(project, section.page), drawn) : drawn;
 }
 
-function refreshing(id        , settings                 )       {
-  made.drawn(`${id}:written`, settings.overview);
-  made.drawn(`${id}:applied`, settings.apply);
-  return stack(
-    heading("Overview"),
-    text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
-    el({
-      kind: "segmented", id: "written", label: "Overview tabs", choices: WRITTEN,
-      selected: WRITTEN.findIndex((each) => each.value === settings.overview),
-      change: { id: `overview:written:${settings.overview}`, inputs: ["written"] },
-    }),
-    el({
-      kind: "segmented", id: "applied", label: "Refreshed tabs", choices: APPLIED,
-      selected: APPLIED.findIndex((each) => each.value === settings.apply),
-      change: { id: `overview:applied:${settings.apply}`, inputs: ["applied"] },
-    }),
-    ...(unsaved === "" ? [] : [el({ kind: "notice", text: unsaved, tone: "warning" })]),
-  );
+async function settingsAct(host      , id        , inputs        )                {
+  if (open !== null) await open.section.act(host, open.project, id, inputs);
 }
-
-function unread(what        , result                 )       {
-  const code = result.ok ? "" : ` (${clean(codeOf(result.refusal))})`;
-  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.${code}` }), button("Try again", "retry"));
-}
-
-async function settingsPage(host      , id        , mac         )                {
-  if (id !== project) {
-    project = id;
-    note = "";
-    unsaved = "";
-    forgetAccess();
-    forgetRemove();
-    forgetLanding();
-  }
-  const gone = removedPage();
-  if (gone !== null) return gone;
-  const fields = await setup(host, id);
-  const read = await overview(host, id);
-  return stack(
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    fields.ok ? general(id, fields.value) : unread("project details", fields),
-    await poolSection(host, id),
-    ...(read.ok ? [refreshing(id, read.value.refresh)] : []),
-    await accessSection(host, id, mac),
-    await landingSection(host, id),
-    removeSection(),
-  );
-}
-
-async function saveGeneral(host      , id        , inputs                                    )                {
-  const held = await setup(host, id);
-  if (!held.ok) {
-    note = failed(held);
-    return;
-  }
-  const tech = (inputs.tech ?? "").split("\n").map((line) => line.trim()).filter((line) => line !== "");
-  const saved = await saveSetup(host, id, {
-    ...held.value,
-    about: inputs.about ?? held.value.about,
-    tech_stack: tech,
-    platforms: PLATFORMS.filter((each) => inputs[`platform-${each.value}`] === "true").map((each) => each.value),
-  });
-  note = failed(saved);
-}
-
-async function pickOverview(
-  host      ,
-  id        ,
-  which                    ,
-  seen                    ,
-  inputs                                    ,
-)                  {
-  const offered = which === "written" ? WRITTEN : APPLIED;
-  const field = which === "written" ? "overview" : "apply";
-  const value = offered.find((each) => each.value === inputs[which ?? ""])?.value;
-  if (value === undefined) return "";
-  const read = await overview(host, id);
-  if (!read.ok) return UNWRITTEN;
-  const stored = read.value.refresh[field];
-  if (value === stored) return "";
-  if (made.older(`${id}:${which}`, seen, stored)) return ELSEWHERE;
-  const saved = await saveRefresh(host, id, { ...read.value.refresh, [field]: value });
-  if (!saved.ok) return UNWRITTEN;
-  made.wrote(`${id}:${which}`, value);
-  return "";
-}
-
-async function settingsAct(host      , id        , inputs                                    )                {
-  if (project === null) return;
-  note = "";
-  unsaved = "";
-  if (id === "save-setup") await saveGeneral(host, project, inputs);
-  if (id.startsWith("overview:")) {
-    const [, which, seen] = id.split(":");
-    unsaved = await pickOverview(host, project, which, seen, inputs);
-  }
-  if (id === "save-pool") note = await savePoolChoice(host, project, inputs);
-  await accessAct(host, project, id, inputs);
-  await landingAct(host, project, id, inputs);
-  await removeAct(host, project, id);
-}
-return { settingsPage, settingsAct };
+return { isSettings, settingsPage, settingsAct };
 })();
 
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage } = __m14;
-const { settingsAct, settingsPage } = __m22;
+const { isSettings, settingsAct, settingsPage } = __m24;
 
 const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
@@ -3518,14 +3857,14 @@ async function render(host      , input             )                       {
   if (input.target.kind !== "project") return reply(el({ kind: "empty", text: "Pick a project on Home." }), KINDS);
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
-  return reply(page === "settings"
-    ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
-    : await overviewPage(host, input.target.id), KINDS);
+  return reply(isSettings(page)
+    ? await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" })
+    : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
 }
 
 async function act(host      , action                                                                              )                {
   if (page === "head") return headAct(host, action.id);
-  const carry = page === "settings" ? settingsAct : overviewAct;
+  const carry = isSettings(page) ? settingsAct : overviewAct;
   await carry(host, action.id, action.inputs ?? {});
 }
 

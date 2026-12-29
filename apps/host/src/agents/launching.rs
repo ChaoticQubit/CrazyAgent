@@ -300,6 +300,9 @@ impl AgentCaps {
             bundle::Unapplied::Unnamed => failed("agents_channel_unnamed"),
             bundle::Unapplied::Unwritten => failed("agents_given_unwritten"),
             bundle::Unapplied::TooLong => failed("agents_bundle_too_large"),
+            bundle::Unapplied::HooksPath => failed("agents_hooks_home_unusable"),
+            bundle::Unapplied::HooksUnsafe => failed("agents_hooks_folder_unsafe"),
+            bundle::Unapplied::HookUnplaced => failed("agents_bundle_hook_unplaced"),
         };
         let packs = bundle::Packs::place(
             &added.skills,
@@ -307,7 +310,7 @@ impl AgentCaps {
             codex,
             argv.iter().any(|word| word == "--bare"),
             &leaves.home,
-            self.layout.state_root(),
+            &self.layout,
         )
         .map_err(unapplied)?;
         let program = argv.first().expect("a launch has a program").clone();
@@ -326,6 +329,7 @@ impl AgentCaps {
                 false => Checkout::Linked,
             },
             unread,
+            packs.hook_folder(),
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");

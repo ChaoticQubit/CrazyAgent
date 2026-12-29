@@ -323,6 +323,16 @@ fn askable() -> BTreeSet<&'static str> {
 }
 
 #[test]
+fn the_sheet_for_a_clone_names_the_repository() {
+    let row = ACTIONS
+        .iter()
+        .find(|row| row.capability == "github.clone")
+        .expect("a clone has words");
+    assert_eq!(row.action, "Clone a GitHub repository");
+    assert_eq!(row.fields, &[("full_name", "Repository")]);
+}
+
+#[test]
 fn every_action_that_reaches_the_sheet_has_words_of_its_own() {
     let rows: BTreeSet<_> = ACTIONS.iter().map(|row| row.capability).collect();
     assert_eq!(rows, askable());

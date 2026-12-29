@@ -6,7 +6,8 @@ import { close, dispose, home, settled, start, until } from "./harness.mjs";
 /** Starts the real desktop shell and its host on a throwaway home, checks that the page runs
  * while nothing is asked of it, saves the pool order through
  * the Pools screen, closes the window, starts again against the host
- * that stayed, reads it back, then makes a project, opens a shell terminal in it and closes. The app never takes focus. macOS only, from a logged-in session: `node apps/desktop-shell/test/live/app.mjs`,
+ * that stayed, reads it back, opens Clone from GitHub from Home signed out, sees a folder put in
+ * the projects folder on coming back to Home, then makes a project, opens a shell terminal in it and closes. The app never takes focus. macOS only, from a logged-in session: `node apps/desktop-shell/test/live/app.mjs`,
  * with an optional folder for page snapshots. */
 const UNASKED_MS = 5000;
 const BEAT_MS = 100;
@@ -53,6 +54,13 @@ try {
   await press("Choose folder", ".frame-main", "Set up tools");
   await app.snapshot("set-up-tools");
   await press("Skip for now", ".frame-main", "Add an account");
+  await press("Clone from GitHub", ".frame-main", "Sign in to GitHub to see your repositories.");
+  await app.snapshot("clone-signed-out");
+  await press("Go to GitHub settings", ".frame-main", "Sign in with GitHub");
+  mkdirSync(join(home, "Projects", "cloned-by-hand"));
+  await app.page(`location.hash = "#/home"; return null`);
+  await app.shows("cloned-by-hand");
+  await app.snapshot("home-with-folder");
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Shells");

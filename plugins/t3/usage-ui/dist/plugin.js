@@ -9,6 +9,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -36,7 +39,7 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
 const __m1 = (() => {
@@ -517,6 +520,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -815,6 +860,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -825,7 +890,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m3 = (() => {
@@ -1302,11 +1367,19 @@ return { pickProject, projectFilter };
 })();
 
 const __m5 = (() => {
-const { setReset } = __m2;
+const { checkLimits, setReset } = __m2;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const NEAR_LIMIT_PERCENT = 80;
+const FULL_PERCENT = 100;
 const WEEKDAY_REACH_MS = 6 * 86_400_000;
 const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
+const WHY                                   = {
+  usage_sign_in_lapsed: "this account is signed out. Sign in again",
+  usage_rate_limited: "the provider got too many requests",
+  usage_unreachable: "no network, or the provider did not answer",
+  usage_reply_invalid: "the provider's answer could not be read",
+};
+const WHY_ELSE = "the provider could not give the limits";
 const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
 
 let editing                                                               = null;
@@ -1322,12 +1395,16 @@ function atText(atMs        , now        )         {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
 
-function windowLine(label        , use                  , now        )         {
-  if (use === null) return `${label}: not reported`;
+function windowUse(label        , use                  , now        )       {
+  if (use === null) return text(`${label}: not reported`);
   const at = use.resets_at_ms === null ? null : atText(Number(use.resets_at_ms), now);
-  if (use.percent === null) return `${label}: not reported since the reset at ${at}`;
-  if (at === null) return `${label}: ${use.percent}% used when last read, reset time not reported`;
-  return `${label}: ${use.percent}% used, resets ${at}`;
+  if (use.percent === null) return text(`${label}: not reported since the reset at ${at}`);
+  const when = at === null ? "when last read, reset time not reported" : `, resets ${at}`;
+  return el({
+    kind: "meter", label, percent: Math.min(FULL_PERCENT, use.percent),
+    text: `${use.percent}% used${at === null ? " " : ""}${when}`,
+    tone: use.percent >= FULL_PERCENT ? "danger" : use.percent >= NEAR_LIMIT_PERCENT ? "warning" : "accent",
+  });
 }
 
 function editor(account        , window        )       {
@@ -1343,7 +1420,7 @@ function editor(account        , window        )       {
 function windowRows(account        , window        , label        , use                  , now        )       {
   const near = use !== null && use.percent !== null && use.percent >= NEAR_LIMIT_PERCENT;
   const said = [
-    text(windowLine(label, use, now)),
+    windowUse(label, use, now),
     ...(near ? [el({ kind: "status_chip", text: "Near limit", tone: "warning" })] : []),
   ];
   if (!actionable(account)) return row(...said);
@@ -1352,7 +1429,18 @@ function windowRows(account        , window        , label        , use         
   return row(...said, set);
 }
 
-function accountCard(account         , now        )       {
+function readLines(read           , now        )         {
+  const when = (ms        )         => atText(Number(ms), now);
+  const lines = [text(read.read_ms === null ? "Not read yet" : `Last read ${when(read.read_ms)}`, "muted")];
+  if (read.failed !== null && read.tried_ms !== null) {
+    lines.push(text(`Check at ${when(read.tried_ms)} failed: ${WHY[read.failed] ?? WHY_ELSE}.`, "danger"));
+  }
+  if (read.asked) lines.push(text("Checking now", "muted"));
+  else if (Number(read.next_ms) > now) lines.push(text(`Can be checked again from ${when(read.next_ms)}`, "muted"));
+  return lines;
+}
+
+function accountCard(account         , read                       , now        )       {
   const id = String(account.id);
   const chips = [
     ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
@@ -1363,14 +1451,19 @@ function accountCard(account         , now        )       {
     row(heading(clean(account.label)), ...chips),
     windowRows(id, "five_hour", "5-hour", account.five_hour, now),
     windowRows(id, "weekly", "Weekly", account.weekly, now),
+    ...(read === undefined ? [] : readLines(read, now)),
   );
 }
 
-function limitsSection(all                    , now        )         {
+function limitsSection(all                    , reads                             , now        )         {
   return [
-    heading("Account limits"),
+    row(
+      heading("Account limits"),
+      ...(reads === null || reads.length === 0 ? [] : [button("Check limits now", "check", [], { icon: "refresh-cw" })]),
+    ),
+    ...(reads === null ? [text("Couldn't load when limits were last checked.", "muted")] : []),
     ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, now))),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), now))),
   ];
 }
 
@@ -1400,6 +1493,10 @@ async function limitsAct(host      , id        , inputs                         
   notice = null;
   if (verb === "edit") editing = { account, window };
   else if (verb === "cancel") editing = null;
+  else if (verb === "check") {
+    const asked = await checkLimits(host);
+    if (!asked.ok) notice = { words: "Couldn't check the limits.", tone: "danger" };
+  }
   else if (verb === "clear") await store(host, account, window, null);
   else if (verb === "save") {
     const typed = typedTime(String(inputs[`at-${account}-${window}`] ?? ""), Date.now());
@@ -1412,7 +1509,7 @@ return { limitsSection, limitsAct };
 
 const __m6 = (() => {
 const { money, setMoney } = __m2;
-const { el, stack, text } = __m0;
+const { el } = __m0;
 const OPTIONS                                             = {
   main_number: [["dollars", "Dollars"], ["tokens", "Tokens"]],
   prices: [["bundled", "Bundled"], ["off", "Off"]],
@@ -1435,9 +1532,8 @@ function segmented(id        , label        , options                   , value 
   return el({ kind: "segmented", id, label, choices, selected, change: { id: action, inputs: [id] } });
 }
 
-function choice(field       , label        , value        , help = "")       {
-  const control = segmented(field, label, OPTIONS[field], value, `money:${field}`);
-  return help === "" ? control : stack(control, text(help, "muted"));
+function choice(field       , label        , value        )       {
+  return segmented(field, label, OPTIONS[field], value, `money:${field}`);
 }
 
 function saveNotice()         {
@@ -1453,7 +1549,7 @@ return { stored, segmented, choice, saveNotice, save };
 })();
 
 const __m7 = (() => {
-const { accounts, projectUsage, usageTable } = __m2;
+const { accounts, limitReads, projectUsage, usageTable } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { pickProject, projectFilter } = __m4;
 const { limitsAct, limitsSection } = __m5;
@@ -1466,6 +1562,7 @@ const VALUE_MAX = 4_294_967_295n;
 const DAY_MS = 86_400_000;
 
 const RANGES                    = [["today", "Today"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All"]];
+const SPAN                                   = { today: "Used today", "7d": "Used in the last 7 days", "30d": "Used in the last 30 days", all: "Used so far" };
 const DAYS_BACK                                   = { today: 0, "7d": 6, "30d": 29 };
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
@@ -1521,7 +1618,7 @@ function chart(rows                       , all                    , inDollars  
 }
 
 function table(usage            , all                    , priced         )       {
-  const columns = ["Account", "Model", "Input tokens, cache included", "Output tokens", ...(priced ? ["Cost"] : [])];
+  const columns = ["Account", "Model", "Input with cache", "Output tokens", ...(priced ? ["Cost"] : [])];
   return el({
     kind: "table",
     columns: columns.map((label) => ({ label })),
@@ -1546,8 +1643,11 @@ function usageSection(usage            , all                    , priced        
   const inDollars = dollarsAsked && (unpriced === 0n || unpriced < all_tokens);
   const cut = usage.more || usage.rows.length > ROWS_MAX;
   return [
-    heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
-    ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    el({ kind: "card" },
+      text(SPAN[range] ?? "Used", "muted"),
+      heading(inDollars ? dollars(sum(usage.rows, (row) => row.cents)) : `${tokens(all_tokens)} tokens`),
+      ...(unpriced > 0n ? [text(`${tokens(unpriced)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    ),
     chart(usage.rows, all, inDollars),
     table(usage, all, priced),
     ...(cut ? [text("There are more rows than this page shows, so the total is partial.", "muted")] : []),
@@ -1588,13 +1688,15 @@ async function metricsPage(host      , kept        )                            
   const since = rangeStart(Date.now());
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
+  const reads = await limitReads(host);
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
     ...(settings === null ? [] : [choice("prices", "Prices", settings.prices)]),
     ...(settings === null || !priced ? [] : [choice("main_number", "Main number", settings.main_number)]),
+    ...filter,
   );
-  const head = [heading("Metrics"), text("Every project on this engine in one place.", "muted"), choices, ...filter];
+  const head = [heading("Metrics"), choices];
   if (settings === null || !usage.ok || all === null) {
     return { ...asked, tree: stack(...head, el({ kind: "load_error", text: "Couldn't load usage." }), button("Try again", "retry")) };
   }
@@ -1608,7 +1710,7 @@ async function metricsPage(host      , kept        )                            
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
-    ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }
 
@@ -1622,7 +1724,7 @@ return { metricsPage, metricsAct };
 })();
 
 const __m8 = (() => {
-const { button, el, heading, stack, text } = __m0;
+const { button, el, heading, list, listRow, stack, text } = __m0;
 const { choice, saveNotice, stored } = __m6;
 const CONFIRM_HELP                                   = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
@@ -1641,6 +1743,9 @@ const SOURCE_HELP                                   = {
   as_claude_code: `CrazyAgent asks Anthropic for free resets as Claude Code, the way Claude Code itself asks. ${TERMS}`,
 };
 
+const line = (field       , label        , value        , help = "")       =>
+  listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
+
 async function spendPage(host      )                {
   const settings = await stored(host);
   if (settings === null) {
@@ -1653,9 +1758,11 @@ async function spendPage(host      )                {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    choice("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
-    choice("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
-    choice("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    list(
+      line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
+      line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),
+      line("resets_source", "Claude free resets", settings.resets_source, SOURCE_HELP[settings.resets_source]),
+    ),
     ...saveNotice(),
   );
 }

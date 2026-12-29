@@ -4,7 +4,7 @@ import { pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { choices } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { setup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { counts as asked } from "../../../../crates/sdk/ts/src/generated/questions.ts";
-import { actionable, button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
 import { codeOf, projectName, prose } from "./common.ts";
@@ -32,7 +32,9 @@ const LEVELS: { readonly [access: string]: string } = {
   full: "Full access",
 };
 
-type Running = { readonly ids: readonly string[]; readonly more: boolean };
+type Running = { readonly ids: readonly string[]; readonly sessions: number; readonly more: boolean };
+
+const SESSION_TASK = "Interactive session";
 
 let project: string | null = null;
 let asking = false;
@@ -51,15 +53,18 @@ const chip = (words: string, tone: "success" | "warning"): Tree => el({ kind: "s
 
 async function runningAgents(host: Host, id: string): Promise<Running | null> {
   const ids: string[] = [];
+  let sessions = 0;
   let after = 0;
   for (let page = 0; page < AGENT_PAGES; page += 1) {
     const read = await list(host, id, after);
     if (!read.ok) return null;
-    ids.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agent.id));
+    const running = read.value.items.filter((agent) => agent.state === "running");
+    ids.push(...running.map((agent) => agent.id));
+    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
     after += read.value.items.length;
-    if (!read.value.more || read.value.items.length === 0) return { ids, more: false };
+    if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }
-  return { ids, more: true };
+  return { ids, sessions, more: true };
 }
 
 async function waitingIn(host: Host, id: string): Promise<number | null> {
@@ -113,26 +118,31 @@ async function description(host: Host, id: string): Promise<Tree[]> {
   )];
 }
 
-function fact(icon: string, value: string): Tree {
-  const shown = [...value].length <= FACT_SHOWN
-    ? text(value, "muted")
-    : el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted"));
-  return line(1, el({ kind: "icon", name: icon }), shown);
+/** One fact of the head: a way to the section of Settings that holds it, plain when that section
+ * can't be named, folded when it is long. Inputs: the icon, the words, the section and the
+ * project id. Output: the fact's tree. */
+function fact(icon: string, value: string, section: string, id: string): Tree {
+  if ([...value].length > FACT_SHOWN) {
+    return line(1, el({ kind: "icon", name: icon }), el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted")));
+  }
+  return actionable(id)
+    ? button(value, `go:project:${section}:${id}`, [], { look: "quiet", icon })
+    : line(1, el({ kind: "icon", name: icon }), text(value, "muted"));
 }
 
 async function accessFact(host: Host, id: string): Promise<Tree> {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable");
+  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
-  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`);
+  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);
 }
 
 async function poolFact(host: Host, id: string): Promise<Tree[]> {
   const read = await pools(host);
-  if (!read.ok) return [fact("users", "Pool unavailable")];
+  if (!read.ok) return [fact("users", "Pool unavailable", "settings-pool", id)];
   const held = read.value.pools.find((pool) => pool.projects.includes(id));
-  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`)];
+  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`, "settings-pool", id)];
 }
 
 function menu(id: string, running: Running | null): Tree {
@@ -145,16 +155,39 @@ function menu(id: string, running: Running | null): Tree {
   );
 }
 
+function stopWords(running: Running): { readonly title: string; readonly body: string; readonly confirm: string } {
+  const agents = running.ids.length - running.sessions;
+  const count = many(agents, "agent");
+  if (running.sessions === 0) {
+    return {
+      title: "Stop all agents?",
+      body: `This stops ${count} in this project, open terminal sessions included. Their changes are kept.`,
+      confirm: `Stop ${count}`,
+    };
+  }
+  if (agents === 0) {
+    return {
+      title: "Stop the terminal?",
+      body: "This stops the project's terminal session. Its changes are kept.",
+      confirm: "Stop terminal",
+    };
+  }
+  return {
+    title: "Stop all?",
+    body: `This stops ${count} and the project's terminal session. Their changes are kept.`,
+    confirm: "Stop all",
+  };
+}
 function question(running: Running): Tree {
-  const count = many(running.ids.length, "agent");
+  const ask = stopWords(running);
   return el(
-    { kind: "dialog", title: "Stop all agents?", close: "head:stop-cancel" },
-    text(`This stops ${count} in this project, open terminal sessions included. Their changes are kept.`),
+    { kind: "dialog", title: ask.title, close: "head:stop-cancel" },
+    text(ask.body),
     ...(running.more ? [text("More are running. Choose Stop all again for the rest.", "muted")] : []),
     line(
       2,
       button("Cancel", "head:stop-cancel"),
-      button(`Stop ${count}`, "head:stop-confirm", [], { look: "danger" }),
+      button(ask.confirm, "head:stop-confirm", [], { look: "danger" }),
     ),
   );
 }

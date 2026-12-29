@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
@@ -41,6 +42,17 @@ test("the page shows the pool, its order, its holds and the settings, in both cl
     assert.ok(seen.includes(word), word);
   }
   assert.ok(texts(reply.tui.page).includes("How every pool picks an account"));
+});
+
+test("the pool the app made says where it came from, in both clients, and no other pool does", async () => {
+  const line = "CrazyAgent made this pool when you had one account, and you can rename it, change its accounts or delete it.";
+  const made = await open({ "model.pools": ok({ pools: [pool("first-pool", "Main pool", ["1"]), MAIN] }) });
+  const both = await made.plugin.renderBoth({ page: "pools" });
+  for (const drawn of [both.desktop, both.tui]) assert.equal(texts(drawn.page).filter((words) => words === line).length, 1);
+  await made.plugin.act("pool:main");
+  assert.ok(!(await made.shown()).includes(line));
+  const source = await readFile(new URL("../../../plugins/t1/model-access/src/schedule.rs", import.meta.url), "utf8");
+  assert.ok(source.includes('FIRST_POOL: &str = "first-pool"'), "the host makes it under this id");
 });
 
 test("no pools and a refused read", async () => {

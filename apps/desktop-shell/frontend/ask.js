@@ -20,10 +20,22 @@ export const NO_DIALOG = "The folder window did not open. Try again.";
 
 const DECLINED = Object.freeze({ approve: false });
 
+const ACCESS = Object.freeze({ sandboxed: "Sandboxed", full: "Full access" });
+const NETWORK = Object.freeze({ open: "Open", https: "Port 443 only", none: "None" });
+const MODES = Object.freeze({
+  type_and_run: Object.freeze({ verb: "Run", says: "It runs in a new terminal of this project, with the access shown above." }),
+  type_only: Object.freeze({ verb: "Type it", says: "It is typed into a new terminal of this project. You press Enter." }),
+});
+const CHANGED = "This changed since you confirmed it, so nothing ran. Check it again.";
+const UNTRUSTED = "An agent or this project wrote this line. CrazyAgent can't tell what it does. Run it only if you trust it.";
+const UNBOUNDED = "This project has Full access: the command runs with your user's permissions and no sandbox.";
+const CUT = "Make the window taller.";
+
 /** The frame's sheet for what only the owner may do. One sheet shows at a time and the rest
  * wait in order. An ask not answered within ASK_MS_MAX of being raised is declined, which is
  * sooner than the host drops an idle session. It is drawn from the shell's ask by textContent, and only a trusted click or
- * key press inside it answers yes. Inputs: the document, the element to draw in, the timers
+ * key press inside it answers yes, one that began while its button was on. A project's command
+ * is confirmed only while all it asks for is in view. Inputs: the document, the element to draw in, the timers
  * and changed, called when the sheet appears or goes.
  * Output: open, which takes the ask, its asker, the folder dialog and what the frame adds:
  * the asking screen's name, a folder already picked or a dialog's failure. It resolves to the
@@ -47,7 +59,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
   }
 
   function close(choice) {
-    const { backdrop, field, opener, entry, timer } = sheet;
+    const { backdrop, field, opener, entry, timer, watch } = sheet;
+    watch?.disconnect();
     if (field !== null) field.value = "";
     timers.clear(timer);
     root.removeChild(backdrop);
@@ -71,36 +84,35 @@ export function createAsk({ document: doc, root, timers, changed }) {
     else if (sheet !== null && sheet.entry === entry) close(DECLINED);
   }
 
-  function keys(event) {
-    event.stopPropagation?.();
-    if (event.isTrusted !== true) return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      close(DECLINED);
-      return;
+  /** What a sheet for a project's command says. Input: the plan the shell got from the host,
+   * with `changed` when it replaces one already confirmed. Output: the title, the confirm
+   * label, what stays in view beside the buttons and the parts that scroll, every value drawn
+   * as text. */
+  function commandParts(plan) {
+    const mode = MODES[plan.mode];
+    const full = plan.access === "full";
+    const command = el("pre", "ask-value", shown(plan.line));
+    command.setAttribute("aria-label", "Command");
+    const rows = el("dl", "ask-rows");
+    for (const [label, value] of [["Folder", line(plan.folder)], ["Access", ACCESS[plan.access]],
+      ["Network", full ? "Not limited" : NETWORK[plan.network]]]) {
+      rows.append(el("dt", "ask-row", label), el("dd", "ask-value", value));
     }
-    if (event.key !== "Tab") return;
-    event.preventDefault();
-    const { stops } = sheet;
-    const at = stops.indexOf(doc.activeElement);
-    const step = event.shiftKey ? -1 : 1;
-    stops[at < 0 ? 0 : (at + step + stops.length) % stops.length].focus();
+    const words = el("p", "ask-words", mode.says);
+    words.setAttribute("id", "ask-words");
+    const pinned = el("div", "ask-pinned");
+    pinned.setAttribute("id", "ask-pinned");
+    if (plan.changed) pinned.append(el("p", "ask-words", CHANGED));
+    pinned.append(command, rows);
+    if (full) pinned.append(el("p", "ask-words", UNBOUNDED));
+    return { title: "Run this command?", verb: mode.verb, pinned, parts: [words, el("p", "ask-words", UNTRUSTED)] };
   }
 
-  function next() {
-    if (sheet !== null || queue.length === 0) return;
-    const entry = queue.shift();
-    const { ask, from } = entry;
-    const wantsKey = ask.kind === "secret";
+  /** What a sheet for a plugin's or a screen's ask says. Inputs: the ask and what the frame
+   * adds. Output: the title, the asker, the body's parts, the fold's summary and the box the
+   * sent words are in. */
+  function askedParts(ask, from) {
     const wantsFolder = ask.kind === "folder";
-    const backdrop = el("div", "overlay-backdrop ask-backdrop");
-    const panel = el("div", "overlay-panel ask-panel");
-    panel.setAttribute("role", "dialog");
-    panel.setAttribute("aria-modal", "true");
-    panel.setAttribute("aria-labelledby", "ask-title");
-    panel.setAttribute("aria-describedby", "ask-words");
-    const title = el("h2", "ask-title", shown(ask.action));
-    title.setAttribute("id", "ask-title");
     const asker = el("p", "ask-asker", from.screen === undefined
       ? `Asked by an outside plugin, "${line(ask.plugin)}".` : `Asked by the ${from.screen} screen.`);
     const words = el("p", "ask-words", shown(ask.words));
@@ -116,22 +128,57 @@ export function createAsk({ document: doc, root, timers, changed }) {
     const detail = el("pre", "ask-detail", sent === "" ? (from.failed ?? "") : shown(sent));
     const caption = wantsFolder ? "Folder you picked" : "Everything that will be sent";
     detail.setAttribute("aria-label", caption);
-    const shows = sent !== "" || wantsFolder || from.failed !== undefined;
-    const body = el("div", "ask-body");
-    body.setAttribute("tabindex", "0");
-    body.append(words, rows);
+    const parts = [words, rows];
     let summary = null;
-    if (shows && wantsFolder) body.append(el("p", "ask-row", caption), detail);
-    else if (shows) {
+    if ((sent !== "" || from.failed !== undefined) && !wantsFolder) {
       const fold = el("details", "ask-fold");
       if (ask.open === true) fold.setAttribute("open", "");
       summary = el("summary", "ask-row", caption);
       fold.append(summary, detail);
-      body.append(fold);
+      parts.push(fold);
+    } else if (wantsFolder) parts.push(el("p", "ask-row", caption), detail);
+    const verb = ask.kind === "secret" ? "Save key" : "Confirm";
+    return { title: shown(ask.action), asker, parts, summary, detail, verb: wantsFolder ? "Choose folder" : verb };
+  }
+
+  function keys(event) {
+    event.stopPropagation?.();
+    if (event.isTrusted !== true) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close(DECLINED);
+      return;
     }
+    if (event.key !== "Tab") return;
+    event.preventDefault();
+    const stops = sheet.stops.filter((node) => !sheet.skips || node.getAttribute("disabled") === null);
+    const at = stops.indexOf(doc.activeElement);
+    const step = event.shiftKey ? -1 : 1;
+    stops[at < 0 ? 0 : (at + step + stops.length) % stops.length].focus();
+  }
+
+  function next() {
+    if (sheet !== null || queue.length === 0) return;
+    const entry = queue.shift();
+    const { ask, from } = entry;
+    const wantsKey = ask.kind === "secret";
+    const wantsFolder = ask.kind === "folder";
+    const runs = ask.kind === "run";
+    const backdrop = el("div", "overlay-backdrop ask-backdrop");
+    const panel = el("div", "overlay-panel ask-panel");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-modal", "true");
+    panel.setAttribute("aria-labelledby", "ask-title");
+    panel.setAttribute("aria-describedby", runs ? "ask-pinned ask-words" : "ask-words");
+    const made = runs ? commandParts(ask) : askedParts(ask, from);
+    const { summary = null, detail = null, pinned = null } = made;
+    const title = el("h2", "ask-title", made.title);
+    title.setAttribute("id", "ask-title");
+    const body = el("div", "ask-body");
+    body.setAttribute("tabindex", "0");
+    body.append(...made.parts);
     const cancel = button("Cancel", "btn");
-    const verb = wantsKey ? "Save key" : "Confirm";
-    const approve = button(wantsFolder ? "Choose folder" : verb, "btn primary");
+    const approve = button(made.verb, "btn primary");
     approve.setAttribute("disabled", "");
     const bar = el("div", "ask-bar");
     bar.append(cancel, approve);
@@ -148,9 +195,31 @@ export function createAsk({ document: doc, root, timers, changed }) {
       body.append(el("p", "ask-hosts", to));
       extra.push(label, field);
     }
-    panel.append(title, asker, body, ...extra, bar);
+    const cut = runs ? el("p", "ask-hosts", CUT) : null;
+    if (cut !== null) {
+      cut.setAttribute("role", "status");
+      cut.hidden = true;
+      extra.push(cut);
+    }
+    panel.append(title, ...[made.asker, pinned].filter(Boolean), body, ...extra, bar);
     backdrop.append(panel);
     let armed = false;
+    let ready = false;
+    let early = false;
+    const measure = () => {
+      const whole = pinned === null || pinned.scrollHeight - pinned.clientHeight <= 1;
+      if (cut !== null) cut.hidden = whole;
+      if (ready === (armed && whole)) return;
+      ready = !ready;
+      if (ready) return approve.removeAttribute("disabled");
+      early = true;
+      if (doc.activeElement === approve) cancel.focus();
+      approve.setAttribute("disabled", "");
+    };
+    const begun = (event) => {
+      if (event.repeat !== true) early = !ready;
+    };
+    for (const type of ["pointerdown", "mousedown", "keydown"]) panel.addEventListener(type, begun, true);
     let picked = from.picked !== undefined;
     let choosing = false;
     if (picked) approve.textContent = "Confirm";
@@ -171,7 +240,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
       if (event.isTrusted === true) close(DECLINED);
     });
     const agree = () => {
-      if (!armed) return;
+      measure();
+      if (!ready) return;
       if (wantsFolder && !picked) return choose();
       if (field === null) return close({ approve: true });
       const key = field.value;
@@ -180,7 +250,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       close({ approve: true, key });
     };
     approve.addEventListener("click", (event) => {
-      if (event.isTrusted === true) agree();
+      if (event.isTrusted === true && !early) agree();
     });
     field?.addEventListener("keydown", (event) => {
       if (event.isTrusted !== true || event.key !== "Enter") return;
@@ -190,10 +260,13 @@ export function createAsk({ document: doc, root, timers, changed }) {
     backdrop.addEventListener("keydown", keys);
     const timer = timers.set(() => {
       armed = true;
-      approve.removeAttribute("disabled");
+      measure();
     }, ARM_MS);
+    const Watch = pinned === null ? undefined : doc.defaultView?.ResizeObserver;
+    const watch = Watch === undefined ? null : new Watch(measure);
+    for (const node of watch === null ? [] : [backdrop, pinned, ...pinned.childNodes]) watch.observe(node);
     const stops = [body, summary, field, cancel, approve].filter((node) => node !== null);
-    sheet = { entry, backdrop, field, timer, stops, opener: doc.activeElement ?? null };
+    sheet = { entry, backdrop, field, timer, watch, stops, skips: runs, opener: doc.activeElement ?? null };
     root.append(backdrop);
     changed();
     (field ?? cancel).focus();

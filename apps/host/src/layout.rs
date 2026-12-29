@@ -25,6 +25,9 @@ use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, Sandb
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
+mod hooks;
+pub(crate) use hooks::{NoHookFolder, remove_hooks};
+
 #[cfg(test)]
 mod tests;
 
@@ -155,6 +158,7 @@ pub(crate) struct HostLayout {
     profiles: PathBuf,
     agents: PathBuf,
     retained: Vec<PathBuf>,
+    hooks: PathBuf,
 }
 
 impl HostLayout {
@@ -189,6 +193,7 @@ impl HostLayout {
         }
         assert!(plain_absolute(&state_root));
         Ok(Self {
+            hooks: hooks::root_from(&var)?,
             profiles: state_root.join(PROFILES_FOLDER),
             agents: state_root.join(AGENTS_FOLDER),
             state_root,
@@ -589,6 +594,7 @@ pub(crate) fn agent_sandbox(
         paths,
         Checkout::Linked,
         None,
+        None,
     )
 }
 
@@ -599,6 +605,21 @@ pub(crate) enum Checkout {
     Linked,
     /// A worktree with a git folder of its own, where the agent has full git.
     Own,
+}
+
+/// Why this computer serves no project shell, as a fixed code, or none.
+pub(crate) fn shell_unserved() -> Option<&'static str> {
+    (!cfg!(target_os = "macos")).then_some("terminal_shell_unserved")
+}
+
+/// The access level a project's shell runs at for the saved one. A shell works in the
+/// project's own folder, where Own branch gives nothing more than Sandboxed. Input: the saved
+/// level. Output: Sandboxed or Full access.
+pub(crate) fn shell_access(saved: AgentAccess) -> AgentAccess {
+    match saved {
+        AgentAccess::Full => AgentAccess::Full,
+        AgentAccess::Sandboxed | AgentAccess::OwnBranch => AgentAccess::Sandboxed,
+    }
 }
 
 /// The command of the owner's login shell confined to one project: the project's folder is
@@ -617,10 +638,6 @@ pub(crate) fn project_shell(
 ) -> Result<std::process::Command, SandboxError> {
     let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
     let terminal = [("TERM".into(), "xterm-256color".into())];
-    let level = match paths.policy().access {
-        AgentAccess::Full => AgentAccess::Full,
-        AgentAccess::Sandboxed | AgentAccess::OwnBranch => AgentAccess::Sandboxed,
-    };
     ide_shell::command_reaching(
         &HOST_HOOKS,
         &ide_shell::Launch {
@@ -632,13 +649,14 @@ pub(crate) fn project_shell(
             arguments: &[],
             incoming: &terminal,
             extra_reads: &[],
-            level,
+            level: shell_access(paths.policy().access),
             network: AgentNetwork::None,
             kept_ports: &[],
             agent_files: Default::default(),
         },
         network,
         |sandbox| {
+            let sandbox = sandbox.guard_retained(layout.hooks_root())?;
             let reader = Reader::ProjectShell;
             paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root, reader)
         },
@@ -648,8 +666,9 @@ pub(crate) fn project_shell(
 /// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
 /// folder of the program's real file, and the `node` beside a Node harness, are also
 /// readable. With `unread`, paths with a part of that name are closed to the launch, save
-/// where its home, temp folder, program folder or socket sits in one. Inputs: those of
-/// [`agent_sandbox`], the program and the name. Output: the installed sandbox, or the
+/// where its home, temp folder, program folder or socket sits in one. Of the hook folders it
+/// reads `hooks` alone and writes none. Inputs: those of
+/// [`agent_sandbox`], the program, the name and the run's own hook folder. Output: the installed sandbox, or the
 /// refusal, which a folder holding a secret path gives.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox_running(
@@ -664,6 +683,7 @@ pub(crate) fn agent_sandbox_running(
     paths: &LaunchPaths,
     checkout: Checkout,
     unread: Option<&'static str>,
+    hooks: Option<&Path>,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -678,6 +698,7 @@ pub(crate) fn agent_sandbox_running(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
+    sandbox = sandbox.guard_retained(layout.hooks_root())?;
     let sandbox = match checkout {
         Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
         Checkout::Own => sandbox.confine_to_clone(worktree)?,
@@ -692,6 +713,10 @@ pub(crate) fn agent_sandbox_running(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    let sandbox = match hooks {
+        Some(folder) => sandbox.allow_read_in_retained(folder)?,
+        None => sandbox,
+    };
     let mut installed_in = None;
     let sandbox = match program {
         Some(program) => {
@@ -770,6 +795,7 @@ pub(crate) fn repo_sandbox(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
+    sandbox = sandbox.guard_retained(layout.hooks_root())?;
     let sandbox = sandbox.adding_worktrees();
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,

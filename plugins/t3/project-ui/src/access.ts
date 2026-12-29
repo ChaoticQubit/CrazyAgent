@@ -1,148 +1,179 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { get, save } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
-import type { StoredPolicy } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
+import { choices, get, save, saveFullAccess } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
+import type { PolicyChoices, StoredPolicy, ToolchainRow } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { choicesSection, forgetChoices, saveChoices } from "./choices.ts";
-import { codeOf } from "./common.ts";
+import { codeOf, declined, option, titled, unread } from "./common.ts";
 
-type Kind = "read" | "hidden";
-type Draft = { readonly base: readonly string[]; readonly list: readonly string[] };
+type Level = { readonly value: string; readonly label: string; readonly means: string };
+type Group = "access" | "network" | "toolchains";
+type Picked = { readonly access: string; readonly network: string; readonly allowed: ReadonlySet<string> };
+type Shown = { readonly held: StoredPolicy; readonly read: PolicyChoices };
 
-const LISTS: readonly {
-  readonly kind: Kind; readonly title: string; readonly none: string; readonly add: string;
-  readonly save: string; readonly changed: string;
-}[] = [
-  {
-    kind: "read", title: "Extra read-only folders", none: "No extra folders.", add: "Add folder", save: "Save folders",
-    changed: "These folders changed since you opened them. The list now shows the saved folders; make your change again.",
-  },
-  {
-    kind: "hidden", title: "Folders agents can't open", none: "No hidden folders.", add: "Hide folder", save: "Save hidden folders",
-    changed: "These hidden folders changed since you opened them. The list now shows the saved folders; make your change again.",
-  },
+const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
+const CHANGED = "Agent access changed since you opened it. The page now shows the saved access; make your change again.";
+
+const LEVELS: readonly Level[] = [
+  { value: "sandboxed", label: "Sandboxed", means: "Edits only its own worktree and makes no git commits. Your keys and other folders stay out of reach." },
+  { value: "own_branch", label: "Own branch", means: "Full git on its own branch in its own git folder. Its work reaches your branch only when you Accept." },
+  { value: "full", label: "Full access", means: "Agents run with your user's permissions: they can read your keys and change any file." },
+];
+const NETWORKS: readonly Level[] = [
+  { value: "open", label: "Open", means: "Public web addresses on any port, for programs that use the proxy CrazyAgent sets." },
+  { value: "https", label: "Port 443 only", means: "Public web addresses on port 443, for programs that use the proxy CrazyAgent sets." },
+  { value: "none", label: "None", means: "Only the model the agent runs on." },
 ];
 
-const FAILURES: { readonly [code: string]: string } = {
-  stale_revision: "Agent access changed since you opened it. The page now shows the saved access; make your change again.",
-  read_path_refused: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
-  hidden_path_not_plain: "Each folder must be one plain path of up to 1024 characters, without quotes or backslashes.",
-  hidden_paths_too_many: "That list holds too many folders. Remove one and save again.",
+let shown: Shown | null = null;
+let draft: { readonly picked: Picked; readonly version: StoredPolicy["version"]; readonly group: Group } | null = null;
+let note = "";
+let saved: Group | null = null;
+
+const offered = (read: PolicyChoices): readonly Level[] =>
+  LEVELS.filter((level) => read.levels.some((each) => each.id === level.value && each.unavailable === ""));
+
+const usage = (tool: ToolchainRow): string => {
+  if (tool.used) return tool.installed ? "Used by this project." : "Used by this project, not found in your home folder.";
+  return tool.installed ? "Installed, not used by this project." : "Not found.";
 };
 
-let shown: StoredPolicy | null = null;
-let drafts: { [kind in Kind]?: Draft } = {};
-let typed = 0;
-let note = "";
+const stored = (read: PolicyChoices): Picked => ({
+  access: read.access,
+  network: read.network,
+  allowed: new Set(read.toolchains.filter((each) => each.allowed).map((each) => each.id)),
+});
 
-/** Drops every unsaved folder change. Input: none. Output: none. */
-export function forgetAccess(): void {
+const same = (a: Picked, b: Picked): boolean =>
+  a.access === b.access && a.network === b.network && a.allowed.size === b.allowed.size && [...a.allowed].every((id) => b.allowed.has(id));
+
+const cards = (group: Group, list: readonly Level[], value: string): Tree[] =>
+  list.map((each) => option(each.label, each.means, each.value === value, `${group}:${each.value}`));
+
+const saving = (group: Group): Tree[] => (draft?.group !== group ? [] : [row(
+  button("Save agent access", "access-save", [], { look: "primary" }),
+  button("Undo", "access-undo"),
+  text("Not saved yet.", "muted"),
+)]);
+
+function toolchains(rows: readonly ToolchainRow[], allowed: ReadonlySet<string>): Tree[] {
+  if (rows.length === 0) return [];
+  return [
+    titled("Toolchains", saved === "toolchains"),
+    el({ kind: "card" }, ...rows.map((each) => row(
+      el({
+        kind: "switch", id: `toolchain-${each.id}`, label: clean(each.label), on: allowed.has(each.id),
+        change: { id: `toolchain:${each.id}`, inputs: [`toolchain-${each.id}`] },
+      }),
+      text(usage(each), "muted"),
+    ))),
+  ];
+}
+
+/** The Agent access section: the level, network and toolchains every agent and shell of the
+ * project runs under, with unsaved picks. Inputs: the host and the project id. Output: the
+ * section's tree. */
+export async function accessSection(host: Host, project: string): Promise<Tree> {
   shown = null;
-  drafts = {};
-  note = "";
-  forgetChoices();
-}
-
-const stored = (held: StoredPolicy, kind: Kind): readonly string[] =>
-  kind === "read" ? held.read_paths : held.hidden_paths;
-
-const same = (a: readonly string[], b: readonly string[]): boolean =>
-  a.length === b.length && a.every((value, at) => value === b[at]);
-
-function folders(held: StoredPolicy, each: (typeof LISTS)[number]): Tree {
-  const draft = drafts[each.kind];
-  const list = draft?.list ?? stored(held, each.kind);
-  const field = `${each.kind}-path-${typed}`;
-  return stack(
-    heading(each.title),
-    ...(list.length === 0 ? [text(each.none, "muted")] : list.map((path, at) =>
-      row(text(clean(path)), button("Remove", `${each.kind}-remove:${at}`)))),
-    el({ kind: "field", id: field, label: "Folder path", value: "", multiline: false }),
-    row(
-      button(each.add, `${each.kind}-add`, [field]),
-      ...(draft === undefined ? [] : [button(each.save, `${each.kind}-save`)]),
-    ),
-  );
-}
-
-/** The agent access section: the extra folders agents may read and the folders they may not
- * open, with unsaved changes. Inputs: the host, the project id and whether the client is on
- * macOS. Output: the section's tree. */
-export async function accessSection(host: Host, project: string, mac: boolean): Promise<Tree> {
-  const read = await get(host, project);
-  if (!read.ok) {
-    shown = null;
-    return stack(
-      heading("Agent access"),
-      el({ kind: "load_error", text: `Couldn't load agent access. (${clean(codeOf(read.refusal))})` }),
-      button("Try again", "retry"),
-    );
+  const held = await get(host, project);
+  if (!held.ok) return stack(heading("Agent access"), ...unread("agent access", held.refusal));
+  const read = await choices(host, project);
+  if (!read.ok) return stack(heading("Agent access"), ...unread("the access level", read.refusal));
+  shown = { held: held.value, read: read.value };
+  if (draft !== null && draft.version !== held.value.version) {
+    draft = null;
+    note = CHANGED;
   }
-  shown = read.value;
-  for (const each of LISTS) {
-    const draft = drafts[each.kind];
-    if (draft !== undefined && !same(draft.base, stored(read.value, each.kind))) {
-      delete drafts[each.kind];
-      note = each.changed;
-    }
-  }
+  const levels = offered(read.value);
+  const picked = draft?.picked ?? stored(read.value);
+  const full = picked.access === "full";
+  const unoffered = read.value.levels.filter((each) => each.unavailable !== "");
+  const stale = levels.every((each) => each.value !== read.value.access);
   return stack(
-    heading("Agent access"),
-    await choicesSection(host, project),
+    titled("Agent access", saved === "access"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    folders(read.value, LISTS[0]!),
-    folders(read.value, LISTS[1]!),
-    ...(mac ? [] : [text("Hidden folders work only on macOS for now.", "muted")]),
+    ...(stale ? [el({ kind: "notice", text: "The saved access level can't run here, so agents don't start. Pick another and save.", tone: "warning" })] : []),
+    ...cards("access", levels, picked.access),
+    ...unoffered.map((each) => text(clean(each.unavailable), "muted")),
+    ...(full ? [el({ kind: "notice", text: FULL_ACCESS_WARNING, tone: "warning" })] : []),
+    ...saving("access"),
+    titled("Network", saved === "network"),
+    text(full
+      ? "Full access runs agents without a sandbox, so this choice and the Sandbox folders don't apply."
+      : "Your computer, your local network and cloud metadata addresses stay closed.", "muted"),
+    ...cards("network", NETWORKS, picked.network),
+    ...saving("network"),
+    ...toolchains(read.value.toolchains, picked.allowed),
+    ...saving("toolchains"),
+    el(
+      { kind: "fold", title: "What a change does to running agents", open: false },
+      text("A change reaches each agent and shell when it next starts.", "muted"),
+      text("Lowering the level, narrowing the network or turning a toolchain off stops the agents and shells running with more. An agent with its own branch can't restart once the project is Sandboxed.", "muted"),
+    ),
+    ...(full || levels.every((each) => each.value !== "full") ? [] : [el(
+      { kind: "fold", title: "What Full access allows", open: false },
+      text(FULL_ACCESS_WARNING, "muted"),
+    )]),
   );
 }
 
-function change(held: StoredPolicy, kind: Kind, list: readonly string[]): void {
-  const base = drafts[kind]?.base ?? stored(held, kind);
-  if (same(base, list)) delete drafts[kind];
-  else drafts[kind] = { base, list };
+type Choice = { readonly toolchain: string; readonly allowed: boolean };
+type Policy = { readonly [key: string]: unknown; readonly toolchains?: readonly Choice[] };
+
+function composed({ held, read }: Shown, picked: Picked): string {
+  const before = (held.policy === null ? {} : JSON.parse(held.policy)) as Policy;
+  const changed = read.toolchains
+    .filter((each) => picked.allowed.has(each.id) !== each.allowed)
+    .map((each) => ({ toolchain: each.id, allowed: !each.allowed }));
+  const kept = (before.toolchains ?? []).filter((each) => changed.every((next) => next.toolchain !== each.toolchain));
+  return JSON.stringify({ ...before, access: picked.access, network: picked.network, toolchains: [...kept, ...changed] });
 }
 
-async function commit(host: Host, project: string, held: StoredPolicy, kind: Kind): Promise<void> {
-  const draft = drafts[kind];
-  if (draft === undefined) return;
-  const saved = await save(
-    host,
-    project,
-    held.policy,
-    kind === "read" ? draft.list : held.read_paths,
-    kind === "hidden" ? draft.list : held.hidden_paths,
-    held.version,
-  );
-  if (saved.ok) {
-    delete drafts[kind];
+function change({ held, read }: Shown, group: Group, next: Partial<Picked>): void {
+  const picked = { ...(draft?.picked ?? stored(read)), ...next };
+  draft = same(picked, stored(read)) ? null : { picked, version: held.version, group };
+}
+
+/** Takes one pick into the unsaved ones, or nothing when the page does not offer it. Inputs:
+ * what the page last drew, the pick's group and value and the named inputs. Output: none. */
+function pick(at: Shown, group: string | undefined, value: string, inputs: { readonly [key: string]: string }): void {
+  if (group === "access" && offered(at.read).some((each) => each.value === value)) change(at, "access", { access: value });
+  if (group === "network" && NETWORKS.some((each) => each.value === value)) change(at, "network", { network: value });
+  if (group !== "toolchain" || at.read.toolchains.every((each) => each.id !== value)) return;
+  const allowed = new Set((draft?.picked ?? stored(at.read)).allowed);
+  if (inputs[`toolchain-${value}`] === "true") allowed.add(value);
+  else allowed.delete(value);
+  change(at, "toolchains", { allowed });
+}
+
+async function commit(host: Host, project: string, at: Shown, picked: Picked, group: Group): Promise<void> {
+  const { held, read } = at;
+  const policy = composed(at, picked);
+  const raised = picked.access === "full" && read.access !== "full";
+  const done = raised
+    ? await saveFullAccess(host, FULL_ACCESS_WARNING, project, policy, held.read_paths, held.hidden_paths, held.version)
+    : await save(host, project, policy, held.read_paths, held.hidden_paths, held.version);
+  if (done.ok) {
+    draft = null;
+    saved = group;
     return;
   }
-  const code = codeOf(saved.refusal);
-  if (code === "stale_revision") drafts = {};
-  note = FAILURES[code] ?? `The folders weren't saved (${clean(code)}).`;
+  const code = codeOf(done.refusal);
+  if (declined(code)) return;
+  if (code === "stale_revision") draft = null;
+  note = code === "sandbox_full_unavailable_windows"
+    ? "Full access isn't available on Windows in this version."
+    : code === "stale_revision" ? CHANGED : `The access wasn't saved (${clean(code)}).`;
 }
 
-/** Carries out one folder action against what the page last drew; a save keeps the stored
- * policy and the other list as they are. Inputs: the host, the project id, the action id and
- * the named inputs. Output: none. */
+/** Takes a pick, drops the unsaved picks or saves them through the owner's confirmation,
+ * keeping the folders and every other stored setting. Inputs: the host, the project id, the
+ * action id and the named inputs. Output: none. */
 export async function accessAct(host: Host, project: string, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
-  if (id === "access-save" && shown !== null) await saveChoices(host, project, shown, inputs);
-  const kind: Kind | null = id.startsWith("read-") ? "read" : id.startsWith("hidden-") ? "hidden" : null;
-  if (kind === null || shown === null) return;
+  if (shown === null) return;
   note = "";
-  const list = drafts[kind]?.list ?? stored(shown, kind);
-  if (id === `${kind}-add`) {
-    const path = (inputs[`${kind}-path-${typed}`] ?? "").trim();
-    if (path === "") note = "Type the full path of a folder.";
-    else if (list.includes(path)) note = "That folder is already in the list.";
-    else {
-      change(shown, kind, [...list, path]);
-      typed += 1;
-    }
-  }
-  if (id.startsWith(`${kind}-remove:`)) {
-    const at = Number(id.slice(`${kind}-remove:`.length));
-    change(shown, kind, list.filter((_, index) => index !== at));
-  }
-  if (id === `${kind}-save`) await commit(host, project, shown, kind);
+  saved = null;
+  const at = id.indexOf(":");
+  if (at > 0) pick(shown, id.slice(0, at), id.slice(at + 1), inputs);
+  if (id === "access-undo") draft = null;
+  if (id === "access-save" && draft !== null) await commit(host, project, shown, draft.picked, draft.group);
 }

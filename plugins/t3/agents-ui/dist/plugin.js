@@ -184,6 +184,48 @@ function decodeAgent(value      )        {
   };
 }
 
+function encodeActivity(value          )       {
+  return {
+    at_ms: encodeU64(value.at_ms),
+    agent: value.agent,
+    kind: value.kind,
+    goal: value.goal,
+    text: value.text,
+  };
+}
+
+function decodeActivity(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity");
+  }
+  const record = value                                    ;
+  return {
+    at_ms: decodeU64(record.at_ms),
+    agent: record.agent          ,
+    kind: record.kind          ,
+    goal: record.goal          ,
+    text: record.text          ,
+  };
+}
+
+function encodeActivityList(value              )       {
+  return {
+    items: value.items.map(encodeActivity),
+    more: value.more,
+  };
+}
+
+function decodeActivityList(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeActivity),
+    more: record.more           ,
+  };
+}
+
 function encodeAgentList(value           )       {
   return {
     items: value.items.map(encodeAgent),
@@ -581,6 +623,20 @@ function removeLeftover(host      , project        , name        )              
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
 
+const ACTIVITY             = {
+  name: "agent_desk.activity",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function activity(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, ACTIVITY, { project, after }, decodeActivityList);
+}
+
 const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
 
 function decodeAgentDeskEvent(kind        , body      )                        {
@@ -591,10 +647,15 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {
+const TICK = "clock.Tick";
+return { TICK };
+})();
+
+const __m3 = (() => {
 const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
 const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
 const TEXT_MAX = 256;
@@ -605,6 +666,9 @@ function el(component           , ...kids                 )       {
 
 const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
 const button = (
@@ -632,12 +696,12 @@ function reply(root      , kinds                    = [], asks       = {})      
   };
   return { page: { root: place(root), nodes }, kinds, ...asks };
 }
-return { el, stack, row, heading, text, button, clean, actionable, reply };
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
 })();
 
-const __m3 = (() => {
+const __m4 = (() => {
 const { createRepository, repository } = __m1;
-const { button, clean, heading, row, text } = __m2;
+const { button, clean, heading, row, text } = __m3;
 let drawn                                                                 = null;
 
 const listed = (title        , lines                   )         =>
@@ -677,14 +741,14 @@ async function makeCommit(host      , project        )                          
 return { gitStep, makeCommit };
 })();
 
-const __m4 = (() => {
-const { button, el, stack, text } = __m2;
+const __m5 = (() => {
+const { button, el, stack, text } = __m3;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
-  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
-  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
@@ -763,10 +827,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { cleanup, saveCleanup } = __m1;
-const { el, heading, stack, text } = __m2;
-const { failed, words } = __m4;
+const { el, heading, stack, text } = __m3;
+const { failed, words } = __m5;
 const DAYS_MIN = 1;
 const DAYS_MAX = 365;
 const MODES                         = ["after_days", "once_landed", "manual"];
@@ -818,16 +882,167 @@ async function save(host      , inputs                                   )      
 return { settingsPage, save };
 })();
 
-const __m6 = (() => {
-const { given, output } = __m1;
-const { el, stack, text } = __m2;
+const __m7 = (() => {
+const { actionable, button, clean, el, row, text } = __m3;
+const SESSION_TASK = "Interactive session";
+const HARNESSES = [
+  { value: "claude-code", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+]         ;
+const STATES                                                                                                                     = {
+  running: { word: "Running", tone: "accent" },
+  stopped: { word: "Stopped", tone: "warning" },
+  finished: { word: "Finished", tone: "muted" },
+  accepted: { word: "Accepted", tone: "success" },
+  discarded: { word: "Discarded", tone: "muted" },
+};
+const CAN_RUN                    = ["running", "stopped", "finished"];
+const NAME_CHARS_MAX = 60;
+const TASK_CHARS_READ = 400;
+const LONE = /\p{Cs}/gu;
+
+const harnessName = (id        )         => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
+
+function named(task        )         {
+  const [line = ""] = task.trimStart().slice(0, TASK_CHARS_READ).split("\n", 1);
+  const points = [...clean(line.replace(LONE, " ")).trim()];
+  if (points.length === 0) return "Agent with no task";
+  return points.length > NAME_CHARS_MAX ? `${points.slice(0, NAME_CHARS_MAX - 1).join("").trimEnd()}…` : points.join("");
+}
+
+const two = (value        )         => String(value).padStart(2, "0");
+
+function ranWith(agent       , now        )         {
+  if (agent.started_ms === 0n) return harnessName(agent.harness);
+  const at = new Date(Number(agent.started_ms));
+  const day = at.toDateString() === new Date(now).toDateString() ? "" : `${two(at.getMonth() + 1)}-${two(at.getDate())} `;
+  return `${harnessName(agent.harness)}, since ${day}${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
+function chip(agent       )       {
+  const { word, tone } = STATES[agent.state] ?? { word: clean(agent.state), tone: "muted"          };
+  return el({ kind: "status_chip", text: word, tone });
+}
+
+const again = (agent       , drawn       )          =>
+  !(drawn.desktop && agent.terminal) && agent.task !== SESSION_TASK && !drawn.unserved.has(agent.harness);
+
+function choices(agent       , drawn       )         {
+  const { id, state } = agent;
+  const shown = drawn.shown === id;
+  const instructions = button("Instructions", `given:${id}`);
+  if (state === "running") {
+    const interrupt = agent.terminal ? [] : [button("Interrupt", `interrupt:${id}`)];
+    return [...(shown || drawn.full ? [] : [button("Stop", `stop:${id}`)]), ...interrupt, instructions];
+  }
+  if (state === "accepted") return [instructions, button("Remove copy", `remove:${id}`)];
+  const restart = state !== "discarded" && !shown && again(agent, drawn);
+  return [...(restart ? [button("Start again", `restart:${id}`)] : []), instructions];
+}
+
+const face = (press               , shown         , ...kids                 )       => el(
+  { kind: "list", selectable: false },
+  el({ kind: "list_row", ...(press === null ? {} : { action: { id: press } }), ...(shown ? { icon: "chevron-right" } : {}) }, ...kids),
+);
+
+function agentRow(agent       , drawn       , now        )       {
+  const usable = actionable(agent.id);
+  const name = named(agent.task);
+  const shows = face(usable ? `pick:${agent.id}` : null, drawn.shown === agent.id,
+    text(name), row(chip(agent), text(ranWith(agent, now), "muted")));
+  if (!usable) return shows;
+  const stop = drawn.full && agent.state === "running" ? [button("Stop", `stop:${agent.id}`)] : [];
+  return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...choices(agent, drawn)));
+}
+
+const otherRow = (agent       , now        )       => row(
+  face(null, false, text(named(agent.task)), row(chip(agent), text(ranWith(agent, now), "muted"))),
+  ...(actionable(agent.id) ? [button("Stop", `stop:${agent.id}`)] : []),
+);
+
+const sessionRow = (shown         )       => row(face("pick:", shown, text(SESSION_TASK)));
+
+const listOf = (rows                 )         =>
+  (rows.length === 0 ? [] : [el({ kind: "stack", direction: "column", gap: 1 }, ...rows)]);
+
+function sessionOf(agents                  )                    {
+  const sessions = agents.filter((agent) => agent.task === SESSION_TASK && CAN_RUN.includes(agent.state));
+  return sessions.find((agent) => agent.state === "running")
+    ?? sessions.reduce                   ((last, agent) => (last === undefined || agent.started_ms > last.started_ms ? agent : last), undefined);
+}
+
+function sorted(agents                  )          {
+  const running = (agent       )         => Number(agent.state === "running");
+  return [...agents].sort((a, b) => running(b) - running(a) || Number(b.started_ms - a.started_ms));
+}
+
+const copyRow = (name        )       =>
+  row(text(clean(name)), ...(actionable(name) ? [button("Remove", `leftover:${name}`)] : []));
+return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, sessionRow, listOf, sessionOf, sorted, copyRow };
+})();
+
+const __m8 = (() => {
+const { call, decodeU64, encodeU64 } = __m0;
+const { OUTPUT } = __m1;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const LOST = String.fromCharCode(0xfffd);
+
+function bytes(value                  )           {
+  if (typeof value !== "string" || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(value)) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const out           = [];
+  let held = 0;
+  let bits = 0;
+  for (const char of value.replace(/=+$/u, "")) {
+    held = ((held << 6) | ALPHABET.indexOf(char)) & 0xffff;
+    bits += 6;
+    if (bits < 8) continue;
+    bits -= 8;
+    out.push((held >> bits) & 255);
+  }
+  return out;
+}
+
+function utf8(from                   )                                                              {
+  const parts           = [];
+  let at = 0;
+  while (at < from.length) {
+    const lead = from[at] ;
+    const size = lead < 0x80 ? 1 : lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf5 ? 4 : 0;
+    const tail = from.slice(at + 1, at + size);
+    const stray = tail.findIndex((byte) => (byte & 0xc0) !== 0x80);
+    if (size > 1 && stray === -1 && at + size > from.length) return { text: parts.join(""), rest: from.slice(at) };
+    const point = size < 2 ? lead : tail.reduce((held, byte) => (held << 6) | (byte & 0x3f), lead & (0x7f >> size));
+    const least = [0, 0, 0x80, 0x800, 0x10000][size] ;
+    const whole = size > 0 && stray === -1 && point >= least && point <= 0x10ffff && (point < 0xd800 || point > 0xdfff);
+    parts.push(whole ? String.fromCodePoint(point) : LOST);
+    at += whole ? size : 1;
+  }
+  return { text: parts.join(""), rest: [] };
+}
+
+function printed(host      , id        , from        )                           {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, (value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("sdk_wire_agent_output");
+    const { data, next, ended, dropped } = value                                    ;
+    return { bytes: bytes(data), next: decodeU64(next ), ended: ended === true, dropped: decodeU64(dropped ) };
+  });
+}
+return { utf8, printed };
+})();
+
+const __m9 = (() => {
+const { given } = __m1;
+const { el, stack, text } = __m3;
+const { printed, utf8 } = __m8;
 const ENTRIES_MAX = 40;
 const ENTRY_CHARS_MAX = 2_000;
 const LINE_CHARS_MAX = 262_144;
 const READS_PER_DRAW = 16;
 
 function transcript()             {
-  return { next: 0n, rest: "", entries: [], cut: false, ended: false, decoder: new TextDecoder() };
+  return { next: 0n, rest: "", entries: [], cut: false, ended: false, partial: [] };
 }
 
 const record = (value                  )                                          =>
@@ -878,10 +1093,12 @@ function take(held            , chunk        , dropped         )       {
 
 async function follow(host      , id        , held            )                {
   for (let reads = 0; reads < READS_PER_DRAW; reads += 1) {
-    const read = await output(host, id, held.next);
+    const read = await printed(host, id, held.next);
     if (!read.ok) return;
-    const { data, next, ended, dropped } = read.value;
-    take(held, held.decoder.decode(data, { stream: true }), dropped > 0n);
+    const { bytes, next, ended, dropped } = read.value;
+    const { text: said, rest } = utf8(dropped > 0n ? bytes : [...held.partial, ...bytes]);
+    held.partial = rest;
+    take(held, said, dropped > 0n);
     held.ended = ended;
     const moved = next > held.next;
     held.next = next;
@@ -907,12 +1124,14 @@ function shown(held                        )       {
   );
 }
 
-async function instructions(host      , id        )                {
+async function instructions(host      , id        , task        )                {
+  const asked = el({ kind: "message", author: "Task", tone: "normal", text: drawn(task.slice(0, 2 * ENTRY_CHARS_MAX)) });
   const read = await given(host, id);
-  if (!read.ok) return text("The instructions could not be read.", "warning");
+  if (!read.ok) return stack(asked, text("The instructions could not be read.", "warning"));
   const { chunks, more } = read.value;
-  if (chunks.length === 0) return text("No instructions were recorded for this agent.", "muted");
+  if (chunks.length === 0) return stack(asked, text("No instructions were recorded for this agent.", "muted"));
   return stack(
+    asked,
     ...chunks.map((chunk) => el({ kind: "message", author: "Instructions", tone: "muted", text: chunk.replace(UNDRAWABLE, " ") })),
     ...(more ? [text("The rest is not shown.", "muted")] : []),
   );
@@ -920,7 +1139,73 @@ async function instructions(host      , id        )                {
 return { transcript, entries, follow, shown, instructions };
 })();
 
-const __m7 = (() => {
+const __m10 = (() => {
+const { given } = __m1;
+const { actionable, button, el, heading, row, stack, text } = __m3;
+const { SESSION_TASK, chip, named, ranWith } = __m7;
+const { follow, shown, transcript } = __m9;
+const CLOSED                                       = {
+  accepted: "Its changes were accepted.",
+  discarded: "Its changes were discarded.",
+};
+const UNDRAWABLE = /(?!\n)[\p{Cc}\p{Cf}\p{Cs}]/gu;
+
+const box = (handle        , title        )       =>
+  el({ kind: "desktop_only", feature: "terminal", title, handle });
+
+const blank = ()       => text("");
+
+function head(agent                   , full         , now        )       {
+  if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
+  const over = agent.state === "stopped" || agent.state === "finished";
+  const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
+    : over && agent.task !== SESSION_TASK && actionable(agent.project)
+      ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
+  return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
+}
+
+async function printed(host      , agent       , place       , read                         )                  {
+  const held = read.get(agent.id) ?? transcript();
+  if (agent.state !== "running") {
+    const start = place.unserved.has(agent.harness) || !actionable(agent.id) ? [] : [row(button("Start again", `restart:${agent.id}`))];
+    return [...start, ...(held.entries.length === 0 ? [] : [shown(held)])];
+  }
+  read.set(agent.id, held);
+  await follow(host, agent.id, held);
+  if (!actionable(agent.id)) return [shown(held)];
+  const field = `message.${place.turn}`;
+  return [shown(held), el(
+    { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
+    el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
+  )];
+}
+
+async function placeOf(host      , place       , read                         , now        )                {
+  const { agent, session, block, desktop } = place;
+  const top = head(agent, place.full, now);
+  const closed = agent === undefined ? undefined : CLOSED[agent.state];
+  if (closed !== undefined) return stack(top, text(closed, "muted"));
+  if (agent !== undefined && !agent.terminal) return stack(top, ...await printed(host, agent, place, read));
+  if (!desktop) return stack(top, text("This agent works in a terminal. Open the desktop app to see it.", "muted"));
+  if (agent?.state !== "running" && block !== null) return stack(top, block);
+  const handle = session || agent === undefined ? "session" : agent.id;
+  return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
+}
+
+async function untyped(host      , agent                   )                  {
+  if (agent?.state !== "running" || !agent.terminal || agent.task === SESSION_TASK || !actionable(agent.id)) return [];
+  const read = await given(host, agent.id);
+  if (!read.ok || !read.value.unsent) return [];
+  return [stack(
+    el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed: copy it into the terminal.", tone: "warning" }),
+    el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
+    row(button("Done", `typed:${agent.id}`)),
+  )];
+}
+return { placeOf, untyped };
+})();
+
+const __m11 = (() => {
 const { call, encodeU64 } = __m0;
 const LIST             = {
   name: "harness.list",
@@ -1060,7 +1345,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m8 = (() => {
+const __m12 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -1388,6 +1673,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -1686,6 +2013,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -1696,16 +2043,14 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m9 = (() => {
-const { list } = __m7;
-const { accounts, pick, pools } = __m8;
-const { actionable, button, row, stack, text } = __m2;
-const { words } = __m4;
-const SESSION_TASK = "Interactive session";
-const RUNNING_MAX = 8;
+const __m13 = (() => {
+const { list } = __m11;
+const { accounts, pick, pools } = __m12;
+const { actionable, button, row, stack, text } = __m3;
+const { words } = __m5;
 const ACCOUNTS_PAGE = 32;
 const NO_POOL = "model_rows_pool";
 const NO_ACCOUNT = "model_pick_none";
@@ -1741,13 +2086,12 @@ async function missing(host      , project        , codes                     ) 
   if (!made.ok) return null;
   return blocked("No pool. Pick a pool to start.", made.value.pools.length === 0 || !actionable(project)
     ? button("Open Pools", "go:settings:pools")
-    : button("Open project settings", `go:project:settings:${project}`));
+    : button("Open project settings", `go:project:settings-pool:${project}`));
 }
 
-async function blocker(host      , project        , agents                  )                       {
-  const working = agents.filter((agent) => agent.state === "running");
-  if (working.some((agent) => agent.task === SESSION_TASK)) return null;
-  if (working.length >= RUNNING_MAX) return blocked(refused("agents_running_full"));
+const installedNow = ()                    => installed;
+
+async function blocker(host      , project        )                       {
   if (installed.length > 0 && await refusals(host, installed, project) === null) return null;
   const listed = await list(host);
   if (!listed.ok) return null;
@@ -1758,130 +2102,129 @@ async function blocker(host      , project        , agents                  )   
   const codes = await refusals(host, installed, project);
   return codes === null ? null : missing(host, project, codes);
 }
-return { blocker };
+return { installedNow, blocker };
 })();
 
-const { finished, interrupt, leftovers, list, open, remove, removeLeftover, restart, send, start, stop } = __m1;
-const { gitStep, makeCommit } = __m3;
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { save, settingsPage } = __m5;
-const { follow, instructions, shown, transcript } = __m6;
-const { blocker } = __m9;
-const { failed, words } = __m4;
+const __m14 = (() => {
+const { counts, list } = __m1;
+const { el, heading, text } = __m3;
+const { HARNESSES, listOf, otherRow } = __m7;
+const RUNNING_MAX = 8;
 
-const HARNESSES = [
-  { value: "claude-code", label: "Claude Code" },
-  { value: "codex", label: "Codex" },
-]         ;
-const STATES                                                                                                                     = {
-  running: { word: "Running", tone: "accent" },
-  stopped: { word: "Stopped", tone: "warning" },
-  finished: { word: "Finished", tone: "muted" },
-  accepted: { word: "Accepted", tone: "success" },
-  discarded: { word: "Discarded", tone: "muted" },
-};
-
-const page = {
-  project: "",
-  open: null                 ,
-  screen: null                 ,
-  given: null                 ,
-  problem: "",
-  poolless: false,
-  turn: 0,
-  skip: { open: 0, done: 0, left: 0 },
-  unserved: new Set        (),
-  harnesses: new Map                (),
-  read: new Map                    (),
-  desktop: false,
-  boxed: false,
-  blocked: false,
-};
-
-const harnessName = (id        )         => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
-
-function terminal(id        )         {
-  return page.boxed ? [button("Open terminal", `term:agent:${id}`)] : [];
-}
-
-function startForm()       {
-  const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
+function startForm(unserved                     , installed                   , agents                  , turn        )       {
+  const offered = HARNESSES.filter(({ value }) => !unserved.has(value) && (installed.length === 0 || installed.includes(value)));
   if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
-  const harness = "harness";
-  const task = `task.${page.turn}`;
+  const last = agents.reduce                   ((newest, agent) => (newest === undefined || agent.started_ms > newest.started_ms ? agent : newest), undefined);
+  const task = `task.${turn}`;
   return el(
-    { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: [harness, task] } },
-    el({ kind: "select", id: harness, label: "Harness", choices: [...offered], selected: 0 }),
+    { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: ["harness", task] } },
+    el({ kind: "select", id: "harness", label: "Harness", choices: [...offered],
+      selected: Math.max(0, offered.findIndex(({ value }) => value === last?.harness)) }),
     el({ kind: "field", id: task, label: "Task", value: "", multiline: true }),
   );
 }
 
-function buttons(agent       )         {
-  const id = agent.id;
-  if (!actionable(id)) return [];
-  page.harnesses.set(id, agent.harness);
-  const open = page.open === id;
-  const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
-  const given = page.given === id
-    ? button("Hide instructions", "hide-given") : button("Show instructions", `given:${id}`);
-  if (agent.state === "running" && agent.terminal) {
-    return [...(page.desktop ? [button("Show terminal", `screen:${id}`)] : []), given, button("Stop", `stop:${id}`)];
+async function busy(host      )                                 {
+  const read = await counts(host);
+  return read.ok ? read.value.items : [];
+}
+
+const isFull = (running                       )          =>
+  running.reduce((total, { running: count }) => total + count, 0) >= RUNNING_MAX;
+
+async function elsewhere(host      , project        , running                       , now        )                  {
+  const rows         = [];
+  for (const other of running.filter((count) => count.project !== project)) {
+    const read = await list(host, other.project, 0);
+    if (!read.ok) continue;
+    rows.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => otherRow(agent, now)));
   }
-  if (agent.state === "running") return [output, given, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
-  const kept = page.read.has(id) ? [output, given] : [given];
-  if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
-  if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
-  return [...kept, button("Start again", `restart:${id}`), ...terminal(id)];
+  return rows.length === 0 ? [] : [heading("In other projects"), ...listOf(rows)];
 }
 
-async function card(host      , agent       )                {
-  const state = STATES[agent.state] ?? { word: clean(agent.state), tone: "muted"          };
-  const open = page.open === agent.id;
-  const below         = [];
-  if (open) {
-    let held = page.read.get(agent.id);
-    if (agent.state === "running") {
-      held ??= transcript();
-      page.read.set(agent.id, held);
-      await follow(host, agent.id, held);
-    }
-    below.push(shown(held));
-    if (agent.state === "running") {
-      const field = `message.${page.turn}`;
-      below.push(el(
-        { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
-        el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
-      ));
-    }
-  }
-  if (page.given === agent.id) below.push(await instructions(host, agent.id));
-  return el(
-    { kind: "card", action: null },
-    heading(clean(agent.task)),
-    row(el({ kind: "status_chip", text: state.word, tone: state.tone }),
-      text(`${harnessName(agent.harness)} on ${clean(agent.branch)}`, "muted")),
-    row(...buttons(agent)),
-    ...below,
-  );
+const limitNote = ()       =>
+  el({ kind: "notice", text: `${RUNNING_MAX} agents are running, the most at once. Stop one to start another.`, tone: "warning" });
+
+const limitPlace = ()       => text("Stop an agent to open this project's terminal.", "warning");
+return { RUNNING_MAX, startForm, busy, isFull, elsewhere, limitNote, limitPlace };
+})();
+
+const __m15 = (() => {
+const { money, projectUsage } = __m12;
+const { el, heading, stack, text } = __m3;
+const DAY_MS = 86_400_000;
+const DAYS_BEFORE = 6;
+const UNITS                                         = [[1_000_000_000n, "B"], [1_000_000n, "M"], [1_000n, "K"]];
+
+function short(count        )         {
+  const [size, unit] = UNITS.find(([least]) => count >= least) ?? [1n, ""];
+  const tenths = (count * 10n) / size;
+  return `${tenths / 10n}${tenths < 1_000n && tenths % 10n > 0n ? `.${tenths % 10n}` : ""}${unit}`;
 }
 
-async function section(host      , title        , agents                  )                  {
-  if (agents.length === 0) return [];
-  const cards         = [];
-  for (const agent of agents) cards.push(await card(host, agent));
-  return [heading(title), ...cards];
+function spent(rows                       , priced         )         {
+  const tokens = rows.reduce((total, each) => total + each.input_tokens + each.output_tokens, 0n);
+  const cents = rows.reduce((total, each) => total + each.cents, 0n);
+  const least = rows.some((each) => each.unpriced_tokens > 0n) ? "at least " : "";
+  return `${short(tokens)} tokens${priced && cents > 0n ? `, ${least}$${cents / 100n}.${String(cents % 100n).padStart(2, "0")}` : ""}`;
 }
 
-function copies(names                   )         {
-  if (names.length === 0) return [];
-  return [
-    heading("Left over copies"),
-    text("Agent copies of your project that no agent owns any more.", "muted"),
-    ...names.map((name) => row(text(clean(name)), ...(actionable(name) ? [button("Remove", `leftover:${name}`)] : []))),
-  ];
+async function usageCard(host      , project        , now        )                  {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  const week = await projectUsage(host, project, BigInt(midnight - DAYS_BEFORE * DAY_MS));
+  if (!week.ok || week.value.rows.length === 0) return [];
+  const today = await projectUsage(host, project, BigInt(midnight));
+  const choices = await money(host);
+  if (!today.ok || !choices.ok) return [];
+  const priced = choices.value.prices !== "off";
+  const partial = today.value.more || week.value.more;
+  return [stack(
+    heading("Usage"),
+    el({ kind: "kv", rows: [
+      { key: "Today", value: spent(today.value.rows, priced), tone: "normal" },
+      { key: "Last 7 days", value: spent(week.value.rows, priced), tone: "normal" },
+    ] }),
+    ...(partial ? [text("Only part of it could be counted.", "muted")] : []),
+  )];
 }
+return { usageCard };
+})();
 
+const { finished, interrupt, leftovers, list, open, remove, removeLeftover, restart, send, start, stop } = __m1;
+const { TICK } = __m2;
+const { gitStep, makeCommit } = __m4;
+const { actionable, button, el, heading, reply, row, stack, text } = __m3;
+const { save, settingsPage } = __m6;
+const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m7;
+const { instructions } = __m9;
+const { placeOf, untyped } = __m10;
+const { blocker, installedNow } = __m13;
+const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m14;
+const { usageCard } = __m15;
+const { failed, words } = __m5;
+
+const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged"];
 const LIST_PAGE = 64;
+const TYPED_KEPT = 8;
+const TERMINAL_SHARE = 66;
+
+const page = {
+  project: "",
+  picked: "",
+  fresh: true,
+  started: "",
+  agent: undefined                     ,
+  given: null                 ,
+  problem: "",
+  turn: 0,
+  skip: { open: 0, done: 0, left: 0 },
+  unserved: new Set        (),
+  typed: []            ,
+  read: new Map                    (),
+  last: null                    ,
+  desktop: false,
+  poolless: false,
+};
 
 function pager(which        , more         )         {
   const at = page.skip[which];
@@ -1892,36 +2235,103 @@ function pager(which        , more         )         {
   return buttons.length > 0 ? [row(...buttons)] : [];
 }
 
-async function agentsPage(host      , project        )                {
-  const all = await list(host, project, page.skip.open);
-  if (!all.ok) return failed("agents", all.refusal);
-  const done = await finished(host, project, page.skip.done);
+function recall(kept                           )       {
+  page.picked = "";
+  page.typed = [];
+  try {
+    const held          = JSON.parse(kept ?? "[]");
+    if (!Array.isArray(held) || !held.every((each) => typeof each === "string")) return;
+    [page.picked = "", ...page.typed] = held            ;
+  } catch {
+    return;
+  }
+}
+
+function follow(agents                  , session                   , partial         )       {
+  const found = agents.find((agent) => agent.id === page.picked);
+  const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
+  const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
+  page.fresh = false;
+  if (found !== undefined) page.started = "";
+  page.agent = kept ? seen : undefined;
+  if (!kept) page.picked = "";
+}
+
+async function folds(closed                                      , left                                       , drawn       , session                   , now        )                  {
+  const over = closed.ok ? closed.value.items.filter((agent) => agent.id !== session?.id) : [];
+  const names = left.ok ? left.value.items : [];
+  return [
+    ...(closed.ok ? [] : [failed("finished agents", closed.refusal)]),
+    ...(closed.ok && over.length + page.skip.done > 0 ? [el({ kind: "fold", title: "Finished", open: false },
+      ...listOf(over.map((agent) => agentRow(agent, drawn, now))), ...pager("done", closed.value.more))] : []),
+    ...(left.ok ? [] : [failed("left over copies", left.refusal)]),
+    ...(left.ok && names.length + page.skip.left > 0 ? [el({ kind: "fold", title: "Left over copies", open: false },
+      text("Agent copies of your project that no agent owns any more.", "muted"),
+      ...listOf(names.map(copyRow)), ...pager("left", left.value.more))] : []),
+  ];
+}
+
+async function drawer(host      , agents                  )                  {
+  const agent = agents.find((each) => each.id === page.given);
+  if (agent === undefined) return [];
+  return [el({ kind: "drawer", title: "Instructions", close: "hide-given" },
+    await instructions(host, agent.id, agent.task), button("Close", "hide-given"))];
+}
+
+async function agentsPage(host      , project        )                       {
+  const now = Date.now();
+  const read = await list(host, project, page.skip.open);
+  if (!read.ok && page.last === null) return reply(failed("agents", read.refusal), KINDS);
+  const all = read.ok ? read.value : page.last             ;
+  page.last = all;
+  const closed = await finished(host, project, page.skip.done);
   const left = await leftovers(host, project, page.skip.left);
-  const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
-  const closed = done.ok ? done.value.items : [];
-  const empty = open.length + closed.length === 0;
-  const shown = all.value.items.find((agent) => agent.id === page.screen && agent.state === "running" && agent.terminal);
+  const ended = closed.ok ? closed.value.items : [];
+  const session = sessionOf([...all.items, ...ended]);
+  follow([...all.items, ...ended], session, all.more || page.skip.open > 0 || (closed.ok && closed.value.more) || page.skip.done > 0);
+
   const git = await gitStep(host, project, "git");
-  const block = git.length > 0 ? null : await blocker(host, project, open);
-  page.boxed = page.desktop && git.length === 0 && block === null;
-  if (block === null && page.blocked && page.poolless) page.problem = "";
-  page.blocked = block !== null;
-  return stack(
-    heading("Agents"),
-    row(button("Refresh", "refresh"),
-      ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
+  const running = await busy(host);
+  const full = isFull(running);
+  const block = git.length > 0 ? stack(...git) : await blocker(host, project);
+  if (page.poolless && block !== null) page.problem = "";
+  const shown = page.agent ?? (page.desktop ? session : undefined);
+  const drawn        = { shown: shown?.id ?? null, desktop: page.desktop, full, unserved: page.unserved };
+  const own = page.agent === undefined;
+  const stops = block ?? (full && session?.state !== "running" ? limitPlace() : null);
+  const inPlace = page.desktop && shown?.state !== "running" && (own || shown?.terminal === true);
+  const place = shown === undefined && !page.desktop ? [] : [await placeOf(host, {
+    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.turn,
+  }, page.read, now)];
+
+  const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
+  const rows = [
+    ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
+    ...work.map((agent) => agentRow(agent, drawn, now)),
+  ];
+  const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless || page.blocked ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
-    ...(git.length > 0 ? git : [shown === undefined && block !== null ? block
-      : el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: shown?.id ?? "session" }), startForm()]),
-    ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
-    ...await section(host, "Agents", open),
-    ...pager("open", all.value.more && open.length === LIST_PAGE),
-    ...(done.ok ? await section(host, "Finished", closed) : [failed("finished agents", done.refusal)]),
-    ...(done.ok ? pager("done", done.value.more) : []),
-    ...(left.ok ? [...copies(left.value.items), ...pager("left", left.value.more)] : [failed("left over copies", left.refusal)]),
+    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
+      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
+    ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
+    ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
+    ...(full ? [limitNote()] : []),
+    ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
+    heading("Agents"),
+    ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
+    ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
+    ...(full ? await elsewhere(host, project, running, now) : []),
+    ...await folds(closed, left, drawn, session, now),
+    ...await usageCard(host, project, now),
   );
+  const growing = shown?.state === "running" && !shown.terminal;
+  const waits = git.length === 0 && block !== null;
+  const over = await drawer(host, [...all.items, ...ended]);
+  const body = page.desktop
+    ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
+    : stack(...place, beside);
+  return reply(stack(body, ...over), growing || waits ? [...KINDS, TICK] : KINDS,
+    { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 
 async function render(host      , input             )                       {
@@ -1930,22 +2340,23 @@ async function render(host      , input             )                       {
   if (input.target.kind !== "project") return reply(el({ kind: "load_error", text: "No project is open." }));
   if (input.target.id !== page.project) {
     page.project = input.target.id;
-    page.open = null;
-    page.screen = null;
+    page.fresh = true;
+    page.agent = undefined;
+    page.given = null;
     page.problem = "";
+    page.last = null;
     page.read.clear();
     page.skip = { open: 0, done: 0, left: 0 };
+    recall(input.keep);
   }
-  return reply(await agentsPage(host, page.project));
+  return agentsPage(host, page.project);
 }
 
 function settled(result                 , harness = "")          {
-  const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
-  page.problem = result.ok || declined ? "" : words(result.refusal);
-  page.poolless = !result.ok && "code" in result.refusal && result.refusal.code === "agents_project_no_pool";
-  if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
-    page.unserved.add(harness);
-  }
+  const code = !result.ok && "code" in result.refusal ? result.refusal.code : "";
+  page.problem = result.ok || code === "owner_declined" ? "" : words(result.refusal);
+  page.poolless = code === "agents_project_no_pool";
+  if (code === "agents_harness_unserved") page.unserved.add(harness);
   return result.ok;
 }
 
@@ -1960,17 +2371,16 @@ async function startAgent(host      , inputs                                   )
   const harness = inputs["harness"] ?? "";
   const task = inputs[`task.${page.turn}`] ?? "";
   if (task.trim() === "") {
-    page.poolless = false;
     page.problem = "Write what the agent should do.";
+    page.poolless = false;
     return;
   }
-  const onScreen = page.desktop;
-  const started = await (onScreen ? open : start)(host, page.project, harness, task);
-  if (settled(started, harness) && started.ok) {
-    page.turn += 1;
-    if (onScreen) page.screen = started.value.id;
-    else page.open = started.value.id;
-  }
+  const started = await (page.desktop ? open : start)(host, page.project, harness, task);
+  if (!settled(started, harness) || !started.ok) return;
+  page.turn += 1;
+  page.picked = started.value.id;
+  page.started = started.value.id;
+  page.agent = started.value;
 }
 
 async function act(
@@ -1981,12 +2391,12 @@ async function act(
   if (verb === "page") {
     const [which = "", at = ""] = parts;
     if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
-  } else if (verb === "show") page.open = id;
-  else if (verb === "screen") page.screen = id;
-  else if (verb === "hide") page.open = null;
-  else if (verb === "given") page.given = id;
+  } else if (verb === "pick") {
+    page.picked = id;
+    page.problem = "";
+  } else if (verb === "given") page.given = id;
   else if (verb === "hide-given") page.given = null;
-  else if (verb === "refresh") page.problem = "";
+  else if (verb === "typed") page.typed = [id, ...page.typed].slice(0, TYPED_KEPT);
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
   else if (verb === "git") await commitFirst(host);
@@ -1996,7 +2406,7 @@ async function act(
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
-    const harness = page.harnesses.get(id) ?? "";
+    const harness = page.last?.items.find((agent) => agent.id === id)?.harness ?? "";
     if (settled(await restart(host, id), harness)) page.read.delete(id);
   } else if (verb === "remove") settled(await remove(host, id));
   else if (verb === "leftover") settled(await removeLeftover(host, page.project, id));

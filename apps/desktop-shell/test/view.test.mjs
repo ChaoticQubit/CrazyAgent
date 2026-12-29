@@ -11,7 +11,7 @@ const DRAWN = [
   "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message", "icon", "chart",
+  "diff", "message", "icon", "chart", "meter",
 ];
 const ACTION = { id: "act:1", inputs: [] };
 
@@ -35,9 +35,9 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 21 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon and chart", () => {
+test("the kind set comes from the SDK and the view draws the 21 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon, chart and meter", () => {
   const sdk = sdkKinds();
-  assert.equal(sdk.length, 34);
+  assert.equal(sdk.length, 35);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
   for (const kind of DRAWN_KINDS) assert.ok(sdk.includes(kind), kind);
   const later = sdk.filter((kind) => !DRAWN_KINDS.includes(kind) && kind !== "owner_confirmation");
@@ -227,6 +227,14 @@ test("kv draws each key muted and each value in its tone", () => {
   assert.equal(two.kids[1].cls, "ui-text ui-tone-muted");
 });
 
+test("a meter says its share in words and draws the same share as a bar a screen reader skips", () => {
+  const node = drawn({ kind: "meter", label: "Weekly", percent: 88, text: "88% used", tone: "warning" });
+  const [label, text, track] = node.kids;
+  assert.deepEqual([label.text, text.text], ["Weekly", "88% used"]);
+  assert.equal(track.attrs["aria-hidden"], "true");
+  assert.deepEqual([track.kids[0].cls, track.kids[0].style.width], ["ui-meter-warn", "88%"]);
+});
+
 test("desktop_only draws the not-ready line with the feature's title", () => {
   const node = drawn({ kind: "desktop_only", feature: "chart", title: "Usage chart" });
   assert.deepEqual([node.tag, node.cls, node.attrs], ["section", "empty-state not-ready compact", { "aria-label": "Not ready yet" }]);
@@ -350,4 +358,14 @@ test("a change action and a focus wish travel with their control, and only when 
   const field = { kind: "field", id: "f", label: "F", value: "", multiline: false };
   assert.equal(drawn({ ...field, focus: true }).kids[1].arg.focus, true);
   assert.equal("focus" in drawn(field).kids[1].arg, false);
+});
+
+test("a table column that holds only numbers is marked so its digits line up", () => {
+  const cells = [["Main", "12.5M", "$22.62", "3"], ["Night 2", "820K", "None", "$1"], ["3", "0", "$0.35", "Off"]];
+  const drawn = view({ root: 0, nodes: [{ component: {
+    kind: "table", columns: ["Name", "Tokens", "Cost", "Pools"].map((label) => ({ label })), rows: cells.map((row) => ({ cells: row })),
+  } }] });
+  const [head, body] = drawn.kids;
+  assert.deepEqual(head.kids[0].kids.map((cell) => cell.cls), ["", "num", "num", ""]);
+  for (const row of body.kids) assert.deepEqual(row.kids.map((cell) => cell.cls), ["", "num", "num", ""]);
 });

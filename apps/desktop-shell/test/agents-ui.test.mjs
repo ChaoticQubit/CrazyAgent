@@ -27,41 +27,51 @@ const fixtures = (over = {}) => ({
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
   "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
+  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }], more: false }),
+  "agent_desk.given": ok({ chunks: [], more: false, unsent: false }),
+  "model.project_usage": ok({ rows: [], more: false }),
   "agent_desk.output": ({ from }) => ok(from === "0"
     ? { data: printed, next: "10", ended: false, dropped: "0" }
     : { data: "", next: "10", ended: false, dropped: "0" }),
   ...over,
 });
 const draw = async (plugin) => (await plugin.render({ page: "agents", target })).page;
+const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").map((node) => node.component);
+const only = (...items) => ok({ items, more: false });
 const fieldIds = (page) => page.nodes.filter((node) => node.component.kind === "field").map((node) => node.component.id);
 
-test("agents show under Agents and Finished with the buttons their state allows", async () => {
+test("agents show with their name, state and the buttons their state allows, the finished ones folded", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures());
   const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
   for (const drawn of [desktop, tui]) {
     for (const want of ["Finished", "Task of ag-1", "Task of ag-3", "Left over copies", "ag-9"]) {
       assert.ok(texts(drawn.page).includes(want), want);
     }
+    const offered = actions(drawn.page);
+    for (const want of ["pick:ag-1", "interrupt:ag-1", "stop:ag-1", "given:ag-1", "pick:ag-2", "restart:ag-2", "remove:ag-3", "leftover:ag-9"]) {
+      assert.ok(offered.includes(want), want);
+    }
+    for (const never of ["stop:ag-2", "remove:ag-1", "restart:ag-3", "refresh", "show:ag-1"]) assert.ok(!offered.includes(never), never);
+    const folds = drawn.page.nodes.map((node) => node.component).filter((component) => component.kind === "fold");
+    assert.deepEqual(folds.map((fold) => [fold.title, fold.open]), [["Finished", false], ["Left over copies", false]]);
   }
-  const offered = actions(desktop.page);
-  for (const want of ["show:ag-1", "interrupt:ag-1", "stop:ag-1", "restart:ag-2", "remove:ag-3", "leftover:ag-9",
-    "go:project:changes:p1"]) assert.ok(offered.includes(want), want);
-  for (const never of ["stop:ag-2", "remove:ag-1", "restart:ag-3"]) assert.ok(!offered.includes(never), never);
+  assert.ok(!texts(desktop.page).some((each) => /\bag-[123]\b/u.test(each.replace(/Task of ag-\d/gu, ""))), "no agent is called by its id");
 });
 
-test("Show output reads the run once from where it stopped and draws what the agent said", async () => {
+test("a picked agent with no screen shows what it said in the terminal's place and is read on", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures());
   await draw(plugin);
-  await plugin.act("show:ag-1");
-  const page = await draw(plugin);
+  await plugin.act("pick:ag-1");
+  const { page, kinds } = await plugin.render({ page: "agents", target });
+  assert.deepEqual(page.nodes.filter((node) => node.component.kind === "desktop_only"), []);
+  assert.ok(kinds.includes("clock.Tick"), "it follows by itself");
   for (const want of ["Reading the code ", "Used Read", "Done.", "half   pair"]) {
     assert.ok(texts(page).includes(want), `${want} in ${JSON.stringify(texts(page))}`);
   }
   await draw(plugin);
   assert.deepEqual(plugin.calls.filter(([name]) => name === "agent_desk.output").at(-1),
     ["agent_desk.output", { id: "ag-1", from: "10" }]);
-  assert.ok(actions(await draw(plugin)).includes("hide"));
-  await plugin.act("hide");
+  await plugin.act("pick:");
   assert.ok(!texts(await draw(plugin)).includes("Done."));
 });
 
@@ -78,43 +88,40 @@ test("output split across reads is one line, and dropped output says so", async 
     },
   }));
   await draw(plugin);
-  await plugin.act("show:ag-1");
+  await plugin.act("pick:ag-1");
   const page = await draw(plugin);
   assert.ok(texts(page).includes("h\u00e9llo"), JSON.stringify(texts(page)));
   assert.ok(texts(page).includes("Earlier output is not shown."));
 });
 
-test("a start from the desktop runs on a terminal, which the page then names", async () => {
-  const running = { ...agent("ag-1", "running"), terminal: true };
-  const plugin = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.open": ok(running),
-    "agent_desk.list": ok({ items: [running], more: false }),
-  }));
-  const terminalNode = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "desktop_only");
-  const before = await plugin.render({ page: "agents", target, client: "desktop" });
-  assert.equal(terminalNode(before.page).handle, "session");
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
-  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.open", { project: "p1", harness: "claude-code", task: "Fix it" }]);
-  const after = await plugin.render({ page: "agents", target, client: "desktop" });
-  assert.equal(terminalNode(after.page).handle, "ag-1");
-  const offered = actions(after.page);
-  assert.ok(offered.includes("screen:ag-1") && offered.includes("stop:ag-1"));
-  assert.ok(!offered.includes("show:ag-1") && !offered.includes("interrupt:ag-1"));
-});
-
-test("the terminal app starts an agent without a screen and opens its transcript", async () => {
+test("the terminal app starts an agent without a screen, shows its transcript and keeps every action", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": ok(agent("ag-1", "running")) }));
-  const page = (await plugin.render({ page: "agents", target, client: "tui" })).page;
+  const tui = async () => (await plugin.render({ page: "agents", target, client: "tui" })).page;
+  const page = await tui();
+  assert.deepEqual(boxes(page), [], "it has no terminal to draw");
   assert.deepEqual(fieldIds(page), ["task.0"]);
   await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.start", { project: "p1", harness: "claude-code", task: "Fix it" }]);
-  const after = (await plugin.render({ page: "agents", target, client: "tui" })).page;
-  assert.ok(actions(after).includes("hide"));
-  assert.ok(fieldIds(after).includes("task.1"));
+  const after = await tui();
+  assert.ok(texts(after).includes("Done."));
+  assert.deepEqual(fieldIds(after), ["message.1", "task.1"]);
+  for (const want of ["stop:ag-1", "interrupt:ag-1", "given:ag-1"]) assert.ok(actions(after).includes(want), want);
+});
+
+test("a terminal agent in the terminal app says where its terminal is", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.list": only({ ...agent("ag-1", "running"), terminal: true }) }));
+  const tui = async () => (await plugin.render({ page: "agents", target, client: "tui" })).page;
+  await tui();
+  await plugin.act("pick:ag-1");
+  const page = await tui();
+  assert.ok(texts(page).includes("This agent works in a terminal. Open the desktop app to see it."));
+  assert.ok(actions(page).includes("stop:ag-1"));
 });
 
 test("an empty task starts nothing, and a refused harness leaves the list", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("agents_harness_unserved") }));
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "harness.list": ok([harness("claude-code"), harness("codex")]), "agent_desk.open": refused("agents_harness_unserved"),
+  }));
   await draw(plugin);
   await plugin.act("start", { harness: "codex", "task.0": "  " });
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.open"));
@@ -129,6 +136,17 @@ test("an empty task starts nothing, and a refused harness leaves the list", asyn
   assert.ok(texts(await draw(plugin)).includes("No harness can run agents in this build."));
 });
 
+test("only installed harnesses are offered, the one used last picked already", async () => {
+  const select = (page) => page.nodes.find((node) => node.component.kind === "select").component;
+  const one = select(await draw(await loadPlugin("agents-ui", fixtures())));
+  assert.deepEqual([one.choices.map((choice) => choice.value), one.selected], [["claude-code"], 0]);
+  const items = [{ ...agent("ag-1", "running"), started_ms: "5" }, { ...agent("ag-2", "stopped"), harness: "codex", started_ms: "9" }];
+  const both = select(await draw(await loadPlugin("agents-ui", fixtures({
+    "harness.list": ok([harness("claude-code"), harness("codex")]), "agent_desk.list": only(...items),
+  }))));
+  assert.equal(both.choices[both.selected].value, "codex");
+});
+
 test("send, stop, interrupt, restart and the removals each call their own verb", async () => {
   const unit = ok(null);
   const plugin = await loadPlugin("agents-ui", fixtures({
@@ -136,7 +154,7 @@ test("send, stop, interrupt, restart and the removals each call their own verb",
     "agent_desk.restart": unit, "agent_desk.remove": unit, "agent_desk.remove_leftover": unit,
   }));
   await draw(plugin);
-  await plugin.act("show:ag-1");
+  await plugin.act("pick:ag-1");
   assert.ok(fieldIds(await draw(plugin)).includes("message.0"));
   const rows = [
     ["send:ag-1", { "message.0": "go on" }, ["agent_desk.send", { id: "ag-1", text: "go on" }]],
@@ -165,21 +183,46 @@ test("a refused write says why until the next one passes", async () => {
 });
 
 test("no agents, a refused list, a refused side read and no project each show their state", async () => {
-  const none = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.list": ok({ items: [], more: false }), "agent_desk.finished": ok({ items: [], more: false }), "agent_desk.leftovers": ok({ items: [], more: false }),
-  }));
-  assert.ok(texts(await draw(none)).includes("No agents yet"));
+  const empty = { "agent_desk.list": only(), "agent_desk.finished": only(), "agent_desk.leftovers": only() };
+  const none = await loadPlugin("agents-ui", fixtures(empty));
+  const { desktop, tui } = await none.renderBoth({ page: "agents", target });
+  assert.ok(texts(tui.page).includes("No agents yet"));
+  assert.ok(actions(desktop.page).includes("pick:"), "the project's own terminal is always listed");
   const down = await loadPlugin("agents-ui", { "agent_desk.list": refused() });
   assert.ok(texts(await draw(down)).includes("Couldn't load agents."));
-  await down.act("refresh");
   const half = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.finished": refused(), "agent_desk.leftovers": refused(),
+    "agent_desk.finished": refused(), "agent_desk.leftovers": refused(), "agent_desk.counts": refused(), "model.project_usage": refused(),
   }));
   const page = await draw(half);
   assert.ok(texts(page).includes("Task of ag-1"));
   assert.ok(texts(page).includes("Couldn't load finished agents."));
   assert.ok(texts(page).includes("Couldn't load left over copies."));
   assert.ok(texts((await none.render({ page: "agents" })).page).includes("No project is open."));
+});
+
+test("a list that stops answering keeps the terminal and the last rows, and says so", async () => {
+  let up = true;
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.list": () => (up ? only(agent("ag-1", "running")) : refused()) }));
+  await draw(plugin);
+  up = false;
+  const page = await draw(plugin);
+  assert.deepEqual(boxes(page).map((box) => box.handle), ["session"]);
+  assert.ok(texts(page).includes("Task of ag-1"));
+  assert.ok(texts(page).some((each) => each.startsWith("The list is not up to date.")));
+});
+
+test("what the project's agents used today and this week is drawn below them, or nothing is", async () => {
+  const used = (over) => ({ account: "1", model: "m", input_tokens: "1200000", output_tokens: "50000", cents: "412", unpriced_tokens: "0", ...over });
+  let since = [];
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "model.project_usage": (input) => { since.push(BigInt(input.since_ms)); return ok({ rows: [used(), used({ model: "n", unpriced_tokens: since.length > 1 ? "0" : "9" })], more: false }); },
+    "model.money": ok({ prices: "api", monthly: [] }),
+  }));
+  const page = await draw(plugin);
+  const rows = page.nodes.find((node) => node.component.kind === "kv").component.rows.map((each) => [each.key, each.value]);
+  assert.deepEqual(rows, [["Today", "2.5M tokens, $8.24"], ["Last 7 days", "2.5M tokens, at least $8.24"]]);
+  assert.ok(since[0] < since[1] && since[1] <= BigInt(Date.now()));
+  assert.ok(!texts(await draw(await loadPlugin("agents-ui", fixtures()))).includes("Usage"));
 });
 
 const settings = async (plugin) => (await plugin.render({ page: "cleanup" })).page;
@@ -217,6 +260,7 @@ test("a discarded agent offers no removal, and an unserved harness is not starte
   }));
   const before = actions(await draw(plugin));
   assert.ok(before.includes("restart:ag-5"));
+  assert.ok(before.includes("given:ag-6"));
   assert.ok(!before.includes("remove:ag-6"));
   await plugin.act("restart:ag-5");
   assert.ok(!actions(await draw(plugin)).includes("restart:ag-5"));
@@ -247,109 +291,16 @@ test("each long list turns its own page", async () => {
   }
 });
 
-const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").map((node) => node.component);
-const terminals = (page) => actions(page).filter((id) => id.startsWith("term:"));
-const goes = (page) => actions(page).filter((id) => id.startsWith("go:") && id !== "go:project:changes:p1");
-const at = (page, found) => page.nodes.findIndex((node) => found(node.component));
-const sessionRow = (state) => agent("ag-7", state, "Interactive session");
-const only = (...items) => ok({ items, more: false });
-
-test("the first draw of a ready project names the session above the agents, with no press", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures());
-  const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
-  for (const drawn of [desktop, tui]) {
-    assert.deepEqual(boxes(drawn.page).map((box) => [box.feature, box.handle]), [["terminal", "session"]]);
-  }
-  const box = at(desktop.page, (node) => node.kind === "desktop_only");
-  assert.ok(box < at(desktop.page, (node) => node.kind === "form"), "the terminal is first, so it is whole on screen");
-  assert.ok(box < at(desktop.page, (node) => node.text === "Task of ag-1"));
-  assert.deepEqual(terminals(desktop.page), ["term:agent:ag-2"], "no button opens a session");
-  assert.deepEqual(terminals(tui.page), []);
-  assert.deepEqual(goes(desktop.page), []);
-  assert.deepEqual(plugin.calls.filter(([name]) => name === "model.pick").at(0),
-    ["model.pick", { harness: "claude-code", role: null, project: "p1", task: "" }]);
-});
-
-test("a project that cannot start one shows no box, one sentence and at most one button", async () => {
-  const running = Array.from({ length: 8 }, (_, each) => agent(`ag-${each}`, "running"));
-  const rows = [
-    ["no harness", { "harness.list": ok([harness("claude-code", null), harness("codex", null)]) },
-      "Install Claude Code or Codex to start agents.", "Open Harnesses", ["go:settings:harnesses"]],
-    ["no account", { "model.pick": rejected("model_rows_pool"), "model.accounts": only() },
-      "Sign in to an account to start agents.", "Open Accounts", ["go:settings:accounts"]],
-    ["only signed out accounts", { "model.pick": rejected("model_pick_none"), "model.accounts": only(account(false)) },
-      "Sign in to an account to start agents.", "Open Accounts", ["go:settings:accounts"]],
-    ["no pool made", { "model.pick": rejected("model_rows_pool") },
-      "No pool. Pick a pool to start.", "Open Pools", ["go:settings:pools"]],
-    ["no pool picked", { "model.pick": rejected("model_rows_pool"), "model.pools": ok({ pools: [pool] }) },
-      "No pool. Pick a pool to start.", "Open project settings", ["go:project:settings:p1"]],
-    ["pool with no usable account", { "model.pick": rejected("model_pick_none") },
-      "No account in this project's pool is signed in for this harness. Check the pool's accounts.", "Open Pools", ["go:settings:pools"]],
-    ["eight at work", { "agent_desk.list": only(...running), "agent_desk.finished": only() },
-      "Too many agents are running. Stop one and try again.", null, []],
-  ];
-  for (const [name, over, sentence, label, leads] of rows) {
-    const plugin = await loadPlugin("agents-ui", fixtures(over));
-    const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
-    for (const drawn of [desktop, tui]) {
-      assert.deepEqual(boxes(drawn.page), [], name);
-      assert.ok(texts(drawn.page).includes(sentence), `${name}: ${JSON.stringify(texts(drawn.page))}`);
-      assert.deepEqual(goes(drawn.page), leads, name);
-      if (label !== null) assert.ok(texts(drawn.page).includes(label), name);
-    }
-    assert.deepEqual(terminals(desktop.page), [], `${name}: no button for a terminal with nowhere to show`);
-  }
-});
-
-test("a project id no button can carry is led to the pools", async () => {
+test("Instructions opens the task and what the host kept for the agent in a drawer, and closes", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({
-    "model.pick": rejected("model_rows_pool"), "model.pools": ok({ pools: [pool] }),
-  }));
-  const { page } = await plugin.render({ page: "agents", target: { kind: "project", id: "p:1" } });
-  assert.ok(actions(page).includes("go:settings:pools") && !actions(page).some((id) => id.startsWith("go:project:settings")));
-});
-
-test("a pool picked later brings the terminal with no press, and the refused start's note goes", async () => {
-  let picked = false;
-  const plugin = await loadPlugin("agents-ui", fixtures({
-    "model.pick": () => (picked ? ok({ account: "1", model: "" }) : rejected("model_rows_pool")),
-    "agent_desk.open": refused("agents_project_no_pool"),
-  }));
-  assert.deepEqual(boxes(await draw(plugin)), []);
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
-  const refusedPage = await draw(plugin);
-  assert.ok(texts(refusedPage).some((text) => text.startsWith("This project has no account pool")));
-  assert.deepEqual(goes(refusedPage), ["go:settings:pools"], "one button");
-  picked = true;
-  const page = await draw(plugin);
-  assert.deepEqual(boxes(page).map((box) => box.handle), ["session"]);
-  assert.ok(!texts(page).some((text) => text.startsWith("This project has no account pool") || text.startsWith("No pool.")));
-});
-
-test("a session that already runs is named whatever an account says now", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.list": only(sessionRow("running")), "model.pick": rejected("model_rows_pool"),
-  }));
-  assert.deepEqual(boxes(await draw(plugin)).map((box) => box.handle), ["session"]);
-  assert.ok(!plugin.calls.some(([name]) => name === "model.pick"));
-});
-
-test("a read that cannot answer leaves the box to say what is wrong", async () => {
-  const rows = [{ "harness.list": refused() }, { "model.pick": refused("model_pick_refused") },
-    { "model.pick": rejected("model_rows_pool"), "model.accounts": refused() }];
-  for (const over of rows) {
-    const plugin = await loadPlugin("agents-ui", fixtures(over));
-    assert.deepEqual(boxes(await draw(plugin)).map((box) => box.handle), ["session"], JSON.stringify(Object.keys(over)));
-  }
-});
-
-test("Show instructions draws what the host kept for the agent, and hides again", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.given": ok({ chunks: ["# Project rules\n", "Use tabs.\n"], more: false }),
+    "agent_desk.given": ok({ chunks: ["# Project rules\n", "Use tabs.\n"], more: false, unsent: false }),
   }));
   assert.ok(actions(await draw(plugin)).includes("given:ag-2"));
   await plugin.act("given:ag-2");
   const shown = await draw(plugin);
+  const sheet = shown.nodes.map((node) => node.component).find((component) => component.kind === "drawer");
+  assert.deepEqual([sheet.title, sheet.close], ["Instructions", "hide-given"]);
+  assert.equal(texts(shown).filter((each) => each === "Task of ag-2").length, 2, "its row and its instructions");
   assert.ok(texts(shown).join("").includes("# Project rules\nUse tabs.\n") || texts(shown).includes("Use tabs.\n"));
   assert.deepEqual(plugin.calls.filter(([name]) => name === "agent_desk.given").at(-1), ["agent_desk.given", { id: "ag-2" }]);
   await plugin.act("hide-given");
@@ -406,7 +357,7 @@ test("a start refused for a missing pool says so and leads to the pools and the 
   await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
   const page = await draw(plugin);
   assert.ok(texts(page).some((text) => text.startsWith("This project has no account pool")));
-  assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings:p1"));
+  assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings-pool:p1"));
   await plugin.act("start", { harness: "claude-code", "task.0": " " });
   assert.ok(!actions(await draw(plugin)).includes("go:settings:pools"));
 });

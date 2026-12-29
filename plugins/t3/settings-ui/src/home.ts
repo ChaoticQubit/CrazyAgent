@@ -1,6 +1,6 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, failed, noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -13,6 +13,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   projects_home_unsafe: "Choose a separate folder for your projects, not your home folder or a system folder.",
   home_move_agents_open: "Some agents have work that isn't accepted or discarded yet. Accept or discard it in each project, then move the folder.",
   home_move_agents_unknown: "CrazyAgent can't check your agents, so it won't move the folder. Restart CrazyAgent, then try again.",
+  home_clone_running: "A repository is being cloned into your projects folder. Try again when it is done.",
   home_move_same: "This is already your projects folder.",
   home_move_nested: "Choose a projects folder that isn't inside the current one.",
   home_destination_exists: "The new folder already has a folder with one of your project names. Rename one of them first.",
@@ -51,16 +52,15 @@ export async function draw(host: Host): Promise<Tree> {
       head,
       ...noted(note),
       text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
-      button("Finish moving", "home:finish"),
-      button("Undo the move", "home:undo"),
+      row(button("Finish moving", "home:finish", [], { look: "primary" }), button("Undo the move", "home:undo")),
     );
   }
   return stack(
     head,
     ...noted(note),
-    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+    list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
-    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
   );
 }
 

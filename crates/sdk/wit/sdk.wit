@@ -48,6 +48,19 @@ interface agent-desk-types {
     started-ms: u64,
   }
 
+  record activity {
+    at-ms: u64,
+    agent: string,
+    kind: string,
+    goal: string,
+    text: string,
+  }
+
+  record activity-list {
+    items: list<activity>,
+    more: bool,
+  }
+
   record agent-list {
     items: list<agent>,
     more: bool,
@@ -136,6 +149,7 @@ interface agent-desk-types {
   record given-text {
     chunks: list<string>,
     more: bool,
+    unsent: bool,
   }
 
   record agents-changed {
@@ -147,6 +161,7 @@ interface agent-desk {
   use sdk-types.{refusal};
   use agent-desk-types.{
     accepted,
+    activity-list,
     agent,
     agent-counts,
     agent-list,
@@ -223,6 +238,8 @@ interface agent-desk {
   leftovers: func(project: string, after: u32) -> result<leftover-list, refusal>;
 
   remove-leftover: func(project: string, name: string) -> result<_, refusal>;
+
+  activity: func(project: string, after: u32) -> result<activity-list, refusal>;
 }
 
 interface agents-types {
@@ -264,6 +281,19 @@ interface agents-types {
     target: string,
     terminal: bool,
     started-ms: u64,
+  }
+
+  record activity {
+    at-ms: u64,
+    agent: string,
+    kind: string,
+    goal: string,
+    text: string,
+  }
+
+  record activity-list {
+    items: list<activity>,
+    more: bool,
   }
 
   record agent-list {
@@ -354,6 +384,7 @@ interface agents-types {
   record given-text {
     chunks: list<string>,
     more: bool,
+    unsent: bool,
   }
 
   record repository {
@@ -369,6 +400,7 @@ interface agents {
   use sdk-types.{refusal};
   use agents-types.{
     accepted,
+    activity-list,
     agent,
     agent-counts,
     agent-list,
@@ -460,6 +492,8 @@ interface agents {
   sign-in-cancel: func(harness: string, account: u64) -> result<_, refusal>;
 
   sign-out: func(harness: string, account: u64) -> result<_, refusal>;
+
+  activity: func(project: string, after: u32) -> result<activity-list, refusal>;
 }
 
 interface app-settings-types {
@@ -985,6 +1019,9 @@ interface github-types {
   record repo-page {
     items: list<repo>,
     more: bool,
+    read-ms: option<u64>,
+    loading: bool,
+    problem: option<string>,
   }
 
   record clone-status {
@@ -1086,6 +1123,8 @@ interface github {
   sign-out: func() -> result<_, refusal>;
 
   repos: func(page: u32) -> result<repo-page, refusal>;
+
+  repos-load: func(page: u32) -> result<_, refusal>;
 
   clone: func(full-name: string) -> result<_, refusal>;
 
@@ -1585,6 +1624,19 @@ interface model-types {
     more: bool,
   }
 
+  record limit-read {
+    account: u64,
+    read-ms: option<u64>,
+    tried-ms: option<u64>,
+    failed: option<string>,
+    asked: bool,
+    next-ms: u64,
+  }
+
+  record limit-reads {
+    items: list<limit-read>,
+  }
+
   record model-changed {
     changed: bool,
   }
@@ -1599,6 +1651,7 @@ interface model {
     account-profile,
     catalog as model-catalog,
     check-result,
+    limit-reads as model-limit-reads,
     model-names,
     money-settings,
     pick as model-pick,
@@ -1664,6 +1717,10 @@ interface model {
   project-usage: func(project: string, since-ms: u64) -> result<model-usage-table, refusal>;
 
   set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<_, refusal>;
+
+  limit-reads: func() -> result<model-limit-reads, refusal>;
+
+  check-limits: func() -> result<_, refusal>;
 }
 
 interface model-rows-types {
@@ -1819,11 +1876,25 @@ interface model-store-types {
     rows: list<model-sums>,
     more: bool,
   }
+
+  record limit-read-row {
+    account: u64,
+    read-ms: option<u64>,
+    tried-ms: option<u64>,
+    failed: option<string>,
+    asked: bool,
+    next-ms: u64,
+  }
+
+  record limit-read-rows {
+    items: list<limit-read-row>,
+  }
 }
 
 interface model-store {
   use sdk-types.{refusal};
   use model-store-types.{
+    limit-read-rows,
     local-reply,
     model-sum-rows,
     new-account,
@@ -1864,6 +1935,10 @@ interface model-store {
   project-usage: func(project: string, since-ms: u64) -> result<model-sum-rows, refusal>;
 
   set-reset: func(account: u64, window: string, at-ms: option<u64>) -> result<bool, refusal>;
+
+  limit-reads: func() -> result<limit-read-rows, refusal>;
+
+  ask-limits: func() -> result<_, refusal>;
 }
 
 interface net-types {
@@ -2082,6 +2157,8 @@ interface project-policy {
     project: string,
     name: string,
   ) -> result<project-policy-instruction-file, refusal>;
+
+  shell: func(project: string) -> result<option<string>, refusal>;
 
   readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
 }

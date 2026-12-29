@@ -1,5 +1,5 @@
 import { SVG_NS, iconShapes } from "./icons.js";
-import { projectTabs } from "./places.js";
+import { projectSections, projectTabs, tabOf } from "./places.js";
 import { formatRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, shownGroups } from "./settings.js";
 import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
@@ -50,7 +50,6 @@ export function createSections({ document: doc, storage, mac, places, settings, 
   const tabs = el("nav", "frame-tabs");
   tabs.setAttribute("aria-label", "Sections");
   const areas = el("nav", "settings-nav");
-  areas.setAttribute("aria-label", "Settings sections");
   const later = el("section", "settings-later");
   later.setAttribute("aria-label", LATER_TITLE);
 
@@ -122,22 +121,37 @@ export function createSections({ document: doc, storage, mac, places, settings, 
     tabs.textContent = "";
     if (route.name !== "project") return;
     for (const { segment, label, icon } of projectTabs(places)) {
-      const tab = link(label, withSegment(route, segment), route.tab === segment);
+      const tab = link(label, withSegment(route, segment), tabOf(route.tab) === segment);
       tab.className = "tab";
       tab.insertBefore(glyph(icon), tab.firstChild ?? null);
       tabs.append(tab);
     }
   }
 
+  function areaLink(label, target, current) {
+    const anchor = link(label, target, current);
+    anchor.className = "settings-nav-item";
+    return anchor;
+  }
+
+  /** Lists the sections of the open project's Settings, or nothing on another tab and when
+   * there is only one. Inputs: the project's route and the frame's body. */
+  function drawSections(route, body) {
+    const found = tabOf(route.tab) === "settings" ? projectSections(places) : [];
+    if (found.length < 2) return;
+    body.className = "frame-body with-sections";
+    areas.setAttribute("aria-label", "Project settings");
+    areas.append(...found.map(({ segment, label }) => areaLink(label, withSegment(route, segment), route.tab === segment)));
+  }
+
   function drawAreas(route, body) {
     areas.textContent = "";
-    body.className = route.name === "settings" ? "frame-body with-areas" : "frame-body";
+    body.className = "frame-body";
+    if (route.name === "project") drawSections(route, body);
     if (route.name !== "settings") return;
-    const item = (id, label) => {
-      const anchor = link(label, { name: "settings", area: id }, route.area === id);
-      anchor.className = "settings-nav-item";
-      return anchor;
-    };
+    body.className = "frame-body with-areas";
+    areas.setAttribute("aria-label", "Settings sections");
+    const item = (id, label) => areaLink(label, { name: "settings", area: id }, route.area === id);
     for (const [at, group] of shownGroups(settings).entries()) {
       const box = el("div");
       const title = el("p", "settings-nav-title", group.title);

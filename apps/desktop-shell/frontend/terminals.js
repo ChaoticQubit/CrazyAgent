@@ -7,6 +7,8 @@ const LATE_MS = 60_000;
 const LATE = "The terminal hasn't opened after a minute.";
 const SESSION_TITLE = "Project terminal";
 const RETRY = Object.freeze({ label: "Try again" });
+const ENDED = Object.freeze(["terminal_ended", "terminal_unknown"]);
+const AGENT_ENDED = "The program ended.";
 const ACCOUNTS = Object.freeze({ label: "Open Accounts", go: "#/settings/accounts" });
 const FIXES = Object.freeze({
   agents_project_no_pool: Object.freeze({ label: "Open Pools", go: "#/settings/pools" }),
@@ -25,7 +27,7 @@ const REFUSED = Object.freeze({
   agents_project_no_commit: "This project has no commit yet. Make the first commit, then try again.",
   agents_project_missing: "The project's folder is missing. Put it back, then try again.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
-  agents_not_running: "This agent is stopped.",
+  agents_not_running: "This agent isn't running.",
   agents_copy_missing: "This agent's copy of the project is gone, so its terminal cannot open. Start a new agent.",
   exec_program_missing: "Install Claude Code or Codex to start agents.",
   terminal_limit: "Too many terminals are open. Close one first.",
@@ -35,6 +37,49 @@ const REFUSED = Object.freeze({
   terminal_connection_lost: "The connection to the app's service was lost.",
   terminal_ended: "The program ended. Close the terminal when you have read it.",
 });
+
+/** The one plugin whose run presses are obeyed. */
+const RUN_PLUGIN = "project-ui";
+const RUN = /^term:run:([^\u0000-\u001f\u007f:]{1,128}):(0|[1-9][0-9]{0,15}):(0|[1-9][0-9]{0,2})$/u;
+
+const CHANGED = "This command or the project's settings changed. Nothing ran. Open Install & use and press Run again.";
+const NO_SHELL = "A shell could not be opened for this project, so nothing ran.";
+const NO_NETWORK = "The project's network limit could not be set up, so nothing ran.";
+const RUN_REFUSED = Object.freeze({
+  terminal_command_changed: CHANGED,
+  terminal_command_unknown: "That command is no longer in the list. Nothing ran.",
+  terminal_command_refused: "The app does not run this line. Nothing ran.",
+  terminal_command_off: "Running commands is turned off for this project.",
+  terminal_shell_unserved: "Project shells run only on macOS in this version, so nothing ran.",
+  terminal_unserved: NO_SHELL,
+  terminal_shell_refused: NO_SHELL,
+  terminal_shells_full: "Too many terminals are open. Close one first.",
+  terminal_limit: "Too many terminals are open. Close one first.",
+  agents_project_unknown: "The project's folder could not be found, so nothing ran.",
+  agents_project_missing: "The project's folder is missing. Put it back, then try again.",
+  agents_network_unavailable: NO_NETWORK,
+  agents_proxy_unavailable: NO_NETWORK,
+  agents_endpoint_refused: NO_NETWORK,
+  agents_host_stopping: "The app's service is stopping. Try again after it restarts.",
+});
+/** How long a confirmed command waits for the Terminals tab's box before it is dropped. */
+const RUN_WAIT_MS = 10_000;
+const TOO_LATE = "The terminal did not open in time, so nothing ran.";
+const NOT_READ = "The command could not be read, so nothing ran. Try again.";
+const UNSURE = "The command may not have run. Check the project's Terminals tab before trying again.";
+
+/** The project, list version and line a run press names, or null:
+ * "term:run:<project>:<version>:<line>". Input: the action id. */
+export function commandForAction(id) {
+  const found = typeof id === "string" ? RUN.exec(id) : null;
+  if (found === null) return null;
+  const [, project, version, line] = found;
+  return Number.isSafeInteger(Number(version)) ? { project, version: Number(version), line: Number(line) } : null;
+}
+
+/** What is said for a run that did not happen. Inputs: the code and what to say for a code
+ * with no words of its own. */
+const unrun = (code, otherwise) => (Object.hasOwn(RUN_REFUSED, code) ? RUN_REFUSED[code] : otherwise);
 
 /** What a terminal action id asks to open, or null: "term:shell:<project>",
  * "term:session:<harness>:<project>" or "term:agent:<agent>". Input: the action id. */
@@ -78,17 +123,20 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   let fix = null;
   let wanted = null;
   let round = 0;
+  let reviewing = false;
 
   const here = () => [...items.values()].filter((item) => wanted === null || item.project === wanted.project);
 
   function state() {
     const listed = here().map(({ terminal, title, view }) => ({ terminal, title, live: view !== null }));
     const current = items.get(selected);
+    const again = current?.ended ? { label: "Start again", start: current.terminal } : null;
     return {
       items: listed,
       selected,
       message: current?.note || message,
-      fix: current?.gone ? RETRY : fix,
+      named: wanted !== null && !["", "shell"].includes(wanted.handle),
+      fix: again ?? (current?.gone ? RETRY : fix),
       behind: current?.behind === true && current.view !== null,
       opening: pending !== null || opening !== null,
       used: listed.length > 0 || pending !== null || opening !== null,
@@ -122,7 +170,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
         return changed();
       }
       if (event?.type !== "ended") return;
-      item.note = sentence(event.code);
+      item.ended = !item.shell && ENDED.includes(event.code);
+      item.note = item.ended ? AGENT_ENDED : sentence(event.code);
       if (event.closed === true && item.view === view()) {
         item.view = null;
         item.gone = true;
@@ -140,19 +189,60 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     Object.assign(item, { view: null, sent: "", behind: false });
   }
 
+  /** Asks for the host's plan of one command, puts it to the owner and, on a yes, opens it in
+   * a new terminal of the Terminals tab. One command is asked about at a time, and each yes
+   * opens at most once. Inputs: what the press named, the page's `ask`, `say` and `go`, and
+   * whether this replaces a command already confirmed. */
+  async function review(asked, page, replaced) {
+    if (reviewing) return;
+    reviewing = true;
+    try {
+      const plan = await invoke("terminal_plan", asked);
+      const answer = await page.ask({ kind: "run", ...plan, changed: replaced });
+      if (answer.approve !== true) return;
+      const again = () => review(asked, { ...page, say: (words) => { message = words; changed(); } }, true);
+      pending = { target: { kind: "command", ...asked, digest: plan.digest }, title: "Command", again, since: Date.now() };
+      page.go(asked.project);
+      changed();
+      reveal();
+      launch();
+    } catch (error) {
+      page.say(unrun(String(error), NOT_READ));
+    } finally {
+      reviewing = false;
+    }
+  }
+
+  /** Has an agent whose program is not running opened again in the box, in place of what its
+   * last run left there. Input: the agent. */
+  function restart(id) {
+    const last = items.get(id);
+    if (last !== undefined) leave(last);
+    items.delete(id);
+    if (selected === id) selected = null;
+    const title = last?.title ?? (wanted?.handle === id ? wanted.title : null) ?? `Agent ${id}`;
+    pending = { target: { kind: "agent", id }, title };
+  }
+
   /** Opens a target in the box, once the box has a place. */
   async function launch() {
+    if (pending?.again && Date.now() - pending.since > RUN_WAIT_MS) {
+      pending = null;
+      message = TOO_LATE;
+      changed();
+    }
     const at = measure();
     if (pending === null || opening !== null || at === null || at.rect[2] < 1 || at.rect[3] < 1) return;
-    const { target, title: asked } = pending;
+    const { target, title: asked, again } = pending;
     pending = null;
     const mine = round;
     const token = { since: Date.now(), round: mine };
     opening = token;
     const project = target.project ?? wanted?.project ?? null;
     const known = target.kind === "open" ? items.get(target.terminal) : undefined;
-    const title = target.kind === "shell" || target.kind === "session" ? unused(asked) : asked;
-    const item = known ?? { terminal: null, title, view: null, note: "", sent: "", project, shell: target.kind === "shell" };
+    const runs = target.kind === "command";
+    const title = runs || target.kind === "shell" || target.kind === "session" ? unused(asked) : asked;
+    const item = known ?? { terminal: null, title, view: null, note: "", sent: "", project, shell: runs || target.kind === "shell" };
     let view = null;
     const events = hear(item, () => view);
     changed();
@@ -171,7 +261,11 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     } catch (error) {
       const code = String(error);
       if (known !== undefined && code === "terminal_unknown") items.delete(target.terminal);
-      if (mine === round) ({ message, fix } = refusal(code, target.kind === "attach" ? target.id : undefined));
+      if (mine === round) {
+        ({ message, fix } = runs ? { message: unrun(code, UNSURE), fix: null }
+          : refusal(code, target.kind === "attach" ? target.id : undefined));
+        if (runs && code === "terminal_command_changed") again();
+      }
     } finally {
       if (opening === token) opening = null;
     }
@@ -220,25 +314,26 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   /** Asks for what the box's handle names: `session`, `shell`, an agent of the project, or
    * with no handle the project's terminal that was in front. */
   function request() {
-    const { project, handle } = wanted;
+    const { project, handle, title } = wanted;
     const mine = here();
     const front = mine.find((item) => item.terminal === selected);
     const again = (item) => (item ? { target: { kind: "open", terminal: item.terminal }, title: item.title } : null);
     let next = null;
-    if (handle === "session") next = { target: { kind: "project", project }, title: SESSION_TITLE };
+    if (handle === "session") next = { target: { kind: "project", project }, title: title ?? SESSION_TITLE };
     else if (handle === "shell") {
       next = again(front?.shell ? front : mine.find((item) => item.shell))
         ?? { target: { kind: "shell", project }, title: "Shell" };
     } else if (handle === "") next = again(front ?? mine[0]);
-    else if (NAME.test(handle)) next = { target: { kind: "attach", id: handle, project }, title: `Agent ${handle}` };
+    else if (NAME.test(handle)) next = { target: { kind: "attach", id: handle, project }, title: title ?? `Agent ${handle}` };
     selected = null;
     pending = next === null ? null : { ...next, auto: true };
     changed();
     launch();
   }
 
-  /** Takes where the box now is, `{project, tab, handle}` or null for none. The same place
-   * again does nothing, so one appearance opens at most once. Leaving a place closes its
+  /** Takes where the box now is, `{project, tab, handle, title}` or null for none, the title
+   * being what the page calls the terminal. The same place again does nothing, so one
+   * appearance opens at most once. Leaving a place closes its
    * views and stops nothing. */
   function appear(at) {
     const key = at === null ? null : JSON.stringify([at.project, at.tab, at.handle]);
@@ -246,7 +341,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     for (const item of items.values()) leave(item);
     round += 1;
     wanted = at === null ? null : { ...at, key };
-    if (pending?.auto) pending = null;
+    if (pending?.auto || (pending?.again && at?.project !== pending.target.project)) pending = null;
     message = "";
     fix = null;
     if (wanted === null) return changed();
@@ -278,7 +373,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const current = items.get(selected);
     if (current !== undefined) current.gone = false;
     if (offered.start !== undefined) {
-      pending = { target: { kind: "agent", id: offered.start }, title: `Agent ${offered.start}` };
+      restart(offered.start);
       changed();
       launch();
     } else if (current !== undefined && current.view === null) show(current.terminal);
@@ -292,6 +387,15 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     show,
     appear,
     mend,
+    /** Takes a press from a plugin's page. Inputs: the plugin, the action id and the page's
+     * `ask`, `say` and `go`. Output: whether it was a run press of the one plugin that may
+     * make one. */
+    run(plugin, id, page) {
+      const asked = plugin === RUN_PLUGIN ? commandForAction(id) : null;
+      if (asked === null) return false;
+      review(asked, page, false);
+      return true;
+    },
     /** Brings the run a screen's terminal node names to the front: its terminal when one is
      * open, else nothing until the owner opens it. Input: the run handle. */
     name(run) {
@@ -303,7 +407,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       if (asked === null) return false;
       message = "";
       fix = null;
-      if (asked.target.kind === "agent" && items.has(asked.target.id)) show(asked.target.id);
+      const known = asked.target.kind === "agent" ? items.get(asked.target.id) : undefined;
+      if (known !== undefined && !known.ended) show(known.terminal);
+      else if (asked.target.kind === "agent") restart(asked.target.id);
       else pending = asked;
       changed();
       reveal();

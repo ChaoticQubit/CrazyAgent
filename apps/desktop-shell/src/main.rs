@@ -158,6 +158,7 @@ fn main() {
             owner_answer,
             owner_choose,
             terminal_commands::terminal_open,
+            terminal_commands::terminal_plan,
             terminal_commands::terminal_place,
             terminal_commands::terminal_ask,
             terminal_commands::terminal_close,
@@ -189,6 +190,7 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)
+                .min_inner_size(760.0, 560.0)
                 .on_web_resource_request(secure)
                 .build()?;
             Ok(())

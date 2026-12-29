@@ -35,6 +35,7 @@ test("format and parse are inverses for every route", () => {
     { name: "project", id: "p 1/é", tab: "overview" },
     { name: "project", id: "x".repeat(256), tab: "ide" },
     { name: "settings", area: "app-plugins" },
+    { name: "clone" },
   ];
   for (const route of routes) assert.deepEqual(parseRoute(formatRoute(route)), route);
   assert.equal(formatRoute(HOME), "#/home");
@@ -50,6 +51,14 @@ test("a route key and a pattern match by exact name, with * for every route", ()
   assert.ok(!matches("project/agents", HOME));
   assert.ok(matches("project/agents", { name: "project", id: "z", tab: "agents" }));
   assert.ok(!matches("project/agents", { name: "project", id: "z", tab: "ide" }));
+});
+
+test("the clone page has its own address and no segments under it", () => {
+  assert.deepEqual(parseRoute("#/clone"), { name: "clone" });
+  assert.equal(formatRoute({ name: "clone" }), "#/clone");
+  assert.equal(routeKey({ name: "clone" }), "clone");
+  assert.deepEqual(parseRoute("#/clone/x"), HOME);
+  assert.ok(matches("clone", { name: "clone" }) && !matches("home", { name: "clone" }));
 });
 
 test("with a segment keeps the family and the id and refuses home", () => {

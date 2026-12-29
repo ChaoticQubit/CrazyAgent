@@ -117,6 +117,29 @@ impl LaunchPaths {
         }
     }
 
+    /// Everything a launch runs under, as bytes a digest covers: the whole policy and the read
+    /// and hidden folders. Output: the bytes, the same for the same choices.
+    pub(crate) fn sealed(&self) -> Vec<u8> {
+        serde_json::to_vec(&(&self.policy, &self.reads, &self.hidden))
+            .expect("saved choices are plain JSON")
+    }
+
+    /// Test helper: paths that carry one policy, one read folder and one hidden folder, each
+    /// left out when empty. Inputs: the policy and the folders.
+    #[cfg(test)]
+    pub(crate) fn under_folders(policy: AgentPolicy, read: &str, hidden: &str) -> Self {
+        let listed = |folder: &str| match folder {
+            "" => Vec::new(),
+            folder => vec![folder.to_owned()],
+        };
+        Self {
+            policy,
+            reads: listed(read),
+            hidden: listed(hidden),
+            asking: None,
+        }
+    }
+
     /// Test helper: a policy that also keeps the agents out of one folder. Inputs: the
     /// policy and the folder.
     #[cfg(test)]
@@ -315,21 +338,22 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
 
 /// Removes a removed project's saved policy, read folders and hidden folders, so a project
 /// added again under the same id starts from none. The project's folder stays on disk.
-/// Inputs: the storage and the `projects.remove` input envelope. Output: nothing, or the
-/// refusal, on which the removal is not committed.
-pub(crate) fn forget(storage: &dyn storage::Provide, input: &[u8]) -> Result<(), Refusal> {
+/// Inputs: the storage and the `projects.remove` input envelope. Output: the project's id, or
+/// the refusal, on which the removal is not committed.
+pub(crate) fn forget(storage: &dyn storage::Provide, input: &[u8]) -> Result<String, Refusal> {
     #[derive(Deserialize)]
     struct Removed {
         project: String,
     }
     let removed: Removed =
         serde_json::from_slice(input).map_err(|_| failed("project_policy_forget_input"))?;
-    storage.remove(OWNER, removed.project).map(drop)
+    storage.remove(OWNER, removed.project.clone())?;
+    Ok(removed.project)
 }
 
 /// Saves a new project's policy for a project that has no record. Inputs: the storage and
-/// the output of the call that added it. Output: nothing, or the refusal.
-pub(crate) fn start(storage: &dyn storage::Provide, output: &[u8]) -> Result<(), Refusal> {
+/// the output of the call that added it. Output: the project's id, or the refusal.
+pub(crate) fn start(storage: &dyn storage::Provide, output: &[u8]) -> Result<String, Refusal> {
     #[derive(Deserialize)]
     struct Added {
         id: String,
@@ -337,7 +361,7 @@ pub(crate) fn start(storage: &dyn storage::Provide, output: &[u8]) -> Result<(),
     let added: Added =
         serde_json::from_slice(output).map_err(|_| failed("project_policy_start_output"))?;
     if storage.get(OWNER, added.id.clone())?.is_some() {
-        return Ok(());
+        return Ok(added.id);
     }
     let policy =
         serde_json::to_string(&new_project_policy()).map_err(|_| failed(POLICY_INVALID))?;
@@ -347,7 +371,8 @@ pub(crate) fn start(storage: &dyn storage::Provide, output: &[u8]) -> Result<(),
         ..Record::default()
     };
     let bytes = serde_json::to_vec(&held).map_err(|_| failed(RECORD_INVALID))?;
-    storage.put(OWNER, added.id, bytes)
+    storage.put(OWNER, added.id.clone(), bytes)?;
+    Ok(added.id)
 }
 
 /// Checks an agent policy a client sent. Input: its JSON. Output: the JSON the host keeps,
@@ -514,6 +539,11 @@ impl project_policy::Provide for PolicyCaps<'_> {
             self.state,
             &project,
         )?))
+    }
+
+    fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {
+        project_folder(self.storage, self.state, &project)?;
+        Ok(crate::layout::shell_unserved().map(str::to_owned))
     }
 
     fn get(

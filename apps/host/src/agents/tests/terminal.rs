@@ -1124,3 +1124,6 @@ fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
     assert_eq!(settled(&case, &agent, "typed-new"), "");
     assert_eq!(read_in(&case, &agent, "typed-again"), "absent");
 }
+
+#[cfg(target_os = "macos")]
+mod project_command;

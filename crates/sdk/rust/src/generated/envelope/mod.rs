@@ -283,6 +283,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::RemoveLeftoverOutput::from),
             )
         }
+        "agent_desk.activity" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::ActivityInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_activity(p0, p1)
+                    .map(agent_desk::ActivityOutput::from),
+            )
+        }
         "agents.start" => {
             let (p0, p1, p2) = crate::wire::call_input::<agents::StartInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_start(p0, p1, p2).map(agents::StartOutput::from))
@@ -465,6 +473,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.agents_sign_out(p0, p1)
                     .map(agents::SignOutOutput::from),
+            )
+        }
+        "agents.activity" => {
+            let (p0, p1) = crate::wire::call_input::<agents::ActivityInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_activity(p0, p1)
+                    .map(agents::ActivityOutput::from),
             )
         }
         "app_settings.save_notify" => {
@@ -791,6 +806,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "github.repos" => {
             let (p0,) = crate::wire::call_input::<github::ReposInput>(input)?.into_parts();
             crate::wire::call_output(host.github_repos(p0).map(github::ReposOutput::from))
+        }
+        "github.repos_load" => {
+            let (p0,) = crate::wire::call_input::<github::ReposLoadInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.github_repos_load(p0)
+                    .map(github::ReposLoadOutput::from),
+            )
         }
         "github.clone" => {
             let (p0,) = crate::wire::call_input::<github::CloneInput>(input)?.into_parts();
@@ -1246,6 +1268,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model::SetResetOutput::from),
             )
         }
+        "model.limit_reads" => {
+            crate::wire::call_input::<model::LimitReadsInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_limit_reads().map(model::LimitReadsOutput::from))
+        }
+        "model.check_limits" => {
+            crate::wire::call_input::<model::CheckLimitsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_check_limits()
+                    .map(model::CheckLimitsOutput::from),
+            )
+        }
         "model_rows.accounts" => {
             let (p0, p1) =
                 crate::wire::call_input::<model_rows::AccountsInput>(input)?.into_parts();
@@ -1373,6 +1406,20 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model_store::SetResetOutput::from),
             )
         }
+        "model_store.limit_reads" => {
+            crate::wire::call_input::<model_store::LimitReadsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_limit_reads()
+                    .map(model_store::LimitReadsOutput::from),
+            )
+        }
+        "model_store.ask_limits" => {
+            crate::wire::call_input::<model_store::AskLimitsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_ask_limits()
+                    .map(model_store::AskLimitsOutput::from),
+            )
+        }
         "net.request" => {
             let (p0,) = crate::wire::call_input::<net::RequestInput>(input)?.into_parts();
             crate::wire::call_output(host.net_request(p0).map(net::RequestOutput::from))
@@ -1426,6 +1473,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.project_policy_instruction_file(p0, p1)
                     .map(project_policy::InstructionFileOutput::from),
+            )
+        }
+        "project_policy.shell" => {
+            let (p0,) = crate::wire::call_input::<project_policy::ShellInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.project_policy_shell(p0)
+                    .map(project_policy::ShellOutput::from),
             )
         }
         "project_policy.readme" => {
@@ -1933,6 +1987,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.save_cleanup" => Some(&super::agent_desk::SAVE_CLEANUP),
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),
         "agent_desk.remove_leftover" => Some(&super::agent_desk::REMOVE_LEFTOVER),
+        "agent_desk.activity" => Some(&super::agent_desk::ACTIVITY),
         "agents.start" => Some(&super::agents::START),
         "agents.open" => Some(&super::agents::OPEN),
         "agents.counts" => Some(&super::agents::COUNTS),
@@ -1967,6 +2022,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.sign_in_code" => Some(&super::agents::SIGN_IN_CODE),
         "agents.sign_in_cancel" => Some(&super::agents::SIGN_IN_CANCEL),
         "agents.sign_out" => Some(&super::agents::SIGN_OUT),
+        "agents.activity" => Some(&super::agents::ACTIVITY),
         "app_settings.save_notify" => Some(&super::app_settings::SAVE_NOTIFY),
         "app_settings.save_quit" => Some(&super::app_settings::SAVE_QUIT),
         "app_settings.check_update" => Some(&super::app_settings::CHECK_UPDATE),
@@ -2018,6 +2074,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "github.save_token" => Some(&super::github::SAVE_TOKEN),
         "github.sign_out" => Some(&super::github::SIGN_OUT),
         "github.repos" => Some(&super::github::REPOS),
+        "github.repos_load" => Some(&super::github::REPOS_LOAD),
         "github.clone" => Some(&super::github::CLONE),
         "github.clone_status" => Some(&super::github::CLONE_STATUS),
         "github.owners" => Some(&super::github::OWNERS),
@@ -2094,6 +2151,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.usage_table" => Some(&super::model::USAGE_TABLE),
         "model.project_usage" => Some(&super::model::PROJECT_USAGE),
         "model.set_reset" => Some(&super::model::SET_RESET),
+        "model.limit_reads" => Some(&super::model::LIMIT_READS),
+        "model.check_limits" => Some(&super::model::CHECK_LIMITS),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),
         "model_rows.usage" => Some(&super::model_rows::USAGE),
@@ -2112,6 +2171,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.usage_table" => Some(&super::model_store::USAGE_TABLE),
         "model_store.project_usage" => Some(&super::model_store::PROJECT_USAGE),
         "model_store.set_reset" => Some(&super::model_store::SET_RESET),
+        "model_store.limit_reads" => Some(&super::model_store::LIMIT_READS),
+        "model_store.ask_limits" => Some(&super::model_store::ASK_LIMITS),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),
@@ -2121,6 +2182,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "project_policy.save" => Some(&super::project_policy::SAVE),
         "project_policy.save_full_access" => Some(&super::project_policy::SAVE_FULL_ACCESS),
         "project_policy.instruction_file" => Some(&super::project_policy::INSTRUCTION_FILE),
+        "project_policy.shell" => Some(&super::project_policy::SHELL),
         "project_policy.readme" => Some(&super::project_policy::README),
         "project_rows.page" => Some(&super::project_rows::PAGE),
         "projects.list" => Some(&super::projects::LIST),
