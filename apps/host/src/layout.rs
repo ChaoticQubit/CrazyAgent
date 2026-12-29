@@ -612,6 +612,16 @@ pub(crate) fn shell_unserved() -> Option<&'static str> {
     (!cfg!(target_os = "macos")).then_some("terminal_shell_unserved")
 }
 
+/// The access level a project's shell runs at for the saved one. A shell works in the
+/// project's own folder, where Own branch gives nothing more than Sandboxed. Input: the saved
+/// level. Output: Sandboxed or Full access.
+pub(crate) fn shell_access(saved: AgentAccess) -> AgentAccess {
+    match saved {
+        AgentAccess::Full => AgentAccess::Full,
+        AgentAccess::Sandboxed | AgentAccess::OwnBranch => AgentAccess::Sandboxed,
+    }
+}
+
 /// The command of the owner's login shell confined to one project: the project's folder is
 /// writable, the host's state is guarded, and it has a home of its own. It reads what the
 /// project's saved policy lets its agents read and reaches only `network`. Inputs: the
@@ -628,10 +638,6 @@ pub(crate) fn project_shell(
 ) -> Result<std::process::Command, SandboxError> {
     let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
     let terminal = [("TERM".into(), "xterm-256color".into())];
-    let level = match paths.policy().access {
-        AgentAccess::Full => AgentAccess::Full,
-        AgentAccess::Sandboxed | AgentAccess::OwnBranch => AgentAccess::Sandboxed,
-    };
     ide_shell::command_reaching(
         &HOST_HOOKS,
         &ide_shell::Launch {
@@ -643,7 +649,7 @@ pub(crate) fn project_shell(
             arguments: &[],
             incoming: &terminal,
             extra_reads: &[],
-            level,
+            level: shell_access(paths.policy().access),
             network: AgentNetwork::None,
             kept_ports: &[],
             agent_files: Default::default(),

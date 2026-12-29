@@ -20,21 +20,22 @@ export const NO_DIALOG = "The folder window did not open. Try again.";
 
 const DECLINED = Object.freeze({ approve: false });
 
-const ACCESS = Object.freeze({ sandboxed: "Sandboxed", own_branch: "Own branch", full: "Full access" });
+const ACCESS = Object.freeze({ sandboxed: "Sandboxed", full: "Full access" });
 const NETWORK = Object.freeze({ open: "Open", https: "Port 443 only", none: "None" });
 const MODES = Object.freeze({
-  type_and_run: Object.freeze({ verb: "Run", says: "It runs in a new terminal of this project, at this project's access level." }),
+  type_and_run: Object.freeze({ verb: "Run", says: "It runs in a new terminal of this project, with the access shown above." }),
   type_only: Object.freeze({ verb: "Type it", says: "It is typed into a new terminal of this project. You press Enter." }),
 });
 const CHANGED = "This changed since you confirmed it, so nothing ran. Check it again.";
 const UNTRUSTED = "An agent or this project wrote this line. CrazyAgent can't tell what it does. Run it only if you trust it.";
 const UNBOUNDED = "This project has Full access: the command runs with your user's permissions and no sandbox.";
-const UNSEEN = "Scroll to the end first.";
+const CUT = "Make the window taller.";
 
 /** The frame's sheet for what only the owner may do. One sheet shows at a time and the rest
  * wait in order. An ask not answered within ASK_MS_MAX of being raised is declined, which is
  * sooner than the host drops an idle session. It is drawn from the shell's ask by textContent, and only a trusted click or
- * key press inside it answers yes. Inputs: the document, the element to draw in, the timers
+ * key press inside it answers yes, one that began while its button was on. A project's command
+ * is confirmed only while all it asks for is in view. Inputs: the document, the element to draw in, the timers
  * and changed, called when the sheet appears or goes.
  * Output: open, which takes the ask, its asker, the folder dialog and what the frame adds:
  * the asking screen's name, a folder already picked or a dialog's failure. It resolves to the
@@ -58,7 +59,8 @@ export function createAsk({ document: doc, root, timers, changed }) {
   }
 
   function close(choice) {
-    const { backdrop, field, opener, entry, timer } = sheet;
+    const { backdrop, field, opener, entry, timer, watch } = sheet;
+    watch?.disconnect();
     if (field !== null) field.value = "";
     timers.clear(timer);
     root.removeChild(backdrop);
@@ -84,12 +86,12 @@ export function createAsk({ document: doc, root, timers, changed }) {
 
   /** What a sheet for a project's command says. Input: the plan the shell got from the host,
    * with `changed` when it replaces one already confirmed. Output: the title, the confirm
-   * label and the body's parts, every value drawn as text. */
+   * label, what stays in view beside the buttons and the parts that scroll, every value drawn
+   * as text. */
   function commandParts(plan) {
     const mode = MODES[plan.mode];
     const full = plan.access === "full";
     const command = el("pre", "ask-value", shown(plan.line));
-    command.setAttribute("id", "ask-command");
     command.setAttribute("aria-label", "Command");
     const rows = el("dl", "ask-rows");
     for (const [label, value] of [["Folder", line(plan.folder)], ["Access", ACCESS[plan.access]],
@@ -98,10 +100,12 @@ export function createAsk({ document: doc, root, timers, changed }) {
     }
     const words = el("p", "ask-words", mode.says);
     words.setAttribute("id", "ask-words");
-    const parts = [command, rows, words, el("p", "ask-words", UNTRUSTED)];
-    if (full) parts.push(el("p", "ask-words", UNBOUNDED));
-    if (plan.changed) parts.unshift(el("p", "ask-words", CHANGED));
-    return { title: "Run this command?", verb: mode.verb, parts };
+    const pinned = el("div", "ask-pinned");
+    pinned.setAttribute("id", "ask-pinned");
+    if (plan.changed) pinned.append(el("p", "ask-words", CHANGED));
+    pinned.append(command, rows);
+    if (full) pinned.append(el("p", "ask-words", UNBOUNDED));
+    return { title: "Run this command?", verb: mode.verb, pinned, parts: [words, el("p", "ask-words", UNTRUSTED)] };
   }
 
   /** What a sheet for a plugin's or a screen's ask says. Inputs: the ask and what the frame
@@ -165,9 +169,9 @@ export function createAsk({ document: doc, root, timers, changed }) {
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-labelledby", "ask-title");
-    panel.setAttribute("aria-describedby", runs ? "ask-command ask-words" : "ask-words");
+    panel.setAttribute("aria-describedby", runs ? "ask-pinned ask-words" : "ask-words");
     const made = runs ? commandParts(ask) : askedParts(ask, from);
-    const { summary = null, detail = null } = made;
+    const { summary = null, detail = null, pinned = null } = made;
     const title = el("h2", "ask-title", made.title);
     title.setAttribute("id", "ask-title");
     const body = el("div", "ask-body");
@@ -191,23 +195,31 @@ export function createAsk({ document: doc, root, timers, changed }) {
       body.append(el("p", "ask-hosts", to));
       extra.push(label, field);
     }
-    const more = runs ? el("p", "ask-hosts", UNSEEN) : null;
-    if (more !== null) {
-      more.hidden = true;
-      extra.push(more);
+    const cut = runs ? el("p", "ask-hosts", CUT) : null;
+    if (cut !== null) {
+      cut.setAttribute("role", "status");
+      cut.hidden = true;
+      extra.push(cut);
     }
-    panel.append(title, ...(made.asker ? [made.asker] : []), body, ...extra, bar);
+    panel.append(title, ...[made.asker, pinned].filter(Boolean), body, ...extra, bar);
     backdrop.append(panel);
     let armed = false;
     let ready = false;
-    const enable = () => {
-      if (!armed || ready) return;
-      const unseen = runs && body.scrollHeight - body.scrollTop - body.clientHeight > 1;
-      if (more !== null) more.hidden = !unseen;
-      if (unseen) return;
-      ready = true;
-      approve.removeAttribute("disabled");
+    let early = false;
+    const measure = () => {
+      const whole = pinned === null || pinned.scrollHeight - pinned.clientHeight <= 1;
+      if (cut !== null) cut.hidden = whole;
+      if (ready === (armed && whole)) return;
+      ready = !ready;
+      if (ready) return approve.removeAttribute("disabled");
+      early = true;
+      if (doc.activeElement === approve) cancel.focus();
+      approve.setAttribute("disabled", "");
     };
+    const begun = (event) => {
+      if (event.repeat !== true) early = !ready;
+    };
+    for (const type of ["pointerdown", "mousedown", "keydown"]) panel.addEventListener(type, begun, true);
     let picked = from.picked !== undefined;
     let choosing = false;
     if (picked) approve.textContent = "Confirm";
@@ -228,6 +240,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       if (event.isTrusted === true) close(DECLINED);
     });
     const agree = () => {
+      measure();
       if (!ready) return;
       if (wantsFolder && !picked) return choose();
       if (field === null) return close({ approve: true });
@@ -237,7 +250,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       close({ approve: true, key });
     };
     approve.addEventListener("click", (event) => {
-      if (event.isTrusted === true) agree();
+      if (event.isTrusted === true && !early) agree();
     });
     field?.addEventListener("keydown", (event) => {
       if (event.isTrusted !== true || event.key !== "Enter") return;
@@ -247,15 +260,13 @@ export function createAsk({ document: doc, root, timers, changed }) {
     backdrop.addEventListener("keydown", keys);
     const timer = timers.set(() => {
       armed = true;
-      enable();
+      measure();
     }, ARM_MS);
-    if (runs) {
-      body.addEventListener("scroll", enable);
-      const Watch = doc.defaultView?.ResizeObserver;
-      if (Watch !== undefined) new Watch(enable).observe(body);
-    }
+    const Watch = pinned === null ? undefined : doc.defaultView?.ResizeObserver;
+    const watch = Watch === undefined ? null : new Watch(measure);
+    for (const node of watch === null ? [] : [backdrop, pinned, ...pinned.childNodes]) watch.observe(node);
     const stops = [body, summary, field, cancel, approve].filter((node) => node !== null);
-    sheet = { entry, backdrop, field, timer, stops, skips: runs, opener: doc.activeElement ?? null };
+    sheet = { entry, backdrop, field, timer, watch, stops, skips: runs, opener: doc.activeElement ?? null };
     root.append(backdrop);
     changed();
     (field ?? cancel).focus();

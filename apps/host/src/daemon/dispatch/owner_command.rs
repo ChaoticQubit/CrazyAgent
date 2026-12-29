@@ -104,7 +104,7 @@ impl Dispatch {
                 let id = agents.typed_shell(
                     &project,
                     &planned.root,
-                    planned.paths.policy(),
+                    &planned.paths,
                     size,
                     &planned.keys,
                 )?;
@@ -161,7 +161,7 @@ impl Dispatch {
             .ok_or_else(|| rejected("terminal_command_unknown"))?
             .to_string_lossy()
             .into_owned();
-        let access = paths.policy().access.id();
+        let access = crate::layout::shell_access(paths.policy().access).id();
         let network = paths.policy().network.id();
         let mut hash = Sha256::new();
         for field in [
@@ -171,8 +171,7 @@ impl Dispatch {
             item.text.as_bytes(),
             name.as_bytes(),
             root.as_os_str().as_encoded_bytes(),
-            access.as_bytes(),
-            network.as_bytes(),
+            &paths.sealed(),
             mode.as_bytes(),
         ] {
             hash.update((field.len() as u64).to_le_bytes());

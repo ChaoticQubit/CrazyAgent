@@ -5,6 +5,7 @@ use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 use kernel_sandbox::toolchains::Toolchain;
 
+use crate::layout::shell_access;
 use crate::project_policy::LaunchPaths;
 
 /// What a running agent or shell was started with: its level, network, toolchains, hidden
@@ -43,10 +44,11 @@ impl Began {
         self
     }
 
-    /// What the owner's project shell gets, which no shared folders choice limits. Inputs:
-    /// the launch's paths and the project's folder.
+    /// What the owner's project shell gets, at the level [`shell_access`] gives and with no
+    /// shared folders choice. Inputs: the launch's paths and the project's folder.
     pub(super) fn shell(paths: &LaunchPaths, project: &Path) -> Self {
         Self {
+            access: shell_access(paths.policy().access),
             shared: None,
             ..Self::under(paths, project)
         }
@@ -196,6 +198,21 @@ mod tests {
             Began::shell(&LaunchPaths::under(policy), folder.path())
         };
         assert!(!under("all").wider_than(&under("none")));
+    }
+
+    #[test]
+    fn a_project_shell_of_an_own_branch_project_is_a_sandboxed_one() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let under = |access| {
+            let policy = AgentPolicy {
+                access,
+                ..AgentPolicy::default()
+            };
+            Began::shell(&LaunchPaths::under(policy), folder.path())
+        };
+        let branch = || under(AgentAccess::OwnBranch);
+        assert!(!branch().wider_than(&under(AgentAccess::Sandboxed)));
+        assert!(under(AgentAccess::Full).wider_than(&branch()));
     }
 
     #[cfg(unix)]

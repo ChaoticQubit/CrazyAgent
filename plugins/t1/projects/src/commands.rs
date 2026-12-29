@@ -56,6 +56,14 @@ const OPENERS: [&str; 8] = [
 /// The last words that show such a command ended on its own line.
 const CLOSERS: [&str; 4] = ["fi", "done", "esac", "end"];
 
+/// The words by which a shell runs or lists lines of its own history again.
+const HISTORY: [&str; 4] = ["r", "fc", "hist", "history"];
+
+/// The first words that make a shell run the words after them itself.
+const RUNNERS: [&str; 7] = [
+    "builtin", "command", "exec", "eval", "noglob", "emulate", "trap",
+];
+
 /// The one rule for a line the owner may be asked to run: a single simple command of
 /// printable ASCII, which a login shell runs as written, with no expansion, chaining or
 /// redirection. Input: one line. Output: none when it may be offered, else why not.
@@ -124,7 +132,33 @@ fn problem(line: &str) -> Option<CommandProblem> {
     if KEYWORDS.contains(&word) {
         return Some(P::Keyword);
     }
+    if runs_history(line) {
+        return Some(P::History);
+    }
     None
+}
+
+/// Whether a line's program is a shell's own history command, as the shell reads it with its
+/// quotes removed, also when another shell word runs it. Input: a line with no leading space
+/// whose quotes are closed.
+fn runs_history(line: &str) -> bool {
+    let mut quote = None;
+    let end = line.find(|character| {
+        match quote {
+            Some(open) if character == open => quote = None,
+            None if matches!(character, '\'' | '"') => quote = Some(character),
+            _ => {}
+        }
+        quote.is_none() && character == ' '
+    });
+    let (first, rest) = line.split_at(end.unwrap_or(line.len()));
+    let first = first.replace(['\'', '"'], "");
+    HISTORY.contains(&first.as_str())
+        || RUNNERS.contains(&first.as_str())
+            && rest
+                .replace(['\'', '"'], "")
+                .split(|c: char| !(c.is_ascii_alphanumeric() || BARE.contains(c)))
+                .any(|word| HISTORY.contains(&word))
 }
 
 /// Whether a character draws as nothing or reorders what is drawn around it.
@@ -364,6 +398,29 @@ mod tests {
             ("echo !!", Some(P::History)),
             ("echo \"!!\"", Some(P::History)),
             ("^a^b", Some(P::History)),
+            ("r", Some(P::History)),
+            ("  r make", Some(P::History)),
+            ("'r'", Some(P::History)),
+            ("\"\"r", Some(P::History)),
+            ("f''c -s", Some(P::History)),
+            ("\"fc\" -e - echo", Some(P::History)),
+            ("hist -s", Some(P::History)),
+            ("history", Some(P::History)),
+            ("h'istor'y 5", Some(P::History)),
+            ("builtin r", Some(P::History)),
+            ("command fc -s", Some(P::History)),
+            ("noglob 'r'", Some(P::History)),
+            ("ex''ec r", Some(P::History)),
+            ("eval 'fc -s'", Some(P::History)),
+            ("eval 'true;r'", Some(P::History)),
+            ("emulate zsh -c r", Some(P::History)),
+            ("trap r EXIT", Some(P::History)),
+            ("./r", None),
+            ("'r x'", None),
+            ("rm r", None),
+            ("make fc", None),
+            ("command make r.o", None),
+            ("exec make", None),
             ("echo \"open", Some(P::OpenQuote)),
             ("echo 'open", Some(P::OpenQuote)),
             ("-rf x", Some(P::LeadingDash)),

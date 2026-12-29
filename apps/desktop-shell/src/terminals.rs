@@ -322,7 +322,7 @@ pub fn plan_of(reply: &Value) -> Result<Plan, String> {
     let plan = Plan::deserialize(&reply["plan"]).map_err(|_| malformed())?;
     let line = (1..=LINE_BYTES_MAX).contains(&plan.line.len())
         && plan.line.bytes().all(|byte| (b' '..=b'~').contains(&byte));
-    let said = matches!(plan.access.as_str(), "sandboxed" | "own_branch" | "full")
+    let said = matches!(plan.access.as_str(), "sandboxed" | "full")
         && matches!(plan.network.as_str(), "open" | "https" | "none")
         && matches!(plan.mode.as_str(), "type_and_run" | "type_only");
     let folder = (1..=FOLDER_BYTES_MAX).contains(&plan.folder.len());

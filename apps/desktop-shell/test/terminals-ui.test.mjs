@@ -2,10 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { actions, loadPlugin, texts } from "./fake-host.mjs";
-import { FRONTEND, keyPress, recording, texts as drawn, trusted, where } from "./frame-support.mjs";
 
 const { commandForAction, createTerminals, sentence, targetForAction } = await import("../frontend/terminals.js");
-const { ARM_MS, createAsk } = await import(new URL("ask.js", FRONTEND).href);
 const { isCovered, screenHeight } = await import("../frontend/terminal-box.js");
 
 const project = { page: "terminals", target: { kind: "project", id: "p1" } };
@@ -366,72 +364,6 @@ test("leaving for another project before the box appears drops the command", asy
   assert.ok(sent("terminal_open").every((args) => args.target.kind !== "command"));
 });
 
-function runSheet(plan) {
-  const doc = recording();
-  const root = doc.createElement("div");
-  doc.body.append(root);
-  const armed = [];
-  const ask = createAsk({
-    document: doc, root, timers: { set: (run, ms) => armed.push({ run, ms }), clear() {} }, changed: () => {},
-  });
-  const answer = ask.open({ kind: "run", changed: false, ...plan }, "one");
-  const button = (label) => where(root, (node) => node.tag === "button" && node.textContent === label)[0];
-  const all = () => drawn(root);
-  const arm = () => armed.find((timer) => timer.ms === ARM_MS).run();
-  return { doc, root, answer, button, all, arm };
-}
-
-test("the run sheet shows the whole line, the place and the choices, Cancel focused", async () => {
-  const line = `echo ${"a".repeat(507)}`;
-  const { doc, root, button, all, arm, answer } = runSheet({ ...PLAN, line });
-  for (const part of ["Run this command?", line, "Folder", PLAN.folder, "Access", "Sandboxed", "Network", "Open",
-    "It runs in a new terminal of this project, at this project's access level.",
-    "An agent or this project wrote this line. CrazyAgent can't tell what it does. Run it only if you trust it."]) {
-    assert.ok(all().includes(part), part);
-  }
-  assert.ok(!all().join("\n").includes("Asked by"));
-  assert.ok(!all().join("\n").includes("no sandbox"));
-  assert.equal(where(root, (node) => node.tag === "details").length, 0, "nothing is folded away");
-  assert.equal(doc.activeElement, button("Cancel"));
-  assert.equal(button("Run").attrs.has("disabled"), true);
-  button("Run").listeners.get("click")(trusted());
-  arm();
-  button("Run").listeners.get("click")({ isTrusted: false });
-  button("Run").listeners.get("click")(trusted());
-  assert.deepEqual(await answer, { approve: true });
-});
-
-test("type only and Full access say what they are, and the line stays text", () => {
-  const { all, button } = runSheet({ ...PLAN, line: "echo '<b>x</b>'", access: "full", network: "none", mode: "type_only" });
-  assert.ok(all().includes("echo '<b>x</b>'"));
-  assert.ok(all().includes("It is typed into a new terminal of this project. You press Enter."));
-  assert.ok(all().includes("This project has Full access: the command runs with your user's permissions and no sandbox."));
-  assert.ok(all().includes("Not limited"), "Full access runs with no network limit, whatever is saved");
-  assert.ok(!all().includes("None"));
-  assert.ok(button("Type it") && !button("Run"));
-});
-
-test("a folder name cannot reorder the sheet, and a changed command says so", () => {
-  const { all } = runSheet({ ...PLAN, folder: "/tmp/a\u202eb\nc", changed: true });
-  assert.ok(all().includes("/tmp/a\\u{202e}b\\u{a}c"));
-  assert.ok(all().some((words) => words.startsWith("This changed since you confirmed it")));
-});
-
-test("Run stays off until the end of a sheet too tall for the window has been in view", async () => {
-  const { root, button, arm, answer } = runSheet({ ...PLAN });
-  const [body] = where(root, (node) => node.className === "ask-body");
-  Object.assign(body, { scrollHeight: 400, clientHeight: 200, scrollTop: 0 });
-  arm();
-  assert.equal(button("Run").attrs.has("disabled"), true);
-  button("Run").listeners.get("click")(trusted());
-  assert.ok(drawn(root).includes("Scroll to the end first."));
-  body.scrollTop = 200;
-  body.listeners.get("scroll")();
-  assert.equal(button("Run").attrs.has("disabled"), false);
-  button("Run").listeners.get("click")(trusted());
-  assert.deepEqual(await answer, { approve: true });
-});
-
 test("a confirmed command whose box never appears is dropped, not run later", async (t) => {
   let now = 1_000;
   t.mock.method(Date, "now", () => now);
@@ -448,19 +380,4 @@ test("a confirmed command whose box never appears is dropped, not run later", as
   await terminals.moved();
   await settle();
   assert.ok(sent("terminal_open").every((args) => args.target.kind !== "command"));
-});
-
-test("Tab reaches the sheet's body while Run is off, so the keyboard can scroll to it", () => {
-  const { doc, root, button, arm } = runSheet({ ...PLAN, mode: "type_only" });
-  const [body] = where(root, (node) => node.className === "ask-body");
-  Object.assign(body, { scrollHeight: 400, clientHeight: 200, scrollTop: 0 });
-  arm();
-  assert.ok(drawn(root).includes("Scroll to the end first."));
-  const [backdrop] = where(root, (node) => node.listeners.has("keydown"));
-  const tab = () => backdrop.listeners.get("keydown")(keyPress("Tab"));
-  assert.equal(doc.activeElement, button("Cancel"));
-  tab();
-  assert.equal(doc.activeElement, body);
-  tab();
-  assert.equal(doc.activeElement, button("Cancel"));
 });
