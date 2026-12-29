@@ -176,6 +176,7 @@ test("opening a terminal brings its box into sight, and a redraw does not", asyn
 test("a terminal takes the rest of the window, and most of it when too little is left", () => {
   assert.equal(screenHeight(640, 100), 524);
   assert.equal(screenHeight(608, 269), 323, "what is left is enough, so the whole view stays in sight");
+  assert.equal(screenHeight(608, 361), 231, "a third of the window is kept in sight without a scroll");
   assert.equal(screenHeight(608, 410), 364);
   assert.equal(screenHeight(640, 906), 384);
   assert.equal(screenHeight(200, 900), 160);

@@ -22,17 +22,22 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
     spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off",
   }),
   "model.accounts": ok({ items: [], more: false }),
+  "agent_desk.list": ok({ items: [], more: false }),
+  "agent_desk.counts": ok({ items: [], more: false }),
+  "questions.counts": ok({ counts: [], next: null }),
+  "project_policy.choices": ok({ access: "sandboxed", network: "open", levels: [], toolchains: [] }),
+  "model.pools": ok({ pools: [] }),
   "model.project_usage": ok({ rows: [], more: false }),
   "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), ...fixtures,
 });
 const markdown = (page) => page.nodes.filter((node) => node.component.kind === "markdown").map((node) => node.component.text);
 const field = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "field");
 
-test("overview reads the routed project and draws its name, about and facts", async () => {
+test("overview reads the routed project and draws its about and facts, leaving the name to the head", async () => {
   const plugin = await open({ "projects.overview": overviewOf({ quick_info: tab("quick_info", { text: wireBytes("# Héllo"), version: "3" }) }) });
   const { desktop } = await plugin.renderBoth(AT);
   assert.ok(plugin.calls.some(([name, input]) => name === "projects.overview" && input.project === "p1"));
-  assert.ok(texts(desktop.page).includes("Alpha"));
+  assert.ok(!texts(desktop.page).includes("Alpha"));
   assert.deepEqual(markdown(desktop.page), ["A shop.", "# Héllo"]);
   assert.ok(texts(desktop.page).includes("Rust, React"));
   assert.ok(texts(desktop.page).includes("Website, CLI"));
@@ -103,7 +108,7 @@ test("settings draws the setup, the Overview settings, the folders and remove", 
   const plugin = await settings();
   const { desktop } = await plugin.renderBoth(SETTINGS);
   const shown = texts(desktop.page);
-  for (const line of ["Alpha", "General", "Overview", "Agent access", "/srv/docs", "No hidden folders.", "Remove project"]) {
+  for (const line of ["General", "Overview", "Agent access", "/srv/docs", "No hidden folders.", "Remove project"]) {
     assert.ok(shown.includes(line), line);
   }
 });
@@ -235,7 +240,7 @@ test("the project name is found past the first page of the host's page limit", a
       return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
     },
   });
-  assert.ok(texts((await plugin.render(AT)).page).includes("Alpha"));
+  assert.ok(texts((await plugin.render({ ...AT, page: "head" })).page).includes("Alpha"));
 });
 
 const pool = (id, name, projects = []) => ({ id, name, members: ["1"], projects, strategy: null, fallback_allowed: false });
