@@ -132,8 +132,9 @@ impl ProjectSandbox {
         }
         if !self.kept_out.is_empty() {
             text.push_str(KEPT_OUT_DENY);
-            for path in self.kept_out.iter().filter(|path| clean_absolute(path)) {
-                text.push_str(&format!("\n  (subpath \"{}\")", path.display()));
+            for path in &self.kept_out {
+                let name = path.to_str().expect("a kept out path is UTF-8");
+                text.push_str(&format!("\n  (subpath {})", seatbelt_string(name)));
             }
             text.push_str(")\n");
         }
@@ -647,7 +648,9 @@ impl ProjectSandbox {
             ));
         }
         if profile.len() > PROFILE_BYTES_MAX {
-            return Err(invalid("the sandbox profile is larger than its 64 KiB cap"));
+            return Err(invalid(
+                "the sandbox profile is larger than its 512 KiB cap",
+            ));
         }
         let staging = parent.join(format!(".{name}.{}.tmp", std::process::id()));
         let mut file = OpenOptions::new()

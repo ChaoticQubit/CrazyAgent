@@ -335,7 +335,7 @@ mod profile_string_tests {
 
     /// The default secret rule and 64 long open top-level names give a profile with no string
     /// past the limit; a project folder so deep that one secret name no longer fits, and the
-    /// most open names at the longest length, which pass the 64 KiB cap, are each refused at
+    /// most open names at the longest length, which pass the 512 KiB cap, are each refused at
     /// install with `Invalid`, never a panic, before a profile sandbox-exec cannot load is
     /// written.
     #[test]
@@ -363,7 +363,7 @@ mod profile_string_tests {
         wide.install(&profiles.join("wide.sb")).unwrap();
 
         let most: Vec<String> = (0..OPEN_TOPS_MAX)
-            .map(|at| format!("{at:03}{}", "n".repeat(252)))
+            .map(|at| format!("{at:04}{}", "n".repeat(251)))
             .collect();
         let crowded = ProjectSandbox::new(
             &STAND_IN,
@@ -383,7 +383,7 @@ mod profile_string_tests {
         let target = profiles.join("crowded.sb");
         match crowded.install(&target) {
             Err(SandboxError::Invalid(reason)) => {
-                assert_eq!(reason, "the sandbox profile is larger than its 64 KiB cap")
+                assert_eq!(reason, "the sandbox profile is larger than its 512 KiB cap")
             }
             other => panic!("{other:?}"),
         }
