@@ -127,13 +127,21 @@ test("a name that holds a link is shown as text a notification draws no link fro
   assert.deepEqual(stand.said, [["info", "Sent to [Sign in] (https://example.invalid) [x] (command:evil)."]]);
 });
 
+/** Lets the event loop turn until a list has as many entries as named, for five seconds at the
+ * most, and then some turns more, in which one too many would show. */
+async function turns(list, count) {
+  const turn = () => new Promise((done) => setImmediate(done));
+  const until = Date.now() + 5_000;
+  while (list().length < count && Date.now() < until) await turn();
+  for (let more = 0; more < 200; more += 1) await turn();
+}
+
 test("whether files are unsaved is told at the start and at every change, once each", async (t) => {
   const peer = await host(t, listing([]));
   const stand = editor();
   const told = () => peer.calls.filter((call) => call.name === "ide.unsaved").map((call) => call.args.unsaved);
   const settles = async (expected) => {
-    for (let turn = 0; turn < 200 && told().length < expected.length; turn += 1) await new Promise((done) => setTimeout(done, 5));
-    await new Promise((done) => setTimeout(done, 20));
+    await turns(told, expected.length);
     assert.deepEqual(told(), expected);
   };
   await started(t, stand, peer.env);
@@ -156,12 +164,10 @@ test("a report the host did not take is sent again", async (t) => {
   let answer = "hang up";
   const peer = await host(t, (call) => (call.name === "ide.unsaved" ? answer : listing([])(call)));
   const stand = editor();
-  const told = () => peer.calls.filter((call) => call.name === "ide.unsaved").length;
+  const told = () => peer.calls.filter((call) => call.name === "ide.unsaved");
   const reaches = async (count) => {
-    const until = Date.now() + 5_000;
-    while (told() < count && Date.now() < until) await new Promise((done) => setImmediate(done));
-    for (let turn = 0; turn < 200; turn += 1) await new Promise((done) => setImmediate(done));
-    assert.equal(told(), count);
+    await turns(told, count);
+    assert.equal(told().length, count);
   };
   await started(t, stand, peer.env);
   await reaches(1);
@@ -170,7 +176,6 @@ test("a report the host did not take is sent again", async (t) => {
   await reaches(2);
   t.mock.timers.tick(5_000);
   await reaches(2);
-  assert.equal(told(), 2);
 });
 
 test("a worktree inside a folder of the workspace is shown in the Explorer", async (t) => {

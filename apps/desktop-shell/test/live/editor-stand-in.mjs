@@ -47,7 +47,7 @@ if (PROBE) {
   field.addEventListener("paste", (event) => note("pasted " + event.clipboardData.getData("text")));
   const command = document.execCommand("paste");
   const read = navigator.clipboard?.readText?.() ?? Promise.reject(new Error("none"));
-  const late = new Promise((_, no) => setTimeout(no, 3000, new Error("late")));
+  const late = new Promise((_, no) => AbortSignal.timeout(3000).addEventListener("abort", () => no(new Error("late"))));
   Promise.race([read, late]).then((text) => "read " + text, () => "refused")
     .then((clipboard) => note("done " + command + " " + clipboard + " " + field.value));
 }

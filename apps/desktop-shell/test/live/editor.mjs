@@ -167,12 +167,12 @@ try {
   assert.equal(await app.send("editortype", "?"), true);
   await typed("hello again!?");
   assert.equal(read("loads"), loads, "the first editor kept its unsaved text");
-  await page(`const { invoke } = window.__TAURI__.core;
-    const at = { project: ${JSON.stringify(project)}, rect: [10, 100, 300, 300], viewport: window.innerHeight, covered: false };
-    location.hash = "#/project/${project}/agents";
-    await new Promise((done) => setTimeout(done, 600));
-    await invoke("editor_place", at).catch(() => null); return null`);
-  assert.equal(await shownEditor(), null, "a place that lands late shows no editor over another tab");
+  await go(`#/project/${project}/agents`);
+  await hides("the first editor hidden on the Agents tab");
+  const late = await page(`const at = { project: ${JSON.stringify(project)}, rect: [10, 100, 300, 300], viewport: window.innerHeight, covered: false };
+    return window.__TAURI__.core.invoke("editor_place", at).then(() => "placed", String)`);
+  assert.equal(late, "editor_view_missing", "a place that lands late is refused");
+  assert.equal(await shownEditor(), null, "and shows no editor over another tab");
   await go(tab);
   await appears("the first editor after a late place");
   assert.deepEqual(await app.send("capture", ""), [2, 2, 2], "no camera and no microphone");
