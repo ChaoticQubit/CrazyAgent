@@ -187,3 +187,29 @@ test("context-mode is offered by name and says in plain words why its install fa
     assert.ok(seen.includes(line), seen.join("\n"));
   }
 });
+
+test("a tool the app installed can be removed, and says while it waits, runs and fails", async () => {
+  const tools = [tool("uv", "/s/uv"), tool("graphify", "/s/graphify"), tool("headroom"), tool("git", "/usr/bin/git", false)];
+  const { state, draw, plugin } = await open(undefined, {
+    "setup.status": () => ok(tools),
+    "setup.remove": ({ id }) => { state.queue.push(id); return ok(null); },
+  });
+  const removals = (page) => actions(page).filter((id) => id.startsWith("remove:"));
+  assert.deepEqual(removals(await draw()), ["remove:graphify"]);
+  await plugin.act("remove:graphify");
+  await plugin.act("remove:uv");
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.remove").map(([, input]) => input.id), ["graphify"]);
+  assert.ok(texts(await draw()).includes("Waiting to be removed."));
+  assert.deepEqual(removals(await draw()), []);
+  state.queue = [];
+  assert.ok(texts(await draw()).includes("Removing now."));
+  state.ends.graphify = ended("graphify", 5, { ok: false, code: "install_store_unavailable", output: "" });
+  const failed = await draw();
+  assert.ok(texts(failed).includes("Couldn't remove graphify."));
+  assert.deepEqual(removals(failed), ["remove:graphify"]);
+  tools[1] = tool("graphify");
+  state.ends.graphify = ended("graphify", 9);
+  const gone = await draw();
+  assert.ok(!texts(gone).some((line) => /remov/iu.test(line)), texts(gone).join("\n"));
+  assert.ok(actions(gone).includes("tool:all"));
+});

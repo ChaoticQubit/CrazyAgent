@@ -1,6 +1,6 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { last, queued } from "../../../../crates/sdk/ts/src/generated/installer.ts";
-import { run, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
+import { remove, run, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import type { Tool } from "../../../../crates/sdk/ts/src/generated/setup.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -9,6 +9,7 @@ import type { Job } from "./jobs.ts";
 
 const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
 const STATUS_ONLY = "git";
+const REMOVABLE: ReadonlySet<string> = new Set(["graphify", "headroom", "context-mode"]);
 
 export const toolName = (id: string): string => NAMES.get(id) ?? clean(id);
 
@@ -23,6 +24,7 @@ const CAUSES: ReadonlyMap<string, string> = new Map([
 ]);
 
 const asked = new Map<string, string>();
+const leaving = new Map<string, string>();
 let recalled = false;
 let progressed = Date.now();
 let drawing = false;
@@ -107,9 +109,30 @@ export function stallLines(names: readonly string[], onward: string): Tree[] {
   return [text(`${first} is taking longer than usual${onward}.`, "warning")];
 }
 
+/** Where the removal of an installed tool stands, from the queue and from what this page asked
+ * for. Inputs: the id and the job the host reads of it. Output: the line, or null for none. */
+function removalLine(id: string, found: Job): string | null {
+  if (found.state === "waiting") return "Waiting to be removed.";
+  if (leaving.get(id) === endedAt(found.ended)) return "Removing now.";
+  leaving.delete(id);
+  return null;
+}
+
+function removal(id: string, found: Job): Tree[] {
+  const line = removalLine(id, found);
+  if (line !== null) {
+    keepDrawing();
+    return [text(line, "muted")];
+  }
+  return [
+    ...(found.ended?.ok === false ? [text(`Couldn't remove ${toolName(id)}.`, "danger")] : []),
+    row(button("Remove", `remove:${id}`)),
+  ];
+}
+
 type Drawn = { readonly tree: Tree; readonly busy: string | null; readonly missing: boolean; readonly failed: boolean };
 
-async function card(host: Host, one: Tool, waiting: readonly string[] | null): Promise<Drawn> {
+async function card(host: Host, one: Tool, waiting: readonly string[] | null, removes: boolean): Promise<Drawn> {
   const present = one.path !== null;
   const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
   const busy = !present && found !== null && found.state !== "idle";
@@ -126,6 +149,7 @@ async function card(host: Host, one: Tool, waiting: readonly string[] | null): P
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
+    ...(present && removes && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
@@ -134,15 +158,15 @@ async function card(host: Host, one: Tool, waiting: readonly string[] | null): P
 }
 
 /** The tools the agents need, each with where its install stands, and one press that installs
- * every missing one. Inputs: the bound host and what a stalled install's sentence adds. Output:
- * the section. */
-export async function toolSection(host: Host, onward = ""): Promise<Tree> {
+ * every missing one. Inputs: the bound host, what a stalled install's sentence adds and whether
+ * a tool the app installed can be removed here. Output: the section. */
+export async function toolSection(host: Host, onward = "", removes = false): Promise<Tree> {
   const read = await status(host);
   if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
   const waiting = await queued(host);
   const cards: Drawn[] = [];
   for (const one of read.value.filter((tool) => actionable(tool.id))) {
-    cards.push(await card(host, one, waiting.ok ? waiting.value : null));
+    cards.push(await card(host, one, waiting.ok ? waiting.value : null, removes));
   }
   const busy = cards.flatMap((one) => (one.busy === null ? [] : [one.busy]));
   if (busy.length > 0) keepDrawing();
@@ -170,4 +194,15 @@ export async function installTool(host: Host, _id: string): Promise<string> {
     else note ||= refusalWords(done.refusal);
   }
   return note;
+}
+
+/** Queues the removal of a tool the app installed. Inputs: the bound host and the id. Output:
+ * what to tell, or "". */
+export async function removeTool(host: Host, id: string): Promise<string> {
+  if (!REMOVABLE.has(id)) return "";
+  const read = await last(host, id);
+  const done = await remove(host, id);
+  if (!done.ok) return refusalWords(done.refusal);
+  leaving.set(id, endedAt(read.ok ? read.value : null));
+  return "";
 }
