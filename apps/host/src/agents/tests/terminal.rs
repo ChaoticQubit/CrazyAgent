@@ -5,6 +5,7 @@ use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
+use super::usage::{account, counted, counts};
 use super::{Case, PLUGIN};
 use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, serve};
@@ -32,7 +33,7 @@ fn refused(result: Result<Answer, Refusal>, expected: &str) {
     }
 }
 
-fn opened(case: &Case, action: Action) -> String {
+pub(super) fn opened(case: &Case, action: Action) -> String {
     match case.caps.terminal(action).expect("opened") {
         Answer::Opened(id) => id,
         other => panic!("{other:?}"),
@@ -57,7 +58,7 @@ fn shown(case: &Case, id: &str, text: &str) -> String {
     all
 }
 
-fn typed(case: &Case, id: &str, text: &str) {
+pub(super) fn typed(case: &Case, id: &str, text: &str) {
     let data_hex = text.bytes().map(|byte| format!("{byte:02x}")).collect();
     let answer = case.caps.terminal(Action::Input {
         id: id.to_owned(),
@@ -104,6 +105,13 @@ fn session(harness: &str, program: &str) -> String {
     };
     refused(resize(0, 80), "exec_size_invalid");
     resize(30, 100).expect("resized");
+    let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+    assert!(
+        listed
+            .items
+            .iter()
+            .any(|agent| agent.id == id && agent.terminal)
+    );
     typed(&case, &id, "hello\r");
     let all = shown(&case, &id, "30 100");
     assert!(all.contains("got hello"), "{all}");
@@ -174,9 +182,33 @@ fn a_running_agent_gets_no_terminal_and_a_stopped_one_does() {
         "terminal_unknown",
     );
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let last = || {
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        let found = listed.items.into_iter().find(|item| item.id == agent.id);
+        let found = found.expect("the agent");
+        (found.terminal, found.started_ms)
+    };
+    let after = |stamp: u64| {
+        while crate::agents::now_ms() <= stamp {
+            std::thread::yield_now();
+        }
+    };
+    after(agent.started_ms);
     let id = opened(&case, open());
     assert_eq!(id, agent.id);
     shown(&case, &id, "screen");
+    let on_screen = last();
+    assert!(
+        on_screen.0 && on_screen.1 > agent.started_ms,
+        "{on_screen:?}"
+    );
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    after(on_screen.1);
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("restarted");
+    let headless = last();
+    assert!(!headless.0 && headless.1 > on_screen.1, "{headless:?}");
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
 
@@ -375,4 +407,65 @@ fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
         "terminal_unknown",
     );
     refused(case.caps.terminal(shell()), "agents_host_stopping");
+}
+
+/// A fake Claude Code on a terminal that keeps transcripts: a message twice, a sub-agent's
+/// message and a line written in two parts. A later launch in the same worktree writes the
+/// first message again in another file, and one more.
+const TRANSCRIBING: &str = r#"#!/bin/sh
+dir="$CLAUDE_CONFIG_DIR/projects/-work"
+mkdir -p "$dir/s1/subagents"
+line() {
+  printf '{"type":"assistant","sessionId":"s1","message":{"id":"%s","model":"claude-opus-5","usage":{"input_tokens":%s,"output_tokens":10}}}\n' "$1" "$2"
+}
+if [ -e ran ]; then
+  { line m1 100; line m4 7; } > "$dir/s2.jsonl"
+  echo "ready"
+else
+  : > ran
+  { line m1 100; line m1 100; } > "$dir/s1.jsonl"
+  line m2 20 > "$dir/s1/subagents/agent-a.jsonl"
+  line m3 5 > part
+  head -c 40 part >> "$dir/s1.jsonl"
+  echo "ready"
+  read -r go
+  tail -c +41 part >> "$dir/s1.jsonl"
+fi
+while read -r line; do :; done
+"#;
+
+#[test]
+fn a_claude_terminal_counts_its_transcripts_once_also_when_opened_again() {
+    let mut case = Case::new();
+    case.fake("claude", TRANSCRIBING);
+    account(&case);
+    let id = opened(
+        &case,
+        Action::Session {
+            project: "p1".into(),
+            harness: "claude-code".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(&case, &id, "ready");
+    counts(&case, [120, 20]);
+    typed(&case, &id, "go\r");
+    counts(&case, [125, 30]);
+    let next = case.restarted();
+    drop(std::mem::replace(&mut case.caps, next));
+    assert_eq!(counted(&case)[..2], [125, 30], "stopping counted again");
+    let id = opened(
+        &case,
+        Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(&case, &id, "ready");
+    let cost = counts(&case, [132, 40]);
+    assert!(cost > 0);
+    case.caps.stop(PLUGIN, id).expect("stopped");
+    assert_eq!(counts(&case, [132, 40]), cost);
 }

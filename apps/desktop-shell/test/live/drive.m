@@ -75,7 +75,8 @@ static void describe(NSView *view, NSMutableArray *into, NSView *root) {
     NSRect box = [view convertRect:view.bounds toView:root];
     CGFloat top = root.isFlipped ? box.origin.y : root.bounds.size.height - NSMaxY(box);
     [into addObject:@{@"class": NSStringFromClass(view.class), @"x": @(box.origin.x), @"y": @(top),
-        @"width": @(box.size.width), @"height": @(box.size.height), @"hidden": @(view.isHiddenOrHasHiddenAncestor)}];
+        @"width": @(box.size.width), @"height": @(box.size.height), @"hidden": @(view.isHiddenOrHasHiddenAncestor),
+        @"text": [view.accessibilityValue isKindOfClass:NSString.class] ? view.accessibilityValue : @""}];
     if ([view isKindOfClass:WKWebView.class]) return;
     for (NSView *child in view.subviews) describe(child, into, root);
 }
@@ -130,12 +131,18 @@ static NSString *const AWAKE = @"window.requestAnimationFrame = (run) => setTime
     "Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });";
 
 /** A window that is never shown reports itself hidden and gets no animation frame, so the page
- * is loaded once more with both answered as they are for a window the owner sees. */
+ * is loaded once more with both answered as they are for a window the owner sees. Its process
+ * keeps the priority of a seen one: a hidden page drops to the lowest and gets no processor
+ * time while builds run. */
 static BOOL woke(WKWebView *web) {
     static BOOL done = NO;
     if (done) return !web.loading;
     if (web.loading || !web.URL) return NO;
     done = YES;
+    SEL suppression = NSSelectorFromString(@"_setPageVisibilityBasedProcessSuppressionEnabled:");
+    WKPreferences *preferences = web.configuration.preferences;
+    NSCAssert([preferences respondsToSelector:suppression], @"WebKit can keep a hidden page awake");
+    ((void (*)(id, SEL, BOOL))[preferences methodForSelector:suppression])(preferences, suppression, NO);
     [web.configuration.userContentController addUserScript:[[WKUserScript alloc] initWithSource:AWAKE
         injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES]];
     [web reload];

@@ -156,7 +156,10 @@ fn a_key_list_without_a_key_width_takes_the_longest_key_plus_two() {
 
 #[test]
 fn a_dialog_without_a_width_hint_fits_its_widest_line() {
-    let dialog = Component::Dialog { title: "Hi".into() };
+    let dialog = Component::Dialog {
+        title: "Hi".into(),
+        close: None,
+    };
     let page = Page {
         nodes: vec![node(dialog, vec![1]), text("twelve cells")],
         root: 0,
@@ -175,6 +178,7 @@ fn a_dialog_without_a_width_hint_fits_its_widest_line() {
 fn a_dialog_without_a_width_hint_is_wide_enough_for_its_title() {
     let dialog = Component::Dialog {
         title: "Settings".into(),
+        close: None,
     };
     let page = Page {
         nodes: vec![node(dialog, vec![1]), text("x")],
@@ -226,6 +230,7 @@ fn only_a_checked_page_reaches_the_modal_and_a_control_character_is_never_checke
     let entry: fn(&CheckedPage, &Theme, &Glyphs, u16) -> Option<Modal> = modal;
     let dialog = Component::Dialog {
         title: "Keys".into(),
+        close: None,
     };
     let page = Page {
         nodes: vec![node(dialog, vec![1]), text("\u{1b}]52;c;aGk=\u{7}")],
@@ -265,6 +270,7 @@ fn drawn_alone(component: Component) -> Vec<String> {
 fn a_dialog_with_a_one_cell_width_hint_draws_at_the_narrowest_box() {
     let dialog = Component::Dialog {
         title: "Keys".into(),
+        close: None,
     };
     let mut root = node(dialog, vec![1]);
     root.width = Some(1);
@@ -371,6 +377,7 @@ fn in_dialog(below: Vec<Node>) -> CheckedPage {
     let mut nodes = vec![node(
         Component::Dialog {
             title: "Probe".into(),
+            close: None,
         },
         vec![1],
     )];

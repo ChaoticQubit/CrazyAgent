@@ -7,10 +7,12 @@ const settings = (changed = {}) => ({
   spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off", ...changed,
 });
 const account = (id, label, changed = {}) => ({
-  id: String(id), provider: "claude", label, limited: false, signed_in: true, ...changed,
+  id: String(id), provider: "claude", label, limited: false, signed_in: true,
+  five_hour: null, weekly: null, ...changed,
 });
-const used = (id, model, input, output, cents) => ({
+const used = (id, model, input, output, cents, unpriced = 0) => ({
   account: String(id), model, input_tokens: String(input), output_tokens: String(output), cents: String(cents),
+  unpriced_tokens: String(unpriced),
 });
 const fixtures = (changed = {}) => ({
   "model.money": ok(settings()),
@@ -149,7 +151,7 @@ test("picking a project reads its usage alone and hides the account limits until
   const all = (await plugin.render({ page: "metrics" })).page;
   assert.deepEqual(selectOf(all).choices, [{ value: ":all", label: "All projects" }, { value: "p1", label: "Alpha" }]);
   assert.ok(!texts(all).includes("Account limits here") && texts(all).includes("Account limits"));
-  await plugin.act("project:show", { project: "p1" });
+  await plugin.act("project:pick", { project: "p1" });
   const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
   assert.equal(calls(plugin, "model.project_usage").at(-1).project, "p1");
   for (const drawn of [desktop, tui]) {
@@ -169,7 +171,7 @@ test("picking a project reads its usage alone and hides the account limits until
 test("a picked project that left the list falls back, and a refused list offers no filter", async () => {
   let items = [{ id: "p1", name: "Alpha", repository_count: 1 }];
   const plugin = await loadPlugin("usage-ui", fixtures({ "projects.list": () => ok({ items, more: false }) }));
-  await plugin.act("project:show", { project: "p1" });
+  await plugin.act("project:pick", { project: "p1" });
   items = [];
   const gone = (await plugin.render({ page: "metrics" })).page;
   assert.equal(selectOf(gone).selected, 0);
@@ -191,4 +193,142 @@ test("more projects than a select holds are cut and said so", async () => {
   const { desktop } = await plugin.renderBoth({ page: "metrics" });
   assert.equal(selectOf(desktop.page).choices.length, 64);
   assert.ok(texts(desktop.page).includes("Only the first 63 projects are listed."));
+});
+
+const pad = (value) => String(value).padStart(2, "0");
+const clock = (at) => `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+const daysAway = (days) => {
+  const at = new Date();
+  at.setDate(at.getDate() + days);
+  at.setHours(9, 0, 0, 0);
+  return at;
+};
+const windows = async (five_hour, weekly) => {
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "model.accounts": ok({ items: [account(1, "Work", { five_hour, weekly })], more: false }),
+  }));
+  return plugin.renderBoth({ page: "metrics" });
+};
+const reading = (percent, at) => ({ percent, resets_at_ms: at === null ? null : String(at.getTime()) });
+const lines = (page) => texts(page).filter((words) => /^(5-hour|Weekly):/u.test(words));
+const chips = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "status_chip");
+
+test("each window says how much is used and when it resets", async () => {
+  const soon = daysAway(0);
+  const later = daysAway(3);
+  const day = later.toLocaleDateString("en-US", { weekday: "short" });
+  const { desktop, tui } = await windows(reading(62, soon), reading(88, later));
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(lines(drawn.page), [
+      `5-hour: 62% used, resets ${clock(soon)}`,
+      `Weekly: 88% used, resets ${day} ${clock(later)}`,
+    ]);
+    assert.equal(chips(drawn.page).filter((chip) => chip.text === "Near limit" && chip.tone === "warning").length, 1);
+  }
+});
+
+test("a window the provider did not report says so and shows no share", async () => {
+  const { desktop, tui } = await windows(null, null);
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(lines(drawn.page), ["5-hour: not reported", "Weekly: not reported"]);
+    assert.ok(!texts(drawn.page).some((words) => words.includes("%")));
+    assert.ok(actions(drawn.page).includes("edit:1:five_hour"));
+  }
+});
+
+test("a reading older than its reset is not shown as current", async () => {
+  const { desktop, tui } = await windows(reading(null, new Date(2001, 0, 2, 3, 4)), reading(null, daysAway(0)));
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(lines(drawn.page), [
+      "5-hour: not reported since the reset at 2001-01-02 03:04",
+      `Weekly: not reported since the reset at ${clock(daysAway(0))}`,
+    ]);
+    assert.ok(!texts(drawn.page).some((words) => words.includes("%") || words === "Near limit"));
+  }
+});
+
+test("a share with no reset time is shown as the last read one, and the editor keeps the line", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "model.accounts": ok({ items: [account(1, "Work", { five_hour: reading(40, null) })], more: false }),
+  }));
+  const line = "5-hour: 40% used when last read, reset time not reported";
+  assert.ok(texts((await plugin.render({ page: "metrics" })).page).includes(line));
+  await plugin.act("edit:1:five_hour");
+  const open = (await plugin.render({ page: "metrics" })).page;
+  assert.ok(texts(open).includes(line) && actions(open).includes("save:1:five_hour"));
+});
+
+const tables = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "table");
+const byProject = (page) => tables(page).find((part) => part.columns[0].label === "Project")?.rows.map((row) => row.cells);
+const projectList = (...names) => ok({ items: names.map((name, at) => ({ id: `p${at + 1}`, name, repository_count: 1 })), more: false });
+const split = (total, each) => ({
+  "model.usage_table": ok({ rows: total, more: false }),
+  "model.project_usage": ({ project }) => ok({ rows: each[project] ?? [], more: false }),
+});
+
+test("the project pick acts on change, and a fresh page reads it back from what it kept", async () => {
+  const first = await loadPlugin("usage-ui", fixtures());
+  const drawn = await first.render();
+  assert.deepEqual(selectOf(drawn.page).change, { id: "project:pick", inputs: ["project"] });
+  assert.ok(!actions(drawn.page).some((id) => id.startsWith("project:")));
+  await first.act("project:pick", { project: "p1" });
+  assert.equal((await first.render()).keep, "p1");
+  const again = await loadPlugin("usage-ui", fixtures());
+  const back = await again.renderBoth({ keep: "p1" });
+  for (const reply of [back.desktop, back.tui]) assert.equal(selectOf(reply.page).selected, 1);
+  assert.equal(calls(again, "model.project_usage").at(-1).project, "p1");
+  await again.act("project:pick", { project: ":all" });
+  const all = await again.render({ keep: "p1" });
+  assert.equal(selectOf(all.page).selected, 0);
+  assert.equal(all.keep, "");
+});
+
+test("a kept project that was removed reads all projects and is forgotten", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures());
+  const drawn = await plugin.render({ keep: "gone" });
+  assert.equal(selectOf(drawn.page).selected, 0);
+  assert.equal(drawn.keep, "");
+  assert.equal(calls(plugin, "model.usage_table").length, 1);
+});
+
+test("All projects splits the total by project and names what no listed project holds", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "projects.list": projectList("Alpha", "<b>Beta</b>", "Idle"),
+    ...split([used(1, "m", 700, 300, 90)], { p1: [used(1, "m", 400, 100, 40)], p2: [used(1, "m", 100, 100, 20)] }),
+  }));
+  const { desktop, tui } = await plugin.renderBoth();
+  for (const drawn of [desktop, tui]) assert.deepEqual(byProject(drawn.page), [
+    ["Alpha", "500", "$0.40"], ["<b>Beta</b>", "200", "$0.20"], ["Removed projects", "300", "$0.30"],
+  ]);
+});
+
+test("a split that covers the total has no removed row, and a cut read says it is partial", async () => {
+  const whole = await loadPlugin("usage-ui", fixtures(split([used(1, "m", 4, 1, 3)], { p1: [used(1, "m", 4, 1, 3)] })));
+  assert.deepEqual(byProject((await whole.render()).page), [["Alpha", "5", "$0.03"]]);
+  const cut = await loadPlugin("usage-ui", fixtures({
+    "model.usage_table": ok({ rows: [used(1, "m", 9, 1, 3)], more: true }),
+  }));
+  const { page } = await cut.render();
+  assert.deepEqual(byProject(page), [["Alpha", "120", "$0.07"]]);
+  assert.ok(texts(page).includes("There are more rows than this page reads, so the split by project is partial."));
+});
+
+test("a model with no price shows no cost and says how many tokens are left out", async () => {
+  const note = "150 tokens have no price, so they are left out of the dollars.";
+  const mixed = await loadPlugin("usage-ui", fixtures({
+    "model.usage_table": ok({ rows: [used(1, "known", 10, 5, 4), used(1, "<i>new</i>", 100, 50, 0, 150)], more: false }),
+    "model.accounts": ok({ items: [account(1, "<b>Work</b>")], more: false }),
+    "model.project_usage": ok({ rows: [used(1, "<i>new</i>", 100, 50, 0, 150)], more: false }),
+  }));
+  const { page } = await mixed.render();
+  assert.deepEqual(tables(page)[0].rows.map((row) => row.cells).filter((row) => row[1] === "<i>new</i>"),
+    [["<b>Work</b>", "<i>new</i>", "100", "50", "no price"]]);
+  assert.ok(texts(page).includes(note));
+  assert.deepEqual(byProject(page)[0], ["Alpha", "150", "no price"]);
+  const none = await loadPlugin("usage-ui", fixtures({
+    "model.usage_table": ok({ rows: [used(1, "new", 100, 50, 0, 150)], more: false }),
+  }));
+  const unpriced = (await none.render()).page;
+  assert.ok(texts(unpriced).includes("150 tokens"));
+  assert.ok(!JSON.stringify(unpriced).includes("$0.00"));
 });

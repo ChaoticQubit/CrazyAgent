@@ -41,6 +41,88 @@ pub(crate) fn sign_in_home(state_root: &Path, harness: &str, account: u64) -> Pa
         .join(account.to_string())
 }
 
+/// The most bytes of an access token a usage call sends.
+const TOKEN_BYTES_MAX: usize = 8 * 1024;
+
+/// The most bytes of the ChatGPT account id a usage call sends.
+const ACCOUNT_ID_BYTES_MAX: usize = 128;
+
+/// What one usage call sends of a sign-in.
+pub(crate) struct UsageSignIn {
+    /// The access token.
+    pub token: Zeroizing<String>,
+    /// Codex's ChatGPT account id.
+    pub account_id: Option<String>,
+}
+
+/// Reads a sign-in home's record, as [`STORED_SIGN_IN`] does. A test gives its own in place
+/// of the keychain.
+pub(crate) type SignInRecord = fn(&Path, bool) -> Result<Zeroizing<Vec<u8>>, &'static str>;
+
+/// The record where the harness's sign-in put it.
+pub(crate) const STORED_SIGN_IN: SignInRecord = source_record;
+
+/// Reads the access token of a sign-in for a usage call, renewing and writing nothing
+/// itself. Inputs: the sign-in home, whether the harness is Codex and the record's reader.
+/// Output: the token, `usage_sign_in_lapsed` for a missing or lapsed one, or
+/// `usage_poll_failed` for a record that is not a sign-in.
+pub(crate) fn usage_sign_in(
+    home: &Path,
+    codex: bool,
+    record: SignInRecord,
+) -> Result<UsageSignIn, &'static str> {
+    const LAPSED: &str = "usage_sign_in_lapsed";
+    const FAILED: &str = "usage_poll_failed";
+    let bytes = record(home, codex).map_err(|code| match code {
+        MISSING | EXPIRED => LAPSED,
+        _ => FAILED,
+    })?;
+    let record: Value = serde_json::from_slice(&bytes).map_err(|_| FAILED)?;
+    let held = if codex {
+        &record["tokens"]
+    } else {
+        &record["claudeAiOauth"]
+    };
+    let token = filled(&held[if codex { "access_token" } else { "accessToken" }])
+        .filter(|token| {
+            token.len() <= TOKEN_BYTES_MAX && token.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .map(|token| Zeroizing::new(token.to_owned()));
+    let expires = if codex {
+        token
+            .as_ref()
+            .and_then(|token| jwt_expiry(token))
+            .map(Duration::from_secs)
+    } else {
+        held["expiresAt"].as_u64().map(Duration::from_millis)
+    };
+    let account_id = filled(&held["account_id"])
+        .filter(|id| {
+            codex
+                && id.len() <= ACCOUNT_ID_BYTES_MAX
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        })
+        .map(str::to_owned);
+    wiped(record);
+    let token = token.ok_or(FAILED)?;
+    if expires.ok_or(FAILED)? <= since_epoch() {
+        return Err(LAPSED);
+    }
+    Ok(UsageSignIn { token, account_id })
+}
+
+/// When a JWT lapses, in seconds since the epoch. Input: the token. Output: its `exp`.
+fn jwt_expiry(token: &str) -> Option<u64> {
+    token
+        .split('.')
+        .nth(1)
+        .and_then(|claims| URL_SAFE_NO_PAD.decode(claims.trim_end_matches('=')).ok())
+        .and_then(|claims| serde_json::from_slice::<Value>(&claims).ok())
+        .and_then(|claims| claims["exp"].as_u64())
+}
+
 /// Whether a sign-in home holds a sign-in, lapsed or not.
 pub(super) fn present(home: &Path, codex: bool) -> bool {
     matches!(copied(home, codex), Ok(_) | Err(EXPIRED))
@@ -248,13 +330,7 @@ fn codex_copy(record: &[u8]) -> Result<Copy, &'static str> {
         }
         _ => return Err(UNREADABLE),
     };
-    let expires = access
-        .split('.')
-        .nth(1)
-        .and_then(|claims| URL_SAFE_NO_PAD.decode(claims.trim_end_matches('=')).ok())
-        .and_then(|claims| serde_json::from_slice::<Value>(&claims).ok())
-        .and_then(|claims| claims["exp"].as_u64())
-        .ok_or(UNREADABLE)?;
+    let expires = jwt_expiry(access).ok_or(UNREADABLE)?;
     let copy = json!({
         "OPENAI_API_KEY": null,
         "last_refresh": record["last_refresh"],

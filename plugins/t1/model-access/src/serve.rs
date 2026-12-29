@@ -4,7 +4,7 @@ use sdk::Refusal;
 use sdk::generated::model::{
     self, Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
     ModelChanged, ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings, ScheduleView, Serve,
-    Usage, UsageTable,
+    Usage, UsageTable, WindowUse,
 };
 use sdk::generated::model_rows::{self, CandidateRow};
 
@@ -46,6 +46,24 @@ pub(crate) fn limits(row: &model_rows::Limits) -> order::Limits {
         five_hour_reset_override_ms: row.five_hour_reset_override_ms.map(|at| at as i64),
         weekly_reset_override_ms: row.weekly_reset_override_ms.map(|at| at as i64),
     }
+}
+
+/// What one window shows the owner: the used share rounded down with the reset time the
+/// order goes by, and no share once that time has passed. Inputs: the window as read, the
+/// owner's reset time and the clock. Output: the window, or none when none was read.
+fn window_use(
+    observed: Option<order::Window>,
+    override_ms: Option<i64>,
+    now_ms: i64,
+) -> Option<WindowUse> {
+    let observed = observed?;
+    assert!((0.0..=100.0).contains(&observed.used_percent));
+    let resets_at_ms = override_ms.or(observed.resets_at_ms);
+    let current = resets_at_ms.is_none_or(|at| at > now_ms);
+    Some(WindowUse {
+        percent: current.then_some((observed.used_percent + 1e-9) as u16),
+        resets_at_ms: resets_at_ms.map(|at| at as u64),
+    })
 }
 
 /// The owner's plan for one account as the order reads it. Inputs: the rank, the weekly
@@ -181,16 +199,18 @@ impl Serve for Model {
         let items: Vec<Account> = page
             .rows
             .into_iter()
-            .map(|row| Account {
-                id: row.seq,
-                limited: limited(
-                    plan(None, row.reserve_percent, row.pin),
-                    row.limits.as_ref().map(limits),
-                    now_ms,
-                ),
-                signed_in: row.signed_in,
-                provider: row.provider,
-                label: row.name,
+            .map(|row| {
+                let read = row.limits.as_ref().map(limits);
+                let held = read.unwrap_or_default();
+                Account {
+                    id: row.seq,
+                    limited: limited(plan(None, row.reserve_percent, row.pin), read, now_ms),
+                    signed_in: row.signed_in,
+                    provider: row.provider,
+                    label: row.name,
+                    five_hour: window_use(held.five_hour, held.five_hour_reset_override_ms, now_ms),
+                    weekly: window_use(held.weekly, held.weekly_reset_override_ms, now_ms),
+                }
             })
             .collect();
         assert!(items.windows(2).all(|pair| pair[0].id < pair[1].id));
@@ -435,3 +455,6 @@ impl Serve for Model {
         told(host, money::set_reset(host, account, window, at_ms))
     }
 }
+
+#[cfg(test)]
+mod tests;

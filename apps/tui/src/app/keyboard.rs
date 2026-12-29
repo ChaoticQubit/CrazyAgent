@@ -144,26 +144,47 @@ impl App {
     }
 
     /// Sends a page's action: a `go:` id moves the client, any other goes to the plugin.
-    pub(super) fn act(&mut self, at: usize, action: Activation, now: Instant) {
+    /// Output: whether it was taken.
+    pub(super) fn act(&mut self, at: usize, action: Activation, now: Instant) -> bool {
         let page = &mut self.pages[at];
         if page.quiet_until.is_some_and(|until| now < until) {
-            return;
+            return false;
         }
         if let Some(route) = Route::of_action(&action.id) {
             self.go(route, now);
-            return;
+            return true;
         }
         if page.running.is_some() {
-            return;
+            return false;
         }
         let Some(js) = page.js.as_mut() else {
-            return;
+            return false;
         };
         match js.start_act(&action.id, &action.inputs, now) {
-            Ok(()) => page.running = Some(Phase::Act),
+            Ok(()) => {
+                page.running = Some(Phase::Act);
+                page.pressed = Some(self.route.clone());
+                true
+            }
             Err(stop) => {
                 page.shown = crate::js_host::stopped_page(&page.label, stop);
                 page.js = None;
+                false
+            }
+        }
+    }
+
+    /// Sends every pick not yet sent. One the page cannot take goes back.
+    fn commit(&mut self, now: Instant) {
+        while let Some(at) = self.pages.iter().position(|page| page.values.has_pick()) {
+            let Some(pick) = self.pages[at].values.take_pick() else {
+                continue;
+            };
+            let serial = self.pages[at].serial;
+            if !self.act(at, pick.action, now)
+                && let Some(at) = self.page_of(serial)
+            {
+                self.pages[at].values.revert(&pick.id, &pick.was);
             }
         }
     }
@@ -185,10 +206,61 @@ impl App {
                 | Component::Tabs { .. }
         );
         if turns {
-            page.values.turn(page.shown.page(), stop, 1);
-        } else if let Some(action) = page.values.press(page.shown.page(), stop) {
+            let saves = page.values.saves(page.shown.page(), stop);
+            if !(saves && page.values.picking(page.shown.page(), stop)) {
+                page.values.turn(page.shown.page(), stop, 1);
+            }
+            self.commit(now);
+            return;
+        }
+        if page.values.toggle(stop) {
+            return;
+        }
+        let action = page.values.press(page.shown.page(), stop);
+        if let Some(menu) = page.values.close_menu(page.shown.page(), stop.node) {
+            self.focus = Some(Item::Page {
+                page: serial,
+                stop: menu,
+            });
+        }
+        self.commit(now);
+        if let (Some(action), Some(at)) = (action, self.page_of(serial)) {
             self.act(at, action, now);
         }
+    }
+
+    /// Closes every menu the focus has left.
+    fn leave_menus(&mut self) {
+        let focused = self.focused();
+        for page in &mut self.pages {
+            let node = match &focused {
+                Some(Item::Page { page: serial, stop }) if *serial == page.serial => {
+                    Some(stop.node)
+                }
+                _ => None,
+            };
+            page.values.leave_menus(page.shown.page(), node);
+        }
+    }
+
+    /// Esc on an open menu or one of its items closes it and rests on its title. Output:
+    /// whether there was one.
+    fn close_menu(&mut self) -> bool {
+        let Some(Item::Page { page: serial, stop }) = self.focused() else {
+            return false;
+        };
+        let Some(at) = self.page_of(serial) else {
+            return false;
+        };
+        let page = &mut self.pages[at];
+        let Some(menu) = page.values.close_menu(page.shown.page(), stop.node) else {
+            return false;
+        };
+        self.focus = Some(Item::Page {
+            page: serial,
+            stop: menu,
+        });
+        true
     }
 
     /// A key while a text field has the focus.
@@ -199,7 +271,9 @@ impl App {
         let page = &mut self.pages[at];
         match key {
             Key::Enter => match page.values.submit(page.shown.page(), stop) {
-                Some(action) => self.act(at, action, now),
+                Some(action) => {
+                    self.act(at, action, now);
+                }
                 None => self.step(1),
             },
             Key::Esc => self.step(1),
@@ -221,6 +295,23 @@ impl App {
         if self.go_to.is_some() {
             return self.go_to_key(key, now);
         }
+        if !matches!(
+            key,
+            Key::Left
+                | Key::Right
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Enter
+                | Key::Char(' ')
+                | Key::Esc
+        ) {
+            self.commit(now);
+        }
+        self.press_key(key, now);
+        self.leave_menus();
+    }
+
+    fn press_key(&mut self, key: &Key, now: Instant) {
         if crate::keys::global(key, false) == Some(Global::GoTo) {
             self.go_to = Some(GoTo::default());
             return;
@@ -287,6 +378,15 @@ impl App {
     }
 
     fn escape(&mut self, now: Instant) {
+        if self.pages.iter().any(|page| page.values.has_pick()) {
+            for page in &mut self.pages {
+                page.values.drop_picks();
+            }
+            return;
+        }
+        if self.close_menu() {
+            return;
+        }
         if self.overlay {
             self.overlay = false;
             self.focus = None;

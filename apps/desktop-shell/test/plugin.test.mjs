@@ -283,14 +283,14 @@ test("readFromWorker reads exact keys only", () => {
   assert.equal(readFromWorker("rendered"), null);
 });
 
-test("the stopped page is a checked dialog holding one load error", () => {
+test("the stopped page is a plain titled page holding one load error", () => {
   for (const stop of [{ kind: "time" }, { kind: "threw" }, { kind: "refused", code: "x" }]) {
     const page = stoppedPage("T", stop);
-    assert.equal(page.nodes[page.root].component.kind, "dialog");
-    assert.equal(page.nodes[page.nodes[page.root].children[0]].component.kind, "load_error");
+    const kinds = page.nodes.map((node) => node.component.kind);
+    assert.deepEqual(kinds, ["stack", "heading", "load_error"]);
   }
   const untitled = stoppedPage("a‮", { kind: "time" });
-  assert.equal(untitled.nodes[untitled.root].component.title, "Plugin");
+  assert.equal(untitled.nodes[1].component.text, "Plugin");
 });
 
 test("settled runs once after an act ends, with the plugin idle, and never after a failed act", () => {

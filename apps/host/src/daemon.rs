@@ -18,9 +18,13 @@ use crate::agents::AgentCaps;
 #[cfg(unix)]
 use crate::agents::desk::HostDesk;
 use crate::agents::host::{HostAccounts, HostProjects};
+#[cfg(unix)]
+use crate::agents::watch;
 use crate::gateway;
 use crate::github_worker;
 use crate::layout::{self, HostLayout};
+#[cfg(unix)]
+use crate::limits;
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
@@ -260,8 +264,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             async move { jobs.serve(running).await }
         });
         #[cfg(unix)]
+        let watching = agents
+            .as_ref()
+            .and_then(|agents| watch::spawn(layout.state_root(), Arc::clone(agents), &running));
+        #[cfg(unix)]
         let working =
             agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
+        #[cfg(unix)]
+        let polling = limits::spawn(layout.state_root(), &running);
         github_worker::start(layout.state_root(), &running, security);
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
@@ -281,6 +291,14 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         if let Some(working) = working {
             let _ = working.await;
+        }
+        #[cfg(unix)]
+        if let Some(polling) = polling {
+            let _ = polling.join();
+        }
+        #[cfg(unix)]
+        if let Some(watching) = watching {
+            let _ = watching.await;
         }
         unlink(&root, &created);
         match served {

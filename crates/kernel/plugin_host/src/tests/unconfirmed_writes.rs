@@ -9,6 +9,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 4] = [
         &[
             "agent_desk.accept",
             "agent_desk.interrupt",
+            "agent_desk.open",
             "agent_desk.restart",
             "agent_desk.restore",
             "agent_desk.save_cleanup",
