@@ -26,8 +26,8 @@ pub(crate) const FAILED: &str = "agents_git_failed";
 /// The most bytes kept of one git run's output.
 const OUTPUT_BYTES_MAX: usize = 8 * 1024 * 1024;
 
-/// The longest one git run is waited for.
-const WAIT_MAX: Duration = Duration::from_secs(120);
+/// The longest one git run is waited for by a call.
+pub(crate) const WAIT_MAX: Duration = Duration::from_secs(120);
 
 /// The wait between two reads of a quiet run.
 const POLL: Duration = Duration::from_millis(2);
@@ -55,6 +55,8 @@ pub(crate) struct Git<'a> {
     pub(crate) exec: &'a ExecCaps,
     pub(crate) runs: &'a Runs,
     pub(crate) root: &'a Path,
+    /// The longest one run is waited for.
+    pub(crate) wait_max: Duration,
 }
 
 /// A git run's exit code and output, standard error included.
@@ -82,7 +84,8 @@ impl Ran {
 impl Git<'_> {
     /// What a verb that writes to a file wrote there, read from the run's own home so that
     /// no byte of it is lost. Inputs: what makes the verb from the file, and the bytes
-    /// wanted. Output: at most one byte more than `most`, or the failure.
+    /// wanted, past which git is stopped. Output: at most one byte more than `most`, or the
+    /// failure.
     fn filed(
         &self,
         verb: impl FnOnce(PathBuf) -> Verb,
@@ -92,6 +95,7 @@ impl Git<'_> {
         self.run_in(
             |home| Ok(verb(home.join(NAME))),
             &[],
+            |home| fs::symlink_metadata(home.join(NAME)).is_ok_and(|at| at.len() > most as u64),
             |home, ran| {
                 ran.ok()?;
                 let file = home.join(NAME);
@@ -167,13 +171,13 @@ impl Git<'_> {
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
-        self.run_in(|_| Ok(verb.clone()), &[], |_, ran| Ok(ran))
+        self.run_in(|_| Ok(verb.clone()), &[], |_| false, |_, ran| Ok(ran))
     }
 
     /// What a verb that reads its input prints. Inputs: the verb and the input. Output: the
     /// bytes, or the failure.
     pub(crate) fn told(&self, verb: &Verb, input: &[u8]) -> Result<Vec<u8>, &'static str> {
-        self.run_in(|_| Ok(verb.clone()), input, |_, ran| ran.ok())
+        self.run_in(|_| Ok(verb.clone()), input, |_| false, |_, ran| ran.ok())
     }
 
     /// The files git would add to the root, read with a throwaway repository in the run's
@@ -197,16 +201,18 @@ impl Git<'_> {
                 },
             })
         };
-        self.run_in(make, &[], |_, ran| ran.ok())
+        self.run_in(make, &[], |_| false, |_, ran| ran.ok())
     }
 
     /// [`Git::run`] for a verb that names a folder of the run's own home. Inputs: what
-    /// makes the verb from that home, the input it is given, and what is read before the
-    /// home is removed. Output: what that reads, or the failure.
+    /// makes the verb from that home, the input it is given, whether the run has written
+    /// enough there to be stopped, which counts as its end, and what is read before the home
+    /// is removed. Output: what that reads, or the failure.
     fn run_in<T>(
         &self,
         verb: impl FnOnce(&Path) -> Result<Verb, &'static str>,
         input: &[u8],
+        enough: impl Fn(&Path) -> bool,
         then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
     ) -> Result<T, &'static str> {
         let prefix = Prefix {
@@ -227,7 +233,7 @@ impl Git<'_> {
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
             .and_then(|verb| landing::argv(&prefix, &verb))
-            .and_then(|words| self.confined(&leaves, program, words, input))
+            .and_then(|words| self.confined(&leaves, program, words, input, &enough))
             .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
         ran
@@ -241,6 +247,7 @@ impl Git<'_> {
         program: PathBuf,
         words: Vec<OsString>,
         input: &[u8],
+        enough: &dyn Fn(&Path) -> bool,
     ) -> Result<Ran, &'static str> {
         let installed = repo_sandbox(
             self.layout,
@@ -263,15 +270,20 @@ impl Git<'_> {
             let mut parts = input.chunks(INPUT_BYTES).chain([&[][..]]);
             parts.try_for_each(|part| self.runs.write(leaves.owner, id, part))
         };
-        let ran = given.and_then(|()| self.collected(leaves.owner, id));
+        let ran = given.and_then(|()| self.collected(leaves.owner, id, &|| enough(&leaves.home)));
         let _ = self.runs.stop(leaves.owner, id);
         ran
     }
 
-    /// Reads a run until it ends. Output: its code and output, [`FAILED`] when bytes were
-    /// dropped, the bound passed or the wait ran out.
-    fn collected(&self, owner: Owner, id: RunId) -> Result<Ran, &'static str> {
-        let deadline = Instant::now() + WAIT_MAX;
+    /// Reads a run until it ends or has written enough. Output: its code and output,
+    /// [`FAILED`] when bytes were dropped, the bound passed or the wait ran out.
+    fn collected(
+        &self,
+        owner: Owner,
+        id: RunId,
+        enough: &dyn Fn() -> bool,
+    ) -> Result<Ran, &'static str> {
+        let deadline = Instant::now() + self.wait_max;
         let mut out = Vec::new();
         let mut at = 0;
         loop {
@@ -287,6 +299,9 @@ impl Git<'_> {
                     code: read.exit_code.unwrap_or(-1),
                     out,
                 });
+            }
+            if quiet && enough() {
+                return Ok(Ran { code: 0, out });
             }
             if quiet {
                 if Instant::now() >= deadline {

@@ -295,6 +295,7 @@ impl AgentCaps {
             exec: &self.exec,
             runs: &self.runs,
             root,
+            wait_max: git::WAIT_MAX,
         }
     }
 
