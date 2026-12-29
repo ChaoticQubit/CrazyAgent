@@ -92,6 +92,7 @@ pub(super) fn words(permission: &str) -> Option<&'static str> {
         "github.account" => "Sign in to GitHub",
         "github.clone" => "Start a clone from GitHub",
         "github.events" => "Hear when GitHub changes",
+        "github.publish" => "Prepare a publish to GitHub, which you approve on a sheet",
         "github.read" => "See your GitHub sign-in and repositories",
         "harness.events" => "Hear when harnesses change",
         "harness.read" => "See your harnesses",
