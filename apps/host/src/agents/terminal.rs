@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use super::{
     AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected,
-    start_refused,
+    start_refused, unstarted,
 };
 use crate::layout::project_shell;
 use crate::project_policy::LaunchPaths;
@@ -651,7 +651,7 @@ impl AgentCaps {
             .start_terminal(owner, &mut command, &launcher, true, size)
             .map_err(|code| {
                 held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
-                failed(code)
+                unstarted(code)
             })?;
         let shell = Shell {
             project: project.to_owned(),

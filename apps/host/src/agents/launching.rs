@@ -9,7 +9,7 @@ use std::time::Instant;
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, Trust, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
-use kernel_processes::exec::{Owner, RunId, Size};
+use kernel_processes::exec::{CLEANUP_UNCONFIRMED, End, Owner, RunId, Size};
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
@@ -26,7 +26,10 @@ use super::channel::{self, Channel};
 use super::kept::{self, Restored};
 use super::records::Record;
 use super::writer::boot;
-use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
+use super::{
+    AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected, stopped,
+    unstarted,
+};
 use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
@@ -38,6 +41,32 @@ const CLAUDE_ENDPOINT: &str = "https://api.anthropic.com";
 /// The endpoints Codex's model traffic goes to with its own sign-in: ChatGPT and the OpenAI
 /// API.
 const CODEX_ENDPOINTS: [&str; 2] = ["https://chatgpt.com", "https://api.openai.com"];
+
+/// Why a harness did not start, and whether nothing its launch started may still run.
+struct Unstarted {
+    refusal: Refusal,
+    whole: bool,
+}
+
+impl Unstarted {
+    /// What a code of the run table says.
+    fn of(code: &str) -> Self {
+        Self {
+            refusal: unstarted(code),
+            whole: code != CLEANUP_UNCONFIRMED,
+        }
+    }
+}
+
+impl From<Refusal> for Unstarted {
+    /// A refusal before anything was started.
+    fn from(refusal: Refusal) -> Self {
+        Self {
+            refusal,
+            whole: true,
+        }
+    }
+}
 
 /// A harness that has started: its run and everything that lives as long as it.
 struct Spawned {
@@ -145,11 +174,11 @@ impl AgentCaps {
                 let usage = match followed {
                     Ok(usage) => Some(usage),
                     Err(code) => {
-                        let ended = self.end_run(owner, run);
+                        let end = self.end_run(owner, run);
                         drop(credential);
                         torn_down(&leaves.folder, &leaves.profile);
-                        Self::written_by(held, record, |writer| writer.ended(ended.is_ok()))?;
-                        return ended.and(Err(failed(code)));
+                        Self::written_by(held, record, |writer| writer.ended(end == End::Whole))?;
+                        return stopped(end).and(Err(failed(code)));
                     }
                 };
                 let note = typing::note_file(self.layout.state_root(), &record.id);
@@ -196,10 +225,9 @@ impl AgentCaps {
                 );
                 Ok(())
             }
-            Err(refusal) => {
+            Err(Unstarted { refusal, whole }) => {
                 torn_down(&leaves.folder, &leaves.profile);
-                let ended = refusal != failed("agents_stop_unconfirmed");
-                Self::written_by(held, record, |writer| writer.ended(ended))?;
+                Self::written_by(held, record, |writer| writer.ended(whole))?;
                 Err(refusal)
             }
         }
@@ -216,7 +244,7 @@ impl AgentCaps {
         access: AgentAccess,
     ) -> Result<(), Refusal> {
         if record.writer.confined_before(access) {
-            if self.confined_shell(held, &record.project) {
+            if held.unended.open(&record.project) {
                 return Err(failed("agents_copy_terminal_open"));
             }
             if held.unended.may_remain(&record.project) {
@@ -247,7 +275,7 @@ impl AgentCaps {
         paths: LaunchPaths,
         leaves: &Leaves,
         screen: Option<Size>,
-    ) -> Result<Spawned, Refusal> {
+    ) -> Result<Spawned, Unstarted> {
         let text = |path: &Path| {
             path.to_str()
                 .map(str::to_owned)
@@ -297,7 +325,7 @@ impl AgentCaps {
         .map_err(rejected)?;
         let (harness, endpoints) = harness_of(codex, &account, picked.model.as_deref());
         if record.own_branch && access == AgentAccess::Sandboxed {
-            return Err(failed("agent_access_lowered"));
+            return Err(failed("agent_access_lowered").into());
         }
         let choice = paths.policy().network;
         let reach = match access {
@@ -469,7 +497,7 @@ impl AgentCaps {
         .map_err(failed)?;
         if let Some(size) = screen {
             let run = kernel_exec_cap::start_terminal(&self.runs, leaves.owner, confined, size)
-                .map_err(failed)?;
+                .map_err(Unstarted::of)?;
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
@@ -486,7 +514,8 @@ impl AgentCaps {
                 continued: resume,
             });
         }
-        let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
+        let run =
+            kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(Unstarted::of)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
                 began: Began::under(&paths, &record.root).granted(writable),
@@ -501,7 +530,13 @@ impl AgentCaps {
                 memory,
                 continued: resume,
             }),
-            Err(code) => self.end_run(leaves.owner, run).and(Err(failed(code))),
+            Err(code) => {
+                let end = self.end_run(leaves.owner, run);
+                Err(Unstarted {
+                    refusal: stopped(end).err().unwrap_or_else(|| failed(code)),
+                    whole: end == End::Whole,
+                })
+            }
         }
     }
 

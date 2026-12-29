@@ -9,7 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_processes::exec::{
-    CLEANUP_UNCONFIRMED, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, Size, WRITE_BYTES_MAX,
+    CLEANUP_UNCONFIRMED, End, KEPT_BYTES_MAX, Owner, READ_BYTES_MAX, RunId, Runs, Size,
+    WRITE_BYTES_MAX,
 };
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
@@ -412,9 +413,10 @@ impl AgentCaps {
             .ok_or_else(|| rejected("agents_unknown"))
     }
 
-    /// Gives back the account of every harness that has ended and records how it ended. Its
-    /// output stays readable.
+    /// Gives back the account of every harness that has ended and records how it ended, and
+    /// how every project shell did. Their output stays readable.
     fn reap(&self, held: &mut Held) -> Result<(), Refusal> {
+        self.settle_shells(held);
         let ended: Vec<(String, State)> = held
             .live
             .iter_mut()
@@ -492,12 +494,14 @@ impl AgentCaps {
         self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
     }
 
-    /// Whether a project's shell that runs in a sandbox, which can write the project's
-    /// folder and so every copy in it, is still open. Inputs: what is held and the project.
-    fn confined_shell(&self, held: &Held, project: &str) -> bool {
-        held.shells.values().any(|shell| {
-            shell.project == project && shell.began.confined() && self.shell_runs(shell)
-        })
+    /// Keeps how every open project shell that ended by itself did.
+    fn settle_shells(&self, held: &mut Held) {
+        for (id, shell) in &held.shells {
+            let end = self.runs.end(shell.run.0, shell.run.1);
+            if end != Ok(End::Open) {
+                held.unended.ended(id, end == Ok(End::Whole));
+            }
+        }
     }
 
     /// How much work runs now: agents, project shells and open sign-ins.
@@ -547,24 +551,22 @@ impl AgentCaps {
         ended
     }
 
-    /// Stops a run of the agents' table. Inputs: its owner and id. Output: Ok once the run
-    /// is stopped or was already gone, or `agents_stop_unconfirmed` when something it
-    /// started could not be confirmed ended.
-    fn end_run(&self, owner: Owner, run: RunId) -> Result<(), Refusal> {
-        match self.runs.stop(owner, run) {
-            Err(CLEANUP_UNCONFIRMED) => Err(failed("agents_stop_unconfirmed")),
-            _ => Ok(()),
-        }
+    /// Stops a run of the agents' table and takes it off. Inputs: its owner and id. Output:
+    /// what is known of everything it started, nothing for a run already gone.
+    fn end_run(&self, owner: Owner, run: RunId) -> End {
+        let end = self.runs.kill(owner, run).unwrap_or(End::Untold);
+        let _ = self.runs.stop(owner, run);
+        end
     }
 
     /// Stops an open project shell and takes it off, keeping what it started as what may
     /// still run unless all of that is confirmed ended. Inputs: what is held and the id of an
-    /// open shell. Output: as for [`Self::end_run`].
+    /// open shell. Output: as for [`stopped`].
     fn end_shell(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         let shell = held.shells.remove(id).expect("an open shell");
-        let ended = self.end_run(shell.run.0, shell.run.1);
-        held.unended.ended(id, ended.is_ok());
-        ended
+        let end = self.end_run(shell.run.0, shell.run.1);
+        held.unended.ended(id, end == End::Whole);
+        stopped(end)
     }
 
     /// Stops an agent as the owner does.
@@ -576,7 +578,7 @@ impl AgentCaps {
     /// what is held, the agent and why its run stops, none inside an act with its own row.
     fn halt_for(&self, held: &mut Held, id: &str, stop: Option<Stop>) -> Result<(), Refusal> {
         let reaped = self.reap(held);
-        let mut ended = Ok(());
+        let mut end = End::Whole;
         let live = held.live.remove(id);
         let ran = live.is_some();
         if let Some(live) = live {
@@ -584,7 +586,7 @@ impl AgentCaps {
                 usage.collect();
             }
             drop(live.channel);
-            ended = self.end_run(live.leaves.owner, live.run);
+            end = self.end_run(live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
@@ -592,7 +594,7 @@ impl AgentCaps {
                 self.keep_conversation(held, id, kind, &live.leaves.home);
             }
             drop(live.credential);
-            if ended.is_ok() {
+            if end != End::Unconfirmed {
                 torn_down(&live.leaves.folder, &live.leaves.profile);
             }
             if let Some(account) = live.account {
@@ -601,13 +603,13 @@ impl AgentCaps {
         }
         let mut record = Self::record(held, id)?;
         if ran {
-            Self::written_by(held, &mut record, |writer| writer.ended(ended.is_ok()))?;
+            Self::written_by(held, &mut record, |writer| writer.ended(end == End::Whole))?;
         }
         if record.state == State::Running {
             record.state = State::Stopped;
             Self::put_stopping(held, record, stop)?;
         }
-        ended.and(reaped)
+        stopped(end).and(reaped)
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
@@ -1270,7 +1272,7 @@ impl Drop for AgentCaps {
                 usage.collect();
             }
             drop(live.channel);
-            let ended = self.end_run(live.leaves.owner, live.run).is_ok();
+            let ended = self.end_run(live.leaves.owner, live.run) == End::Whole;
             if let Ok(mut record) = Self::record(&held, &id)
                 && Self::written_by(&mut held, &mut record, |writer| writer.ended(ended)).is_err()
             {
@@ -1286,6 +1288,23 @@ impl Drop for AgentCaps {
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
         }
+    }
+}
+
+/// The answer of a stop. Input: what is known of what was stopped. Output: Ok, or
+/// `agents_stop_unconfirmed` when what should have confirmed all of it ended did not.
+fn stopped(end: End) -> Result<(), Refusal> {
+    match end {
+        End::Unconfirmed => Err(failed("agents_stop_unconfirmed")),
+        _ => Ok(()),
+    }
+}
+
+/// The refusal of a run that did not start. Input: the run table's code.
+fn unstarted(code: &str) -> Refusal {
+    match code {
+        CLEANUP_UNCONFIRMED => failed("agents_stop_unconfirmed"),
+        code => failed(code),
     }
 }
 

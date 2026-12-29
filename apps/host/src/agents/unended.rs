@@ -97,6 +97,13 @@ impl Unended {
         self.saved_or_told();
     }
 
+    /// Whether a terminal of a project is open and not seen to end.
+    pub(super) fn open(&self, project: &str) -> bool {
+        self.open
+            .values()
+            .any(|place| place.project.as_deref() == Some(project))
+    }
+
     /// Whether something a terminal of a project started, and that no closing can reach any
     /// more, may still run.
     pub(super) fn may_remain(&self, project: &str) -> bool {
@@ -146,11 +153,12 @@ mod tests {
         now.begun("one", "p1").expect("kept");
         now.begun("two", "p1").expect("kept");
         assert!(!now.may_remain("p1"), "both can still be closed");
+        assert!(now.open("p1") && !now.open("p2"));
         now.ended("one", true);
         assert!(!now.may_remain("p1"));
         assert!(Unended::read(held.path(), Some("a")).may_remain("p1"));
         now.ended("two", false);
-        assert!(now.may_remain("p1"));
+        assert!(now.may_remain("p1") && !now.open("p1"));
         assert!(!now.may_remain("p2"));
         now.begun("three", "p1").expect("kept");
         now.ended("three", true);

@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use kernel_processes::exec::Runs;
+use kernel_processes::exec::{Containment, Runs};
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
-use super::detached::unconfirming;
+use super::detached::{DETACH, Detached, unconfirming};
 use super::policy::under;
 use super::{Case, PLUGIN, git};
 use crate::agents::terminal::{Action, Answer};
@@ -544,4 +544,61 @@ fn terminals_closed_with_the_host_keep_no_copy_from_starting() {
     case.caps.close(true).expect("closed");
     let caps = host_again(&case, &saved);
     caps.restart(PLUGIN, agent.id.clone()).expect("started");
+}
+
+/// Has an open terminal detach a process and exit, and waits until the host sees it end.
+fn left_by_itself(case: &Case, id: &str) -> Detached {
+    let script = format!("{DETACH}\nuntil [ -e seen ]; do /bin/sleep 0.05; done\n");
+    fs::write(case.project.join("detach.sh"), script).expect("the script");
+    super::terminal::typed(case, id, "/bin/sh detach.sh; exit\r");
+    let detached = Detached::written(&case.project);
+    fs::write(case.project.join("seen"), "").expect("seen");
+    let ended = crate::poll_support::poll_until(
+        std::time::Instant::now() + std::time::Duration::from_secs(60),
+        || case.caps.open_shells(&case.caps.held()) == 0,
+    );
+    assert!(ended, "the terminal ended");
+    detached
+}
+
+#[test]
+fn a_terminal_that_ended_with_all_it_started_keeps_no_copy_from_starting() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    let detached = left_by_itself(&case, &terminal(&case));
+    detached.assert_ends();
+    raise(&case, &saved);
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("started");
+}
+
+#[test]
+fn a_terminal_that_ended_but_left_a_process_running_keeps_a_copy_from_starting() {
+    let (mut case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    let id = terminal(&case);
+    let _detached = left_by_itself(&case, &id);
+    kept_back(&case, &saved, &agent);
+    let closed = case.caps.terminal(Action::Close { id });
+    assert_eq!(code(closed.map(drop)), "agents_stop_unconfirmed");
+    kept_back(&case, &saved, &agent);
+}
+
+/// Starts a command as on a system where nothing reaches a process that left its group.
+fn uncontained(
+    command: &mut Command,
+) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
+    kernel_processes::spawn_gate::spawn(command).map(|child| (child, None))
+}
+
+#[test]
+fn an_agent_whose_processes_nothing_can_tell_of_does_not_start_at_full_access() {
+    let (mut case, saved) = at(AgentAccess::OwnBranch);
+    case.caps.runs = Arc::new(Runs::contained(uncontained));
+    let agent = worked(&case, "true");
+    raise(&case, &saved);
+    let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_copy_still_written");
 }

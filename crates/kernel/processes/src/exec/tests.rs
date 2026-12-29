@@ -869,6 +869,51 @@ fn unconfirming(
     Ok((child, Some(Box::new(Unconfirming))))
 }
 
+/// A containment that confirms at once.
+struct Confirming;
+
+impl Containment for Confirming {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Ok(())
+    }
+}
+
+fn confirming(
+    command: &mut Command,
+) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
+    let child = crate::spawn_gate::spawn(command)?;
+    Ok((child, Some(Box::new(Confirming))))
+}
+
+#[test]
+fn a_run_says_what_is_known_of_its_processes_however_it_ended() {
+    let alone = if cfg!(unix) {
+        &[End::Untold][..]
+    } else {
+        &[End::Untold, End::Whole]
+    };
+    for (runs, known) in [
+        (Runs::contained(confirming), &[End::Whole][..]),
+        (Runs::contained(unconfirming), &[End::Unconfirmed]),
+        (Runs::default(), alone),
+    ] {
+        let owner = Owner(1);
+        let killed = started(&runs, owner, "echo");
+        assert_eq!(runs.end(owner, killed), Ok(End::Open));
+        let end = runs.kill(owner, killed).expect("a run");
+        assert!(known.contains(&end), "{end:?}");
+        assert!(runs.read(owner, killed, 0).is_ok(), "it stays readable");
+        assert_eq!(runs.end(owner, killed), Ok(end));
+        assert_eq!(runs.kill(owner, killed), Ok(end));
+        let ended = started(&runs, owner, "say");
+        drained(&runs, owner, ended);
+        let end = runs.end(owner, ended).expect("a run");
+        assert!(known.contains(&end), "{end:?}");
+        assert_eq!(runs.end(Owner(2), ended), Err(RUN_UNKNOWN));
+        assert_eq!(runs.kill(Owner(2), ended), Err(RUN_UNKNOWN));
+    }
+}
+
 #[test]
 fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
     let runs = Runs::contained(unconfirming);
