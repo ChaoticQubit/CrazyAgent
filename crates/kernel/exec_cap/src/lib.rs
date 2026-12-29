@@ -277,11 +277,38 @@ pub fn full_access_harness(
     harness: &Command,
     values: &HarnessValues<'_>,
 ) -> Result<ConfinedLaunch, &'static str> {
+    full_access(installed, granted, harness, values, None)
+}
+
+/// [`full_access_harness`] for a run that may ask the owner: its token is also set, in
+/// [`ASK_TOKEN_ENV`].
+///
+/// # Errors
+///
+/// As [`full_access_harness`], and `exec_env_refused` for a token of another shape.
+pub fn full_access_harness_asking(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: &str,
+) -> Result<ConfinedLaunch, &'static str> {
+    full_access(installed, granted, harness, values, Some(token))
+}
+
+/// The one build of both Full access launches.
+fn full_access(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: Option<&str>,
+) -> Result<ConfinedLaunch, &'static str> {
     if !installed.is_unconfined() {
         return Err(UNCONFINED_REFUSED);
     }
     let folder = inside(installed, granted, harness)?;
-    harnessed(installed, harness, values, &folder, None)
+    harnessed(installed, harness, values, &folder, token)
 }
 
 fn harnessed(

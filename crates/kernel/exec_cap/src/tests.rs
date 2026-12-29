@@ -876,10 +876,26 @@ fn an_asking_launch_takes_only_a_run_token_and_sets_it_once() {
         )
     };
     assert_eq!(asking("short").err(), Some(ENV_REFUSED));
+    let unmarked = full_access_harness_asking(
+        &boundary.installed,
+        &boundary.project,
+        &harness,
+        &claude_full(),
+        &"0a".repeat(32),
+    );
+    assert_eq!(unmarked.err(), Some(UNCONFINED_REFUSED));
     let token = "0a".repeat(32);
     let text = macos::child_output(asking(&token).expect("launched"));
     let set = format!("{ASK_TOKEN_ENV}={token}");
     assert_eq!(text.lines().filter(|line| *line == set).count(), 1);
+    let unconfined = confined_harness_asking(
+        &boundary.installed.unconfined(),
+        &boundary.project,
+        &harness,
+        &claude_full(),
+        &"0a".repeat(32),
+    );
+    assert_eq!(unconfined.err(), Some(UNCONFINED_REFUSED));
 }
 
 /// A harness launch leaves each base-owned name as the boundary set it: every such line a

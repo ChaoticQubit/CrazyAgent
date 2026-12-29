@@ -38,7 +38,7 @@ use crate::switches::HostSwitches;
 mod account_home;
 mod codex;
 mod keyed;
-mod policy;
+pub(in crate::agents) mod policy;
 mod repository;
 mod sign_in;
 mod terminal;

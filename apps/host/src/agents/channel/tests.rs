@@ -1,3 +1,5 @@
+use crate::agents::tests::policy::under;
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -557,4 +559,114 @@ fn a_typed_answer_and_a_lone_comment_come_back_as_the_owners_words() {
         live.owner(&find(&live), Some((Vec::new(), Some(words.to_owned()))));
         assert_eq!(find(&live).answer.as_deref(), Some(words));
     }
+}
+
+/// A project at Full access whose Claude Code asks once. Output: the case and the saved
+/// policy, to change for a later start.
+fn at_full_access() -> (Live, Arc<Mutex<AgentPolicy>>) {
+    let (mut case, saved) = under(AgentPolicy {
+        access: AgentAccess::Full,
+        ..AgentPolicy::default()
+    });
+    case.fake("claude", &asking(false));
+    let serving = Arc::new(Serving::new());
+    let desk = HostDesk::new(case.state_root(), Arc::clone(&serving));
+    let spare = case.restarted();
+    let limited = std::mem::replace(&mut case.caps, spare);
+    case.caps = limited.with_desk(Arc::new(desk));
+    (Live { case, serving }, saved)
+}
+
+#[test]
+fn a_full_access_agent_asks_and_hears_the_owners_answer() {
+    let (live, _saved) = at_full_access();
+    let agent = live.start("claude-code");
+    let question = live.question(&agent);
+    live.owner(&question, Some((vec![0], None)));
+    live.case.printed(&agent, r#"\"answer\":\"red\""#);
+}
+
+/// Prints another process's arguments and environment as the kernel holds them.
+const READER: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <sys/sysctl.h>\n\
+    int main(int c, char **v) { static char b[1 << 20]; size_t n = sizeof b;\n\
+    int m[3] = {CTL_KERN, KERN_PROCARGS2, c > 1 ? atoi(v[1]) : 0};\n\
+    if (sysctl(m, 3, b, &n, 0, 0)) { puts(\"REFUSED\"); return 1; }\n\
+    fwrite(b, 1, n, stdout); return 0; }\n";
+
+/// Runs a program to its end and returns what it wrote. Panics unless it succeeds.
+fn ran(program: &Path, words: &[&str]) -> String {
+    let done = std::process::Command::new(program)
+        .args(words)
+        .output()
+        .expect("ran");
+    assert!(done.status.success(), "{}: {done:?}", program.display());
+    String::from_utf8_lossy(&done.stdout).into_owned()
+}
+
+#[test]
+fn a_sandboxed_agent_cannot_reach_a_full_access_agents_channel() {
+    let (live, saved) = at_full_access();
+    let project = live.case.project.clone();
+    let (source, reader) = (project.join("reader.c"), project.join("reader"));
+    fs::write(&source, READER).expect("the source");
+    let text = |path: &Path| path.to_str().expect("text").to_owned();
+    ran(
+        Path::new("/usr/bin/cc"),
+        &["-o", &text(&reader), &text(&source)],
+    );
+    let holder = project.join("holder");
+    fs::copy("/bin/sleep", &holder).expect("a sleep that is not the system's");
+    ran(
+        Path::new("/usr/bin/codesign"),
+        &["-f", "-s", "-", &text(&holder)],
+    );
+    let held = format!(
+        "#!/bin/sh\n'{}' 60 >/dev/null 2>&1 &\nprintf 'HOLDER %s\\n' \"$!\"\n",
+        holder.display()
+    );
+    live.case
+        .fake("claude", &asking(false).replacen("#!/bin/sh\n", &held, 1));
+    let first = live.start("claude-code");
+    live.question(&first);
+    live.case.printed(&first, ":KEY");
+    let out = live.case.caps.output(PLUGIN, first.id.clone(), 0);
+    let out = String::from_utf8_lossy(&out.expect("output").data).into_owned();
+    let line = |start: &str| {
+        let found = out.lines().find_map(|line| line.strip_prefix(start));
+        let found = found.expect("printed").trim_end();
+        found.trim_end_matches(":KEY").to_owned()
+    };
+    let (socket, token, pid) = (line("SOCKET "), line("KEY:"), line("HOLDER "));
+    assert_eq!(token.len(), 64, "{out}");
+    until(|| ran(&reader, &[&pid]).contains(&token));
+    saved.lock().expect("the policy").access = AgentAccess::Sandboxed;
+    let elsewhere = project.join("other-socket");
+    fs::write(&elsewhere, &socket).expect("told");
+    let probe = format!(
+        "#!/bin/sh\n\
+         if printf 'x\\n' | /usr/bin/nc -U \"$(/bin/cat '{}')\"; then echo REACHED; else echo BLOCKED; fi\n\
+         /bin/ps eww -p {pid} -o command\n\
+         '{}' {pid}\n\
+         echo DONE\n",
+        elsewhere.display(),
+        reader.display()
+    );
+    live.case.fake("claude", &probe);
+    let second = live.start("claude-code");
+    live.case.printed(&second, "DONE");
+    let seen = live.case.caps.output(PLUGIN, second.id.clone(), 0);
+    let seen = String::from_utf8_lossy(&seen.expect("output").data).into_owned();
+    assert!(
+        seen.contains("BLOCKED") && !seen.contains("REACHED"),
+        "{seen}"
+    );
+    assert!(seen.contains("REFUSED") && !seen.contains(&token), "{seen}");
+    assert!(
+        ran(&reader, &[&pid]).contains(&token),
+        "the first still runs"
+    );
+    assert!(
+        UnixStream::connect(&socket).is_ok(),
+        "the first still listens"
+    );
 }

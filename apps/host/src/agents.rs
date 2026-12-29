@@ -554,17 +554,13 @@ impl AgentCaps {
             true => kernel_exec_cap::full_access_harness,
             false => kernel_exec_cap::confined_harness,
         };
+        let asking = match installed.is_unconfined() {
+            true => kernel_exec_cap::full_access_harness_asking,
+            false => kernel_exec_cap::confined_harness_asking,
+        };
         let confined = match &channel {
-            Some(channel) if !installed.is_unconfined() => {
-                kernel_exec_cap::confined_harness_asking(
-                    &installed,
-                    &worktree,
-                    &command,
-                    &values,
-                    channel.token(),
-                )
-            }
-            _ => wrap(&installed, &worktree, &command, &values),
+            Some(channel) => asking(&installed, &worktree, &command, &values, channel.token()),
+            None => wrap(&installed, &worktree, &command, &values),
         }
         .map_err(failed)?;
         if let Some(size) = screen {
