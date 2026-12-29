@@ -1,9 +1,10 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { accounts, projectUsage, setReset, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { accounts, projectUsage, usageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, ModelUsage, UsageTable } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { pickProject, projectFilter } from "./filter.ts";
+import { limitsAct, limitsSection } from "./limits.ts";
 import { choice, saveNotice, stored } from "./money.ts";
 import type { Option } from "./money.ts";
 
@@ -20,13 +21,9 @@ const MAIN: readonly Option[] = [["dollars", "Dollars"], ["tokens", "Tokens"]];
 const PRICES: readonly Option[] = [["bundled", "Bundled"], ["off", "Off"]];
 const LIMITS: readonly Option[] = [["hidden", "Hidden"], ["shown", "Shown"]];
 const LIMITS_HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
-const WINDOWS: readonly (readonly [string, string])[] = [["five_hour", "5-hour"], ["weekly", "Weekly"]];
-const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
 const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 let range = "7d";
-let editing: { readonly account: string; readonly window: string } | null = null;
-let notice: { readonly words: string; readonly tone: "success" | "danger" } | null = null;
 
 function rangeStart(now: number): bigint {
   const back = DAYS_BACK[range];
@@ -105,40 +102,9 @@ function usageSection(usage: UsageTable, all: readonly Account[], priced: boolea
   ];
 }
 
-function editor(account: string, window: string): Tree {
-  const field = `at-${account}-${window}`;
-  return row(
-    el({ kind: "field", id: field, label: "Resets at (YYYY-MM-DD HH:MM)", value: "", multiline: false }),
-    button("Save", `save:${account}:${window}`, [field]),
-    button("Use provider's time", `clear:${account}:${window}`),
-    button("Cancel", "cancel"),
-  );
-}
-
-function accountCard(account: Account): Tree {
-  const id = String(account.id);
-  const lines = WINDOWS.map(([window, label]) => editing?.account === id && editing.window === window
-    ? editor(id, window)
-    : row(text(`${label} reset`), button("Set reset time", `edit:${id}:${window}`)));
-  const chips = [
-    ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
-    ...(account.signed_in ? [] : [el({ kind: "status_chip", text: "Not signed in", tone: "muted" })]),
-  ];
-  return el({ kind: "card" }, row(heading(clean(account.label)), ...chips), ...(actionable(id) ? lines : []));
-}
-
-function limitsSection(all: readonly Account[]): Tree[] {
-  return [
-    heading("Account limits"),
-    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map(accountCard)),
-  ];
-}
-
 /** The app Metrics page: the range, project and money switches, what each account and model
- * used in every project or the picked one, and each account's limit state with its reset
- * times, which a picked project hides until the owner shows them. Input: the host. Output: the
- * tree. */
+ * used, and each account's used share of its windows, which a picked project hides until the
+ * owner shows them. Input: the host. Output: the tree. */
 export async function metricsPage(host: Host): Promise<Tree> {
   const settings = await stored(host);
   const { project, tree: filter } = await projectFilter(host);
@@ -163,43 +129,14 @@ export async function metricsPage(host: Host): Promise<Tree> {
     ...saveNotice(),
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
-    ...(accountWide ? limitsSection(all) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   );
-}
-
-function typedTime(value: string, now: number): { readonly at: number } | { readonly why: string } {
-  const parts = RESET_TEXT.exec(value.trim());
-  if (parts === null) return { why: "Pick a date and time." };
-  const [year, month, day, hour, minute] = parts.slice(1).map(Number) as [number, number, number, number, number];
-  const at = new Date(year, month - 1, day, hour, minute);
-  if (at.getMonth() !== month - 1 || at.getDate() !== day || hour > 23 || minute > 59) {
-    return { why: "Pick a date and time." };
-  }
-  return at.getTime() > now ? { at: at.getTime() } : { why: "Pick a time in the future." };
-}
-
-async function store(host: Host, account: string, window: string, at: bigint | null): Promise<void> {
-  const saved = await setReset(host, BigInt(account), window, at);
-  if (!saved.ok) {
-    notice = { words: "Couldn't save the reset time.", tone: "danger" };
-    return;
-  }
-  editing = null;
-  notice = { words: at === null ? "Using the provider's reset time." : "Reset time saved.", tone: "success" };
 }
 
 /** One press on the Metrics page. Inputs: the host, the action id and the typed inputs. */
 export async function metricsAct(host: Host, id: string, inputs: Readonly<Record<string, unknown>>): Promise<void> {
-  const [verb, first = "", window = ""] = id.split(":");
-  notice = null;
+  const [verb, first = ""] = id.split(":");
   if (verb === "project") pickProject(String(inputs.project ?? ""));
   else if (verb === "range") range = first;
-  else if (verb === "edit") editing = { account: first, window };
-  else if (verb === "cancel") editing = null;
-  else if (verb === "clear") await store(host, first, window, null);
-  else if (verb === "save") {
-    const typed = typedTime(String(inputs[`at-${first}-${window}`] ?? ""), Date.now());
-    if ("why" in typed) notice = { words: typed.why, tone: "danger" };
-    else await store(host, first, window, BigInt(typed.at));
-  }
+  await limitsAct(host, id, inputs);
 }
