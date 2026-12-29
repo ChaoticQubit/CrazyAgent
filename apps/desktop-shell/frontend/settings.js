@@ -24,7 +24,7 @@ const MISSING = Object.freeze([
   "Run buttons for a project's Install and use commands.",
   "An activity feed grouped by goal, and a status for each roadmap item.",
   "The bundled RCLI harness. Agents run with Claude Code or Codex for now.",
-  "MCP servers for agents, and a switch for each tool.",
+  "A switch for each tool of an MCP server.",
   "Running agents and files in Go to anything.",
   "Right-click menus.",
   "The Learn CrazyAgent guide and the demo run.",

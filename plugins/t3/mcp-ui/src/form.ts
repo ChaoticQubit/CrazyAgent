@@ -1,0 +1,51 @@
+import { button, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Draft, Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+
+export type Kind = "command" | "url";
+
+/** The open form: a new server, or one being changed, and which type it shows. */
+export type Form = { readonly server: Server | null; readonly kind: Kind };
+
+const KINDS = [{ value: "command", label: "Command on this computer" }, { value: "url", label: "URL" }];
+
+const field = (id: string, label: string, value: string, multiline = false): Tree =>
+  el({ kind: "field", id, label, value, multiline });
+
+/** What a form's fields say a server runs: the program and one argument per line, or the
+ * address. Input: the form's inputs. Output: the draft. */
+export function drafted(inputs: Readonly<Record<string, string>>): Draft {
+  if (inputs["kind"] === "url") return { runs: null, url: (inputs["url"] ?? "").trim() };
+  const lines = (inputs["args"] ?? "").split("\n").map((line) => line.replace(/\r$/u, ""));
+  return { runs: [(inputs["command"] ?? "").trim(), ...lines.filter((line) => line.trim() !== "")], url: null };
+}
+
+/** The form of a new or a changed server. Input: the form. Output: its tree. */
+export function formTree({ server, kind }: Form): Tree {
+  const runs = server?.runs ?? [];
+  const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
+  const typed = kind === "url"
+    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer.", "muted")]
+    : [
+      field("command", "Command", runs[0] ?? ""),
+      text("The full path, such as /opt/homebrew/bin/npx.", "muted"),
+      field("args", "Arguments", runs.slice(1).join("\n"), true),
+      text("One per line. Agents run it exactly as written, inside their sandbox.", "muted"),
+    ];
+  const name = server !== null ? []
+    : [field("name", "Name", ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
+  return el(
+    { kind: "card" },
+    stack(
+      heading(server === null ? "Add MCP server" : `Change ${server.id}`),
+      el(
+        { kind: "form", id: "server", label: server === null ? "Add server" : "Save", submit: { id: "save", inputs: ids } },
+        ...name,
+        el({ kind: "segmented", id: "kind", label: "Type", choices: KINDS, selected: kind === "url" ? 1 : 0, change: { id: "kind", inputs: ["kind"] } }),
+        ...typed,
+      ),
+      text(server === null ? "It waits for your approval before agents get it." : "A change means you approve it again.", "muted"),
+      row(button("Cancel", "cancel", [], { look: "quiet" })),
+    ),
+  );
+}
