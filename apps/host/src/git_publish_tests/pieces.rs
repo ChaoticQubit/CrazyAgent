@@ -149,14 +149,38 @@ fn a_settings_file_is_known_by_its_name() {
 
 #[test]
 fn a_start_keeps_only_the_records_it_could_not_settle() {
-    let root = scratch("settle");
+    let root = scratch("settle").canonicalize().unwrap();
+    let record = |project: &str| {
+        format!(
+            "{{\"project\":\"{project}\",\"branch\":\"b\",\"locked\":\"Index\",\
+             \"lock\":{{\"device\":0,\"number\":0,\"made\":null}},\"commit\":null}}"
+        )
+    };
+    let gone = record(root.join("gone").to_str().unwrap());
     fs::create_dir_all(root.join("job/deep")).unwrap();
-    fs::write(root.join("loose"), "x").unwrap();
-    fs::write(root.join("other.tmp"), "x").unwrap();
-    fs::write(root.join("broken.held"), "not a record").unwrap();
-    fs::write(root.join("large.held"), vec![b' '; 70 << 10]).unwrap();
+    let there = scratch("settle-project").canonicalize().unwrap();
+    for (name, text) in [
+        ("loose", "x"),
+        ("other.tmp", &gone),
+        ("broken.held", "not a record"),
+        ("kept.held", &gone),
+        ("here.held", &record(there.to_str().unwrap())),
+    ] {
+        fs::write(root.join(name), text).unwrap();
+    }
+    fs::write(
+        root.join("large.held"),
+        format!("{gone}{}", " ".repeat(64 << 10)),
+    )
+    .unwrap();
     held::settle(&root);
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+    let mut left: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["kept.held"]);
     held::settle(&root.join("none"));
     fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(there).unwrap();
 }
