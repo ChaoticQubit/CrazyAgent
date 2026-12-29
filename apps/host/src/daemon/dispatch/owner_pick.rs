@@ -43,13 +43,20 @@ pub enum Picking {
     PlanTrash,
     Trash,
     KeepFolder,
+    PlanProjectMove,
+    MoveProject,
 }
 
 impl Picking {
     /// The permission the session's plugin must hold for this pick.
     pub fn needs(self) -> &'static str {
         match self {
-            Self::SetHome | Self::NewFolder | Self::CopyIn | Self::KeepPlace => "projects.write",
+            Self::SetHome
+            | Self::NewFolder
+            | Self::CopyIn
+            | Self::KeepPlace
+            | Self::PlanProjectMove
+            | Self::MoveProject => "projects.write",
             Self::PlanTrash | Self::Trash => "projects.remove",
             Self::MoveHome | Self::DropMove => "projects.move",
             Self::KeepFolder => "folders.write",
@@ -291,6 +298,14 @@ impl Dispatch {
         if picking == Picking::Trash {
             return self.trash(value);
         }
+        #[cfg(unix)]
+        if picking == Picking::PlanProjectMove {
+            return self.plan_project_move(value);
+        }
+        #[cfg(unix)]
+        if picking == Picking::MoveProject {
+            return self.move_project(value);
+        }
         if picking == Picking::MoveHome
             && let Err(code) = self.agents_closed()
         {
@@ -303,7 +318,9 @@ impl Dispatch {
             | Picking::KeepPlace
             | Picking::KeepFolder
             | Picking::PlanTrash
-            | Picking::Trash => {
+            | Picking::Trash
+            | Picking::PlanProjectMove
+            | Picking::MoveProject => {
                 unreachable!("answered above")
             }
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),

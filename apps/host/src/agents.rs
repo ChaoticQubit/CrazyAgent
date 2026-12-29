@@ -55,6 +55,7 @@ mod landing_choice_tests;
 mod launching;
 mod own_branch;
 mod page;
+pub(crate) mod project_move;
 mod reach;
 mod records;
 mod relay;

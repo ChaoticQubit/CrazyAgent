@@ -54,6 +54,8 @@ use super::requests::refused;
 mod model_keys;
 #[cfg(unix)]
 mod owner_command;
+#[cfg(unix)]
+mod owner_move;
 mod owner_pick;
 mod owner_trash;
 mod paste;

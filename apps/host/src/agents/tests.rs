@@ -143,7 +143,7 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
 /// A provider over a temp home, a temp repository and the fake harness.
 pub(crate) struct Case {
     pub(super) caps: AgentCaps,
-    pub(super) project: PathBuf,
+    pub(crate) project: PathBuf,
     pub(super) accounts: Counted,
     bin: PathBuf,
     env: Vec<(&'static str, OsString)>,

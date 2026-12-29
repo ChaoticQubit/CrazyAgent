@@ -1,0 +1,161 @@
+//! What an agent's records and copies hold of its project's folder, rewritten when that
+//! folder moves.
+
+use super::AgentCaps;
+use kernel_common::names::CRAZYAGENT_DIRECTORY;
+use std::fs;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+/// The most bytes of one git link file that is rewritten.
+const LINK_BYTES_MAX: u64 = 64 * 1024;
+
+const FAILED: &str = "projects_move_links_failed";
+
+impl AgentCaps {
+    /// Whether a project has a shell open. Input: the project id. Output: the answer, true
+    /// when it can't be told.
+    pub(crate) fn has_shell(&self, project: &str) -> bool {
+        let mut held = self.held();
+        if self.reap(&mut held).is_err() {
+            return true;
+        }
+        held.shells.values().any(|shell| shell.project == project)
+    }
+
+    /// Points every record of a project whose folder was `from` at `to`, so its history,
+    /// undo and restore find it there. A second run changes nothing. Inputs: the project and
+    /// both folders.
+    ///
+    /// # Errors
+    ///
+    /// `projects_move_records_failed` when a record can't be saved.
+    pub(crate) fn repoint(
+        &self,
+        project: &str,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), &'static str> {
+        let mut held = self.held();
+        let stale: Vec<_> = held
+            .records
+            .all()
+            .filter(|record| record.project == project && record.root == from)
+            .cloned()
+            .collect();
+        for mut record in stale {
+            record.root = to.to_path_buf();
+            held.records
+                .put(record)
+                .map_err(|_| "projects_move_records_failed")?;
+        }
+        Ok(())
+    }
+}
+
+/// The real folders directly in `folder`, none when it is absent or a link.
+fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
+    if !fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// Whether every folder of `path` below `root` is a real folder, so a write under it stays
+/// under `root`.
+fn real_below(root: &Path, path: &Path) -> bool {
+    let Ok(below) = path.strip_prefix(root) else {
+        return false;
+    };
+    let mut at = root.to_path_buf();
+    below.parent().into_iter().flatten().all(|part| {
+        at.push(part);
+        fs::symlink_metadata(&at).is_ok_and(|found| found.is_dir())
+    })
+}
+
+/// Rewrites the paths inside `from` that the lines of one git link file name, after `prefix`,
+/// to the same places inside `to`. Only a plain file of the folder is read, and the new text
+/// replaces it by a rename, so nothing is written through a link.
+fn rewrite(root: &Path, file: &Path, prefix: &str, from: &Path, to: &Path) -> io::Result<()> {
+    if !real_below(root, file)
+        || !fs::symlink_metadata(file)
+            .is_ok_and(|found| found.is_file() && found.len() <= LINK_BYTES_MAX)
+    {
+        return Ok(());
+    }
+    let mut text = String::new();
+    if fs::File::open(file)?
+        .take(LINK_BYTES_MAX)
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return Ok(());
+    }
+    let mut changed = false;
+    let mut next = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches('\n');
+        let moved = body
+            .strip_prefix(prefix)
+            .and_then(|path| Path::new(path).strip_prefix(from).ok())
+            .and_then(|below| to.join(below).to_str().map(str::to_owned));
+        match moved {
+            Some(path) => {
+                changed = true;
+                next.push_str(prefix);
+                next.push_str(&path);
+                next.push_str(&line[body.len()..]);
+            }
+            None => next.push_str(line),
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    let staged = file.with_extension("crazyagent-moving");
+    if fs::symlink_metadata(&staged).is_ok() {
+        fs::remove_file(&staged)?;
+    }
+    let mut made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)?;
+    made.set_permissions(fs::metadata(file)?.permissions())?;
+    made.write_all(next.as_bytes())?;
+    made.sync_all()?;
+    fs::rename(&staged, file)
+}
+
+/// Points the git links of a moved project's agent copies and worktrees at its new folder:
+/// the project's note of each worktree inside it, that worktree's note back, and the objects
+/// an agent's own git folder borrows. Worktrees outside the project are left as they are. A
+/// second run changes nothing. Inputs: the folder the project was in and the one it is in.
+///
+/// # Errors
+///
+/// `projects_move_links_failed`.
+pub(crate) fn relink(from: &Path, to: &Path) -> Result<(), &'static str> {
+    let linked = || -> io::Result<()> {
+        for note in folders(&to.join(".git/worktrees"))? {
+            rewrite(to, &note.join("gitdir"), "", from, to)?;
+        }
+        for copy in folders(&to.join(CRAZYAGENT_DIRECTORY).join("worktrees"))? {
+            rewrite(to, &copy.join(".git"), "gitdir: ", from, to)?;
+            rewrite(to, &copy.join(".git/objects/info/alternates"), "", from, to)?;
+        }
+        Ok(())
+    };
+    linked().map_err(|_| FAILED)
+}
+
+#[cfg(test)]
+#[path = "project_move_tests.rs"]
+mod tests;

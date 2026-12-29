@@ -226,6 +226,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             Some(agents) => dispatch.with_agents(Arc::clone(agents)),
             None => dispatch,
         };
+        #[cfg(unix)]
+        dispatch.settle_project_move();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         let installs = dispatch.installs();
