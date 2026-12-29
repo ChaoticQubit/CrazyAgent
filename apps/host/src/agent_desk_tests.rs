@@ -4,9 +4,9 @@ use bus_gateway::{AllOn, Confirms, Gateway, Grants};
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
-    CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode,
-    LeftoverList,
+    self, Accepted, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
+    ChangeList, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing,
+    LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -189,6 +189,9 @@ impl agents::Provide for Seen {
     }
     fn finished(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
         self.list_of(format!("finished {p} {after}"))
+    }
+    fn activity(&self, _: &'static str, _: String, _: u32) -> Result<ActivityList, Refusal> {
+        Err(absent())
     }
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("remove {id}"))

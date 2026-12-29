@@ -19,8 +19,8 @@ use kernel_security::secret::SecretString;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
-    CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
+    self, Accepted, ActivityList, Agent, AgentCounts, AgentList, AgentOutput, BranchList,
+    ChangeList, CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
 };
 use sdk::launch::Role;
 
@@ -901,6 +901,17 @@ impl agents::Provide for AgentCaps {
         Ok(Self::listed(&held, &project, after, |record| {
             !at_work(record)
         }))
+    }
+
+    fn activity(
+        &self,
+        _: &'static str,
+        project: String,
+        after: u32,
+    ) -> Result<ActivityList, Refusal> {
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        Ok(activity::page(self.layout.state_root(), &project, after))
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {

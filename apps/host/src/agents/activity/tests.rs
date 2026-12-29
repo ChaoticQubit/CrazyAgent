@@ -319,3 +319,42 @@ fn the_file_goes_with_its_project_and_no_sooner() {
     case.caps.forget_activity(br#"{"project":"p2"}"#);
     assert!(!gone.exists());
 }
+
+#[test]
+fn a_page_is_the_newest_rows_first_and_reads_a_run_that_just_ended() {
+    let case = case(FAILS);
+    let agent = case.start().expect("started");
+    assert!(poll_until(Instant::now() + Duration::from_secs(60), || {
+        let read = case.caps.activity(PLUGIN, "p1".into(), 0).expect("read");
+        read.items.first().is_some_and(|row| row.kind == "failed")
+    }));
+    let read = case.caps.activity(PLUGIN, "p1".into(), 0).expect("read");
+    assert_eq!((read.items.len(), read.more), (2, false));
+    assert_eq!(read.items[1].kind, "started");
+    assert_eq!(read.items[1].agent, agent.id);
+    assert_eq!(read.items[1].goal, "fix the thing");
+}
+
+#[test]
+fn a_page_is_sixty_four_rows_and_skips_what_the_host_never_writes() {
+    let case = case(FAILS);
+    fs::create_dir_all(case.state_root().join("activity")).expect("a folder");
+    let line = |at: u64, kind: &str, text: &str| {
+        format!(
+            "{{\"at_ms\":{at},\"agent\":\"a\",\"kind\":\"{kind}\",\"goal\":\"g\",\"text\":\"{text}\"}}\n"
+        )
+    };
+    let mut held: String = (0..65).map(|at| line(at, "started", "t")).collect();
+    held.push_str(&line(100, "ran_a_command", "t"));
+    held.push_str(&line(101, "started", &"x".repeat(601)));
+    held.push_str("torn");
+    fs::write(file(&case), held).expect("rows");
+    let first = case.caps.activity(PLUGIN, "p1".into(), 0).expect("read");
+    assert_eq!((first.items.len(), first.more), (64, true));
+    assert_eq!(first.items[0].at_ms, 64);
+    let rest = case.caps.activity(PLUGIN, "p1".into(), 64).expect("read");
+    assert_eq!((rest.items.len(), rest.more), (1, false));
+    assert_eq!(rest.items[0].at_ms, 0);
+    let outside = case.caps.activity(PLUGIN, "../p1".into(), 0).expect("read");
+    assert!(outside.items.is_empty());
+}

@@ -371,6 +371,13 @@ pub trait Host {
     /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
 
+    /// Calls agents.activity (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::ActivityList, Refusal>;
+
     /// Calls app_settings.save_notify (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_notify(&self, settings: app_settings::NotifyChoice)
     -> Result<(), Refusal>;

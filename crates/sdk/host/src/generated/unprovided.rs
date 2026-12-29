@@ -288,6 +288,15 @@ impl agents::Provide for Unprovided {
     ) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn activity(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agents::ActivityList, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl context_rows::Provide for Unprovided {

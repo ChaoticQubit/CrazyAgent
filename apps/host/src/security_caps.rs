@@ -763,6 +763,15 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
+    fn activity(
+        &self,
+        _: &'static str,
+        _: String,
+        _: u32,
+    ) -> Result<agents::ActivityList, Refusal> {
+        Err(absent())
+    }
+
     fn remove(&self, _: &'static str, _: String) -> Result<(), Refusal> {
         Err(absent())
     }

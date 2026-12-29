@@ -139,6 +139,7 @@ export const CAPABILITIES: readonly Capability[] = [
   agents.SIGN_IN_CODE,
   agents.SIGN_IN_CANCEL,
   agents.SIGN_OUT,
+  agents.ACTIVITY,
   app_settings.SAVE_NOTIFY,
   app_settings.SAVE_QUIT,
   app_settings.CHECK_UPDATE,

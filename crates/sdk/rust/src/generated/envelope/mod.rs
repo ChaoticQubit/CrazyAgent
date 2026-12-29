@@ -467,6 +467,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agents::SignOutOutput::from),
             )
         }
+        "agents.activity" => {
+            let (p0, p1) = crate::wire::call_input::<agents::ActivityInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_activity(p0, p1)
+                    .map(agents::ActivityOutput::from),
+            )
+        }
         "app_settings.save_notify" => {
             let (p0,) =
                 crate::wire::call_input::<app_settings::SaveNotifyInput>(input)?.into_parts();
@@ -1966,6 +1973,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.sign_in_code" => Some(&super::agents::SIGN_IN_CODE),
         "agents.sign_in_cancel" => Some(&super::agents::SIGN_IN_CANCEL),
         "agents.sign_out" => Some(&super::agents::SIGN_OUT),
+        "agents.activity" => Some(&super::agents::ACTIVITY),
         "app_settings.save_notify" => Some(&super::app_settings::SAVE_NOTIFY),
         "app_settings.save_quit" => Some(&super::app_settings::SAVE_QUIT),
         "app_settings.check_update" => Some(&super::app_settings::CHECK_UPDATE),

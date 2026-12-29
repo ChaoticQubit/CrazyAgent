@@ -3,7 +3,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use sdk::generated::agents::{Activity, ActivityList};
+use serde::{Deserialize, Serialize};
 
 use super::records::{Record, State};
 use super::terminal::SESSION_TASK;
@@ -13,6 +14,20 @@ const ROWS_MAX: usize = 10_000;
 /// Room for [`ROWS_MAX`] rows of the longest goal and words.
 const FILE_BYTES_MAX: u64 = 16 * 1024 * 1024;
 const GOAL_BYTES_MAX: usize = 120;
+const TEXT_BYTES_MAX: usize = 600;
+const AGENT_BYTES_MAX: usize = 64;
+const PAGE_ROWS: usize = 64;
+const KINDS: [&str; 9] = [
+    "started",
+    "resumed",
+    "finished",
+    "failed",
+    "stopped",
+    "accepted",
+    "undone",
+    "discarded",
+    "restored",
+];
 
 /// Why a run stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,6 +216,53 @@ fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
     open.write_all(&line)?;
     open.sync_all()?;
     fs::rename(&next, file)
+}
+
+/// A saved row, or none for a line that is broken or holds what the host never writes.
+fn row(line: &[u8]) -> Option<Activity> {
+    #[derive(Deserialize)]
+    struct Saved {
+        at_ms: u64,
+        agent: String,
+        kind: String,
+        goal: String,
+        text: String,
+    }
+    let saved: Saved = serde_json::from_slice(line).ok()?;
+    let fits = saved.agent.len() <= AGENT_BYTES_MAX
+        && KINDS.contains(&saved.kind.as_str())
+        && saved.goal.len() <= GOAL_BYTES_MAX
+        && saved.text.len() <= TEXT_BYTES_MAX;
+    fits.then_some(Activity {
+        at_ms: saved.at_ms,
+        agent: saved.agent,
+        kind: saved.kind,
+        goal: saved.goal,
+        text: saved.text,
+    })
+}
+
+/// One page of a project's rows, the newest first. Inputs: the host's state folder, the
+/// project and how many rows to pass over. Output: the rows and whether older ones follow;
+/// none for a file that cannot be read.
+pub(super) fn page(state_root: &Path, project: &str, after: u32) -> ActivityList {
+    let held = file_of(state_root, project)
+        .and_then(|file| {
+            tail(&file)
+                .inspect_err(|error| eprintln!("agents_activity_read_failed {}", error.kind()))
+                .ok()
+        })
+        .map(|(held, _)| held)
+        .unwrap_or_default();
+    let mut rows = held
+        .rsplit(|byte| *byte == b'\n')
+        .filter_map(row)
+        .skip(usize::try_from(after).unwrap_or(usize::MAX));
+    let items = rows.by_ref().take(PAGE_ROWS).collect();
+    ActivityList {
+        items,
+        more: rows.next().is_some(),
+    }
 }
 
 /// Removes a project's file. Inputs: the host's state folder and the project.

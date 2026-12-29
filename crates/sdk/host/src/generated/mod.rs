@@ -3215,6 +3215,26 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.activity (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agents::ActivityList, Refusal> {
+        self.caller.call(
+            &agents::ACTIVITY,
+            (project, after),
+            |(project, after)| agents::check_activity_input(project, after),
+            |(project, after)| {
+                self.providers
+                    .agents
+                    .activity(self.caller.plugin(), project, after)
+            },
+            agents::check_activity_output,
+        )
+    }
+
     /// Calls app_settings.save_notify (app_settings.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_notify(
