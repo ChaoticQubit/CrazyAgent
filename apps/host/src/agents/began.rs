@@ -1,13 +1,16 @@
 use std::path::Path;
 
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
+use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 use kernel_sandbox::toolchains::Toolchain;
 
-/// What a running agent or shell was started with: its level, network and toolchains.
+/// What a running agent or shell was started with: its level, network and toolchains, and
+/// for an agent its shared folders choice.
 pub(super) struct Began {
     access: AgentAccess,
     network: AgentNetwork,
     toolchains: Vec<Toolchain>,
+    shared: Option<SharedFolders>,
 }
 
 impl Began {
@@ -17,12 +20,23 @@ impl Began {
             access: policy.access,
             network: policy.network,
             toolchains: policy.allowed(project),
+            shared: Some(policy.shared_folders.clone()),
+        }
+    }
+
+    /// What the owner's project shell gets, which no shared folders choice limits. Inputs:
+    /// the policy and the project's folder.
+    pub(super) fn shell(policy: &AgentPolicy, project: &Path) -> Self {
+        Self {
+            shared: None,
+            ..Self::under(policy, project)
         }
     }
 
     /// Whether this holds more than a launch would get now. Input: what it would get.
     /// Output: true for a wider level and, unless the level now is Full access, which
-    /// neither limits, for a wider network or a toolchain no longer allowed.
+    /// limits none of them, for a wider network, a toolchain no longer allowed, a folder or
+    /// shared-back secret no longer shared, or folders that are now Read-only.
     pub(super) fn wider_than(&self, now: &Self) -> bool {
         if self.access.wider_than(now.access) {
             return true;
@@ -33,8 +47,29 @@ impl Began {
                 || self
                     .toolchains
                     .iter()
-                    .any(|each| !now.toolchains.contains(each)))
+                    .any(|each| !now.toolchains.contains(each))
+                || matches!((&self.shared, &now.shared), (Some(held), Some(next)) if more(held, next)))
     }
+}
+
+/// Whether the choice `held` reaches anything the choice `now` does not: a folder, writing
+/// one, or a secret shared back.
+fn more(held: &SharedFolders, now: &SharedFolders) -> bool {
+    let lost = match (held.scope, now.scope) {
+        (_, SharedScope::All) | (SharedScope::None, _) => false,
+        (SharedScope::All, _) => true,
+        (SharedScope::Chosen, _) => held.chosen.iter().any(|name| !now.shares(name)),
+    };
+    let writes = held.access == SharedAccess::ReadWrite
+        && match held.scope {
+            SharedScope::All => true,
+            SharedScope::Chosen => !held.chosen.is_empty(),
+            SharedScope::None => false,
+        };
+    lost || (writes && now.access == SharedAccess::ReadOnly)
+        || held.secrets.iter().any(|path| {
+            held.shares(path.split('/').next().unwrap_or_default()) && !now.secrets.contains(path)
+        })
 }
 
 #[cfg(test)]
@@ -59,5 +94,68 @@ mod tests {
         let full = r#"{"access":"full","toolchains":[],"network":"none"}"#;
         assert!(!under(on).wider_than(&under(full)));
         assert!(under(full).wider_than(&under(on)));
+    }
+
+    fn launched(access: &str, shared: &str) -> Began {
+        let folder = tempfile::tempdir().expect("a folder");
+        let text =
+            format!(r#"{{"access":"{access}","toolchains":[],"shared_folders":{{{shared}}}}}"#);
+        let policy = serde_json::from_str::<AgentPolicy>(&text).expect("a policy");
+        Began::under(&policy, folder.path())
+    }
+
+    #[test]
+    fn a_folder_taken_away_or_read_only_now_is_more_than_now_and_widening_is_not() {
+        let narrowest_first = [
+            r#""scope":"none""#,
+            r#""scope":"chosen","chosen":["a"]"#,
+            r#""scope":"chosen","chosen":["a","b"]"#,
+            r#""scope":"all""#,
+            r#""scope":"all","access":"read_write""#,
+        ];
+        for (wide, held) in narrowest_first.iter().enumerate() {
+            for (narrow, now) in narrowest_first.iter().enumerate() {
+                let more = launched("sandboxed", held).wider_than(&launched("sandboxed", now));
+                assert_eq!(more, wide > narrow, "{held} then {now}");
+            }
+        }
+        let none_written = r#""scope":"none","access":"read_write""#;
+        let empty_written = r#""scope":"chosen","access":"read_write""#;
+        for held in [none_written, empty_written] {
+            let now = launched("sandboxed", r#""scope":"none""#);
+            assert!(!launched("sandboxed", held).wider_than(&now), "{held}");
+        }
+        let written = r#""scope":"chosen","chosen":["a"],"access":"read_write""#;
+        let read = r#""scope":"all""#;
+        assert!(launched("sandboxed", written).wider_than(&launched("sandboxed", read)));
+        let other = r#""scope":"chosen","chosen":["b"]"#;
+        let first = r#""scope":"chosen","chosen":["a"]"#;
+        assert!(launched("sandboxed", first).wider_than(&launched("sandboxed", other)));
+        let full = launched("full", r#""scope":"none""#);
+        assert!(!launched("sandboxed", read).wider_than(&full));
+    }
+
+    #[test]
+    fn a_secret_no_longer_shared_back_is_more_than_now() {
+        let with = r#""secrets":["keys/.env"]"#;
+        let without = r#""secrets":[]"#;
+        let under = |shared| launched("sandboxed", shared);
+        assert!(under(with).wider_than(&under(without)));
+        assert!(!under(without).wider_than(&under(with)));
+        let closed = r#""scope":"none","secrets":["keys/.env"]"#;
+        assert!(!under(closed).wider_than(&under(r#""scope":"none""#)));
+    }
+
+    #[test]
+    fn a_project_shell_holds_no_folder_choice() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let under = |scope| {
+            let text = format!(
+                r#"{{"access":"sandboxed","toolchains":[],"shared_folders":{{"scope":"{scope}"}}}}"#
+            );
+            let policy = serde_json::from_str::<AgentPolicy>(&text).expect("a policy");
+            Began::shell(&policy, folder.path())
+        };
+        assert!(!under("all").wider_than(&under("none")));
     }
 }
