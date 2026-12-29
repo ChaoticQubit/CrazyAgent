@@ -66,6 +66,7 @@ pub fn host_binary() -> PathBuf {
         let mut build = Command::new(cargo);
         build
             .args(["build", "-p", "crazyagent-host", "--bin", "crazyagent-host"])
+            .args(["--features", "test-support"])
             .args(["--locked", "--offline", "--target-dir"])
             .arg(&target)
             .current_dir(manifest)

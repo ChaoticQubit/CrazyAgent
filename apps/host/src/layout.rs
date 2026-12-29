@@ -1272,5 +1272,5 @@ pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
     in_agent_tmp,
     harness_prefix: |root| root.join(SETUP_FOLDER).join(HARNESSES_FOLDER),
     gate_root: || None,
-    folder_probes: cfg!(not(test)),
+    folder_probes: !crate::search_places::NARROWED,
 };

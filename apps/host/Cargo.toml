@@ -64,6 +64,7 @@ sha2 = "=0.10.9"
 crazyagent-win-sandbox = { path = "../../crates/crazyagent-win-sandbox" }
 
 [dev-dependencies]
+crazyagent-host = { path = ".", features = ["test-support"] }
 crazyagent-bus-gateway = { path = "../../crates/kernel/bus_gateway", features = ["test-support"] }
 crazyagent-kernel-sandbox = { path = "../../crates/kernel/sandbox", features = ["test-support"] }
 tempfile = "=3.27.0"

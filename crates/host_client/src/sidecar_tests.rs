@@ -26,6 +26,8 @@ pub(crate) fn host_binary() -> &'static Path {
                 "crazyagent-host",
                 "--bin",
                 "crazyagent-host",
+                "--features",
+                "test-support",
                 "--locked",
                 "--message-format=json-render-diagnostics",
                 "--target-dir",

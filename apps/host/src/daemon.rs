@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use bus_gateway::listener::{self, ClientLimits};
-use kernel_processes::finding::Places;
 use kernel_storage::StorageError;
 use kernel_storage::fs_home::move_home;
 use tokio::sync::oneshot;
@@ -34,6 +33,7 @@ use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root
 use crate::sdk_exec::{self, ExecCaps};
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Installs, drain};
+use crate::search_places;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
@@ -422,9 +422,7 @@ async fn until<T>(
 /// The process's `exec` provider over the recorded layout, finding programs from this
 /// process's environment with the host's own folders set aside.
 fn exec_provider(layout: &HostLayout) -> ExecCaps {
-    let places =
-        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
-    ExecCaps::new(layout.clone(), places)
+    ExecCaps::new(layout.clone(), search_places::places(layout))
 }
 
 /// The process's `agents` provider over the recorded layout: projects and accounts from the
@@ -432,8 +430,7 @@ fn exec_provider(layout: &HostLayout) -> ExecCaps {
 /// its records.
 #[cfg(unix)]
 fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Result<AgentCaps> {
-    let places =
-        Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
+    let places = search_places::places(layout);
     let state_root = layout.state_root().to_path_buf();
     let desk = HostDesk::new(state_root.clone(), Arc::clone(serving))
         .with_keys(dispatch::SavedKeys::new(&state_root));

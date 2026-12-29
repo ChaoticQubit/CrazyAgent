@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use sdk::Refusal;
 use sdk::generated::git_publish::{self, Approved, Committed, Local, Prepared, Scan};
 
-use kernel_processes::finding::Places;
-
 use crate::layout::HostLayout;
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_install::Installs;
@@ -93,8 +91,7 @@ impl<'a> GitPublish<'a> {
             root_of,
             sandbox: Box::new(|| {
                 let layout = crate::layout::installed_layout()?;
-                let seed = crate::layout::host_finding_seed(&layout);
-                let places = Places::from_environment(Some(layout.state_root()), seed);
+                let places = crate::search_places::places(&layout);
                 Some((layout.clone(), ExecCaps::new(layout, places)))
             }),
             owner: OwnerGit::from_environment(),

@@ -43,7 +43,7 @@ impl Programs {
     /// where the app links it, so a copy the owner installed is never listed or run.
     fn of(layout: &HostLayout, program: &str) -> Self {
         let seed = layout::host_finding_seed(layout);
-        let places = Places::from_environment(Some(layout.state_root()), seed.clone());
+        let places = crate::search_places::places(layout);
         if installers::TOOL_PINS.iter().any(|pin| pin.id == program) {
             #[cfg(unix)]
             let own = vec![layout.setup().setup.join(super::uv_tool::PROGRAMS_FOLDER)];

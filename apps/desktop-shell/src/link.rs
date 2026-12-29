@@ -44,6 +44,8 @@ pub(crate) mod tests {
                     "crazyagent-host",
                     "--bin",
                     "crazyagent-host",
+                    "--features",
+                    "test-support",
                     "--locked",
                     "--message-format=json-render-diagnostics",
                     "--target-dir",
