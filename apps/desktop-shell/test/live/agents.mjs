@@ -46,7 +46,8 @@ try {
   const press = async (name, within, then) => {
     await settled(app);
     await app.tap(name, within);
-    await until(`"${then}" after ${name}`, () => sees(then));
+    await until(`"${then}" after ${name}`, () => sees(then))
+      .catch(async (error) => { console.error(await app.page(`return document.body.innerText`)); throw error; });
   };
   const pick = async (label) => {
     await app.page(`[...document.querySelectorAll(".frame-main select")].find((each) => [...each.options].some((one) => one.text === ${JSON.stringify(label)})).focus(); return null`);
@@ -55,7 +56,8 @@ try {
   await go("#/home");
   await press("Choose folder", ".frame-main", "asks you to choose a folder");
   await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Add an account");
+  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Skip for now", ".frame-main", "Add an account");
   signIn();
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);

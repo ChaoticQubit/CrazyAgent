@@ -41,11 +41,13 @@ try {
   const press = async (name, within, then) => {
     await settled(app);
     await app.tap(name, within);
-    await until(`"${then}" after ${name}`, () => sees(then));
+    await until(`"${then}" after ${name}`, () => sees(then))
+      .catch(async (error) => { console.error(await app.page(`return document.body.innerText`)); throw error; });
   };
   await press("Choose folder", ".frame-main", "asks you to choose a folder");
   await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Add an account");
+  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Shells");
