@@ -5,7 +5,7 @@ use ::ui::{
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::glyphs::{Glyphs, Status};
+use super::glyphs::Glyphs;
 use super::markdown::{self, Role as MdRole};
 use super::text::{cells, cut, join, pad, styled, width, wrap};
 use super::theme::{Role, Theme};
@@ -122,7 +122,7 @@ fn lines(
         } => {
             let mut out = column(page, below, 0, depth + 1, budget, theme, glyphs);
             if let Some(first) = out.first_mut() {
-                let mark = format!("{} ", glyphs.status(Status::Active));
+                let mark = format!("{} ", glyphs.active);
                 *first = join([Line::raw(mark), std::mem::take(first)]);
             }
             out
@@ -280,15 +280,14 @@ fn tone_role(tone: Tone) -> Option<Role> {
 /// A text that may hold line feeds, one drawn line per text line. Inputs: the text, its
 /// colour role if any and the theme. Output: at least one line.
 fn text_lines(text: &str, role: Option<Role>, theme: &Theme) -> Vec<Line<'static>> {
-    let out: Vec<Line<'static>> = cell_text(text)
-        .split('\n')
-        .map(|part| match role {
-            Some(role) => styled(part.to_owned(), role, theme),
-            None => Line::raw(part.to_owned()),
-        })
-        .collect();
-    assert!(out.len() == text.matches('\n').count() + 1);
-    out
+    let checked = cell_text(text);
+    let parts = checked.split('\n').map(str::to_owned);
+    let drawn: Vec<Line<'static>> = match role {
+        Some(role) => parts.map(|part| styled(part, role, theme)).collect(),
+        None => parts.map(Line::raw).collect(),
+    };
+    assert!(drawn.len() == text.matches('\n').count() + 1);
+    drawn
 }
 
 /// The narrowest budget the Markdown parser wraps to; a narrower body cuts its lines.
@@ -309,6 +308,10 @@ fn markdown_lines(text: &str, budget: usize, theme: &Theme, glyphs: &Glyphs) -> 
         parsed
             .iter()
             .map(|line| markdown_line(line, theme))
+            .map(|line| match line.width() > budget {
+                true => pad(line, budget, glyphs),
+                false => line,
+            })
             .collect()
     };
     assert!(drawn.iter().all(|line| line.width() <= budget));

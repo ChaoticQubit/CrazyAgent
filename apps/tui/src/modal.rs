@@ -7,17 +7,17 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use std::ops::Range;
 
 /// The fewest area rows a modal scrolls in: the title, a marker above, one body row, a
 /// marker below and the bottom border.
 const SCROLL_ROWS_MIN: usize = 5;
 
-/// Draws lines into an area, one per row, cut at the area's width.
-/// Inputs: buffer, area and lines. Output: the rows drawn; extra lines are
-/// dropped.
+/// Writes lines down an area from its first row, each cut at its width.
+/// Inputs: buffer, area and lines. Output: none; lines past the last row are not drawn.
 pub fn draw_lines(buffer: &mut Buffer, area: Rect, lines: &[Line<'static>]) {
-    for (index, line) in lines.iter().take(area.height as usize).enumerate() {
-        buffer.set_line(area.x, area.y + index as u16, line, area.width);
+    for (row, line) in (area.y..area.bottom()).zip(lines) {
+        buffer.set_line(area.x, row, line, area.width);
     }
 }
 
@@ -69,6 +69,27 @@ impl Scroll {
         assert!(self.offset <= self.max);
         self.offset != before
     }
+
+    /// Fits the window to a body and an area, keeping the last one's page step and largest
+    /// offset. Inputs: the body's rows and the area's rows. Output: the body rows to draw.
+    fn window(&mut self, total: usize, rows: usize) -> Range<usize> {
+        let hides = total + 2 > rows && rows >= 3;
+        (self.step, self.max) = if hides && rows >= SCROLL_ROWS_MIN {
+            (rows - 4, total - (rows - 3))
+        } else {
+            (0, 0)
+        };
+        self.offset = self.offset.min(self.max);
+        assert!(self.step <= rows);
+        if !hides {
+            return 0..total;
+        }
+        let room = rows - 2 - usize::from(self.offset > 0);
+        let left = total - self.offset;
+        let shown = if left > room { room - 1 } else { left };
+        assert!(shown <= left);
+        self.offset..self.offset + shown
+    }
 }
 
 impl Modal {
@@ -94,112 +115,109 @@ impl Modal {
         glyphs: &Glyphs,
         scroll: &mut Scroll,
     ) -> Rect {
-        let box_width = self.width.min(area.width);
-        if box_width < MODAL_WIDTH_MIN {
+        let width = self.width.min(area.width);
+        if width < MODAL_WIDTH_MIN {
             *scroll = Scroll::default();
             return Rect::new(area.x, area.y, 0, 0);
         }
-        let dim = Style::reset().patch(theme.backdrop);
-        for y in area.y + 2..area.y + area.height.saturating_sub(2) {
-            for x in area.x..area.x + area.width {
-                buffer[(x, y)].set_style(dim);
-            }
+        let behind = Rect {
+            y: area.y + 2,
+            height: area.height.saturating_sub(4),
+            ..area
+        };
+        buffer.set_style(behind, Style::reset().patch(theme.backdrop));
+        let shown = scroll.window(self.body.len(), usize::from(area.height));
+        let frame = Frame {
+            cells: usize::from(width),
+            theme,
+            glyphs,
+        };
+        let mut lines = vec![frame.head(&self.title)];
+        if shown.start > 0 {
+            lines.push(frame.more());
         }
-        let inner = box_width as usize - 4;
-        let title = cut(&self.title, box_width as usize - 5, glyphs.ellipsis);
-        assert!(width(&title) <= box_width as usize - 5);
-        let title_room = box_width as usize - 5 - width(&title);
-        let framed = |line: Line<'static>| {
-            join([
-                Line::from(Span::styled(format!("{} ", glyphs.vline), theme.accent)),
-                pad(line, inner, glyphs),
-                Line::from(Span::styled(format!(" {}", glyphs.vline), theme.accent)),
-            ])
-        };
-        let marker = || {
-            framed(Line::from(Span::styled(
-                glyphs.ellipsis,
-                theme.style(Role::Muted),
-            )))
-        };
-        let mut lines = vec![Line::from(vec![
-            Span::styled(
-                format!("{}{} ", glyphs.top_left, glyphs.hline),
-                theme.accent,
-            ),
-            Span::styled(title, theme.heading),
-            Span::styled(
-                format!(" {}{}", glyphs.hline.repeat(title_room), glyphs.top_right),
-                theme.accent,
-            ),
-        ])];
-        let rows_max = usize::from(area.height);
-        let total = self.body.len();
-        let overflow = total + 2 > rows_max && rows_max >= 3;
-        let (step, max) = if overflow && rows_max >= SCROLL_ROWS_MIN {
-            (rows_max - 4, total - (rows_max - 3))
-        } else {
-            (0, 0)
-        };
-        scroll.offset = scroll.offset.min(max);
-        scroll.step = step;
-        scroll.max = max;
-        assert!(scroll.offset <= scroll.max);
-        assert!(scroll.step <= rows_max);
-        if overflow {
-            let offset = scroll.offset;
-            let above = offset > 0;
-            let room = rows_max - 2 - usize::from(above);
-            let below = total - offset > room;
-            let window = if below { room - 1 } else { total - offset };
-            assert!(offset + window <= total);
-            if above {
-                lines.push(marker());
-            }
-            lines.extend(
-                self.body[offset..offset + window]
-                    .iter()
-                    .cloned()
-                    .map(framed),
-            );
-            if below {
-                lines.push(marker());
-            }
-        } else {
-            lines.extend(self.body.iter().cloned().map(framed));
+        let below = shown.end < self.body.len();
+        lines.extend(self.body[shown].iter().map(|line| frame.side(line.clone())));
+        if below {
+            lines.push(frame.more());
         }
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{}{}{}",
-                glyphs.bottom_left,
-                glyphs.hline.repeat(box_width as usize - 2),
-                glyphs.bottom_right
-            ),
-            theme.accent,
-        )));
-        assert!(!overflow || lines.len() == rows_max);
-        let height = (lines.len() as u16).min(area.height);
-        let x = area.x + (area.width - box_width) / 2;
-        let y = area.y
-            + self
-                .top
-                .unwrap_or((area.height.saturating_sub(height)) / 2)
-                .min(area.height - height);
-        let boxed = Rect::new(x, y, box_width, height);
-        let base = theme.paint.unwrap_or_default();
-        for row_y in boxed.y..boxed.y + boxed.height {
-            for column in boxed.x..boxed.x + boxed.width {
-                buffer[(column, row_y)].reset();
-                buffer[(column, row_y)].set_style(base);
-            }
+        lines.push(frame.foot());
+        let boxed = self.placed(area, width, lines.len());
+        for position in boxed.positions() {
+            let cell = &mut buffer[position];
+            cell.reset();
+            cell.set_style(theme.paint.unwrap_or_default());
         }
         draw_lines(buffer, boxed, &lines);
         Rect::new(
-            x + 2,
-            y + 1,
-            box_width.saturating_sub(4),
-            height.saturating_sub(2),
+            boxed.x + 2,
+            boxed.y + 1,
+            boxed.width.saturating_sub(4),
+            boxed.height.saturating_sub(2),
         )
+    }
+
+    /// Where the box goes: centred across, at the named top row or centred down, and never
+    /// past the area. Inputs: the area, the box's width and its lines. Output: the box.
+    fn placed(&self, area: Rect, width: u16, lines: usize) -> Rect {
+        let height = u16::try_from(lines).map_or(area.height, |tall| tall.min(area.height));
+        let spare = area.height - height;
+        let down = self.top.unwrap_or(spare / 2).min(spare);
+        Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + down,
+            width,
+            height,
+        )
+    }
+}
+
+/// The border of a box of one width.
+struct Frame<'a> {
+    cells: usize,
+    theme: &'a Theme,
+    glyphs: &'a Glyphs,
+}
+
+impl Frame<'_> {
+    /// The top border with the title, cut so both corners stay.
+    fn head(&self, title: &str) -> Line<'static> {
+        let room = self.cells - 5;
+        let title = cut(title, room, self.glyphs.ellipsis);
+        assert!(width(&title) <= room);
+        let rest = self.glyphs.hline.repeat(room - width(&title));
+        Line::from(vec![
+            self.edge([self.glyphs.top_left, self.glyphs.hline, " "].concat()),
+            Span::styled(title, self.theme.heading),
+            self.edge([" ", &rest, self.glyphs.top_right].concat()),
+        ])
+    }
+
+    /// One row of the body between the sides.
+    fn side(&self, line: Line<'static>) -> Line<'static> {
+        let left = self.edge([self.glyphs.vline, " "].concat());
+        let right = self.edge([" ", self.glyphs.vline].concat());
+        join([
+            Line::from(left),
+            pad(line, self.cells - 4, self.glyphs),
+            Line::from(right),
+        ])
+    }
+
+    /// The row that says more rows are hidden this way.
+    fn more(&self) -> Line<'static> {
+        let style = self.theme.style(Role::Muted);
+        self.side(Line::from(Span::styled(self.glyphs.ellipsis, style)))
+    }
+
+    fn foot(&self) -> Line<'static> {
+        let run = self.glyphs.hline.repeat(self.cells - 2);
+        let text = [self.glyphs.bottom_left, &run, self.glyphs.bottom_right].concat();
+        Line::from(self.edge(text))
+    }
+
+    fn edge(&self, text: String) -> Span<'static> {
+        Span::styled(text, self.theme.accent)
     }
 }
 

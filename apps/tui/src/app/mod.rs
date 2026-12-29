@@ -578,11 +578,8 @@ impl App {
 
     /// Whether any page's plugin is still running. Output: the answer.
     pub fn busy(&self) -> bool {
-        !self.leaving.is_empty()
-            || self
-                .pages
-                .iter()
-                .any(|page| page.running.is_some() || page.dirty && page.js.is_some())
+        let working = |page: &Instance| page.running.is_some() || (page.dirty && page.js.is_some());
+        !self.leaving.is_empty() || self.pages.iter().any(working)
     }
 }
 

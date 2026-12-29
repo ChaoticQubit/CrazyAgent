@@ -1186,6 +1186,7 @@ const WORDS                                      = {
   agents_no_account: "This account is gone.",
   exec_program_missing: "Its program isn't installed. Install it in Settings, Harnesses.",
   capability_needs_owner: "Not confirmed, so nothing changed.",
+  owner_declined: "Not confirmed, so nothing changed.",
 };
 
 function why(refusal         )         {

@@ -1,0 +1,147 @@
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+
+use super::*;
+use crate::glyphs::{ASCII, UNICODE};
+use crate::theme::{Appearance, Colors, Depth};
+
+fn red(text: &str) -> Span<'static> {
+    Span::styled(text.to_owned(), Style::new().fg(Color::Red))
+}
+
+fn contents(line: &Line<'_>) -> Vec<String> {
+    line.spans.iter().map(|s| s.content.to_string()).collect()
+}
+
+#[test]
+fn a_wide_character_takes_two_cells_and_a_combining_mark_none() {
+    for (text, cells) in [("", 0), ("a", 1), ("漢", 2), ("e\u{301}", 1), ("ｗｗ", 4)] {
+        assert_eq!(width(text), cells, "{text:?}");
+    }
+    assert_eq!(char_width('漢'), 2);
+    assert_eq!(char_width('\u{301}'), 0);
+}
+
+#[test]
+fn a_cut_ends_in_the_ellipsis_only_when_something_is_left_out() {
+    for (text, limit, wanted) in [
+        ("harbor", 6, "harbor"),
+        ("harbor", 5, "harb…"),
+        ("harbor", 1, "…"),
+        ("harbor", 0, ""),
+        ("", 0, ""),
+        ("漢字漢", 4, "漢…"),
+        ("abe\u{301}fg", 4, "abe\u{301}…"),
+    ] {
+        assert_eq!(cut(text, limit, "…"), wanted, "{text:?} at {limit}");
+    }
+    assert_eq!(cut("harbor", 4, "."), "har.");
+}
+
+#[test]
+fn wrapping_fills_each_line_with_whole_words() {
+    for (text, limit, wanted) in [
+        ("red green blue", 9, &["red green", "blue"][..]),
+        ("red green blue", 14, &["red green blue"][..]),
+        ("  red", 8, &["red"][..]),
+        ("a  b", 8, &["a  b"][..]),
+        ("abc   def", 3, &["abc", "def"][..]),
+        ("x abcdefgh y", 3, &["x", "abc", "def", "gh", "y"][..]),
+        ("a\n\nb", 5, &["a", "", "b"][..]),
+        ("a\n\n\n", 5, &["a"][..]),
+        ("\n\nb", 5, &["", "", "b"][..]),
+        ("", 5, &[][..]),
+        ("\n", 5, &[][..]),
+        ("   ", 5, &[][..]),
+    ] {
+        assert_eq!(wrap(text, limit), wanted, "{text:?} at {limit}");
+    }
+}
+
+#[test]
+fn a_character_wider_than_the_wrap_width_stands_alone() {
+    assert_eq!(wrap("a漢字b", 1), ["a", "漢", "字", "b"]);
+    assert_eq!(wrap("漢字", 3), ["漢", "字"]);
+}
+
+#[test]
+#[should_panic]
+fn wrapping_to_no_width_is_a_bug() {
+    wrap("a", 0);
+}
+
+#[test]
+fn padding_fills_a_short_line_and_leaves_an_exact_one_alone() {
+    let short = pad(Line::from(vec![red("ab")]), 4, &UNICODE);
+    assert_eq!(contents(&short), ["ab", "  "]);
+    assert_eq!(short.spans[0].style.fg, Some(Color::Red));
+    let exact = Line::from("abcd").style(Style::new().fg(Color::Blue));
+    assert_eq!(pad(exact.clone(), 4, &UNICODE), exact);
+}
+
+#[test]
+fn padding_cuts_a_long_line_inside_the_span_that_overflows() {
+    let line = Line::from(vec![red("abc"), Span::raw("defg"), Span::raw("h")]);
+    let cut = pad(line.clone(), 5, &UNICODE);
+    assert_eq!(contents(&cut), ["abc", "d…"]);
+    assert_eq!(cut.spans[0].style.fg, Some(Color::Red));
+    assert_eq!(contents(&pad(line.clone(), 7, &ASCII)), ["abc", "defg"]);
+    assert_eq!(contents(&pad(line, 3, &ASCII)), ["abc"]);
+    let wide = pad(Line::from(vec![red("a漢字")]), 4, &UNICODE);
+    assert_eq!(plain(&wide), "a漢…");
+    assert_eq!(plain(&pad(Line::raw("a漢字"), 3, &UNICODE)), "a… ");
+}
+
+#[test]
+fn a_row_keeps_the_right_side_at_the_edge_and_cuts_the_left_first() {
+    for (left, right, limit, wanted) in [
+        ("left", "right", 12, "left   right"),
+        ("left", "right", 9, "leftright"),
+        ("a long name", "42", 8, "a lo… 42"),
+        ("name", "a long value", 6, "a lon…"),
+        ("", "x", 3, "  x"),
+    ] {
+        let drawn = row(limit, Line::raw(left), Line::raw(right), &UNICODE);
+        assert_eq!(plain(&drawn), wanted, "{left:?} {right:?} at {limit}");
+        assert_eq!(drawn.width(), limit);
+    }
+}
+
+#[test]
+fn cells_hold_each_column_to_its_width_with_the_gap_between() {
+    let values = vec![Line::from(vec![red("name")]), Line::raw("a long value")];
+    let drawn = cells(&[6, 5], values, 2, &UNICODE);
+    assert_eq!(plain(&drawn), "name    a lo…");
+    assert_eq!(drawn.spans[0].style.fg, Some(Color::Red));
+    assert_eq!(cells(&[], Vec::new(), 2, &UNICODE), Line::default());
+}
+
+#[test]
+#[should_panic]
+fn cells_need_one_width_per_value() {
+    cells(&[1], Vec::new(), 1, &UNICODE);
+}
+
+#[test]
+fn joined_lines_keep_every_span_in_order() {
+    let joined = join([Line::from(vec![red("a")]), Line::default(), Line::raw("b")]);
+    assert_eq!(contents(&joined), ["a", "b"]);
+    assert_eq!(joined.spans[0].style.fg, Some(Color::Red));
+}
+
+#[test]
+fn a_styled_line_takes_its_role_from_the_theme() {
+    let theme = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
+    let line = styled("late", Role::Warning, &theme);
+    assert_eq!(contents(&line), ["late"]);
+    assert_eq!(line.spans[0].style, theme.warning);
+}
+
+#[test]
+fn a_cut_fits_even_where_joined_characters_draw_wider_than_each_alone() {
+    let text = "\u{2602}\u{fe0f}".repeat(6);
+    for limit in 0..=12 {
+        let shown = cut(&text, limit, "…");
+        assert!(width(&shown) <= limit, "{limit}: {shown:?}");
+    }
+}

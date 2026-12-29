@@ -66,25 +66,26 @@ pub enum Role {
     Running,
 }
 
-/// Reads the color depth from TERM, NO_COLOR and COLORTERM.
-/// Input: an environment lookup. Output: the depth, or None when TERM is dumb
-/// and the TUI must not start.
+/// Reads how many colors the terminal shows from TERM, NO_COLOR and COLORTERM.
+/// Input: an environment lookup. Output: the depth, or none for a dumb terminal,
+/// where the TUI does not start.
 pub fn depth(var: impl Fn(&str) -> Option<String>) -> Option<Depth> {
-    let term = var("TERM").unwrap_or_default();
-    if term == "dumb" {
-        return None;
-    }
-    if var("NO_COLOR").is_some_and(|value| !value.is_empty()) {
-        return Some(Depth::NoColor);
-    }
-    let colorterm = var("COLORTERM").unwrap_or_default().to_ascii_lowercase();
-    if colorterm == "truecolor" || colorterm == "24bit" {
-        return Some(Depth::TrueColor);
-    }
-    if term.contains("256color") {
-        return Some(Depth::Ansi256);
-    }
-    Some(Depth::Ansi16)
+    let read = |name| var(name).unwrap_or_default();
+    let term = read("TERM");
+    (term != "dumb").then(|| {
+        if !read("NO_COLOR").is_empty() {
+            return Depth::NoColor;
+        }
+        let claimed = read("COLORTERM");
+        let full = ["truecolor", "24bit"]
+            .iter()
+            .any(|word| claimed.eq_ignore_ascii_case(word));
+        match full {
+            true => Depth::TrueColor,
+            false if term.contains("256color") => Depth::Ansi256,
+            false => Depth::Ansi16,
+        }
+    })
 }
 
 /// The resolved palette: one style per role, plus the background to paint.
@@ -123,7 +124,8 @@ struct Palette<C> {
 }
 
 const fn rgb(hex: u32) -> Color {
-    Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+    let [_, red, green, blue] = hex.to_be_bytes();
+    Color::Rgb(red, green, blue)
 }
 
 const DARK_RGB: Palette<u32> = Palette {
@@ -187,33 +189,24 @@ const LIGHT_256: Palette<u8> = Palette {
 };
 
 impl Theme {
-    /// Builds the theme for one terminal and one Colors choice.
+    /// Picks the styles for one terminal and one Colors choice.
     /// Inputs: color depth, the owner's choice and the system appearance used by
     /// the follow choice. Output: painted Signal workshop roles in truecolor and 256,
     /// the terminal's own 16 colors, or modifiers only for NO_COLOR.
     pub fn new(depth: Depth, colors: Colors, system: Appearance) -> Self {
-        let appearance = match colors {
-            Colors::Dark => Appearance::Dark,
-            Colors::Light => Appearance::Light,
-            Colors::FollowSystem | Colors::Terminal => system,
+        let light = match colors {
+            Colors::Light => true,
+            Colors::Dark => false,
+            Colors::FollowSystem | Colors::Terminal => system == Appearance::Light,
         };
-        match (depth, colors) {
-            (Depth::NoColor, _) => Self::plain(),
-            (Depth::Ansi16, _) | (_, Colors::Terminal) => Self::sixteen(),
-            (Depth::TrueColor, _) => Self::painted(
-                &match appearance {
-                    Appearance::Dark => DARK_RGB,
-                    Appearance::Light => LIGHT_RGB,
-                },
-                rgb,
-            ),
-            (Depth::Ansi256, _) => Self::painted(
-                &match appearance {
-                    Appearance::Dark => DARK_256,
-                    Appearance::Light => LIGHT_256,
-                },
-                Color::Indexed,
-            ),
+        match depth {
+            Depth::NoColor => Self::plain(),
+            Depth::Ansi16 => Self::sixteen(),
+            _ if colors == Colors::Terminal => Self::sixteen(),
+            Depth::TrueColor => Self::painted(if light { &LIGHT_RGB } else { &DARK_RGB }, rgb),
+            Depth::Ansi256 => {
+                Self::painted(if light { &LIGHT_256 } else { &DARK_256 }, Color::Indexed)
+            }
         }
     }
 
@@ -232,212 +225,64 @@ impl Theme {
     }
 
     fn painted<C: Copy>(palette: &Palette<C>, color: impl Fn(C) -> Color) -> Self {
-        let fg = |value: C| Style::new().fg(color(value));
-        let bg = color(palette.bg);
+        let ink = |one: C| Style::new().fg(color(one));
+        let band = |(over, under): (C, C)| ink(over).bg(color(under));
+        let bold = Modifier::BOLD;
         Self {
-            paint: Some(Style::new().bg(bg).fg(color(palette.fg))),
-            text: fg(palette.fg),
-            heading: fg(palette.fg).add_modifier(Modifier::BOLD),
-            muted: fg(palette.muted),
-            accent: fg(palette.accent),
-            mark: fg(palette.mark),
-            success: fg(palette.success),
-            warning: fg(palette.warning),
-            error: fg(palette.error).add_modifier(Modifier::BOLD),
-            running: fg(palette.running),
-            selection: Style::new()
-                .fg(color(palette.selection.0))
-                .bg(color(palette.selection.1))
-                .add_modifier(Modifier::BOLD),
-            selection_dim: Style::new()
-                .fg(color(palette.selection_dim.0))
-                .bg(color(palette.selection_dim.1)),
-            backdrop: Style::new().fg(color(palette.backdrop)).bg(bg),
-        }
-    }
-
-    fn sixteen() -> Self {
-        Self {
-            paint: None,
-            text: Style::new().fg(Color::Reset),
-            heading: Style::new().add_modifier(Modifier::BOLD),
-            muted: Style::new().fg(Color::DarkGray),
-            accent: Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-            mark: Style::new().fg(Color::Red),
-            success: Style::new().fg(Color::Green),
-            warning: Style::new().fg(Color::Yellow),
-            error: Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
-            running: Style::new().fg(Color::Cyan),
-            selection: Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            selection_dim: Style::new().add_modifier(Modifier::UNDERLINED),
-            backdrop: Style::new().fg(Color::DarkGray),
+            paint: Some(band((palette.fg, palette.bg))),
+            backdrop: band((palette.backdrop, palette.bg)),
+            selection: band(palette.selection).add_modifier(bold),
+            selection_dim: band(palette.selection_dim),
+            text: ink(palette.fg),
+            heading: ink(palette.fg).add_modifier(bold),
+            muted: ink(palette.muted),
+            accent: ink(palette.accent),
+            mark: ink(palette.mark),
+            success: ink(palette.success),
+            warning: ink(palette.warning),
+            error: ink(palette.error).add_modifier(bold),
+            running: ink(palette.running),
         }
     }
 
     fn plain() -> Self {
-        let none = Style::new();
+        let bare = Style::new();
+        let bold = bare.add_modifier(Modifier::BOLD);
+        let dim = bare.add_modifier(Modifier::DIM);
         Self {
             paint: None,
-            text: none,
-            heading: none.add_modifier(Modifier::BOLD),
-            muted: none.add_modifier(Modifier::DIM),
-            accent: none.add_modifier(Modifier::BOLD),
-            mark: none,
-            success: none,
-            warning: none,
-            error: none.add_modifier(Modifier::BOLD),
-            running: none,
-            selection: none.add_modifier(Modifier::REVERSED | Modifier::BOLD),
-            selection_dim: none.add_modifier(Modifier::UNDERLINED),
-            backdrop: none.add_modifier(Modifier::DIM),
+            backdrop: dim,
+            selection: bold.add_modifier(Modifier::REVERSED),
+            selection_dim: bare.add_modifier(Modifier::UNDERLINED),
+            text: bare,
+            heading: bold,
+            muted: dim,
+            accent: bold,
+            mark: bare,
+            success: bare,
+            warning: bare,
+            error: bold,
+            running: bare,
+        }
+    }
+
+    fn sixteen() -> Self {
+        let ink = |color| Style::new().fg(color);
+        let strong = |color| ink(color).add_modifier(Modifier::BOLD);
+        Self {
+            text: ink(Color::Reset),
+            muted: ink(Color::DarkGray),
+            backdrop: ink(Color::DarkGray),
+            accent: strong(Color::Red),
+            mark: ink(Color::Red),
+            success: ink(Color::Green),
+            warning: ink(Color::Yellow),
+            error: strong(Color::Magenta),
+            running: ink(Color::Cyan),
+            ..Self::plain()
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_owned())
-        }
-    }
-
-    #[test]
-    fn depth_follows_term_no_color_and_colorterm() {
-        assert_eq!(
-            depth(env(&[("TERM", "dumb"), ("COLORTERM", "truecolor")])),
-            None
-        );
-        assert_eq!(
-            depth(env(&[
-                ("TERM", "xterm-256color"),
-                ("NO_COLOR", "1"),
-                ("COLORTERM", "truecolor")
-            ])),
-            Some(Depth::NoColor)
-        );
-        assert_eq!(
-            depth(env(&[("TERM", "xterm-256color"), ("NO_COLOR", "")])),
-            Some(Depth::Ansi256),
-            "an empty NO_COLOR does not turn color off"
-        );
-        assert_eq!(
-            depth(env(&[("TERM", "xterm"), ("COLORTERM", "24bit")])),
-            Some(Depth::TrueColor)
-        );
-        assert_eq!(
-            depth(env(&[
-                ("TERM", "xterm-256color"),
-                ("COLORTERM", "TrueColor")
-            ])),
-            Some(Depth::TrueColor)
-        );
-        assert_eq!(
-            depth(env(&[("TERM", "screen-256color")])),
-            Some(Depth::Ansi256)
-        );
-        assert_eq!(depth(env(&[("TERM", "xterm")])), Some(Depth::Ansi16));
-        assert_eq!(depth(env(&[])), Some(Depth::Ansi16));
-    }
-
-    #[test]
-    fn truecolor_paints_signal_workshop_for_each_appearance() {
-        let dark = Theme::new(Depth::TrueColor, Colors::FollowSystem, Appearance::Dark);
-        assert_eq!(dark.paint.unwrap().bg, Some(Color::Rgb(0x16, 0x15, 0x13)));
-        assert_eq!(dark.accent.fg, Some(Color::Rgb(0xFF, 0x6A, 0x45)));
-        assert_eq!(dark.selection.bg, Some(Color::Rgb(0xFF, 0x6A, 0x45)));
-        let light = Theme::new(Depth::TrueColor, Colors::FollowSystem, Appearance::Light);
-        assert_eq!(light.paint.unwrap().bg, Some(Color::Rgb(0xF2, 0xEE, 0xE6)));
-        assert_eq!(light.accent.fg, Some(Color::Rgb(0xB9, 0x38, 0x1C)));
-        assert_eq!(light.mark.fg, Some(Color::Rgb(0xE5, 0x48, 0x2D)));
-        assert_eq!(
-            Theme::new(Depth::TrueColor, Colors::Light, Appearance::Dark),
-            light,
-            "an explicit choice overrides the system appearance"
-        );
-        assert_eq!(
-            Theme::new(Depth::TrueColor, Colors::Dark, Appearance::Light),
-            dark
-        );
-    }
-
-    #[test]
-    fn indexed_palette_uses_the_256_mapping() {
-        let dark = Theme::new(Depth::Ansi256, Colors::Dark, Appearance::Light);
-        assert_eq!(dark.paint.unwrap().bg, Some(Color::Indexed(233)));
-        assert_eq!(dark.error.fg, Some(Color::Indexed(204)));
-        let light = Theme::new(Depth::Ansi256, Colors::FollowSystem, Appearance::Light);
-        assert_eq!(light.paint.unwrap().bg, Some(Color::Indexed(255)));
-        assert_eq!(light.mark.fg, Some(Color::Indexed(160)));
-        assert_eq!(light.selection.fg, Some(Color::Indexed(231)));
-    }
-
-    #[test]
-    fn terminal_colors_and_sixteen_colors_never_paint() {
-        let sixteen = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
-        assert_eq!(sixteen.paint, None);
-        assert_eq!(sixteen.accent.fg, Some(Color::Red));
-        assert_eq!(sixteen.error.fg, Some(Color::Magenta));
-        assert_ne!(sixteen.accent.fg, sixteen.error.fg);
-        assert_eq!(
-            Theme::new(Depth::TrueColor, Colors::Terminal, Appearance::Light),
-            sixteen
-        );
-        assert_eq!(
-            Theme::new(Depth::Ansi256, Colors::Terminal, Appearance::Dark),
-            sixteen
-        );
-    }
-
-    #[test]
-    fn no_color_uses_modifiers_only() {
-        let plain = Theme::new(Depth::NoColor, Colors::Dark, Appearance::Dark);
-        for role in [
-            Role::Heading,
-            Role::Muted,
-            Role::Accent,
-            Role::Success,
-            Role::Warning,
-            Role::Error,
-            Role::Running,
-        ] {
-            let style = plain.style(role);
-            assert_eq!((style.fg, style.bg), (None, None), "{role:?} has no color");
-        }
-        for style in [
-            plain.text,
-            plain.mark,
-            plain.selection,
-            plain.selection_dim,
-            plain.backdrop,
-        ] {
-            assert_eq!((style.fg, style.bg), (None, None));
-        }
-        assert_eq!(plain.paint, None);
-        assert!(plain.selection.add_modifier.contains(Modifier::REVERSED));
-        assert!(plain.muted.add_modifier.contains(Modifier::DIM));
-        assert!(plain.error.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_follow_choice_names_macos_on_macos() {
-        assert_eq!(Colors::ALL[0], (Colors::default(), "Follow macOS"));
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn the_follow_choice_names_the_system_off_macos() {
-        assert_eq!(Colors::ALL[0], (Colors::default(), "Follow system"));
-        assert!(
-            Colors::ALL
-                .iter()
-                .all(|(_, label)| !label.contains("macOS"))
-        );
-    }
-}
+mod tests;

@@ -1,5 +1,6 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 
 use super::{Modal, Scroll};
@@ -229,4 +230,144 @@ fn a_modal_declared_four_wide_draws_nothing_in_a_wide_area() {
         top: None,
     };
     assert_draws_nothing(&narrow, 20, 10);
+}
+
+#[test]
+fn a_title_the_terminal_joins_wider_than_its_letters_still_fits_the_box() {
+    for title in [
+        "\u{2602}\u{fe0f}\u{2602}\u{fe0f}\u{2602}\u{fe0f}",
+        "a\u{2602}\u{fe0f}b",
+    ] {
+        for width in 8..=12 {
+            let area = Rect::new(0, 0, width, 6);
+            let mut buffer = Buffer::empty(area);
+            let modal = Modal {
+                width,
+                title: title.repeat(3),
+                body: vec![Line::raw("body")],
+                top: None,
+            };
+            modal.draw(&mut buffer, area, &plain(), &UNICODE);
+        }
+    }
+}
+
+fn painted() -> Theme {
+    Theme::new(Depth::TrueColor, Colors::Dark, Appearance::Dark)
+}
+
+fn small(top: Option<u16>) -> Modal {
+    Modal {
+        width: 10,
+        title: "T".to_owned(),
+        body: vec![Line::raw("row")],
+        top,
+    }
+}
+
+/// A screen with every cell already marked, so what a modal leaves or replaces shows.
+fn marked(area: Rect) -> Buffer {
+    let mut buffer = Buffer::empty(area);
+    let loud = Style::new()
+        .fg(Color::Green)
+        .add_modifier(Modifier::UNDERLINED);
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            buffer[(x, y)].set_symbol("x").set_style(loud);
+        }
+    }
+    buffer
+}
+
+#[test]
+fn the_screen_behind_is_dimmed_but_for_two_rows_at_each_end() {
+    let area = Rect::new(0, 0, 20, 9);
+    let mut buffer = marked(area);
+    small(None).draw(&mut buffer, area, &painted(), &UNICODE);
+    for (y, dimmed) in [
+        (0, false),
+        (1, false),
+        (2, true),
+        (6, true),
+        (7, false),
+        (8, false),
+    ] {
+        let cell = &buffer[(0, y)];
+        assert_eq!(cell.symbol(), "x");
+        let wanted = if dimmed {
+            painted().backdrop.fg
+        } else {
+            Some(Color::Green)
+        };
+        assert_eq!(Some(cell.fg), wanted, "row {y}");
+        assert_eq!(cell.modifier.is_empty(), dimmed, "row {y}");
+    }
+}
+
+#[test]
+fn the_box_is_centred_painted_and_answers_with_its_inside() {
+    let area = Rect::new(1, 1, 20, 9);
+    let mut buffer = marked(Rect::new(0, 0, 22, 11));
+    let theme = painted();
+    let inner = small(None).draw(&mut buffer, area, &theme, &UNICODE);
+    assert_eq!(inner, Rect::new(8, 5, 6, 1));
+    assert_eq!(buffer[(6, 4)].symbol(), "┌");
+    assert_eq!(Some(buffer[(9, 4)].fg), theme.heading.fg);
+    assert_eq!(Some(buffer[(6, 4)].fg), theme.accent.fg);
+    let blank = &buffer[(11, 5)];
+    assert_eq!(blank.symbol(), " ");
+    assert_eq!(Some(blank.bg), theme.paint.and_then(|style| style.bg));
+    assert_eq!(Some(blank.fg), theme.paint.and_then(|style| style.fg));
+    assert!(blank.modifier.is_empty());
+}
+
+#[test]
+fn a_named_top_row_is_used_until_the_box_would_leave_the_screen() {
+    let area = Rect::new(0, 0, 20, 9);
+    for (top, wanted) in [(0, 1), (2, 3), (40, 7)] {
+        let mut buffer = Buffer::empty(area);
+        let inner = small(Some(top)).draw(&mut buffer, area, &painted(), &UNICODE);
+        assert_eq!(inner.y, wanted, "top {top}");
+    }
+}
+
+#[test]
+fn hidden_rows_are_marked_in_the_muted_colour() {
+    let area = Rect::new(0, 0, 20, 6);
+    let mut buffer = Buffer::empty(area);
+    let modal = Modal {
+        body: (0..9).map(|_| Line::raw("row")).collect(),
+        ..small(None)
+    };
+    modal.draw(&mut buffer, area, &painted(), &UNICODE);
+    assert_eq!(buffer[(7, 4)].symbol(), "…");
+    assert_eq!(Some(buffer[(7, 4)].fg), painted().muted.fg);
+}
+
+#[test]
+fn a_box_too_narrow_to_draw_forgets_where_it_was_scrolled() {
+    let area = Rect::new(0, 0, 20, 6);
+    let mut buffer = Buffer::empty(area);
+    let mut scroll = Scroll::default();
+    let mut modal = Modal {
+        body: (0..9).map(|_| Line::raw("row")).collect(),
+        ..small(None)
+    };
+    modal.draw_scrolled(&mut buffer, area, &painted(), &UNICODE, &mut scroll);
+    assert!(scroll.key(&Key::End));
+    modal.width = 4;
+    let inner = modal.draw_scrolled(&mut buffer, area, &painted(), &UNICODE, &mut scroll);
+    assert_eq!(inner, Rect::new(0, 0, 0, 0));
+    assert_eq!(scroll, Scroll::default());
+}
+
+#[test]
+fn a_box_over_rows_that_were_not_dimmed_clears_what_was_there() {
+    let area = Rect::new(0, 0, 20, 9);
+    let mut buffer = marked(area);
+    small(Some(0)).draw(&mut buffer, area, &plain(), &UNICODE);
+    let cell = &buffer[(11, 1)];
+    assert_eq!(cell.symbol(), " ");
+    assert_eq!(cell.fg, Color::Reset);
+    assert!(cell.modifier.is_empty());
 }

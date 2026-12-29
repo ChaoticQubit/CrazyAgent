@@ -114,8 +114,7 @@ pub const BUNDLES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/bundles
 pub fn bundle(plugin: &str) -> Option<&'static str> {
     BUNDLES
         .iter()
-        .find(|(name, _)| *name == plugin)
-        .map(|(_, source)| *source)
+        .find_map(|&(name, source)| (name == plugin).then_some(source))
 }
 
 #[cfg(test)]
@@ -133,6 +132,12 @@ mod tests {
                 row.plugin
             );
         }
+    }
+
+    #[test]
+    fn a_plugin_that_is_not_built_has_no_bundle() {
+        assert!(bundle("no-such-plugin").is_none());
+        assert!(bundle("").is_none());
     }
 
     #[test]

@@ -191,7 +191,7 @@ impl Values {
                             ..
                         }
                     );
-                    let mut field = TextField::new("", FIELD_CHARS_MAX);
+                    let mut field = TextField::new(FIELD_CHARS_MAX);
                     if multiline {
                         field = field.multiline();
                     }

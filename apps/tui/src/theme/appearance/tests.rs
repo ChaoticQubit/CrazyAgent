@@ -328,3 +328,30 @@ fn a_real_read_answers_within_five_seconds() {
     );
     assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_planted_at_the_path_is_refused_without_waiting() {
+    let folder = tempfile::tempdir().unwrap();
+    let pipe = folder.path().join("pipe");
+    let mut maker = Command::new("/usr/bin/mkfifo");
+    maker.arg(&pipe);
+    let made = kernel_processes::spawn_gate::output(&mut maker).unwrap();
+    assert!(made.status.success());
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || send.send(read_bounded(&pipe)));
+    let answer = receive.recv_timeout(std::time::Duration::from_secs(5));
+    assert_eq!(answer, Ok(None));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_gets_no_input_and_only_its_output_is_kept() {
+    let mut asked = command("/bin/sh", &["-c", "cat; echo hidden >&2; echo seen"]);
+    assert_eq!(run(&mut asked), Some(b"seen\n".to_vec()));
+    assert_eq!(run(&mut command("/bin/sh", &["-c", "exit 3"])), None);
+    let mut child = kernel_processes::spawn_gate::spawn(&mut asked).unwrap();
+    assert!(child.stdin.is_none() && child.stderr.is_none());
+    assert!(child.stdout.is_some());
+    child.wait().unwrap();
+}

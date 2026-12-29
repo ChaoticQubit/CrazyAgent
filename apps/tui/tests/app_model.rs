@@ -474,3 +474,19 @@ fn an_ask_left_too_long_is_declined_and_an_unknown_one_is_not_taken() {
     assert_eq!(settled(&mut app), [(false, None)]);
     assert!(!app.asking());
 }
+
+#[test]
+fn a_change_to_what_a_shown_page_reads_makes_the_client_busy_again() {
+    let mut app = questions();
+    assert!(!app.busy());
+    let watches = app.watches();
+    let watched: Vec<Value> = watches
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|one| one["kinds"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert!(!watched.is_empty(), "the questions page watches something");
+    app.feed(&json!({ "link": { "state": "connected" }, "kinds": watched }));
+    assert!(app.busy());
+}

@@ -1025,3 +1025,34 @@ fn the_open_row_of_a_list_is_marked_on_its_first_line_only() {
     let rows = plain_rows(&lines(&page, 0, 1, wide(), &plain(), &UNICODE));
     assert_eq!(rows, ["\u{25b8} Main", "3 accounts", "Night work", "Spare"]);
 }
+
+#[test]
+fn markdown_with_joined_characters_is_cut_to_the_width_and_draws() {
+    let value = "\u{2602}\u{fe0f}".repeat(30);
+    let page = Page {
+        nodes: vec![markdown(&value)],
+        root: 0,
+    };
+    for budget in [3, 8, 12, 20] {
+        let drawn = lines(&page, 0, 1, budget, &plain(), &UNICODE);
+        assert!(drawn.iter().all(|line| line.width() <= budget), "{budget}");
+    }
+}
+
+#[test]
+fn a_toned_text_keeps_its_colour_on_every_line() {
+    let toned = Component::Text {
+        text: "one\ntwo".to_owned(),
+        tone: Tone::Warning,
+    };
+    let page = Page {
+        nodes: vec![node(toned, Vec::new())],
+        root: 0,
+    };
+    let theme = Theme::new(Depth::Ansi16, Colors::Dark, Appearance::Dark);
+    let drawn = lines(&page, 0, 1, wide(), &theme, &UNICODE);
+    assert_eq!(plain_rows(&drawn), ["one", "two"]);
+    for line in &drawn {
+        assert_eq!(line.spans[0].style, theme.warning);
+    }
+}
