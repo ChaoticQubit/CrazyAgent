@@ -438,6 +438,9 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-head .ui-fold > summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .frame-head .ui-fold > :not(summary) { max-height: 30vh; overflow: auto; }
 .frame-head .ui-menu { margin-left: auto; }
+.frame-head .empty-state.compact { display: flex; align-items: center; padding: var(--space-1) var(--space-2); }
+.frame-head .empty-state.compact > .icon { margin: 0; }
+.frame-head .empty-state.compact > .btn { flex: none; margin-left: auto; }
 @media (max-height: 700px) {
   .frame-head { padding-top: var(--space-2); }
   .frame-head .frame-view { min-height: 60px; }
