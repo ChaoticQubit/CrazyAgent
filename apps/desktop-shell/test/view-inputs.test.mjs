@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 const FRONTEND = new URL("../frontend/", import.meta.url);
-const { collect, firstValue, h, offeredValue, resolve, settle, tabs: tabsView } = await import(new URL("view-inputs.js", FRONTEND).href);
+const { collect, firstValue, h, offeredValue, resolve, settle, tabs: tabsView, typedIn } = await import(new URL("view-inputs.js", FRONTEND).href);
 const { view } = await import(new URL("view.js", FRONTEND).href);
 const { checkReply } = await import(new URL("sdk/ui.js", FRONTEND).href);
 const { ACTION_INPUTS_MAX, openPlugin } = await import(new URL("plugin.js", FRONTEND).href);
@@ -376,4 +376,80 @@ test("every DOM id on a page is unique and every label reference names one, for 
       if (node.attrs[name] !== undefined) assert.ok(ids.includes(node.attrs[name]), `${name} ${node.attrs[name]}`);
     }
   }
+});
+
+/** One form over the given inputs, all read by one action. Input: rows of id and kind. */
+const restartForm = (...rows) => h("form", "f", "", {
+  arg: { id: "go", inputs: rows.map(([id]) => id) },
+  kids: rows.map(([id, kind]) => h("div", id, "", { input: { id, kind, first: kind === "switch" ? "false" : "" } })),
+});
+
+/** What the fields of `after` hold when the owner set `values` in `before` and the page's plugin
+ * was started again. Inputs: both lists of rows and the values by id. */
+function restored(before, after, values) {
+  const held = new Map();
+  settle(restartForm(...before), held, "");
+  for (const [id, value] of Object.entries(values)) Object.assign(held.get(id), { value, typed: true });
+  const kept = typedIn(held, []);
+  const next = new Map();
+  settle(restartForm(...after), next, "", kept);
+  return collect(next, after.map(([id]) => id));
+}
+
+test("after a restart a question's switches come back as the owner set them", () => {
+  const rows = [0, 1, 2].map((at) => [`pick-4.1-${at}`, "switch"]);
+  const set = { "pick-4.1-2": "true" };
+  assert.deepEqual(restored(rows, rows, set), { "pick-4.1-0": "false", "pick-4.1-1": "false", "pick-4.1-2": "true" });
+});
+
+test("after a restart a value stays with the thing its id numbers", () => {
+  for (const [was, other] of [
+    ["rank-5", "rank-7"], ["reserve-5", "reserve-7"], ["rename-5", "rename-7"], ["name-5", "name-7"],
+    ["at-5-weekly", "at-7-weekly"], ["pool-1", "pool-2"], ["note-4.1", "note-4.2"],
+    ["untyped.ag-1", "untyped.ag-2"], ["body-1", "body-2"],
+  ]) {
+    assert.deepEqual(restored([[was, "field"]], [[other, "field"]], { [was]: "typed" }), { [other]: "" }, was);
+    assert.deepEqual(restored([[was, "field"]], [[was, "field"]], { [was]: "typed" }), { [was]: "typed" }, was);
+  }
+});
+
+test("after a restart a counter marked as a turn may differ, and nothing else of the id", () => {
+  for (const [was, now] of [
+    ["task.turn5", "task.turn0"], ["message.ag-1.turn2", "message.ag-1.turn0"], ["commit.turn3", "commit.turn0"],
+    ["message.turn3", "message.turn0"], ["name.turn1", "name.turn0"], ["body.turn1", "body.turn0"],
+    ["text-1.turn4", "text-1.turn0"], ["folder-path.turn2", "folder-path.turn0"],
+  ]) {
+    assert.deepEqual(restored([[was, "field"]], [[now, "field"]], { [was]: "typed" }), { [now]: "typed" }, was);
+  }
+  assert.deepEqual(restored([["text-1.turn4", "field"]], [["text-2.turn0", "field"]], { "text-1.turn4": "x" }), { "text-2.turn0": "" });
+});
+
+test("an unsaved value of one account is still kept after another account's is typed", () => {
+  const held = new Map();
+  settle(restartForm(["rank-5", "field"]), held, "");
+  Object.assign(held.get("rank-5"), { value: "2", typed: true });
+  const first = typedIn(held, []);
+  held.clear();
+  settle(restartForm(["rank-7", "field"]), held, "", first);
+  Object.assign(held.get("rank-7"), { value: "3", typed: true });
+  assert.deepEqual(typedIn(held, first).map((entry) => [entry.id, entry.value]), [["rank-5", "2"], ["rank-7", "3"]]);
+});
+
+test("only a field drops its turn counter, and a kept entry of the same id comes first", () => {
+  for (const kind of ["switch", "select", "segmented"]) {
+    const held = new Map();
+    const tree = (id) => h("form", "f", "", {
+      arg: { id: "go", inputs: [id] },
+      kids: [h("div", id, "", { input: { id, kind, first: "a", choices: [{ value: "a" }, { value: "b" }], selected: 0 } })],
+    });
+    settle(tree("on.turn1"), held, "");
+    Object.assign(held.get("on.turn1"), { value: "b", typed: true });
+    const next = new Map();
+    settle(tree("on.turn0"), next, "", typedIn(held, []));
+    assert.equal(next.get("on.turn0").value, "a", kind);
+  }
+  const entry = (id, value) => ({ id, value, first: "", kind: "field", takers: ["go"], typed: true });
+  const next = new Map();
+  settle(restartForm(["x.turn2", "field"]), next, "", [entry("x.turn1", "older"), entry("x.turn2", "its own")]);
+  assert.equal(next.get("x.turn2").value, "its own");
 });

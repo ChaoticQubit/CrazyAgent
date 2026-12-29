@@ -43,7 +43,7 @@ function pick(id: string): void {
 
 /** The form that commits the owner's uncommitted files and accepts after it. */
 function commitForm(id: string): Tree[] {
-  const field = `commit.${page.turn}`;
+  const field = `commit.turn${page.turn}`;
   return [
     text("Your uncommitted files are in the way of these changes. This commits every uncommitted file in your project folder that Git does not ignore, then accepts. Move a file Git ignores out of the folder yourself.", "muted"),
     el(
@@ -233,7 +233,7 @@ export async function act(
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");
   else if (verb === "commit" && page.blocked.id === id) {
     const kept = page.blocked.message;
-    const message = action.inputs?.[`commit.${page.turn}`] ?? "";
+    const message = action.inputs?.[`commit.turn${page.turn}`] ?? "";
     if (message.trim() === "") {
       page.problem = "Write a commit message for your files.";
       return;

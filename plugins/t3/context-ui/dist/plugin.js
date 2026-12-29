@@ -553,7 +553,7 @@ async function context(host      , project        )                {
   const tree         = [heading("Context")];
   if (held.failed !== "") tree.push(el({ kind: "notice", text: held.failed, tone: "danger" }));
   if (held.note !== "") tree.push(el({ kind: "notice", text: held.note, tone: "success" }));
-  const ids = [`name-${held.turn}`, `body-${held.turn}`];
+  const ids = [`name.turn${held.turn}`, `body.turn${held.turn}`];
   const add = el(
     { kind: "form", id: "add", label: "Add item", submit: { id: "add", inputs: ids } },
     el({ kind: "field", id: ids[0], label: "Name", value: clean(held.name), multiline: false }),
@@ -589,8 +589,8 @@ async function taken(host      , id        )                   {
 }
 
 async function add(host      , inputs                                  )                {
-  const name = (inputs[`name-${held.turn}`] ?? "").trim();
-  const body = inputs[`body-${held.turn}`] ?? "";
+  const name = (inputs[`name.turn${held.turn}`] ?? "").trim();
+  const body = inputs[`body.turn${held.turn}`] ?? "";
   held.name = name;
   held.body = body;
   if (name === "" || body.trim() === "") {
@@ -645,7 +645,7 @@ const fresh = (project               )         => ({
 let held = fresh(null);
 
 function field(turn        , at        )         {
-  return `text-${at}-${turn}`;
+  return `text-${at}.turn${turn}`;
 }
 
 function typed(inputs                                  )         {

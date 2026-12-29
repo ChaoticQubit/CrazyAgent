@@ -28,18 +28,18 @@ impl Default for Chosen {
     }
 }
 
-/// Checks a choice the page names.
+/// Checks a choice the page names. A font this system does not list, as one uninstalled since it
+/// was chosen, is drawn in the default font, with the size and colours kept.
 ///
 /// # Errors
 ///
-/// `native_terminal_style_invalid` for a font this system does not list, a size out of
-/// bounds or another word for the colours.
+/// `native_terminal_style_invalid` for a size out of bounds or another word for the colours.
 fn checked(font: &str, size: f64, colours: &str) -> Result<Chosen, &'static str> {
     let refused = "native_terminal_style_invalid";
     let font = families()
         .into_iter()
         .find(|family| *family == font)
-        .ok_or(refused)?;
+        .unwrap_or(Chosen::default().font);
     if !(FONT_PX_MIN..=FONT_PX_MAX).contains(&size) {
         return Err(refused);
     }
@@ -54,7 +54,7 @@ fn checked(font: &str, size: f64, colours: &str) -> Result<Chosen, &'static str>
 impl Chosen {
     /// The style the renderer takes for this choice.
     fn style(self) -> Result<Style, &'static str> {
-        let (family, source) = font_for(self.font)?;
+        let (family, source) = font_for(self.font).or_else(|_| font_for(Chosen::default().font))?;
         let theme = if self.light {
             light_theme()
         } else {
@@ -108,7 +108,8 @@ pub fn terminal_input(look: State<'_, Look>, typing: bool) {
     look.1.store(!typing, Ordering::Release);
 }
 
-/// Keeps a choice for every view opened later and redraws the open ones with it.
+/// Keeps a choice for every view opened later and redraws the open ones with it. Output: the
+/// font they are drawn with.
 ///
 /// # Errors
 ///
@@ -121,14 +122,14 @@ pub async fn terminal_style(
     font: String,
     size: f64,
     colours: String,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
     let chosen = checked(&font, size, &colours)?;
     let style = chosen.style()?;
     host::on_main(&app, move |_| host::style(style))
         .await
         .and_then(|done| done)?;
     *look.0.lock().unwrap_or_else(PoisonError::into_inner) = chosen;
-    Ok(())
+    Ok(chosen.font)
 }
 
 #[cfg(test)]
@@ -158,11 +159,17 @@ mod tests {
     }
 
     #[test]
+    fn a_font_this_system_does_not_list_keeps_the_size_and_colours() {
+        for font in ["Comic Sans MS", "jetbrains mono, menlo", ""] {
+            let chosen = checked(font, 16.0, "light").expect(font);
+            assert_eq!(chosen.font, "JetBrains Mono", "{font}");
+            assert_eq!((chosen.size, chosen.light), (16.0, true), "{font}");
+        }
+    }
+
+    #[test]
     fn a_choice_outside_the_lists_is_refused() {
         for (font, size, colours) in [
-            ("Comic Sans MS", 13.0, "dark"),
-            ("jetbrains mono, menlo", 13.0, "dark"),
-            ("", 13.0, "dark"),
             ("JetBrains Mono", 5.0, "dark"),
             ("JetBrains Mono", 73.0, "dark"),
             ("JetBrains Mono", f64::NAN, "dark"),

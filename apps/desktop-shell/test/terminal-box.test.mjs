@@ -36,7 +36,7 @@ const all = (node) => [node, ...node.kids.flatMap(all)];
 
 /** A window, a document with at most one terminal box, and the box's terminals. `answer` gives
  * each `terminal_open` its reply, and `listed` what the shell already holds. */
-function rig({ hash = "#/project/p1/agents", answer = null, listed = [] } = {}) {
+function rig({ hash = "#/project/p1/agents", answer = null, listed = [], typing = null } = {}) {
   const calls = [];
   const channels = [];
   let box = null;
@@ -69,6 +69,7 @@ function rig({ hash = "#/project/p1/agents", answer = null, listed = [] } = {}) 
   const invoke = async (command, args) => {
     calls.push([command, args]);
     if (command === "terminal_list") return listed;
+    if (command === "terminal_send" && typing !== null) return typing();
     if (command !== "terminal_open") return null;
     opened += 1;
     const id = args.target.terminal ?? args.target.id ?? (args.target.kind === "shell" ? `shell-${opened}` : "ag-1");
@@ -397,4 +398,91 @@ test("a box that goes away at the same address is left too", async () => {
   page.drop();
   await page.pass(3);
   assert.deepEqual(page.asked("leave"), [{ view: 1, ask: "leave" }]);
+});
+
+const fieldOf = (page) => all(page.node()).find((node) => node.tagName === "TEXTAREA");
+
+/** A rig whose sends wait until the test answers them. */
+function slowSends() {
+  const waiting = [];
+  const page = rig({ typing: () => new Promise((resolve, reject) => waiting.push({ resolve, reject })) });
+  return { page, waiting };
+}
+
+test("unsent words are still in the box after the owner leaves the page and comes back", async () => {
+  const page = rig();
+  page.show("session");
+  await page.pass(2);
+  fieldOf(page).value = "half a thought";
+  page.go("#/home");
+  page.drop();
+  await page.pass(3);
+  page.go("#/project/p1/agents");
+  page.show("session");
+  await page.pass(3);
+  assert.equal(fieldOf(page).value, "half a thought");
+});
+
+test("after a send only what was sent is taken out of the box", async () => {
+  const { page, waiting } = slowSends();
+  page.show("session");
+  await page.pass(2);
+  fieldOf(page).value = "first";
+  page.button("Send").press();
+  fieldOf(page).value = "first and then more";
+  waiting[0].resolve(null);
+  await settle();
+  assert.equal(fieldOf(page).value, "and then more");
+  page.button("Send").press();
+  fieldOf(page).value = "rewritten";
+  waiting[1].resolve(null);
+  await settle();
+  assert.equal(fieldOf(page).value, "rewritten");
+});
+
+test("a send that ends after the owner came back clears the new box and was not sent twice", async () => {
+  const { page, waiting } = slowSends();
+  page.show("session");
+  await page.pass(2);
+  fieldOf(page).value = "go on";
+  page.button("Send").press();
+  page.go("#/home");
+  page.drop();
+  await page.pass(3);
+  page.go("#/project/p1/agents");
+  page.show("session");
+  await page.pass(3);
+  assert.equal(fieldOf(page).value, "go on");
+  page.button("Send").press();
+  assert.equal(page.sent("terminal_send").length, 1);
+  waiting[0].resolve(null);
+  await settle();
+  assert.equal(fieldOf(page).value, "");
+});
+
+test("each of two terminals keeps its own words, and Send takes the one in front", async () => {
+  const listed = ["One", "Two"].map((title) => ({ terminal: title.toLowerCase(), title, project: "p1", shell: false }));
+  const waiting = [];
+  const page = rig({ listed, typing: () => new Promise((resolve) => waiting.push(resolve)) });
+  page.show("session");
+  await page.pass(3);
+  const front = async (title) => {
+    page.button(title).press();
+    await page.pass(2);
+  };
+  await front("One");
+  fieldOf(page).value = "for one";
+  await front("Two");
+  assert.equal(fieldOf(page).value, "");
+  fieldOf(page).value = "for two";
+  await front("One");
+  assert.equal(fieldOf(page).value, "for one");
+  page.button("Send").press();
+  await front("Two");
+  waiting[0](null);
+  await settle();
+  assert.equal(fieldOf(page).value, "for two", "another terminal's words are untouched");
+  await front("One");
+  assert.equal(fieldOf(page).value, "");
+  assert.deepEqual(page.sent("terminal_send").map((args) => args.text), ["for one"]);
 });

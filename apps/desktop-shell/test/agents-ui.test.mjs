@@ -99,12 +99,12 @@ test("the terminal app starts an agent without a screen, shows its transcript an
   const tui = async () => (await plugin.render({ page: "agents", target, client: "tui" })).page;
   const page = await tui();
   assert.deepEqual(boxes(page), [], "it has no terminal to draw");
-  assert.deepEqual(fieldIds(page), ["task.0"]);
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  assert.deepEqual(fieldIds(page), ["task.turn0"]);
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "Fix it" });
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.start", { project: "p1", harness: "claude-code", task: "Fix it" }]);
   const after = await tui();
   assert.ok(texts(after).includes("Done."));
-  assert.deepEqual(fieldIds(after), ["message.ag-1.0", "task.1"]);
+  assert.deepEqual(fieldIds(after), ["message.ag-1.turn0", "task.turn1"]);
   for (const want of ["stop:ag-1", "interrupt:ag-1", "given:ag-1"]) assert.ok(actions(after).includes(want), want);
 });
 
@@ -123,16 +123,16 @@ test("an empty task starts nothing, and a refused harness leaves the list", asyn
     "harness.list": ok([harness("claude-code"), harness("codex")]), "agent_desk.open": refused("agents_harness_unserved"),
   }));
   await draw(plugin);
-  await plugin.act("start", { harness: "codex", "task.0": "  " });
+  await plugin.act("start", { harness: "codex", "task.turn0": "  " });
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.open"));
   assert.ok(texts(await draw(plugin)).includes("Write what the agent should do."));
-  await plugin.act("start", { harness: "codex", "task.0": "Fix it" });
+  await plugin.act("start", { harness: "codex", "task.turn0": "Fix it" });
   const page = await draw(plugin);
   assert.ok(texts(page).includes("This build can't run that harness yet."));
   const select = page.nodes.find((node) => node.component.kind === "select").component;
   assert.deepEqual(select.choices.map((choice) => choice.value), ["claude-code"]);
-  assert.deepEqual(fieldIds(page), ["task.0"], "the typed task stays");
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  assert.deepEqual(fieldIds(page), ["task.turn0"], "the typed task stays");
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "Fix it" });
   assert.ok(texts(await draw(plugin)).includes("No harness can run agents in this build."));
 });
 
@@ -155,9 +155,9 @@ test("send, stop, interrupt, restart and the removals each call their own verb",
   }));
   await draw(plugin);
   await plugin.act("pick:ag-1");
-  assert.ok(fieldIds(await draw(plugin)).includes("message.ag-1.0"));
+  assert.ok(fieldIds(await draw(plugin)).includes("message.ag-1.turn0"));
   const rows = [
-    ["send:ag-1", { "message.ag-1.0": "go on" }, ["agent_desk.send", { id: "ag-1", text: "go on" }]],
+    ["send:ag-1", { "message.ag-1.turn0": "go on" }, ["agent_desk.send", { id: "ag-1", text: "go on" }]],
     ["stop:ag-1", {}, ["agent_desk.stop", { id: "ag-1" }]],
     ["interrupt:ag-1", {}, ["agent_desk.interrupt", { id: "ag-1" }]],
     ["restart:ag-2", {}, ["agent_desk.restart", { id: "ag-2" }]],
@@ -168,7 +168,7 @@ test("send, stop, interrupt, restart and the removals each call their own verb",
     await plugin.act(id, inputs);
     assert.deepEqual(plugin.calls.at(-1), call, id);
   }
-  assert.ok(fieldIds(await draw(plugin)).includes("message.ag-1.1"), "a sent message clears its field");
+  assert.ok(fieldIds(await draw(plugin)).includes("message.ag-1.turn1"), "a sent message clears its field");
 });
 
 test("a refused write says why until the next one passes", async () => {
@@ -269,14 +269,14 @@ test("a discarded agent offers no removal, and an unserved harness is not starte
 test("a task over the bus bound says how long it may be", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("cap_input_too_large") }));
   await draw(plugin);
-  await plugin.act("start", { harness: "claude-code", "task.0": "long" });
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "long" });
   assert.ok(texts(await draw(plugin)).includes("That text is too long. Use 8 KB or less."));
 });
 
 test("a project with more than an agent can take says what to turn off", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": rejected("agents_bundle_too_large") }));
   await draw(plugin);
-  await plugin.act("start", { harness: "claude-code", "task.0": "do" });
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "do" });
   assert.ok(texts(await draw(plugin)).includes("This project gives agents more MCP servers, skills or hooks than one agent can take. Turn some off, then start again."));
 });
 
@@ -361,11 +361,11 @@ test("a declined removal is not reported as a problem", async () => {
 test("a start refused for a missing pool says so and leads to the pools and the project", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": refused("agents_project_no_pool") }));
   await draw(plugin);
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "Fix it" });
   const page = await draw(plugin);
   assert.ok(texts(page).some((text) => text.startsWith("This project has no account pool")));
   assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings-pool:p1"));
-  await plugin.act("start", { harness: "claude-code", "task.0": " " });
+  await plugin.act("start", { harness: "claude-code", "task.turn0": " " });
   assert.ok(!actions(await draw(plugin)).includes("go:settings:pools"));
 });
 
@@ -445,14 +445,14 @@ test("a chosen file that is gone is said, and holds a start back only when no ot
   const other = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": found("/bin/claude") });
   assert.ok(texts(other).includes(swapped), JSON.stringify(texts(other)));
   assert.ok(actions(other).includes("go:settings:harnesses"));
-  assert.deepEqual(fieldIds(other), ["task.0"], "the other copy starts");
+  assert.deepEqual(fieldIds(other), ["task.turn0"], "the other copy starts");
 
   const beside = await open({ "harness.list": ok([chosen("claude-code", null), harness("codex")]), "harness.find": found() });
   assert.ok(texts(beside).includes(gone), "the harness that dropped out of the form is said");
-  assert.deepEqual(fieldIds(beside), ["task.0"]);
+  assert.deepEqual(fieldIds(beside), ["task.turn0"]);
 
   const unread = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": refused("offline") });
-  assert.deepEqual(fieldIds(unread), ["task.0"], "a read that cannot say stops nothing");
+  assert.deepEqual(fieldIds(unread), ["task.turn0"], "a read that cannot say stops nothing");
 });
 
 test("a gone file's other copy is searched for once per change of the choice", async () => {

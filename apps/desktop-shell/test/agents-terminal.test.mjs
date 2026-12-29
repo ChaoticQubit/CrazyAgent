@@ -94,12 +94,12 @@ test("a start shows the new agent's terminal at once, even before the list has i
   const made = agent("ag-9", "running", "Fix it\nand more");
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.open": ok(made), "agent_desk.list": () => only(...listed) }));
   assert.deepEqual(handles(await page(plugin)), ["session"]);
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it\nand more" });
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "Fix it\nand more" });
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.open", { project: "p1", harness: "claude-code", task: "Fix it\nand more" }]);
   const { page: after, keep } = await draw(plugin);
   assert.deepEqual(boxes(after).map((box) => [box.handle, box.title]), [["ag-9", "Fix it"]]);
   assert.deepEqual(JSON.parse(keep), ["ag-9"]);
-  assert.deepEqual(kinds(after, "field").map((field) => field.id), ["task.1"], "the typed task is gone");
+  assert.deepEqual(kinds(after, "field").map((field) => field.id), ["task.turn1"], "the typed task is gone");
   listed = [session("running"), made];
   const later = await page(plugin);
   assert.deepEqual(handles(later), ["ag-9"]);
@@ -260,7 +260,7 @@ test("a pool picked later brings the terminal with no press, and the refused sta
     "agent_desk.open": refused("agents_project_no_pool"),
   }));
   await page(plugin);
-  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  await plugin.act("start", { harness: "claude-code", "task.turn0": "Fix it" });
   const note = (drawn) => texts(drawn).some((each) => each.startsWith("This project has no account pool"));
   assert.ok(note(await page(plugin)), "a pool that serves another harness still opens the session");
   picked = false;

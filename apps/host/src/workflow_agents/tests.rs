@@ -20,7 +20,7 @@ use sdk::generated::storage::Provide as _;
 use sdk::generated::{model_store, workflow};
 
 use super::bindings::{Binding, Bindings, End};
-use super::{Agents, BINDINGS_FOLDER, Runner, Store, spawn};
+use super::{Agents, BINDINGS_FOLDER, EVERY, Runner, Store, spawn};
 use crate::agents::AgentCaps;
 use crate::agents::host::{HostAccounts, HostProjects};
 use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
@@ -656,4 +656,32 @@ fn a_run_whose_agent_is_refused_is_logged_as_failed_only() {
         logged(&rig),
         [entry("run_failed", "Planning", "Planning failed")]
     );
+}
+
+#[test]
+fn the_spawned_runner_follows_the_switches_it_is_given() {
+    let rig = Rig::new();
+    let fake = Arc::new(Fake::default());
+    rig.start("planning", &[]);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let db = crate::store::open(&rig.root).expect("a store");
+    let switches = HostSwitches::load(&db);
+    switches.switched(&Connection::open_in_memory().unwrap(), "workflow", false);
+    let working = {
+        let _inside = runtime.enter();
+        spawn(&rig.root, fake.clone(), &rig.serving, &switches).expect("the runner")
+    };
+    let early = poll_until(Instant::now() + EVERY * 3, || {
+        fake.started.load(Ordering::SeqCst) > 0
+    });
+    switches.switched(&Connection::open_in_memory().unwrap(), "workflow", true);
+    let started = poll_until(Instant::now() + WAIT, || {
+        fake.started.load(Ordering::SeqCst) == 1
+    });
+    rig.serving.stop();
+    runtime.block_on(working).expect("the runner stops");
+    assert!(!early, "an agent started with the plugin off");
+    assert!(started, "no agent started once it was on");
 }

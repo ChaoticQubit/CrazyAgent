@@ -50,7 +50,7 @@ async function printed(host: Host, agent: Agent, place: Shown, read: Map<string,
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${agent.id}.${place.turn}`;
+  const field = `message.${agent.id}.turn${place.turn}`;
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
     el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),

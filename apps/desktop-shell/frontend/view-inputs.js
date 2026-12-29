@@ -276,7 +276,7 @@ function renamed(inputs, held) {
   return found;
 }
 
-const COUNTER = /[.-]\d+$/u;
+const COUNTER = /\.turn\d+$/u;
 const TYPED_KINDS = new Set(["field", "select", "segmented", "switch"]);
 export const KEPT_TYPED_MAX = 64;
 
@@ -289,11 +289,13 @@ function usesOf(node, takers, saving) {
   for (const kid of node.kids) usesOf(kid, takers, saving);
 }
 
-/** Whether an input is one the owner filled in before: the same kind and the same name less a
- * trailing counter, read by one of the same actions. Inputs: the kept entry, the input and
+/** Whether an input is one the owner filled in before: the same kind and the same id, read by
+ * one of the same actions. A page marks a field's turn counter by ending its id in `.turn<n>`,
+ * and only that ending of a field may differ: any other number names a thing, as an account. Inputs: the kept entry, the input and
  * the actions that read it. Output: a boolean. */
 function samePlace(kept, input, takers) {
-  if (kept.kind !== input.kind || kept.id.replace(COUNTER, "") !== input.id.replace(COUNTER, "")) return false;
+  const place = (id) => (input.kind === "field" ? id.replace(COUNTER, "") : id);
+  if (kept.kind !== input.kind || place(kept.id) !== place(input.id)) return false;
   if (kept.takers.length === 0) return takers.length === 0 && kept.id === input.id;
   return takers.some((action) => kept.takers.includes(action));
 }
@@ -325,7 +327,8 @@ export function settle(tree, held, typing, kept = []) {
     invariant(!next.has(input.id), "input ids are unique");
     const old = held.get(input.id) ?? olds.get(input.id);
     const readers = takers.get(input.id) ?? [];
-    const at = kept.findIndex((entry) => samePlace(entry, input, readers));
+    const own = kept.findIndex((entry) => entry.id === input.id && samePlace(entry, input, readers));
+    const at = own < 0 ? kept.findIndex((entry) => samePlace(entry, input, readers)) : own;
     const [was] = at < 0 ? [] : kept.splice(at, 1);
     const back = was !== undefined && (was.first === input.first || (input.first === "" && was.first === was.value));
     const choice = input.kind === "select" || input.kind === "segmented";

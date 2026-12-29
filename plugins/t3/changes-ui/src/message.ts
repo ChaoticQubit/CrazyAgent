@@ -43,7 +43,7 @@ export type Draft = {
 
 export const none = (turn = 0): Draft => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "" });
 
-export const fieldId = (draft: Draft): string => `message.${draft.turn}`;
+export const fieldId = (draft: Draft): string => `message.turn${draft.turn}`;
 
 const bytes = (value: string): number => new TextEncoder().encode(value).length;
 

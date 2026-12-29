@@ -41,6 +41,10 @@ const BUSY_FOR: Duration = Duration::from_millis(500);
 const FULL_RETRIES: u32 = 500;
 const FULL_WAIT: Duration = Duration::from_millis(10);
 
+/// The rest between a message's paste and its Enter, so a program does not read the Enter as
+/// part of the paste. It is the rest CrazyAgent 2.4.4 gave.
+const ENTER_REST: Duration = Duration::from_millis(200);
+
 /// The most bytes of an id, a project or a harness name, and of a terminal's title.
 const NAME_BYTES_MAX: usize = 128;
 const TITLE_BYTES_MAX: usize = 256;
@@ -512,7 +516,9 @@ async fn type_bytes(
 /// Moves one view's terminal both ways until the view is gone: what its wire asks goes to the
 /// host, and the host's output goes to `tell`. `replayed` says the terminal was open before,
 /// so queries in what it already printed are not answered again. A program that ended or a
-/// host that was lost is told once, and nothing is read after it.
+/// host that was lost is told once, and nothing is read after it. A message's Enter follows
+/// its paste after [`ENTER_REST`]: until then what the wire asks next waits, output is still
+/// read, and a view that closes still has the Enter typed.
 pub async fn pump<F, T>(
     session: &Session,
     terminal: &str,
@@ -530,15 +536,32 @@ pub async fn pump<F, T>(
     let mut busy = Instant::now();
     let mut over = false;
     let mut lost = 0;
+    let mut entering: Option<(tokio::time::Instant, Vec<u8>)> = None;
     loop {
+        let due = entering.as_ref().map(|(at, _)| *at);
         let step = tokio::select! {
             biased;
-            asked = wire.recv() => match asked {
+            () = tokio::time::sleep_until(due.unwrap_or_else(tokio::time::Instant::now)), if due.is_some() => {
+                let (_, enter) = entering.take().expect("a due Enter is held");
+                busy = Instant::now();
+                gap = Duration::from_millis(1);
+                type_bytes(session, terminal, "input", &enter).await
+            }
+            asked = wire.recv(), if entering.is_none() => match asked {
                 None => return,
                 Some(Wire::Input(bytes)) if !over => {
                     busy = Instant::now();
                     gap = Duration::from_millis(1);
                     type_bytes(session, terminal, "input", &bytes).await
+                }
+                Some(Wire::Message { paste, enter }) if !over => {
+                    busy = Instant::now();
+                    gap = Duration::from_millis(1);
+                    let pasted = type_bytes(session, terminal, "input", &paste).await;
+                    if pasted.is_ok() {
+                        entering = Some((tokio::time::Instant::now() + ENTER_REST, enter));
+                    }
+                    pasted
                 }
                 Some(Wire::Reply(bytes)) if !over => {
                     busy = Instant::now();
@@ -592,6 +615,7 @@ pub async fn pump<F, T>(
         };
         if let Err(ending) = step {
             over = true;
+            entering = None;
             tell(Fed::Ended { view, ending }).await;
         }
     }

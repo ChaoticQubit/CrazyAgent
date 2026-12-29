@@ -98,6 +98,8 @@ static BLINKING: AtomicBool = AtomicBool::new(false);
 pub enum Wire {
     /// Bytes to type: what the owner typed or pasted.
     Input(Vec<u8>),
+    /// One message: its paste, and the Enter to type once the program has read the paste.
+    Message { paste: Vec<u8>, enter: Vec<u8> },
     /// Bytes to type by which the terminal answers a query of the program.
     Reply(Vec<u8>),
     /// The grid the view now draws.
@@ -750,9 +752,8 @@ impl Native {
             Command::PasteClipboard => owner_paste(&mut entry.pane, self.clip.read()),
             Command::Send(_) if entry.covered => return Err("native_terminal_view_covered"),
             Command::Send(text) => {
-                for bytes in entry.pane.message(&text)? {
-                    self.send(page, Wire::Input(bytes));
-                }
+                let [paste, enter] = entry.pane.message(&text)?;
+                self.send(page, Wire::Message { paste, enter });
                 self.layout(page);
                 self.tell(page);
                 return Ok(());

@@ -13,7 +13,7 @@ mod tests;
 /// owner turned off, read from `app_plugin_state` rows keyed `code:<plugin id>`. A plugin
 /// with no row is on. A row under a bare plugin id, as the 2.4.4 tables kept them, is never
 /// read. A set that could not be read answers every plugin off, as the gateway asks of a
-/// source that cannot tell. Every clone shares one set, which [`Self::reload`] replaces.
+/// source that cannot tell. Every clone shares one set, which [`Self::switched`] replaces.
 #[derive(Debug, Clone)]
 pub struct HostSwitches {
     off: Arc<RwLock<Option<BTreeSet<String>>>>,
@@ -32,11 +32,23 @@ impl HostSwitches {
         }
     }
 
-    /// Reads the off set again and replaces it for every clone. Input: a connection that
-    /// sees the committed switches.
-    pub fn reload(&self, db: &Connection) {
-        let next = Self::load(db).read().clone();
-        *self.off.write().unwrap_or_else(PoisonError::into_inner) = next;
+    /// Takes in one committed switch for every clone: reads the off set again, and when it
+    /// cannot be read keeps the set held with this one change. A set never read stays unread.
+    /// Inputs: a connection that sees the committed switches, the plugin switched and whether
+    /// it is on now.
+    pub fn switched(&self, db: &Connection, plugin: &str, on: bool) {
+        let read = registry::off_code_plugins(db);
+        let mut held = self.off.write().unwrap_or_else(PoisonError::into_inner);
+        match (read, held.as_mut()) {
+            (Ok(next), _) => *held = Some(next),
+            (Err(_), Some(off)) if on => {
+                off.remove(plugin);
+            }
+            (Err(_), Some(off)) => {
+                off.insert(plugin.to_owned());
+            }
+            (Err(_), None) => {}
+        }
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Option<BTreeSet<String>>> {

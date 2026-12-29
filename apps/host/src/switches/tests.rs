@@ -158,8 +158,36 @@ fn a_reload_reaches_every_holder_of_the_switches() {
     let held = switches.clone();
     write(&db, "code:github", false);
     assert!(held.is_on("github"));
-    switches.reload(&db);
+    switches.switched(&db, "github", false);
     assert!(!held.is_on("github"));
-    switches.reload(&Connection::open_in_memory().unwrap());
-    assert!(!held.is_on("projects"));
+}
+
+/// When the read after a switch fails, the set held stays with that one change applied, and
+/// no other plugin changes.
+#[test]
+fn a_switch_that_cannot_be_read_back_changes_only_its_plugin() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    write(&db, "code:comms", false);
+    let switches = HostSwitches::load(&db);
+    let unreadable = Connection::open_in_memory().unwrap();
+    switches.switched(&unreadable, "github", false);
+    for grant in &BUNDLED_GRANTS {
+        let off = ["comms", "github"].contains(&grant.plugin);
+        assert_eq!(switches.is_on(grant.plugin), !off, "{}", grant.plugin);
+    }
+    switches.switched(&unreadable, "comms", true);
+    assert!(switches.is_on("comms") && switches.is_on("settings-ui"));
+    assert!(!switches.is_on("github"));
+}
+
+/// A set that was never read stays unread until a read works, whatever is switched.
+#[test]
+fn a_switch_on_an_unread_set_turns_nothing_else_on() {
+    let unreadable = Connection::open_in_memory().unwrap();
+    let switches = HostSwitches::load(&unreadable);
+    switches.switched(&unreadable, "github", true);
+    for grant in &BUNDLED_GRANTS {
+        assert!(!switches.is_on(grant.plugin), "{}", grant.plugin);
+    }
 }
