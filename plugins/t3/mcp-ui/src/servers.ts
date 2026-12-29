@@ -53,11 +53,12 @@ function keys(server: Server, owned: boolean): readonly Tree[] {
 }
 
 /** What the last check found. */
-function checked(server: Server): readonly Tree[] {
+function checked(server: Server, switched: boolean): readonly Tree[] {
   const check = server.check;
   if (check === null) return [];
   if (check.running) return [text("Checking: starting the server.", "muted")];
   if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
+  if (switched) return [];
   if (check.tools.length === 0) return [text("It started and has no tools.", "muted")];
   return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted")];
 }
@@ -66,7 +67,7 @@ function checked(server: Server): readonly Tree[] {
  * can do with it. A server for every project is changed and removed in Settings only.
  * Inputs: the server, the project looked at, none in Settings, and the name of the server's
  * project when known. Output: the card. */
-export function card(server: Server, here: string | null, name?: string): Tree {
+export function card(server: Server, here: string | null, name?: string, tools: readonly Tree[] = []): Tree {
   if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
   const waiting = server.state === "needs_approval";
   const owned = here === null || server.project === here;
@@ -84,7 +85,8 @@ export function card(server: Server, here: string | null, name?: string): Tree {
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here, name),
       ...keys(server, owned),
-      ...checked(server),
+      ...checked(server, tools.length > 0),
+      ...tools,
       ...(LOOPBACK.test(server.url ?? "")
         ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),

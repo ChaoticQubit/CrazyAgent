@@ -10,10 +10,10 @@ const settings = { page: "settings", target: { kind: "none" } };
 const project = { page: "settings", target: { kind: "project", id: "p1" } };
 const served = (servers, more = {}) => loadPlugin("mcp-ui", {
   "mcp.servers": () => ok(servers), "mcp.add": ok(null), "mcp.change": ok(null), "mcp.remove": ok(null),
-  "mcp.set_on": ok(null), "mcp.approve": ok(null), ...more,
+  "mcp.set_on": ok(null), "mcp.approve": ok(null), "mcp.tools": () => ok([]), ...more,
 });
 const kinds = (reply) => reply.page.nodes.map((node) => node.component);
-const writes = (plugin) => plugin.calls.filter(([name]) => name !== "mcp.servers");
+const writes = (plugin) => plugin.calls.filter(([name]) => name !== "mcp.servers" && name !== "mcp.tools");
 
 test("a waiting server shows its full command and Approve sends exactly that text", async () => {
   const plugin = await served([command()]);
@@ -262,4 +262,30 @@ test("an approved command server can be checked, and the card shows what was fou
   assert.deepEqual(writes(plugin), [["mcp.check", { id: "docs" }]]);
   const waiting = await served([command()]);
   assert.ok(!actions((await waiting.render(settings)).page).includes("check:docs"));
+});
+
+test("each tool has a switch, app-wide or for the project looked at, and a way back", async () => {
+  const offered = [
+    { server: "crazyagent-team", name: "ask", on: true, here: null },
+    { server: "docs", name: "search", on: false, here: true },
+    { server: "docs", name: "fetch", on: false, here: null },
+  ];
+  const more = { "mcp.tools": () => ok(offered), "mcp.switch_tool": ok(null), "mcp.restore_tools": ok(null) };
+  for (const [input, scope, searchOn] of [[settings, null, false], [project, "p1", true]]) {
+    const plugin = await served([command({ state: "approved" })], more);
+    const { desktop, tui } = await plugin.renderBoth(input);
+    for (const reply of [desktop, tui]) assert.ok(texts(reply.page).includes("Built-in tools"));
+    const search = kinds(desktop).find((part) => part.id === "tool.docs.search");
+    assert.equal(search.kind.on ?? search.on, searchOn);
+    assert.ok(actions(desktop.page).includes("restore:docs"));
+    assert.ok(!actions(desktop.page).includes("restore:crazyagent-team"));
+    await plugin.act("tool:docs:fetch", { "tool.docs.fetch": "true" });
+    await plugin.act("tool:crazyagent-team:ask", { "tool.crazyagent-team.ask": "false" });
+    await plugin.act("restore:docs");
+    assert.deepEqual(writes(plugin), [
+      ["mcp.switch_tool", { server: "docs", project: scope, tool: "fetch", state: "on" }],
+      ["mcp.switch_tool", { server: "crazyagent-team", project: scope, tool: "ask", state: "off" }],
+      ["mcp.restore_tools", { server: "docs", project: scope }],
+    ]);
+  }
 });
