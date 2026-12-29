@@ -759,3 +759,46 @@ fn a_terminated_host_stops_as_it_does_when_asked() {
     assert_eq!(status.code(), Some(1), "a supervisor starts it again");
     assert!(!endpoint.exists() || std::os::unix::net::UnixStream::connect(&endpoint).is_err());
 }
+
+/// A store an earlier build left, with one account, one project and no pool, has its pool once
+/// the host serves; a pool deleted since then is not made by the next start.
+#[test]
+fn a_start_makes_the_pool_of_the_one_account_an_earlier_build_left() {
+    let (_folder, base) = fixture_base();
+    let root = state_root(&base);
+    let mut first = Host::start(&base);
+    first.serving();
+    drop(first);
+    let store = rusqlite::Connection::open(root.join(ENGINE_DATABASE)).unwrap();
+    store.busy_timeout(WAIT).unwrap();
+    store
+        .execute_batch(
+            "DROP TABLE model_first_pool; DROP TABLE model_signed_out;
+             INSERT INTO model_accounts(provider,method,name,url,model,keyed,signed_in)
+             VALUES('local','url','Here','http://127.0.0.1:9/v1','m',0,1);
+             INSERT INTO plugin_records(plugin,key,value,put_seq)
+             VALUES('projects','p/alpha',x'7b7d',1);",
+        )
+        .unwrap();
+    let held = || {
+        let sql = "SELECT group_concat(p.name || ':' || m.account || ':' || j.project)
+             FROM model_pools p JOIN model_pool_members m ON m.pool=p.id
+             JOIN model_pool_projects j ON j.pool=p.id";
+        store
+            .query_row(sql, [], |row| row.get::<_, Option<String>>(0))
+            .unwrap()
+    };
+    let mut second = Host::start(&base);
+    second.serving();
+    assert_eq!(held().as_deref(), Some("Main pool:1:alpha"));
+    drop(second);
+    store
+        .execute_batch(
+            "DELETE FROM model_pools; DELETE FROM model_pool_members;
+             DELETE FROM model_pool_projects;",
+        )
+        .unwrap();
+    let mut third = Host::start(&base);
+    third.serving();
+    assert_eq!(held(), None);
+}

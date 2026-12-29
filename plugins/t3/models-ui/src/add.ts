@@ -143,9 +143,13 @@ const doneWith = (account: bigint, name: string, line: string): Step =>
   ({ kind: "done", account, name, line, pool: { kind: "offer" } });
 
 async function pooled(host: Host, at: Extract<Step, { kind: "done" }>): Promise<readonly Tree[]> {
-  if (at.pool.kind === "offer") return [row(button("Add to a pool", "add-pool-open"))];
   if (at.pool.kind === "added") return [text(`Added to ${clean(at.pool.name)}.`, "success")];
   const read = await pools(host);
+  if (at.pool.kind === "offer") {
+    const held = read.ok ? read.value.pools.find((pool) => pool.members.includes(at.account)) : undefined;
+    return held === undefined ? [row(button("Add to a pool", "add-pool-open"))]
+      : [text(`Added to ${clean(held.name)}.`, "success")];
+  }
   if (!read.ok) return [el({ kind: "notice", text: "Couldn't load pools.", tone: "danger" })];
   const open = read.value.pools
     .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));

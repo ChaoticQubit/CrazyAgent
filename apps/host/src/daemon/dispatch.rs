@@ -25,7 +25,7 @@ use crate::context_rows::ContextRows;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::layout::installed_layout;
-use crate::model_rows::ModelRows;
+use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
@@ -58,6 +58,8 @@ mod security;
 pub(crate) use model_keys::LeftKeys;
 pub(crate) use security::{SavedKeys, Security};
 
+#[cfg(test)]
+mod first_pool_tests;
 #[cfg(test)]
 mod model_keys_tests;
 #[cfg(test)]
@@ -439,12 +441,19 @@ impl Dispatch {
             gateway = gateway.confirming(confirmed);
         }
         let host = Bound::serving(gateway.bind(plugin), &providers, &served);
+        let known = (capability == PROJECT_ADOPT)
+            .then(|| first_pool::projects(log.tx()))
+            .transpose()?;
         let output = call_wire(&host, capability, input)?;
         if capability == PROJECT_REMOVE {
-            project_policy::forget(&storage, input)?;
+            let removed = project_policy::forget(&storage, input)?;
+            first_pool::leave(log.tx(), &removed)?;
         }
-        if capability == PROJECT_ADOPT {
-            project_policy::start(&storage, &output)?;
+        if let Some(known) = known {
+            let added = project_policy::start(&storage, &output)?;
+            if !known.contains(&added) {
+                first_pool::join(log.tx(), &added)?;
+            }
         }
         Ok(output)
     }

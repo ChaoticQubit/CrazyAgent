@@ -100,6 +100,9 @@ impl model_store::Provide for ModelRows<'_> {
             .execute("DELETE FROM model_limit_reads WHERE account=?1", [account])
             .map_err(failed)?;
         self.db
+            .execute("DELETE FROM model_signed_out WHERE account=?1", [account])
+            .map_err(failed)?;
+        self.db
             .execute("DELETE FROM model_accounts WHERE seq=?1", [account])
             .map(|changed| changed == 1)
             .map_err(failed)
@@ -124,7 +127,11 @@ impl model_store::Provide for ModelRows<'_> {
 
     fn discard_pool(&self, caller: &'static str, id: String) -> Result<bool, Refusal> {
         Self::admit(caller)?;
-        self.drop_pool(&id)
+        let dropped = self.drop_pool(&id)?;
+        if dropped {
+            super::first_pool::settle(self.db)?;
+        }
+        Ok(dropped)
     }
 
     fn settings(&self, caller: &'static str) -> Result<Settings, Refusal> {

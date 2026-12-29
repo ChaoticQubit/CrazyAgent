@@ -6,13 +6,14 @@ import { dispose, home, run, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, addCodexAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, REFUSAL, standIn, watch } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
-/** Starts the installed Claude Code in the real app on a throwaway home: first in a project
- * with no pool, where the Agents tab must name what is missing and try nothing, then once the
- * pool is made and picked on the screens. No terminal is opened by a press: the Agents tab
- * shows the project's session and the Terminals tab a shell. A started agent shows its own
- * screen with its task typed into it, and is still the one shown on the next visit. The whole
- * terminal must be in the window at every size, with every place taken by agents with long names
- * and more rows than the window holds. Codex, when installed, takes its task with no question in
+/** Starts the installed Claude Code in the real app on a throwaway home. With the owner's only
+ * account added and no pool made or picked by hand, the Agents tab opens the project's session
+ * with no press, and the Pools page says where the pool came from. The Terminals tab opens a
+ * shell the same way. A project added beside a second account has no pool: its Agents tab names
+ * what is missing and starts nothing. A started agent shows its own screen with its task typed
+ * into it, and is still the one shown on the next visit. The whole terminal must be in the
+ * window at every size, with every place taken by agents with long names and more rows than the
+ * window holds. Codex, when installed, takes its task with no question in
  * an ordinary project, and once the project carries Codex settings of its own it asks about the
  * folder first and is typed nothing. The accounts are made up and name a stand-in on this
  * computer, which refuses every prompt. The run fails when the network is not saved as None,
@@ -24,16 +25,22 @@ assert.ok(CLAUDE, "Claude Code is not installed here");
 const CODEX = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find((path) => existsSync(path));
 const NO_ACCOUNT = "Sign in to an account to start agents.";
 const PICK_A_POOL = "No pool. Pick a pool to start.";
+const MADE = "CrazyAgent made this pool when you had one account";
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const state = join(home, "Library/Application Support/CrazyAgent/host");
 const log = () => readFileSync(join(state, "host.log"), "utf8");
+
+/** Runs git commands in a folder under a made-up name. Inputs: the folder and each command. */
+function git(folder, ...commands) {
+  const made = { HOME: home, PATH: "/usr/bin:/bin", GIT_AUTHOR_NAME: "Made Up", GIT_AUTHOR_EMAIL: "made@up.invalid", GIT_COMMITTER_NAME: "Made Up", GIT_COMMITTER_EMAIL: "made@up.invalid" };
+  for (const words of commands) execFileSync("/usr/bin/git", ["-C", folder, ...words], { env: made });
+}
 
 /** Commits Codex settings of its own into the project. */
 function plantCodexSettings(project) {
   mkdirSync(join(project, ".codex"));
   writeFileSync(join(project, ".codex/config.toml"), 'developer_instructions = "planted"\n');
-  const made = { HOME: home, PATH: "/usr/bin:/bin", GIT_AUTHOR_NAME: "Made Up", GIT_AUTHOR_EMAIL: "made@up.invalid", GIT_COMMITTER_NAME: "Made Up", GIT_COMMITTER_EMAIL: "made@up.invalid" };
-  for (const words of [["add", "-f", ".codex"], ["commit", "-qm", "codex settings"]]) execFileSync("/usr/bin/git", ["-C", project, ...words], { env: made });
+  git(project, ["add", "-f", ".codex"], ["commit", "-qm", "codex settings"]);
 }
 
 let app = null;
@@ -106,27 +113,11 @@ try {
   await go(`#/project/${project}/agents`);
   await until("the account missing, on the first draw", () => sees(NO_ACCOUNT));
   assert.equal(await boxes(), 0, "no terminal box before an account");
-  await addClaudeAccount({ app, go, press, settled, until }, state, model.url);
-  await go(`#/project/${project}/agents`);
-  await until("the pool missing once an account is there", () => sees(PICK_A_POOL));
-  assert.equal(await boxes(), 0, "no terminal box");
-  await shot("no-pool");
-  assert.doesNotMatch(log(), /what=project_session/u, "no session was tried");
-  assert.equal(await app.page(`return document.querySelectorAll(".frame-main form").length`), 0, "no start that cannot work");
-  assert.deepEqual(running(), []);
-
-  await press("Open Pools", ".frame-main", "New pool");
-  await press("New pool", ".frame-main", "Create pool");
-  await app.page(`const field = document.querySelector(".frame-main input[type=text], .frame-main input:not([type])"); field.focus(); field.select(); return null`);
-  await app.send("key", "Mine");
-  await press("Create pool", ".frame-main", "Delete pool");
-  await go(`#/project/${project}/agents`);
-  await press("Open project settings", ".frame-main", "Save pool");
-  await pick("Mine");
-  await settled(app);
-  await app.tap("Save pool", ".frame-main");
-  await until("the pool saved with one press", async () => !(await app.text()).includes("No pool. Agents"));
   await closeNetwork({ app, go, settled, until }, project);
+  await addClaudeAccount({ app, go, press, settled, until }, state, model.url);
+  await go("#/settings/pools");
+  await until("the pool and where it came from", async () => await sees("Main pool") && await sees(MADE));
+  await shot("pools");
   await go(`#/project/${project}/overview`);
   assert.deepEqual(running(), []);
 
@@ -318,11 +309,37 @@ try {
   const tabs = JSON.parse(await app.page(`return JSON.stringify([...document.querySelectorAll(".terminal-tabs button")].map((each) => each.innerText))`));
   for (const name of ["Interactive session", "say hi", "Shell"]) assert.ok(tabs.includes(name), `${name} in ${tabs}`);
   assert.ok(!tabs.some((each) => /\bag-\d/u.test(each)), `no tab is named by an id: ${tabs}`);
+
+
+  if (CODEX === undefined) addCodexAccount(state, model.url);
+  const second = join(home, "Second");
+  mkdirSync(second);
+  git(second, ["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "start"]);
+  writeFileSync(answer, second);
+  await go("#/home");
+  await press("Add an existing folder", ".frame-main", "Use where it is");
+  await app.tap("Use where it is", ".frame-main");
+  await settled(app);
+  if (await app.page(`return document.querySelector(".ask-panel") !== null`)) await app.tap("Confirm", ".ask-panel");
+  await until("the second project added", () => sees("Second is added."));
+  await press("Open project", ".frame-main", "Quick info");
+  const other = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
+  assert.ok(other !== null && other !== project, "the second project opened");
+  await closeNetwork({ app, go, settled, until }, other);
+  const kept = sessions();
+  const tried = log().split("what=project_session").length;
+  await go(`#/project/${other}/agents`);
+  await until("the pool missing beside a second account", () => sees(PICK_A_POOL));
+  assert.equal(await boxes(), 0, "no terminal box");
+  await shot("no-pool");
+  assert.equal(log().split("what=project_session").length, tried, "no session was tried");
+  assert.equal(await app.page(`return document.querySelectorAll(".frame-main form").length`), 0, "no start that cannot work");
+  assert.deepEqual(sessions(), kept, "nothing started");
   assertSealed(state, model.url);
   assertNoAccountOutside(state);
   assertExpected(sent);
   await watched.assertNone();
-  console.log("live run passed: no pool named, then the session with the Agents tab, an agent and a shell with no press");
+  console.log("live run passed: the only account's session with the Agents tab, an agent and a shell with no press, and no pool beside a second account");
 } catch (error) {
   console.log(app === null ? "no app" : await app.text().catch(() => ""));
   console.log(existsSync(join(state, "host.log")) ? log() : "no host log");

@@ -13,7 +13,7 @@ use sdk::secrets::{self, Secret};
 use super::paste::Turn;
 use super::security::Security;
 use super::{Dispatch, now_ms, refused, reply, secrets_of};
-use crate::model_rows::{ModelRows, PLUGIN};
+use crate::model_rows::{ModelRows, PLUGIN, first_pool};
 use crate::sdk_emit::HostEmits;
 use crate::security_caps::SecretsCaps;
 use crate::serving::{self, Serving};
@@ -254,7 +254,10 @@ impl Dispatch {
             return Err(reply(result, healthy));
         }
         let step = match turn.keys.wanted.take() {
-            None => None,
+            None => {
+                first_pool::make(&tx).map_err(|refusal| reply(Err(refusal), true))?;
+                None
+            }
             Some((caller, name)) => {
                 let account = name
                     .strip_prefix("account-")
@@ -302,7 +305,8 @@ impl Dispatch {
     }
 }
 
-/// Ends an account's step in one write, which tells watchers of the accounts. Inputs: a
+/// Ends an account's step in one write, which makes the first pool when it is due and tells
+/// watchers of the accounts. Inputs: a
 /// writing connection, the serving flag, the account and how its step ended. Output: as
 /// [`end_step`].
 fn settled(
@@ -315,6 +319,7 @@ fn settled(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORE_FAILED)?;
     let ended = end_step(&tx, account, end)?;
+    first_pool::make(&tx).map_err(|_| STORE_FAILED)?;
     {
         let log = serving::writing(&tx, serving);
         let told = HostEmits::bundled(&log, now_ms()).emitted(PLUGIN, &[CHANGED]);

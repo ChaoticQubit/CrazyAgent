@@ -364,3 +364,23 @@ fn a_spending_choice_round_trips_and_usage_reads_per_model() {
         .unwrap();
     assert_eq!(at, 5);
 }
+
+/// A pool of as many projects as a reply lists, with ids as long as a project's may be, is
+/// saved and read back whole.
+#[test]
+fn a_pool_takes_64_projects_and_the_longest_project_id() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    acting(&db, &Names::default(), |call| {
+        let save = |count: usize, length: usize| {
+            let projects: Vec<String> = (0..count).map(|at| format!("{at:0>length$}")).collect();
+            let pool = json!({"id": "p", "name": "P", "members": [], "projects": projects,
+                "strategy": null, "fallback_allowed": false});
+            let saved = call("model.save_pool", &json!({"pool": pool}).to_string());
+            (saved, pool)
+        };
+        let (_, pool) = save(64, 128);
+        assert_eq!(call("model.pools", "{}")["output"]["pools"][0], pool);
+        assert_eq!(save(1, 129).0["code"], "pool_projects_invalid");
+    });
+}

@@ -26,6 +26,7 @@ use crate::github_worker;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::limits;
+use crate::model_rows::first_pool;
 #[cfg(unix)]
 use crate::owner_auth::Identity;
 use crate::owner_auth::{Created, KEYS, KeyRoot, OwnerError, OwnerKeys, open_root};
@@ -149,6 +150,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
     };
     if let Err(refusal) = move_home::recover(&writer, layout.state_root()) {
         eprintln!("home_move_recover_failed code={}", refusal.0);
+    }
+    if let Err(refusal) = first_pool::start(&writer) {
+        eprintln!("host_first_pool_not_made {refusal:?}");
     }
     let calls = match store::open(layout.state_root()) {
         Ok(db) => db,
