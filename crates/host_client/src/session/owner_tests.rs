@@ -199,14 +199,18 @@ fn a_servers_key_is_asked_for_with_the_server_the_name_and_who_can_read_it() {
         let ask = &answer["ask"];
         assert_eq!(ask["kind"], "secret");
         assert_eq!(ask["action"], "Save a key for an MCP server");
-        assert!(ask["words"].as_str().unwrap().contains("can read"), "{ask}");
+        let words = ask["words"].as_str().unwrap();
+        assert!(
+            words.contains("can be read by the agents") && words.contains("agents never see it"),
+            "{ask}"
+        );
         assert_eq!(
             ask["rows"],
             json!([
                 ["Built-in plugin", "mcp"],
                 ["Server", "docs"],
                 ["Key name", "API_KEY"],
-                ["Runs", "/bin/docs serve"]
+                ["Command or address", "/bin/docs serve"]
             ])
         );
         assert_eq!(ask["open"], false);
