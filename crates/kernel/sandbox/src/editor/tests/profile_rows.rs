@@ -651,3 +651,70 @@ fn the_remote_settings_lock_holds_against_a_long_s_spelling() {
     assert_eq!(fs::read_dir(&machine).unwrap().count(), 1);
     crate::toolchains::remove_tmp(crate::test_hooks::STAND_IN.toolchain, &home).unwrap();
 }
+
+/// The server connects to the host's socket in its temp folder and cannot remove it, move it
+/// aside or put its own in its place, so nothing in the editor can stand between the
+/// extension and the host.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_hosts_socket_can_be_reached_and_never_replaced_by_the_ide_server() {
+    let scratch = tempfile::Builder::new()
+        .prefix("ca-ides-")
+        .tempdir_in(fs::canonicalize("/tmp").unwrap())
+        .unwrap();
+    let base = fs::canonicalize(scratch.path()).unwrap();
+    let data = base.join("data");
+    let mine = data.join(FOLDER).join("p1");
+    let build = data.join(FOLDER).join("builds").join("v1");
+    let root = base.join("project");
+    let home = mine.join("server");
+    for path in [&home, &build, &root] {
+        folder(path);
+    }
+    let tmp = crate::toolchains::make_tmp(crate::test_hooks::STAND_IN.toolchain, &home).unwrap();
+    let socket = tmp.join(BRIDGE_SOCKET);
+    let _ = fs::remove_file(&socket);
+    let _host = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
+    let grants = Grants {
+        data: &data,
+        root: &root,
+        build: &build,
+        home: &home,
+        tmp: &tmp,
+        writable: &[],
+        read_only: &[],
+        readable: &[],
+        locked: &[],
+    };
+    let profile = install(
+        &crate::test_hooks::STAND_IN,
+        &mine,
+        &grants,
+        PORT,
+        closed(),
+        &[],
+        AgentFilesRule::default(),
+    )
+    .unwrap();
+    let reach = r#"/usr/bin/perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1' "$1""#;
+    assert!(sh(&profile, reach, &socket));
+    let variant = tmp.join(BRIDGE_SOCKET.to_uppercase());
+    assert!(!sh(&profile, r#"/bin/rm -f "$1""#, &variant));
+    assert!(!sh(&profile, r#"/bin/mv "$1" "$1-aside""#, &variant));
+    assert!(!sh(&profile, r#"/bin/rm -f "$1""#, &socket));
+    assert!(!sh(&profile, r#"/bin/mv "$1" "$1-aside""#, &socket));
+    assert!(!sh(
+        &profile,
+        r#"/bin/ln -sfn /private/tmp/x "$1""#,
+        &socket
+    ));
+    assert!(!sh(&profile, r#"/bin/mv "$1" "$1-aside""#, &tmp));
+    assert!(sh(&profile, r#": > "$1-other""#, &socket));
+    let kind = std::os::unix::fs::FileTypeExt::is_socket(
+        &fs::symlink_metadata(&socket).unwrap().file_type(),
+    );
+    crate::toolchains::remove_tmp(crate::test_hooks::STAND_IN.toolchain, &home).unwrap();
+    assert!(kind);
+    let text = fs::read_to_string(&profile).unwrap();
+    assert!(!text.contains("owner\\.sock"), "{text}");
+}

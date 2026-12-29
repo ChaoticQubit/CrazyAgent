@@ -536,6 +536,30 @@ pub trait Host {
     /// Calls editor.spawn (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn editor_spawn(&self, launch: editor::EditorLaunch) -> Result<u32, Refusal>;
 
+    /// Calls editor.extensions (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_extensions(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<editor::Extensions, Refusal>;
+
+    /// Calls editor.approve_extension (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_approve_extension(
+        &self,
+        project: alloc::string::String,
+        id: alloc::string::String,
+        version: alloc::string::String,
+    ) -> Result<editor::Extension, Refusal>;
+
+    /// Calls editor.run_mode (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_run_mode(&self, project: alloc::string::String) -> Result<editor::RunMode, Refusal>;
+
+    /// Calls editor.save_run_mode (editor.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_save_run_mode(
+        &self,
+        project: alloc::string::String,
+        mode: editor::RunMode,
+    ) -> Result<(), Refusal>;
+
     /// Calls events.read (events.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn events_read(
         &self,

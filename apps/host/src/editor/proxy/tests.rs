@@ -2,34 +2,66 @@ use super::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
 const WORKSPACE: &str = "/p q/crazyagent.code-workspace";
 const OPENED: &str = "workspace=%2Fp+q%2Fcrazyagent.code-workspace";
 const TOKEN: &str = "0123456789abcdef";
-const PAGE: &str =
-    "<meta id=\"vscode-workbench-web-configuration\" data-settings=\"{&quot;a&quot;:1}\">";
+const OTHERS: &str = "fedcba9876543210";
+const PAGE: &str = "<meta id=\"vscode-workbench-web-configuration\" data-settings=\"{&quot;a&quot;:&quot;b&amp;c&quot;}\">";
 
+/// A proxy before a stand-in server that keeps every request it hears whole, answers an
+/// upgrade by echoing and anything else with `answer`.
 struct Stand {
     port: u16,
     seen: Arc<Mutex<Vec<String>>>,
     held: Arc<AtomicBool>,
+    answer: Arc<Mutex<String>>,
     folder: tempfile::TempDir,
+}
+
+fn html(fields: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: script-src 'self'; Connect-Src *\r\n{fields}Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Reads one request: its head and as many body bytes as the head states.
+async fn heard(stream: &mut TcpStream) -> Option<String> {
+    let mut text = Vec::new();
+    while !text.ends_with(b"\r\n\r\n") {
+        text.push(stream.read_u8().await.ok()?);
+    }
+    let head = String::from_utf8(text).unwrap();
+    let length = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, value)| value.parse().unwrap());
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await.ok()?;
+    Some(head + &String::from_utf8(body).unwrap())
 }
 
 async fn stand_in() -> (Stand, tokio::task::JoinSet<()>) {
     let bind = || kernel_processes::spawn_gate::bind_tcp(("127.0.0.1", 0));
     let (front, back) = (bind().await.unwrap(), bind().await.unwrap());
-    let port = front.local_addr().unwrap().port();
-    let upstream = back.local_addr().unwrap().port();
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    let held = Arc::new(AtomicBool::new(true));
     let folder = tempfile::tempdir().unwrap();
     std::fs::write(folder.path().join("fake.html"), "fake").unwrap();
     std::os::unix::fs::symlink("/etc/hosts", folder.path().join("index.html")).unwrap();
-    let asked = Arc::clone(&held);
+    let stand = Stand {
+        port: front.local_addr().unwrap().port(),
+        seen: Arc::default(),
+        held: Arc::new(AtomicBool::new(true)),
+        answer: Arc::new(Mutex::new(html("", PAGE))),
+        folder,
+    };
+    let asked = Arc::clone(&stand.held);
     let site = Site {
-        port,
-        upstream,
-        pre: folder.path().to_path_buf(),
+        port: stand.port,
+        upstream: back.local_addr().unwrap().port(),
+        pre: stand.folder.path().to_path_buf(),
         token: TOKEN.into(),
         workspace: WORKSPACE.into(),
         defaults: serde_json::json!({ "k": "<v>" }),
@@ -37,54 +69,60 @@ async fn stand_in() -> (Stand, tokio::task::JoinSet<()>) {
     };
     let mut tasks = tokio::task::JoinSet::new();
     tasks.spawn(serve(front, site));
-    let heard = Arc::clone(&seen);
+    let (seen, answer) = (Arc::clone(&stand.seen), Arc::clone(&stand.answer));
     tasks.spawn(async move {
         loop {
             let (mut stream, _) = kernel_processes::spawn_gate::accept_tcp(&back)
                 .await
                 .unwrap();
-            let Ok((head, _)) = read_head(&mut stream).await else {
+            let Some(request) = heard(&mut stream).await else {
                 continue;
             };
-            heard.lock().unwrap().push(String::from_utf8(head).unwrap());
-            let reply = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: script-src 'self'; connect-src *\r\nContent-Length: {}\r\n\r\n{PAGE}",
-                PAGE.len()
-            );
-            send(stream, reply.as_bytes()).await;
+            let upgrade = request.contains("pgrade: websocket\r\n");
+            seen.lock().unwrap().push(request);
+            if upgrade {
+                let hello = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+                stream.write_all(hello).await.unwrap();
+                let mut word = [0; 4];
+                stream.read_exact(&mut word).await.unwrap();
+                word.reverse();
+                stream.write_all(&word).await.unwrap();
+            } else {
+                let reply = answer.lock().unwrap().clone();
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
         }
     });
-    let stand = Stand {
-        port,
-        seen,
-        held,
-        folder,
-    };
     (stand, tasks)
 }
 
+fn cookie(port: u16, token: &str) -> String {
+    format!("vscode-tkn-{port}={token}")
+}
+
 impl Stand {
-    async fn ask(&self, head: &str) -> String {
+    async fn ask(&self, request: &str) -> String {
         let mut stream = kernel_processes::spawn_gate::connect_tcp(("127.0.0.1", self.port))
             .await
             .unwrap();
-        stream.write_all(head.as_bytes()).await.unwrap();
+        let request = request.replace("PORT", &self.port.to_string());
+        stream.write_all(request.as_bytes()).await.unwrap();
         let mut reply = Vec::new();
         let _ = stream.read_to_end(&mut reply).await;
         String::from_utf8(reply).unwrap()
     }
 
-    async fn get(&self, target: &str, host: &str, extra: &str) -> String {
-        let host = host.replace("PORT", &self.port.to_string());
+    /// A request of a signed-in page, with more fields and a body.
+    async fn page(&self, line: &str, more: &str) -> String {
+        let cookie = cookie(self.port, TOKEN);
         self.ask(&format!(
-            "GET {target} HTTP/1.1\r\nHost: {host}\r\n{extra}\r\n"
+            "{line} HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\nCookie: other=1; {cookie}\r\n{more}"
         ))
         .await
     }
 
-    async fn page(&self, target: &str) -> String {
-        let cookie = format!("Cookie: other=1; vscode-tkn={TOKEN}\r\n");
-        self.get(target, "127.0.0.1:PORT", &cookie).await
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
     }
 }
 
@@ -102,81 +140,283 @@ fn run(test: impl Future<Output = ()>) {
 }
 
 #[test]
-fn no_token_another_host_or_another_workspace_is_refused() {
+fn an_unsound_or_foreign_request_is_refused_and_never_reaches_the_server() {
     run(async {
         let (stand, _tasks) = stand_in().await;
-        let pinned = format!("/?{OPENED}");
-        let none = stand.get(&pinned, "127.0.0.1:PORT", "").await;
-        let wrong = stand
-            .get("/?tkn=0123456789abcdee", "127.0.0.1:PORT", "")
-            .await;
-        let cookie = format!("Cookie: vscode-tkn={TOKEN}\r\n");
-        let other = stand.get(&pinned, "evil.localhost:PORT", &cookie).await;
-        let two = stand
-            .get(&pinned, "127.0.0.1:PORT", "Host: example.invalid\r\n")
-            .await;
-        assert_eq!(
-            [&none, &wrong, &other, &two].map(|reply| status(reply).to_owned()),
-            ["403", "403", "403", "400"]
+        let own = format!(
+            "Host: 127.0.0.1:PORT\r\nCookie: {}\r\n",
+            cookie(stand.port, TOKEN)
         );
-        for target in ["/", "/?folder=%2Fetc", "/?workspace=%2Fother"] {
-            let reply = stand.page(target).await;
-            assert_eq!(status(&reply), "302", "{target}");
-            assert!(
-                reply.contains(&format!("Location: /?{OPENED}\r\n")),
-                "{reply}"
-            );
+        let view = format!("Host: {}.localhost:PORT\r\n", "a1".repeat(26));
+        let upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\n";
+        let rows = [
+            ("400", format!("get /x HTTP/1.1\r\n{own}\r\n")),
+            ("400", format!("GET x HTTP/1.1\r\n{own}\r\n")),
+            ("400", format!("GET /x y HTTP/1.1\r\n{own}\r\n")),
+            ("400", format!("GET /x HTTP/2.0\r\n{own}\r\n")),
+            ("400", format!("GET /x HTTP/1.1\r\n{own} folded\r\n\r\n")),
+            ("400", format!("GET /x HTTP/1.1\r\n{own}a b: 1\r\n\r\n")),
+            ("400", format!("GET /x HTTP/1.1\r\n{own}a: 1\n2\r\n\r\n")),
+            ("400", format!("GET /x HTTP/1.1\r\n{own}a: \u{1}\r\n\r\n")),
+            (
+                "400",
+                format!("GET /x HTTP/1.1\r\n{own}{}\r\n", "a: 1\r\n".repeat(127)),
+            ),
+            ("400", "GET /x HTTP/1.1\r\n\r\n".to_owned()),
+            (
+                "400",
+                format!("GET /x HTTP/1.1\r\n{own}Host: example.invalid\r\n\r\n"),
+            ),
+            (
+                "403",
+                format!(
+                    "GET /x HTTP/1.1\r\n{}\r\n",
+                    own.replace("127.0.0.1", "evil.localhost")
+                ),
+            ),
+            (
+                "403",
+                format!("GET /x HTTP/1.1\r\n{}\r\n", own.replace("PORT", "1")),
+            ),
+            (
+                "403",
+                "GET /x HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n".to_owned(),
+            ),
+            (
+                "403",
+                format!("GET /x?tkn={OTHERS} HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n"),
+            ),
+            (
+                "411",
+                format!("POST /x HTTP/1.1\r\n{own}Transfer-Encoding: chunked\r\n\r\n"),
+            ),
+            (
+                "400",
+                format!("POST /x HTTP/1.1\r\n{own}Content-Length: +5\r\n\r\n"),
+            ),
+            (
+                "400",
+                format!("POST /x HTTP/1.1\r\n{own}Content-Length: 1\r\nContent-Length: 1\r\n\r\n1"),
+            ),
+            (
+                "413",
+                format!("POST /x HTTP/1.1\r\n{own}Content-Length: 67108865\r\n\r\n"),
+            ),
+            (
+                "400",
+                format!("GET / HTTP/1.1\r\n{own}Content-Length: 1\r\n\r\n1"),
+            ),
+            (
+                "404",
+                format!("GET /stable-abc/?folder=%2F HTTP/1.1\r\n{own}\r\n"),
+            ),
+            ("400", format!("POST /x HTTP/1.1\r\n{own}{upgrade}\r\n")),
+            (
+                "403",
+                format!("GET /x HTTP/1.1\r\n{own}{upgrade}Origin: http://127.0.0.1:1\r\n\r\n"),
+            ),
+            ("405", format!("POST /fake.html HTTP/1.1\r\n{view}\r\n")),
+            ("404", format!("GET / HTTP/1.1\r\n{view}\r\n")),
+            ("404", format!("GET /index.html HTTP/1.1\r\n{view}\r\n")),
+            ("404", format!("GET /etc/hosts HTTP/1.1\r\n{view}\r\n")),
+            (
+                "403",
+                format!(
+                    "GET /fake.html HTTP/1.1\r\n{}\r\n",
+                    view.replace("a1a1", "a1")
+                ),
+            ),
+            (
+                "403",
+                format!(
+                    "GET /fake.html HTTP/1.1\r\n{}\r\n",
+                    view.replace("a1", "z1")
+                ),
+            ),
+        ];
+        for (expected, request) in rows {
+            let reply = stand.ask(&request).await;
+            assert_eq!(status(&reply), expected, "{request}");
         }
-        let both = stand.page(&format!("/?{OPENED}&folder=%2Fetc")).await;
-        assert_eq!(status(&both), "302");
-        assert_eq!(status(&stand.page("/stable-abc/?folder=%2F").await), "404");
-        assert!(stand.seen.lock().unwrap().is_empty());
+        assert_eq!(stand.seen(), Vec::<String>::new());
     });
 }
 
 #[test]
-fn the_token_opens_the_workspace_page_with_a_tighter_policy() {
+fn a_request_passes_with_its_body_and_only_this_editors_token() {
+    run(async {
+        let (stand, _tasks) = stand_in().await;
+        let foreign = cookie(1, OTHERS);
+        let more = format!(
+            "Cookie: {foreign}; vscode-tkn={OTHERS}\r\nTE: trailers\r\nX-Kept: a: b\r\nContent-Length: 4\r\n\r\nbodyextra"
+        );
+        *stand.answer.lock().unwrap() = "HTTP/1.1 204 No Content\r\n\r\n".to_owned();
+        let reply = stand.page("POST /x?a=1", &more).await;
+        assert_eq!(reply, "HTTP/1.1 204 No Content\r\n\r\n");
+        let seen = stand.seen()[0].to_ascii_lowercase();
+        assert!(seen.starts_with("post /x?a=1 http/1.1\r\n"), "{seen}");
+        assert!(seen.ends_with("\r\n\r\nbody"), "{seen}");
+        assert!(seen.contains("\r\nx-kept: a: b\r\n"), "{seen}");
+        assert!(seen.contains("\r\nconnection: close\r\n"), "{seen}");
+        assert!(!seen.contains("\r\nte:"), "{seen}");
+        assert!(seen.contains("other=1"), "{seen}");
+        assert!(seen.contains(&format!("vscode-tkn={TOKEN}")), "{seen}");
+        assert!(!seen.contains(OTHERS), "{seen}");
+    });
+}
+
+#[test]
+fn a_websocket_needs_the_token_and_carries_both_ways() {
+    run(async {
+        let (stand, _tasks) = stand_in().await;
+        let origin = "Origin: http://127.0.0.1:PORT\r\n";
+        let more = format!("Upgrade: websocket\r\nConnection: Upgrade\r\n{origin}\r\nping");
+        let refused = stand
+            .ask(&format!(
+                "GET /s?reconnection=1 HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n{more}"
+            ))
+            .await;
+        assert_eq!(status(&refused), "403");
+        assert!(stand.seen().is_empty());
+        let carried = stand.page("GET /s?reconnection=1", &more).await;
+        assert_eq!(status(&carried), "101");
+        assert!(carried.ends_with("\r\n\r\ngnip"), "{carried}");
+        assert!(stand.seen()[0].contains(&format!("vscode-tkn={TOKEN}")));
+    });
+}
+
+#[test]
+fn the_token_in_the_address_becomes_a_cookie_of_this_port() {
     run(async {
         let (stand, _tasks) = stand_in().await;
         let first = stand
-            .get(&format!("/?tkn={TOKEN}"), "127.0.0.1:PORT", "")
+            .ask(&format!(
+                "GET /?tkn={TOKEN}&folder=%2Fetc HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n\r\n"
+            ))
             .await;
-        assert!(first.contains(&format!("Location: /?tkn={TOKEN}&{OPENED}\r\n")));
-        let reply = stand.page(&format!("/?{OPENED}")).await;
-        assert_eq!(status(&reply), "200");
-        assert!(reply.contains(&format!(
-            "&quot;webviewEndpoint&quot;:&quot;http://{{{{uuid}}}}.localhost:{}/&quot;",
-            stand.port
-        )));
-        assert!(reply.contains("&quot;k&quot;:&quot;&lt;v&gt;&quot;"));
-        assert!(reply.contains(&format!("connect-src 'self' ws://127.0.0.1:{}", stand.port)));
-        assert!(reply.contains("script-src 'self'"));
-        assert!(!reply.contains("connect-src *"));
-        let sent = stand.seen.lock().unwrap()[0].clone();
-        assert!(sent.starts_with(&format!("GET /?{OPENED} HTTP/1.0\r\n")));
+        assert_eq!(status(&first), "302");
+        let fields = first.to_ascii_lowercase();
+        assert!(
+            fields.contains(&format!("\r\nlocation: /?{OPENED}\r\n").to_ascii_lowercase()),
+            "{first}"
+        );
+        assert!(
+            fields.contains(&format!(
+                "\r\nset-cookie: {}; path=/; httponly; samesite=lax\r\n",
+                cookie(stand.port, TOKEN)
+            )),
+            "{first}"
+        );
+        for target in ["/", "/?folder=%2Fetc", "/?workspace=%2Fother"] {
+            let reply = stand.page(&format!("GET {target}"), "\r\n").await;
+            assert_eq!(status(&reply), "302", "{target}");
+        }
+        let both = format!("GET /?{OPENED}&folder=%2Fetc");
+        assert_eq!(status(&stand.page(&both, "\r\n").await), "302");
+        assert!(stand.seen().is_empty());
     });
 }
 
 #[test]
-fn a_webview_host_gets_the_webview_files_and_nothing_else() {
+fn two_editors_in_one_browser_stay_signed_in() {
+    run(async {
+        let (one, _first) = stand_in().await;
+        let (two, _second) = stand_in().await;
+        let both = format!(
+            "Cookie: {}; {}\r\n",
+            cookie(one.port, TOKEN),
+            cookie(two.port, TOKEN)
+        );
+        let foreign = format!("Cookie: {}\r\n", cookie(two.port, TOKEN));
+        for stand in [&one, &two] {
+            let ask = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n{both}\r\n");
+            assert_eq!(status(&stand.ask(&ask).await), "200");
+        }
+        let ask = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:PORT\r\n{foreign}\r\n");
+        assert_eq!(status(&one.ask(&ask).await), "403");
+    });
+}
+
+#[test]
+fn the_workspace_page_gets_its_settings_and_a_tighter_policy() {
     run(async {
         let (stand, _tasks) = stand_in().await;
-        let host = format!("{}.localhost:PORT", "a1".repeat(26));
-        let fake = stand.get("/fake.html?x=1", &host, "").await;
-        assert!(fake.ends_with("\r\n\r\nfake"));
-        for target in [
-            "/index.html",
-            "/",
-            "/vscode-remote-resource?path=/etc/hosts",
+        let ask = format!("GET /?{OPENED}");
+        let reply = stand
+            .page(&ask, "Accept-Encoding: gzip\r\nRange: bytes=0-1\r\n\r\n")
+            .await;
+        assert_eq!(status(&reply), "200");
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("content-length: {}", body.len())),
+            "{head}"
+        );
+        let settings = body
+            .split_once("data-settings=\"")
+            .and_then(|(_, rest)| rest.strip_suffix("\">"))
+            .unwrap()
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&");
+        assert_eq!(
+            serde_json::from_str::<Value>(&settings).unwrap(),
+            serde_json::json!({
+                "a": "b&c",
+                "webviewEndpoint": format!("http://{{{{uuid}}}}.localhost:{}/", stand.port),
+                "configurationDefaults": { "k": "<v>" },
+                "connectionToken": TOKEN,
+            })
+        );
+        assert!(head.contains(&format!("connect-src 'self' ws://127.0.0.1:{}", stand.port)));
+        assert!(head.contains("script-src 'self'"));
+        assert!(!head.contains("Connect-Src *"));
+        let sent = stand.seen()[0].to_ascii_lowercase();
+        assert!(sent.starts_with(&format!("get /?{OPENED} http/1.0\r\n").to_ascii_lowercase()));
+        assert!(!sent.contains("accept-encoding") && !sent.contains("range:"));
+    });
+}
+
+#[test]
+fn a_page_that_cannot_be_dressed_is_a_bad_gateway() {
+    run(async {
+        let (stand, _tasks) = stand_in().await;
+        let other = "HTTP/1.1 304 Not Modified\r\nETag: 1\r\n\r\n".to_owned();
+        for (expected, answer) in [
+            ("502", html("", "<p>no configuration</p>")),
+            ("502", html("", &format!("{PAGE}{PAGE}"))),
+            ("502", html("Content-Encoding: gzip\r\n", PAGE)),
+            ("502", html("Transfer-Encoding: chunked\r\n", PAGE)),
+            ("502", "HTTP/1.1 200 OK\r\n".to_owned()),
+            ("304", other),
         ] {
-            assert_eq!(
-                status(&stand.get(target, &host, "").await),
-                "404",
-                "{target}"
-            );
+            *stand.answer.lock().unwrap() = answer.clone();
+            let reply = stand.page(&format!("GET /?{OPENED}"), "\r\n").await;
+            assert_eq!(status(&reply), expected, "{answer}");
         }
-        assert!(stand.seen.lock().unwrap().is_empty());
-        drop(stand.folder);
+    });
+}
+
+#[test]
+fn a_webview_host_gets_a_webview_file_with_no_token() {
+    run(async {
+        let (stand, _tasks) = stand_in().await;
+        let host = format!("Host: {}.localhost:PORT\r\n\r\n", "a1".repeat(26));
+        let fake = stand
+            .ask(&format!("GET /fake.html?x=1 HTTP/1.1\r\n{host}"))
+            .await;
+        assert!(fake.ends_with("\r\n\r\nfake"), "{fake}");
+        assert!(
+            fake.to_ascii_lowercase()
+                .contains("\r\nx-content-type-options: nosniff\r\n")
+        );
+        let head = stand
+            .ask(&format!("HEAD /fake.html HTTP/1.1\r\n{host}"))
+            .await;
+        assert_eq!(status(&head), "200");
+        assert!(head.ends_with("\r\n\r\n"), "{head}");
+        assert!(stand.seen().is_empty());
     });
 }
 
@@ -185,20 +425,14 @@ fn nothing_is_sent_once_the_port_is_no_longer_the_servers() {
     run(async {
         let (stand, _tasks) = stand_in().await;
         stand.held.store(false, Ordering::SeqCst);
-        assert_eq!(status(&stand.page("/static/a.js").await), "502");
-        assert_eq!(status(&stand.page(&format!("/?{OPENED}")).await), "502");
-        let own = format!(
-            "Cookie: vscode-tkn={TOKEN}\r\nUpgrade: websocket\r\nOrigin: http://127.0.0.1:{}\r\n",
-            stand.port
-        );
-        assert_eq!(status(&stand.get("/", "127.0.0.1:PORT", &own).await), "502");
-        let foreign = format!(
-            "Cookie: vscode-tkn={TOKEN}\r\nUpgrade: websocket\r\nOrigin: http://127.0.0.1:1\r\n"
-        );
-        assert_eq!(
-            status(&stand.get("/", "127.0.0.1:PORT", &foreign).await),
-            "403"
-        );
-        assert!(stand.seen.lock().unwrap().iter().all(String::is_empty));
+        let upgrade = "Upgrade: websocket\r\nOrigin: http://127.0.0.1:PORT\r\n\r\n";
+        for (line, more) in [
+            ("GET /static/a.js", "\r\n"),
+            (&format!("GET /?{OPENED}"), "\r\n"),
+            ("GET /s", upgrade),
+        ] {
+            assert_eq!(status(&stand.page(line, more).await), "502", "{line}");
+        }
+        assert!(stand.seen().is_empty());
     });
 }

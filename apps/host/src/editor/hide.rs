@@ -1,5 +1,3 @@
-use std::fs;
-use std::io::{Read, Write};
 use std::path::Path;
 
 /// Where the bundle sits below a build.
@@ -84,54 +82,59 @@ pub(crate) const EDITS: [(&str, &str, &str); 21] = [
     ),
 ];
 
-/// The bundle's text with every edit made. Input: the text. Output: the new text, or none
-/// when an anchor is missing or repeated or its text does not follow it closely.
-pub fn hidden(bundle: &str) -> Option<String> {
-    let mut text = bundle.to_owned();
-    for (anchor, from, to) in EDITS {
-        let mut found = text.match_indices(anchor);
-        let (at, _) = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
-        let start = at + anchor.len();
-        let end = text.len().min(start + REACH + from.len());
-        let offset = text.as_bytes()[start..end]
-            .windows(from.len())
-            .position(|window| window == from.as_bytes())?;
-        text.replace_range(start + offset..start + offset + from.len(), to);
-    }
-    Some(text)
+/// One edit found in a bundle: the byte it starts at, how many it takes out and what it puts
+/// there.
+struct Cut {
+    at: usize,
+    out: usize,
+    put: &'static str,
 }
 
-/// Rewrites a build's bundle with [`hidden`], into a new file renamed over it, so a link at
-/// either name is never written through. Input: the build's root.
+impl Cut {
+    fn find(bundle: &str, (anchor, from, to): (&str, &str, &'static str)) -> Option<Self> {
+        let (before, after) = bundle.split_once(anchor)?;
+        let gap = after.find(from).filter(|gap| *gap <= REACH)?;
+        (!after.contains(anchor)).then_some(Self {
+            at: before.len() + anchor.len() + gap,
+            out: from.len(),
+            put: to,
+        })
+    }
+}
+
+/// The bundle's text with every edit made. Each edit is looked up in the text as given and
+/// the pieces between them are joined once. Input: the text. Output: the new text, or none
+/// when an anchor is missing or repeated, its text does not follow it closely or two edits
+/// meet.
+pub fn hidden(bundle: &str) -> Option<String> {
+    let cuts: Option<Vec<Cut>> = EDITS.iter().map(|edit| Cut::find(bundle, *edit)).collect();
+    let mut cuts = cuts?;
+    cuts.sort_by_key(|cut| cut.at);
+    let mut pieces = Vec::with_capacity(2 * cuts.len() + 1);
+    let mut from = 0;
+    for cut in cuts {
+        pieces.extend([bundle.get(from..cut.at)?, cut.put]);
+        from = cut.at + cut.out;
+    }
+    pieces.push(&bundle[from..]);
+    Some(pieces.concat())
+}
+
+/// Replaces a build's bundle with its [`hidden`] text. Input: the build's root.
 ///
 /// # Errors
 ///
 /// `editor_build_patch_failed`, with the bundle as it was, for a bundle that is no plain file,
 /// is too large or lacks an edit's place.
 pub fn apply(root: &Path) -> Result<(), &'static str> {
-    const FAILED: &str = "editor_build_patch_failed";
-    let path = root.join(BUNDLE);
-    let found = fs::symlink_metadata(&path).map_err(|_| FAILED)?;
-    if !found.is_file() || found.len() > BUNDLE_BYTES_MAX {
-        return Err(FAILED);
-    }
-    let mut text = String::new();
-    fs::File::open(&path)
-        .and_then(|file| file.take(BUNDLE_BYTES_MAX).read_to_string(&mut text))
-        .map_err(|_| FAILED)?;
-    let text = hidden(&text).ok_or(FAILED)?;
-    let staged = path.with_extension("js.hiding");
-    let _ = fs::remove_file(&staged);
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| fs::rename(&staged, &path))
-        .map_err(|_| FAILED)
+    let bundle = root.join(BUNDLE);
+    let edited = super::plain(&bundle, BUNDLE_BYTES_MAX).and_then(|bytes| {
+        let text = String::from_utf8(bytes).map_err(std::io::Error::other)?;
+        let text = hidden(&text).ok_or(std::io::ErrorKind::InvalidData)?;
+        let folder = bundle.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+        super::replace(folder, &bundle, text.as_bytes())
+    });
+    edited.map_err(|_| "editor_build_patch_failed")
 }
 
 #[cfg(test)]

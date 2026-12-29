@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use sdk::Refusal;
@@ -8,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::build::{self, Builds, Pin, State};
-use super::server::{Launch, Policy, Servers, Timing};
+use super::server::{Launch, Policy, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
 use crate::layout::HOST_HOOKS;
@@ -44,7 +43,11 @@ pub struct EditorHost {
 impl EditorHost {
     /// The editor under one state root, which starts nothing until asked. Input: the root.
     pub fn new(state: &Path) -> Self {
-        Self::with(state, build::pinned(), Timing::default())
+        Self::with(
+            state,
+            pin_where(kernel_sandbox::editor::qualified()),
+            Timing::default(),
+        )
     }
 
     fn with(state: &Path, pin: Result<Pin, &'static str>, timing: Timing) -> Self {
@@ -79,16 +82,18 @@ impl EditorHost {
             }
             Action::Open { project } => {
                 let pin = self.pin.clone()?;
-                let (root, policy) = self.saved(&project)?;
+                let (policy, root) = self.saved(&project)?;
                 let build = self.builds.root(&pin).ok_or("editor_build_missing")?;
-                let info = self.servers.open(&Launch {
+                let launch = Launch {
                     agents: agents
                         .map_or_else(Vec::new, |agents| sections(agents, &project, &root)),
                     project,
                     root,
                     build,
                     policy,
-                })?;
+                };
+                let saved = || self.saved(&launch.project).ok();
+                let info = self.servers.open(&launch, &saved)?;
                 Ok(json!({
                     "address": info.address,
                     "webview_port": info.port,
@@ -118,12 +123,12 @@ impl EditorHost {
         let saved = self.saved(project).ok();
         let saved = saved
             .as_ref()
-            .map(|(root, policy)| (*policy, root.as_path()));
+            .map(|(policy, root)| (*policy, root.as_path()));
         self.servers.touch(project, saved, used)
     }
 
     /// A project's folder and editor policy as the host's records say them now.
-    fn saved(&self, project: &str) -> Result<(PathBuf, Policy), String> {
+    fn saved(&self, project: &str) -> Result<(Policy, PathBuf), String> {
         let code = |refusal: Refusal| match refusal {
             Refusal::Failed { code } | Refusal::Rejected { code } => code,
             _ => "editor_project_unreadable".to_owned(),
@@ -131,7 +136,7 @@ impl EditorHost {
         let mut db = store::reader(&self.state).map_err(|_| "editor_project_unreadable")?;
         let tx = db.transaction().map_err(|_| "editor_project_unreadable")?;
         let log = HostLog::reading(&tx);
-        let storage = StorageCaps::new(&log, now_ms());
+        let storage = StorageCaps::new(&log, 0);
         let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
         let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
         let saved = paths.policy();
@@ -141,11 +146,12 @@ impl EditorHost {
             hooks: saved.ide_git_hooks,
             agent_files: saved.ide_agent_files,
         };
-        Ok((root, policy))
+        Ok((policy, root))
     }
 
     /// Stops every running editor whose saved policy or folder changed, or whose project is
-    /// gone, after a change to either.
+    /// gone, after a change to either. One that is starting follows the change by itself, and
+    /// this does not wait for it.
     pub(crate) fn enforce(&self) {
         for project in self.servers.running() {
             if let Err(code) = self.held(&project, false) {
@@ -158,12 +164,16 @@ impl EditorHost {
     /// asked for yet, only for this account's default state root, so a host on any other
     /// never downloads, and not soon after a failure. Output: true when a fetch started.
     pub fn at_start(&self) -> bool {
+        self.start_of(account_home().as_deref())
+    }
+
+    /// [`Self::at_start`] for the account whose home folder is given.
+    fn start_of(&self, home: Option<&Path>) -> bool {
         self.servers.sweep_left();
         let Ok(pin) = self.pin.clone() else {
             return false;
         };
-        cfg!(target_os = "macos")
-            && account_home().is_some_and(|home| is_default_root(&self.state, &home))
+        home.is_some_and(|home| is_default_root(&self.state, home))
             && !self.builds.backing_off()
             && self.builds.ensure(pin)
     }
@@ -181,6 +191,15 @@ impl Drop for EditorHost {
     }
 }
 
+/// The build this app ships for this computer, or why there is none. Input: whether an editor
+/// can start here, without which nothing is fetched.
+fn pin_where(qualified: bool) -> Result<Pin, &'static str> {
+    match qualified {
+        true => build::pinned(),
+        false => Err("editor_platform_unqualified"),
+    }
+}
+
 /// Whether a state root is the one this account's home gives when nothing moves it, whatever
 /// the host's environment says.
 fn is_default_root(state: &Path, home: &Path) -> bool {
@@ -190,15 +209,9 @@ fn is_default_root(state: &Path, home: &Path) -> bool {
 
 /// The home folder this account's record names, which a changed `HOME` does not change.
 fn account_home() -> Option<PathBuf> {
-    let mut id = Command::new("/usr/bin/id");
-    id.arg("-P")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let ran = kernel_processes::spawn_gate::output(&mut id).ok()?;
-    let record = String::from_utf8(ran.stdout).ok()?;
+    let record = said("/usr/bin/id", &["-P"])?;
     let home = PathBuf::from(record.split(':').nth(8)?);
-    (ran.status.success() && home.is_absolute()).then_some(home)
+    home.is_absolute().then_some(home)
 }
 
 /// The project's agents as workspace folders, newest first.
@@ -223,12 +236,4 @@ fn sections(agents: &AgentCaps, project: &str, root: &Path) -> Vec<Section> {
             path: worktrees.join(&agent.id),
         })
         .collect()
-}
-
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
 }

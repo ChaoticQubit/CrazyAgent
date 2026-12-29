@@ -62,7 +62,8 @@ pub fn qualified() -> bool {
 /// agent folders choice is held ([`AgentFilesRule::seatbelt`]), then every path with a name HFS+
 /// opens past a name deny ([`hfs_ignored_deny`]). The project's own git index and its lock stay
 /// denied: the IDE stages on a private index the engine carries across (the engine's git shim).
-/// Network: listen on 127.0.0.1 at `port`, unix sockets in `tmp`, connect to an owner socket, and
+/// Network: listen on 127.0.0.1 at `port` and use unix sockets in `tmp`, where the host's
+/// [`BRIDGE_SOCKET`] is never removed, moved or replaced by the server, and
 /// reach what `network` allows ([`crate::policy::ide_network`]). On the open network it never binds
 /// or listens on `kept_ports`, the owner's local model ports. The tool homes are the owner's.
 /// Inputs: the engine's hooks, the grants, the server port, the network, the ports kept and the
@@ -188,7 +189,7 @@ pub fn profile_with(
     let ignored = hfs_ignored_deny();
     text.push_str(&ignored);
     text.push_str(&format!(
-        "(allow network-bind network-inbound\n  (local ip \"localhost:{port}\"))\n(allow network-bind\n  (local unix-socket (subpath \"{tmp}\")))\n(allow network-outbound\n  (remote unix-socket (subpath \"{tmp}\"))\n  (remote unix-socket (regex #\"^{pattern}/[^/]+/owner\\.sock$\")))\n(allow mach-lookup\n  (global-name \"com.apple.FSEvents\"))\n"
+        "(allow network-bind network-inbound\n  (local ip \"localhost:{port}\"))\n(allow network-bind\n  (local unix-socket (subpath \"{tmp}\")))\n(allow network-outbound\n  (remote unix-socket (subpath \"{tmp}\")))\n(deny file-write*\n  (literal \"{tmp}/{BRIDGE_SOCKET}\"))\n(allow mach-lookup\n  (global-name \"com.apple.FSEvents\"))\n"
     ));
     assert!(text.starts_with("(version 1)\n(deny default)\n"));
     assert!(text[base..].starts_with(&format!(
@@ -206,6 +207,9 @@ pub fn profile_with(
     }
     Ok(text)
 }
+
+/// The name of the host's socket in an IDE server's temp folder.
+pub const BRIDGE_SOCKET: &str = "ide.sock";
 
 /// Writes an IDE server's profile to `<folder>/server.sb` with mode 0600, never through a
 /// link, replacing the last launch's. The folder is the engine's private IDE folder of the

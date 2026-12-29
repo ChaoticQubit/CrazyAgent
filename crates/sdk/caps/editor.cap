@@ -1,6 +1,32 @@
 type EditorLaunch { project: text }
+type Extension { id: text, version: text, sha256: text }
+type Wanted { id: text, version: text, current: option<text> }
+type Extensions { approved: list<Extension>, asks: list<Wanted>, newer: list<Wanted> }
+enum RunMode { type_and_run, type_only, off }
 capability editor.spawn(launch: EditorLaunch) -> u32
   tier: kernel
   needs: editor.spawn
   access: write
   words: "Open one of your projects in the code editor"
+capability editor.extensions(project: text) -> Extensions
+  tier: kernel
+  needs: editor.read
+  access: read
+  words: "See the extensions of a project's editor and the ones waiting for you"
+capability editor.approve_extension(project: text, id: text, version: text) -> Extension
+  tier: kernel
+  needs: editor.approve
+  access: write
+  confirm: owner
+  words: "Approve the editor extension shown, so this project's editor gets it"
+capability editor.run_mode(project: text) -> RunMode
+  tier: kernel
+  needs: editor.read
+  access: read
+  words: "See what the editor may do with a command in a terminal"
+capability editor.save_run_mode(project: text, mode: RunMode) -> unit
+  tier: kernel
+  needs: editor.approve
+  access: write
+  confirm: owner
+  words: "Change what the editor may do with a command in a terminal"

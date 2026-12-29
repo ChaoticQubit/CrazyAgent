@@ -1,6 +1,4 @@
-use std::fs;
-use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(test)]
@@ -9,42 +7,32 @@ mod tests;
 /// The file in a project's editor folder that holds its running server's token.
 pub const FILE: &str = "token";
 
-const TOKEN_BYTES: usize = 32;
+/// The characters of one token, each a hex digit from half a random byte.
+pub const TOKEN_CHARS: usize = 64;
 
-/// The characters of one token.
-pub const TOKEN_CHARS: usize = 2 * TOKEN_BYTES;
-
-/// Writes the token of one server launch: fresh random hex digits in a new file of this user
-/// only, after the last launch's is removed. Input: the project's private editor folder.
-/// Output: the file and the token.
+/// Writes the token of one server launch over the last one's, in a file of this user only.
+/// Input: the project's private editor folder. Output: the file and the token.
 ///
 /// # Errors
 ///
-/// When the old file stays, the new one cannot be written or no randomness comes.
+/// When the file cannot be written or no randomness comes.
 pub fn issue(folder: &Path) -> io::Result<(PathBuf, String)> {
-    remove(folder)?;
-    let mut bytes = [0_u8; TOKEN_BYTES];
-    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("editor_token_entropy"))?;
-    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut random = [0_u8; TOKEN_CHARS / 2];
+    getrandom::fill(&mut random).map_err(io::Error::other)?;
+    let halves = random.into_iter().flat_map(|byte| [byte >> 4, byte & 15]);
+    let token: String = halves
+        .filter_map(|half| char::from_digit(half.into(), 16))
+        .collect();
     assert_eq!(token.len(), TOKEN_CHARS);
-    let path = folder.join(FILE);
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?
-        .write_all(token.as_bytes())?;
-    Ok((path, token))
+    let file = folder.join(FILE);
+    super::replace(folder, &file, token.as_bytes()).map(|()| (file, token))
 }
 
-/// Removes a project's token. Input: the editor folder.
+/// Removes a project's token, if one is there. Input: the editor folder.
 ///
 /// # Errors
 ///
 /// When a file is there and cannot be removed.
 pub fn remove(folder: &Path) -> io::Result<()> {
-    match fs::remove_file(folder.join(FILE)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
-    }
+    std::fs::remove_file(folder.join(FILE)).or_else(super::absent)
 }

@@ -14,6 +14,10 @@ fn pin_of(archive: &Path) -> Pin {
     }
 }
 
+fn failed(code: &str) -> State {
+    State::Failed { code: code.into() }
+}
+
 fn packed(folder: &Path, tree: &Path) -> PathBuf {
     let archive = folder.join("build.tar.gz");
     let packed = Command::new("/usr/bin/tar")
@@ -77,11 +81,9 @@ fn a_download_with_one_changed_byte_leaves_no_build() {
     bytes[last] ^= 1;
     fs::write(&archive, bytes).unwrap();
     let builds = place.builds();
-    let failed = State::Failed {
-        code: "editor_build_hash_mismatch".into(),
-    };
-    assert_eq!(builds.fetch(&pin), failed);
-    assert_eq!(builds.state(&pin), failed);
+    let mismatch = failed("editor_build_hash_mismatch");
+    assert_eq!(builds.fetch(&pin), mismatch);
+    assert_eq!(builds.state(&pin), mismatch);
     assert_eq!(builds.root(&pin), None);
     let left = walked(&place.folder.join("state"));
     assert_eq!(left, ["ide", "ide/build", "ide/build-state.json"]);
@@ -124,31 +126,62 @@ fn a_checked_build_is_installed_hidden_and_replaces_an_older_one() {
 }
 
 #[test]
-fn an_archive_with_a_link_or_a_climbing_name_installs_nothing() {
-    for climbing in [false, true] {
+fn a_whole_build_with_a_link_or_an_outside_name_in_it_installs_nothing() {
+    for linked in [false, true] {
         let place = Place::new();
+        made_up(&place.folder);
         let tree = place.folder.join("tree");
-        fs::create_dir_all(&tree).unwrap();
+        let outside = place.folder.join("outside");
+        fs::write(&outside, "x").unwrap();
         let archive = place.folder.join("build.tar.gz");
         let mut tar = Command::new("/usr/bin/tar");
-        tar.arg("-czPf").arg(&archive).arg("-C").arg(&tree);
-        if climbing {
-            fs::write(place.folder.join("escaped"), "x").unwrap();
-            tar.arg("../escaped");
+        tar.arg("-czPf").arg(&archive).arg("-C").arg(&tree).arg(".");
+        if linked {
+            std::os::unix::fs::symlink(&outside, tree.join("link")).unwrap();
         } else {
-            std::os::unix::fs::symlink("/etc", tree.join("link")).unwrap();
-            tar.arg(".");
+            tar.arg(&outside);
         }
         assert!(tar.status().unwrap().success());
         let builds = place.builds();
         let pin = pin_of(&archive);
-        let failed = State::Failed {
-            code: "editor_build_archive_invalid".into(),
-        };
-        assert_eq!(builds.fetch(&pin), failed);
+        assert_eq!(builds.fetch(&pin), failed("editor_build_archive_invalid"));
         assert_eq!(builds.root(&pin), None);
-        assert!(!place.folder.join("state/ide/escaped").exists());
+        let left = walked(&place.folder.join("state"));
+        assert_eq!(left, ["ide", "ide/build", "ide/build-state.json"]);
     }
+}
+
+#[test]
+fn a_listing_with_a_name_outside_the_folder_is_refused() {
+    let place = Place::new();
+    let listing = place.folder.join("listing");
+    let judged = |names: &str| {
+        fs::write(&listing, names).unwrap();
+        check_names(&listing)
+    };
+    assert_eq!(judged("./\n./bin/node\n./a..b\n"), Ok(()));
+    for name in [
+        "",
+        "../x\n",
+        "./a/../../x\n",
+        "/etc/x\n",
+        "a\\..\\x\n",
+        "a\tb\n",
+    ] {
+        assert_eq!(judged(name), Err(ARCHIVE_INVALID), "{name:?}");
+    }
+}
+
+#[test]
+fn a_file_that_shares_its_data_with_one_outside_the_tree_is_refused() {
+    let place = Place::new();
+    let tree = place.folder.join("tree");
+    fs::create_dir_all(tree.join("deep")).unwrap();
+    fs::write(tree.join("one"), "x").unwrap();
+    fs::hard_link(tree.join("one"), tree.join("deep/two")).unwrap();
+    assert_eq!(check_tree(&tree), Ok(()));
+    fs::hard_link(tree.join("one"), place.folder.join("three")).unwrap();
+    assert_eq!(check_tree(&tree), Err(ARCHIVE_INVALID));
 }
 
 #[test]
@@ -158,32 +191,63 @@ fn a_download_over_the_pinned_size_fails_and_backs_off() {
     pin.bytes -= 1;
     let builds = place.builds();
     assert!(!builds.backing_off());
-    let failed = State::Failed {
-        code: "editor_build_too_large".into(),
-    };
-    assert_eq!(builds.fetch(&pin), failed);
+    assert_eq!(builds.fetch(&pin), failed("editor_build_too_large"));
     assert!(builds.backing_off());
 }
 
-#[test]
-fn stopping_ends_a_download_that_never_finishes() {
-    let place = Place::new();
+/// A pin whose download opens and never brings a byte.
+fn endless(place: &Place) -> Pin {
     let pipe = place.folder.join("never");
     let made = Command::new("/usr/bin/mkfifo").arg(&pipe).status().unwrap();
     assert!(made.success());
-    let pin = Pin {
+    Pin {
         version: "1.0.0".into(),
         url: format!("file://{}", pipe.display()),
         sha256: "0".repeat(64),
         bytes: 1,
-    };
+    }
+}
+
+#[test]
+fn a_stop_ends_a_download_and_is_no_failure() {
+    let place = Place::new();
+    let pin = endless(&place);
     let builds = Arc::new(place.builds());
     assert!(builds.ensure(pin.clone()));
     assert!(matches!(builds.state(&pin), State::Downloading { .. }));
     assert!(!builds.ensure(pin.clone()));
     builds.stop();
-    assert!(!matches!(builds.state(&pin), State::Downloading { .. }));
-    assert!(!builds.ensure(pin));
+    assert_eq!(builds.state(&pin), State::Missing);
+    assert!(!builds.ensure(pin.clone()));
+    let next = place.builds();
+    assert!(!next.backing_off(), "the next host fetches again");
+    assert_eq!(next.state(&pin), State::Missing);
+}
+
+#[test]
+fn a_download_that_brings_nothing_is_given_up() {
+    let place = Place::new();
+    let mut builds = place.builds();
+    builds.patience.stall = Duration::from_millis(200);
+    let began = Instant::now();
+    let pin = endless(&place);
+    assert_eq!(builds.fetch(&pin), failed("editor_build_download_failed"));
+    assert!(began.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_step_that_fails_on_a_full_disk_says_so() {
+    let place = Place::new();
+    let tree = place.folder.join("tree");
+    fs::create_dir(&tree).unwrap();
+    let pin = pin_of(&packed(&place.folder, &tree));
+    let mut builds = place.builds();
+    assert_eq!(builds.fetch(&pin), failed("editor_build_patch_failed"));
+    builds.patience.room = u64::MAX;
+    assert_eq!(builds.fetch(&pin), failed("editor_build_storage"));
+    let mut other = pin;
+    other.sha256 = "0".repeat(64);
+    assert_eq!(builds.fetch(&other), failed("editor_build_hash_mismatch"));
 }
 
 #[test]

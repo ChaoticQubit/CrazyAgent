@@ -2,18 +2,31 @@ use super::*;
 use std::fs;
 
 #[test]
-fn a_projects_own_settings_stay_below_the_locked_workspace() {
+fn the_workspace_file_holds_every_key_above_a_folders_own_and_drops_what_the_editor_added() {
     let held = tempfile::tempdir().unwrap();
     let project = held.path().join("project");
-    let own = project.join(".vscode/settings.json");
-    fs::create_dir_all(own.parent().unwrap()).unwrap();
-    let theirs = r#"{"chat.disableAIFeatures":false,"extensions.allowed":{"*":true}}"#;
-    fs::write(&own, theirs).unwrap();
+    fs::create_dir(&project).unwrap();
+    let theirs = r#"{"folders":[{"path":"/"}],"settings":{"chat.disableAIFeatures":false,"x":1}}"#;
+    fs::write(held.path().join(FILE), theirs).unwrap();
     let written = write(held.path(), &project, &[]).unwrap();
     let body: Value = serde_json::from_slice(&fs::read(written).unwrap()).unwrap();
-    assert_eq!(body["settings"]["chat.disableAIFeatures"], json!(true));
-    assert_eq!(body["folders"].as_array().unwrap().len(), 1);
-    assert_eq!(fs::read_to_string(own).unwrap(), theirs);
+    assert_eq!(
+        body,
+        json!({
+            "folders": [{ "name": "Project", "path": project }],
+            "settings": {
+                "chat.disableAIFeatures": true,
+                "chat.mcp.access": "none",
+                "chat.extensionTools.enabled": false,
+                "workbench.settings.showAISearchToggle": false,
+                "extensions.ignoreRecommendations": true,
+                "workbench.startupEditor": "none",
+                "git.detectSubmodules": false,
+                "git.autoRepositoryDetection": false,
+                "files.readonlyInclude": {},
+            },
+        })
+    );
 }
 
 #[test]

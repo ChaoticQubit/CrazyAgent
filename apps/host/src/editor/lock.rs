@@ -36,73 +36,60 @@ pub fn machine_folder(server_data: &Path) -> PathBuf {
 /// The keys the workspace file carries, the layer above the machine settings for window
 /// keys: AI, MCP and extension tools off, no AI search, recommendations or start page.
 pub fn workspace_keys() -> Map<String, Value> {
-    table([
-        ("chat.disableAIFeatures", json!(true)),
-        ("chat.mcp.access", json!("none")),
-        ("chat.extensionTools.enabled", json!(false)),
-        ("workbench.settings.showAISearchToggle", json!(false)),
-        ("extensions.ignoreRecommendations", json!(true)),
-        ("workbench.startupEditor", json!("none")),
-    ])
+    keys(json!({
+        "chat.disableAIFeatures": true,
+        "chat.mcp.access": "none",
+        "chat.extensionTools.enabled": false,
+        "workbench.settings.showAISearchToggle": false,
+        "extensions.ignoreRecommendations": true,
+        "workbench.startupEditor": "none",
+    }))
 }
 
 /// Every locked key with its value: AI, agents, accounts of a marketplace, telemetry,
 /// announcements, updates and automatic tasks off.
 pub fn locked() -> Map<String, Value> {
-    let mut all = table([
-        ("chat.agent.enabled", json!(false)),
-        ("chat.commandCenter.enabled", json!(false)),
-        ("chat.mcp.gallery.enabled", json!(false)),
-        ("window.commandCenter", json!(false)),
-        ("terminal.integrated.initialHint", json!(false)),
-        ("workbench.tips.enabled", json!(false)),
-        ("workbench.welcomePage.extraAnnouncements", json!(false)),
-        (
-            "workbench.welcomePage.walkthroughs.openOnInstall",
-            json!(false),
-        ),
-        (
-            "workbench.remoteIndicator.showExtensionRecommendations",
-            json!(false),
-        ),
-        ("search.searchView.semanticSearchBehavior", json!("manual")),
-        ("telemetry.telemetryLevel", json!("off")),
-        ("update.mode", json!("none")),
-        ("extensions.autoUpdate", json!("off")),
-        ("extensions.autoCheckUpdates", json!(false)),
-        ("task.allowAutomaticTasks", json!("off")),
-    ]);
-    all.extend(workspace_keys());
-    all
+    let below_the_workspace = keys(json!({
+        "chat.agent.enabled": false,
+        "chat.commandCenter.enabled": false,
+        "chat.mcp.gallery.enabled": false,
+        "window.commandCenter": false,
+        "terminal.integrated.initialHint": false,
+        "workbench.tips.enabled": false,
+        "workbench.welcomePage.extraAnnouncements": false,
+        "workbench.welcomePage.walkthroughs.openOnInstall": false,
+        "workbench.remoteIndicator.showExtensionRecommendations": false,
+        "search.searchView.semanticSearchBehavior": "manual",
+        "telemetry.telemetryLevel": "off",
+        "update.mode": "none",
+        "extensions.autoUpdate": "off",
+        "extensions.autoCheckUpdates": false,
+        "task.allowAutomaticTasks": "off",
+    }));
+    workspace_keys()
+        .into_iter()
+        .chain(below_the_workspace)
+        .collect()
 }
 
 /// The settings the workbench page starts from before any settings file loads: the locked
 /// keys, then the app's themes and a hidden second side bar, which the owner may change.
 pub fn page_defaults() -> Map<String, Value> {
-    let mut all = locked();
-    all.extend(table([
-        ("window.autoDetectColorScheme", json!(true)),
-        (
-            "workbench.preferredDarkColorTheme",
-            json!("CrazyAgent Dark"),
-        ),
-        (
-            "workbench.preferredLightColorTheme",
-            json!("CrazyAgent Light"),
-        ),
-        (
-            "workbench.secondarySideBar.defaultVisibility",
-            json!("hidden"),
-        ),
-    ]));
-    all
+    let look = keys(json!({
+        "window.autoDetectColorScheme": true,
+        "workbench.preferredDarkColorTheme": "CrazyAgent Dark",
+        "workbench.preferredLightColorTheme": "CrazyAgent Light",
+        "workbench.secondarySideBar.defaultVisibility": "hidden",
+    }));
+    locked().into_iter().chain(look).collect()
 }
 
-fn table<const N: usize>(pairs: [(&str, Value); N]) -> Map<String, Value> {
-    pairs
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
-        .collect()
+/// The members of a settings table written out as an object.
+fn keys(table: Value) -> Map<String, Value> {
+    match table {
+        Value::Object(keys) => keys,
+        _ => unreachable!("a settings table is an object"),
+    }
 }
 
 /// The allow list: only the built-in extension at its own version, so nothing else installs
