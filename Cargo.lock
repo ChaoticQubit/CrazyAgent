@@ -889,7 +889,6 @@ dependencies = [
  "crazyagent-plugin-installers",
  "crazyagent-plugin-mcp",
  "crazyagent-plugin-model-access",
- "crazyagent-plugin-packs",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
