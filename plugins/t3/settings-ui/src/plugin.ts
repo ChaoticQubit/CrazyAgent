@@ -4,7 +4,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { change as switchPlugins, draw as drawPlugins, forget as forgetPlugins } from "./app_plugins.ts";
 import { change as changeHome, draw as drawHome, end as endMove, forget as forgetHome } from "./home.ts";
 import { draw as drawNotify, forget as forgetNotify, save as saveNotifications } from "./notify.ts";
-import { draw as drawProfile, forget as forgetProfile, save as saveProfile } from "./profile.ts";
+import { draw as drawProfile, forget as forgetProfile, save as saveProfile, showGuide } from "./profile.ts";
 import { draw as drawQuitting, forget as forgetQuitting, save as saveQuitting } from "./quitting.ts";
 import { draw as drawSandbox, forget as forgetSandbox, save as saveSandbox } from "./sandbox.ts";
 import { draw as drawService, fix as repairService, forget as forgetService } from "./service.ts";
@@ -29,6 +29,7 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   else if (action.id === "profile:save") await saveProfile(host, action.inputs);
   else if (action.id.startsWith("plugins:")) await switchPlugins(host, action.id);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
+  else if (action.id === "profile:guide") await showGuide(host);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
   else if (action.id === "updates:install") await installUpdate(host);

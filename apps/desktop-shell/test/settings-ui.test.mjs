@@ -334,3 +334,15 @@ test("a refused notification choice draws the stored one and says why in one sen
   assert.equal(found(page, "questions").selected, 0);
   assert.ok(texts(page).includes("Couldn't save the notification settings because CrazyAgent couldn't write them."));
 });
+
+test("Profile brings the learning guide back on Home", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "settings.profile": ok({ name: "Ada", role: "", bio: "", preferred_stack: [], detail: "terse", initiative: "ask_first" }),
+    "app_settings.hide_guide": ok(null),
+  });
+  const { desktop } = await plugin.renderBoth({ page: "profile" });
+  assert.ok(actions(desktop.page).includes("profile:guide"));
+  await plugin.act("profile:guide");
+  assert.deepEqual(plugin.calls.at(-1), ["app_settings.hide_guide", { hide: false }]);
+  assert.ok(texts((await plugin.render({ page: "profile" })).page).includes("The guide is back on Home."));
+});

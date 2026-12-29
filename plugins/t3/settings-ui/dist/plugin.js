@@ -1201,7 +1201,7 @@ return { draw, save, forget };
 
 const __m9 = (() => {
 const { profile } = __m2;
-const { saveProfile } = __m3;
+const { hideGuide, saveProfile } = __m3;
 const { button, el, heading, stack, text } = __m0;
 const { failed, noted, top, unread } = __m4;
 const DETAILS                                               = [["terse", "Short"], ["detailed", "Detailed"]];
@@ -1216,6 +1216,7 @@ const REFUSALS = {
 
 let draft               = null;
 let note       = null;
+let guideNote       = null;
 
 const field = (id        , label        , value        , multiline = false)       =>
   el({ kind: "field", id, label, value, multiline });
@@ -1258,7 +1259,15 @@ async function form(host      , submit        )                                 
 async function draw(host      )                {
   const title = top("Profile", "About you. Kept on this computer.");
   const parts = await form(host, "Save changes");
-  return parts === null ? stack(title, unread("Couldn't load your profile.")) : stack(title, ...parts);
+  if (parts === null) return stack(title, unread("Couldn't load your profile."));
+  return stack(
+    title,
+    ...parts,
+    card("Learn CrazyAgent",
+      text("Bring back the guide on Home.", "muted"),
+      ...noted(guideNote),
+      button("Show the learning guide again", "profile:guide")),
+  );
 }
 
 async function save(host      , inputs                                  )                {
@@ -1277,11 +1286,19 @@ async function save(host      , inputs                                  )       
     : failed("Couldn't save your profile.", saved.refusal, REFUSALS);
 }
 
+async function showGuide(host      )                {
+  const saved = await hideGuide(host, false);
+  guideNote = saved.ok
+    ? { tone: "success", text: "The guide is back on Home." }
+    : failed("Couldn't show the guide.", saved.refusal, {});
+}
+
 function forget()       {
   draft = null;
   note = null;
+  guideNote = null;
 }
-return { form, draw, save, forget };
+return { form, draw, save, showGuide, forget };
 })();
 
 const __m10 = (() => {
@@ -1885,7 +1902,7 @@ const { reply } = __m0;
 const { change: switchPlugins, draw: drawPlugins, forget: forgetPlugins } = __m5;
 const { change: changeHome, draw: drawHome, end: endMove, forget: forgetHome } = __m7;
 const { draw: drawNotify, forget: forgetNotify, save: saveNotifications } = __m8;
-const { draw: drawProfile, forget: forgetProfile, save: saveProfile } = __m9;
+const { draw: drawProfile, forget: forgetProfile, save: saveProfile, showGuide } = __m9;
 const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m10;
 const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m12;
 const { draw: drawService, fix: repairService, forget: forgetService } = __m14;
@@ -1904,6 +1921,7 @@ async function act(host      , action                                           
   else if (action.id === "profile:save") await saveProfile(host, action.inputs);
   else if (action.id.startsWith("plugins:")) await switchPlugins(host, action.id);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
+  else if (action.id === "profile:guide") await showGuide(host);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
   else if (action.id === "updates:install") await installUpdate(host);
