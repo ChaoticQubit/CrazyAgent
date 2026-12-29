@@ -38,7 +38,9 @@ impl AgentCaps {
             .collect();
         all.sort_by(|a, b| at_work(b).cmp(&at_work(a)).then_with(|| b.id.cmp(&a.id)));
         let (page, more) = paged(all, after);
-        let chosen = Self::landing_of(held, project).branch;
+        let chosen = Self::landing_of(held, project)
+            .ok()
+            .and_then(|landing| landing.branch);
         let goes = |record: &Record| {
             let mut agent = Self::view(record);
             let open = record.accepted.is_none().then(|| chosen.clone()).flatten();

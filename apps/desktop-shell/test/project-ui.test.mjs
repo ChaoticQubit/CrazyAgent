@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
@@ -207,6 +208,22 @@ test("saving access keeps the folders and records only the toolchains the owner 
     toolchains: [{ toolchain: "python", allowed: true }, { toolchain: "rust", allowed: false }],
   });
   assert.deepEqual([saved.read_paths, saved.version], [["/srv/docs"], "3"]);
+});
+
+test("choosing Full access sends the host's own warning, which names that agents can act as the owner", async () => {
+  const levels = ["sandboxed", "own_branch", "full"].map((id) => ({ id, unavailable: "" }));
+  const plugin = await settings({
+    "project_policy.get": ok({ policy: null, read_paths: [], hidden_paths: [], version: "0" }),
+    "project_policy.choices": choicesOf({ levels }),
+    "project_policy.save_full_access": ok("1"),
+  });
+  const { page } = await plugin.render(SETTINGS);
+  await plugin.act("access-save", { access: "full", network: "open" });
+  const [saved] = sent(plugin, "project_policy.save_full_access");
+  const host = readFileSync(new URL("../../host/src/project_policy.rs", import.meta.url), "utf8");
+  assert.equal(saved.access_warning, /const FULL_ACCESS_WARNING: &str = "([^"]+)";/.exec(host)[1]);
+  assert.ok(saved.access_warning.endsWith(" They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name."));
+  assert.ok(JSON.stringify(page).includes(saved.access_warning));
 });
 
 test("the project name is found past the first page of the host's page limit", async () => {

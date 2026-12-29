@@ -58,6 +58,12 @@ pub const PERMISSIONS: [Permission; 235] = [
         emits: &[],
     },
     Permission {
+        name: "agent_desk.given",
+        tier: Tier::T2,
+        needs: "agent_desk.read",
+        emits: &[],
+    },
+    Permission {
         name: "agent_desk.interrupt",
         tier: Tier::T2,
         needs: "agent_desk.write",
@@ -209,6 +215,12 @@ pub const PERMISSIONS: [Permission; 235] = [
     },
     Permission {
         name: "agents.finished",
+        tier: Tier::Kernel,
+        needs: "agents.read",
+        emits: &[],
+    },
+    Permission {
+        name: "agents.given",
         tier: Tier::Kernel,
         needs: "agents.read",
         emits: &[],
@@ -1498,6 +1510,7 @@ pub const WORDS: [(&str, &str); 242] = [
         "agent_desk.finished",
         "See your agents and what they changed",
     ),
+    ("agent_desk.given", "See your agents and what they changed"),
     ("agent_desk.interrupt", "Start, steer and land your agents"),
     (
         "agent_desk.landing",
@@ -1554,6 +1567,7 @@ pub const WORDS: [(&str, &str); 242] = [
     ("agents.diff", "Read which files your agents changed"),
     ("agents.discard", "Set an agent's changes aside"),
     ("agents.finished", "Read your finished agents"),
+    ("agents.given", "Read what your agents were given"),
     ("agents.interrupt", "Interrupt what your agents are doing"),
     ("agents.landing", "Read where accepted work lands"),
     (

@@ -4,6 +4,7 @@
 use kernel_processes::exec::Size;
 use kernel_processes::exec::{Owner, RunId, Runs};
 use kernel_sandbox::net::SandboxRemote;
+use kernel_sandbox::profile::env::agent_variable_allowed;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -229,8 +230,37 @@ pub fn confined_harness(
     harness: &Command,
     values: &HarnessValues<'_>,
 ) -> Result<ConfinedLaunch, &'static str> {
+    sandboxed(installed, granted, harness, values, None)
+}
+
+pub use kernel_sandbox::profile::env::ASK_VARIABLE as ASK_TOKEN_ENV;
+
+/// [`confined_harness`] for a run that may ask the owner: its token is also set, in
+/// [`ASK_TOKEN_ENV`].
+///
+/// # Errors
+///
+/// As [`confined_harness`], and `exec_env_refused` for a token of another shape.
+pub fn confined_harness_asking(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: &str,
+) -> Result<ConfinedLaunch, &'static str> {
+    sandboxed(installed, granted, harness, values, Some(token))
+}
+
+/// The one build of both.
+fn sandboxed(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: Option<&str>,
+) -> Result<ConfinedLaunch, &'static str> {
     let folder = checked(installed, granted, harness)?;
-    harnessed(installed, harness, values, &folder)
+    harnessed(installed, harness, values, &folder, token)
 }
 
 /// [`confined_harness`] for a project the owner set to Full access: the boundary must be
@@ -247,11 +277,38 @@ pub fn full_access_harness(
     harness: &Command,
     values: &HarnessValues<'_>,
 ) -> Result<ConfinedLaunch, &'static str> {
+    full_access(installed, granted, harness, values, None)
+}
+
+/// [`full_access_harness`] for a run that may ask the owner: its token is also set, in
+/// [`ASK_TOKEN_ENV`].
+///
+/// # Errors
+///
+/// As [`full_access_harness`], and `exec_env_refused` for a token of another shape.
+pub fn full_access_harness_asking(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: &str,
+) -> Result<ConfinedLaunch, &'static str> {
+    full_access(installed, granted, harness, values, Some(token))
+}
+
+/// The one build of both Full access launches.
+fn full_access(
+    installed: &InstalledSandbox,
+    granted: &Path,
+    harness: &Command,
+    values: &HarnessValues<'_>,
+    token: Option<&str>,
+) -> Result<ConfinedLaunch, &'static str> {
     if !installed.is_unconfined() {
         return Err(UNCONFINED_REFUSED);
     }
     let folder = inside(installed, granted, harness)?;
-    harnessed(installed, harness, values, &folder)
+    harnessed(installed, harness, values, &folder, token)
 }
 
 fn harnessed(
@@ -259,6 +316,7 @@ fn harnessed(
     harness: &Command,
     values: &HarnessValues<'_>,
     folder: &Path,
+    token: Option<&str>,
 ) -> Result<ConfinedLaunch, &'static str> {
     let named = harness.get_envs().any(|(name, value)| {
         value.is_some()
@@ -270,7 +328,13 @@ fn harnessed(
     if named {
         return Err(ENV_REFUSED);
     }
-    let pairs = harness_pairs(values, installed.sandbox().agent_home())?;
+    let mut pairs = harness_pairs(values, installed.sandbox().agent_home())?;
+    if let Some(token) = token {
+        if !agent_variable_allowed(OsStr::new(ASK_TOKEN_ENV), OsStr::new(token)) {
+            return Err(ENV_REFUSED);
+        }
+        pairs.push((ASK_TOKEN_ENV, OsString::from(token)));
+    }
     let mut command = copied(harness);
     for (name, value) in &pairs {
         command.env(name, value);

@@ -39,6 +39,14 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn given(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::agents::GivenText, Refusal> {
+        Err(unprovided())
+    }
+
     fn output(
         &self,
         _caller: &'static str,

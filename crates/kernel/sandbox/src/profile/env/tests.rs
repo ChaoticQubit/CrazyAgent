@@ -90,3 +90,21 @@ fn a_harness_variable_in_another_case_replaces_or_removes_the_base_one_on_window
     let removed = agent_process_env(&base, [(OsStr::new("Path"), None)]).unwrap();
     assert!(names(&removed, "PATH").is_empty(), "{removed:?}");
 }
+
+#[test]
+fn the_ask_variable_holds_only_a_run_token_of_its_own_shape() {
+    use std::ffi::OsStr;
+
+    let allowed = |value: &str| {
+        super::agent_variable_allowed(OsStr::new(super::ASK_VARIABLE), OsStr::new(value))
+    };
+    assert!(allowed(&"0a".repeat(32)));
+    let relay = format!(
+        "{}{}",
+        kernel_common::relay_names::TOKEN_PREFIX,
+        "a".repeat(64)
+    );
+    for refused in ["", "0a", &"0A".repeat(32), &"g".repeat(64), &relay] {
+        assert!(!allowed(refused), "{refused}");
+    }
+}

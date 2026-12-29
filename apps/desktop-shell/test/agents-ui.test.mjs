@@ -234,6 +234,19 @@ test("the desktop opens a terminal of a harness session or of an agent that is n
   assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
 });
 
+test("Show instructions draws what the host kept for the agent, and hides again", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.given": ok({ chunks: ["# Project rules\n", "Use tabs.\n"], more: false }),
+  }));
+  assert.ok(actions(await draw(plugin)).includes("given:ag-2"));
+  await plugin.act("given:ag-2");
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).join("").includes("# Project rules\nUse tabs.\n") || texts(shown).includes("Use tabs.\n"));
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "agent_desk.given").at(-1), ["agent_desk.given", { id: "ag-2" }]);
+  await plugin.act("hide-given");
+  assert.ok(!texts(await draw(plugin)).includes("Use tabs.\n"));
+});
+
 test("a project with no commit shows what goes in and why the rest stays out, then asks", async () => {
   const held = { state: "no_repository", files: 3, commit: ["src/ (2 files)", "a\u202eb"], left_out: [".env", "vendor/lib/", "and 2 more"], digest: "d1" };
   let found = held;
@@ -276,4 +289,15 @@ test("a declined removal is not reported as a problem", async () => {
   await plugin.act("remove:ag-3");
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.remove", { id: "ag-3" }]);
   assert.ok(!texts(await draw(plugin)).some((line) => line.includes("owner_declined")));
+});
+
+test("a start refused for a missing pool says so and leads to the pools and the project", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_project_no_pool") }));
+  await draw(plugin);
+  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  const page = await draw(plugin);
+  assert.ok(texts(page).some((text) => text.startsWith("This project has no account pool")));
+  assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings:p1"));
+  await plugin.act("start", { harness: "claude-code", "task.0": " " });
+  assert.ok(!actions(await draw(plugin)).includes("go:settings:pools"));
 });

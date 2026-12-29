@@ -1,12 +1,20 @@
 import { BIDI_CONTROL, REFUSED_CONTROL, TEXT_BYTES_MAX } from "./plain.js";
 import {
-  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, TABLE_COLUMNS_MAX, invariant, replyShape,
-  utf8Bytes,
+  DIFF_LINES_MAX, ICON_NAMES, ITEMS_MAX, KEEP_BYTES_MAX, NODES_MAX, TABLE_COLUMNS_MAX,
+  invariant, replyShape, utf8Bytes,
 } from "./ui_shape.js";
+
+
+
+
+
+
+
 
 export { TEXT_BYTES_MAX, diffLine, plainText } from "./plain.js";
 export {
-  DIFF_LINES_MAX, ITEMS_MAX, NODES_MAX, REPLY_BYTES_MAX, TABLE_COLUMNS_MAX, utf8Bytes,
+  DIFF_LINES_MAX, ICON_NAMES, ITEMS_MAX, KEEP_BYTES_MAX, NODES_MAX, REPLY_BYTES_MAX,
+  TABLE_COLUMNS_MAX, utf8Bytes,
 } from "./ui_shape.js";
 
 /** The most levels from the root to the deepest node, the root counting as one. */
@@ -42,8 +50,6 @@ export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
 /** Which client asks a plugin for a page; a plugin may return different trees to each. */
 
-/** One key and what it does, as a key list shows it. */
-
 /** The arrow glyphs a client draws, so a plugin writes arrows the way its client shows them. */
 
 
@@ -64,76 +70,9 @@ export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
 
 
+
+
 /** What a page is drawn for: nothing in particular, one project or one run. */
-
-
-
-
-/** What an owner key or click asks `act` to do: a page-unique id and the input ids it takes. */
-
-/** One option of a select or segmented control: the value sent and the label shown. */
-
-/** The colour role of a text, chip or notice, mapped by each client to its own theme. */
-
-/** One table column: its header label and an optional TUI-only width hint in cells. */
-
-/** One table row: a cell per column in column order, and the action a press runs, if any. */
-
-/** One key-value pair: the key, the value and the value's colour role. */
-
-/** The kind of one diff line: a hunk header, an unchanged, added or removed line, or the
- * note that the file ends without a newline. */
-
-/** One diff line: its kind, its text after the kind's mark, and whether the text was cut. */
-
-
-/** One bar of a chart: its axis label, one height per series, stacked, and each height's
- * words as the owner reads it. */
-
-
-
-
-/** The components a page is built from, mirroring the Rust `ui::Component`. Containers are
- * stack, list, list_row, card, dialog, drawer, tabs, split, grid and form. `owner_confirmation`
- * is reserved for the clients and refused in any page. A split holds exactly two children; a
- * grid sets its children in rows of 1 to GRID_COLUMNS_MAX cells; a form submits every input
- * under it, in drawing order. A message is one author, tone, plain text and optional time. */
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -147,7 +86,11 @@ export const DESKTOP_ONLY_LINE = "Open in the desktop app";
 
 /** A page: a flat node table, children named by index, and the root's index. */
 
-/** What a plugin's `render` returns: the page and the event kinds that draw it again. */
+/** What a page asks of its client besides drawing: `keep`, text handed back as
+ * `RenderInput.keep`, never a secret or typed text; and `go`, a `go:` action obeyed once, right
+ * after the owner's own press on the page. */
+
+/** What a plugin's `render` returns: the page, the event kinds that draw it again and its asks. */
 
 
 /** A page that passed checkReply. Only checkReply brands one, so drawing code that takes it
@@ -169,7 +112,10 @@ export const PAGE_IS_NOT_CHECKED                                          = true
 
 
 const CONTAINERS                      = new Set(
-  ["stack", "list", "list_row", "card", "dialog", "drawer", "tabs", "split", "grid", "form"]);
+  [
+    "stack", "list", "list_row", "card", "dialog", "drawer", "tabs", "split", "grid", "form",
+    "menu", "fold",
+  ]);
 const INPUTS                      = new Set(["field", "select", "segmented", "switch", "tabs"]);
 
 invariant(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX,
@@ -206,8 +152,9 @@ function isId(value        )          {
 /** Refuses a text that holds a lone surrogate (`ui_malformed`), a text over its byte bound,
  * TEXT_BYTES_MAX unless given, or one holding a control other than a line feed, since the TUI
  * writes it into terminal cells. Inputs: the text, its node and the bound. */
-function text(value        , at        , bytesMax         = TEXT_BYTES_MAX)       {
-  invariant(bytesMax === TEXT_BYTES_MAX || bytesMax === MARKDOWN_BYTES_MAX, "a known text bound");
+function text(value        , at               , bytesMax         = TEXT_BYTES_MAX)       {
+  invariant([KEEP_BYTES_MAX, TEXT_BYTES_MAX, MARKDOWN_BYTES_MAX].includes(bytesMax),
+    "a known text bound");
   const bytes = utf8Bytes(value);
   if (bytes < 0) refuse("ui_malformed", at);
   if (bytes > bytesMax) refuse("ui_text_too_long", at);
@@ -243,6 +190,16 @@ function action(value        , at        )       {
   inputs.forEach((input) => id(input, at));
 }
 
+/** Checks an action a component may carry. Inputs: the action, if any, and its node. */
+function optionalAction(value                           , at        )       {
+  if (value !== undefined && value !== null) action(value, at);
+}
+
+/** Refuses an icon outside ICON_NAMES. Inputs: the name, if any, and its node. */
+function icon(name                           , at        )       {
+  if (name !== undefined && name !== null && !ICON_NAMES.has(name)) refuse("ui_bad_icon", at);
+}
+
 /** Checks the fields of one component, in the Rust checker's order. Inputs: the component
  * and its node index. */
 function component(value           , at        )       {
@@ -261,26 +218,30 @@ function component(value           , at        )       {
     case "button":
       text(value.label, at);
       if (value.key !== undefined && value.key !== null) text(value.key, at);
+      icon(value.icon, at);
       return action(value.action, at);
-    case "list_row": case "card":
-      if (value.action !== undefined && value.action !== null) action(value.action, at);
-      return;
+    case "list_row": icon(value.icon, at); return optionalAction(value.action, at);
+    case "card": return optionalAction(value.action, at);
+    case "menu": return text(value.label, at);
+    case "fold": return text(value.title, at);
     case "key_list":
       text(value.title, at);
       if (value.key_width === 0) refuse("ui_bad_width", at);
       if (value.rows.length > ITEMS_MAX) refuse("ui_too_many_items", at);
       return value.rows.forEach((row) => { text(row.keys, at); text(row.meaning, at); });
     case "field": id(value.id, at); text(value.label, at); return text(value.value, at);
-    case "switch": id(value.id, at); return text(value.label, at);
+    case "switch": id(value.id, at); text(value.label, at); return optionalAction(value.change, at);
     case "select": case "segmented":
       id(value.id, at);
       text(value.label, at);
       items(value.choices.length, value.selected, at);
-      return value.choices.forEach((choice) => { id(choice.value, at); text(choice.label, at); });
+      value.choices.forEach((choice) => { id(choice.value, at); text(choice.label, at); });
+      return optionalAction(value.change, at);
     case "tabs":
       id(value.id, at);
       items(value.labels.length, value.selected, at);
-      return value.labels.forEach((label) => text(label, at));
+      value.labels.forEach((label) => text(label, at));
+      return optionalAction(value.change, at);
     case "split":
       if (value.ratio < SPLIT_RATIO_MIN || value.ratio > SPLIT_RATIO_MAX) refuse("ui_bad_ratio", at);
       return;
@@ -364,9 +325,13 @@ function children(page      , node      , at        )       {
     refuse("ui_tabs_mismatch", at);
   }
   if (kind === "split" && below.length !== 2) refuse("ui_split_children", at);
+  if (kind === "menu" && below.length > ITEMS_MAX) refuse("ui_too_many_items", at);
   for (const child of below) {
     const target = page.nodes[child];
     if (target === undefined) return refuse("ui_child_out_of_range", at);
+    if (kind === "menu" && target.component.kind !== "button") {
+      refuse("ui_menu_child_not_button", child);
+    }
     const isRow = target.component.kind === "list_row";
     if (kind === "list" && !isRow) refuse("ui_list_child_not_row", child);
     if (isRow && kind !== "list") refuse("ui_row_outside_list", child);
@@ -405,12 +370,14 @@ function tree(page      )       {
   if (orphan >= 0) refuse("ui_orphan_node", orphan);
 }
 
-/** The actions a component runs: a button's, a row's or card's, a form's submit, or each table
- * row's. Input: the component. Output: the actions, in row order for a table. */
+/** The actions a component runs: a button's, a row's or card's, a form's submit, an input's
+ * change, or each table row's. Input: the component. Output: the actions, in row order for a table. */
 function actionsOf(value           )           {
   if (value.kind === "button") return [value.action];
   if (value.kind === "form") return [value.submit];
   if (value.kind === "list_row" || value.kind === "card") return value.action ? [value.action] : [];
+  if (value.kind === "select" || value.kind === "segmented" || value.kind === "switch"
+    || value.kind === "tabs") return value.change ? [value.change] : [];
   if (value.kind === "table") return value.rows.flatMap((row) => (row.action ? [row.action] : []));
   return [];
 }
@@ -488,6 +455,20 @@ function page(value      )       {
   forms(value);
 }
 
+/** Refuses kept text that is not a string or is past KEEP_BYTES_MAX. Input: the text, if any. */
+function kept(value         )       {
+  if (value === undefined || value === null) return;
+  if (typeof value !== "string") refuse("ui_malformed");
+  text(value, null, KEEP_BYTES_MAX);
+}
+
+/** Refuses a `go` that is not an id starting with `go:` and naming something after it. Input:
+ * the id, if any. */
+function goTo(value                           )       {
+  if (value === undefined || value === null) return;
+  if (!isId(value) || value.length <= 3 || !value.startsWith("go:")) refuse("ui_bad_go");
+}
+
 /** Whether a value is a well-formed route id: 1 to PAGE_ID_BYTES_MAX bytes of lowercase ASCII
  * letters, digits, `_` or `-`, starting with a letter or digit. Input: the value. Output: the
  * answer. */
@@ -524,6 +505,7 @@ export function checkInput(input             )                {
     if (input.modifier !== "Cmd" && input.modifier !== "Ctrl") refuse("ui_bad_modifier");
     if (!isPageId(input.page)) refuse("ui_bad_page");
     if (!isTarget(input.target)) refuse("ui_bad_target");
+    kept(input.keep);
     for (const value of [...input.keys.flatMap((hint) => [hint.keys, hint.meaning]), ...glyphs]) {
       text(value, 0);
     }
@@ -537,7 +519,7 @@ export function checkInput(input             )                {
 
 /** Checks a reply a plugin returned: the shape walk, which spends a work budget bounded by the
  * reply's compact JSON size (`ui_reply_too_large`; a reply Rust refuses as too large may pass
- * here, never the reverse), then the page, then the kinds. A duplicated JSON key cannot reach
+ * here, never the reverse), then the page, the kinds, `keep` and `go`. A duplicated JSON key cannot reach
  * here, since the value is already parsed. Input: the reply value. Output: the verdict. */
 export function checkReply(value         )          {
   const shape = replyShape(value);
@@ -548,13 +530,19 @@ export function checkReply(value         )          {
     page(reply.page);
     if (reply.kinds.length > ITEMS_MAX) refuse("ui_too_many_items");
     if (reply.kinds.some((kind) => !isId(kind))) refuse("ui_bad_kind");
+    kept(reply.keep);
+    goTo(reply.go);
   } catch (error) {
     if (error instanceof Refused) return { ok: false, code: error.code, node: error.node };
     throw error;
   }
   invariant(reply.page.nodes.length <= NODES_MAX, "a checked page is within the node limit");
   invariant(reply.kinds.length <= ITEMS_MAX, "checked kinds are within the item limit");
-  return { ok: true, reply: { page: reply.page               , kinds: reply.kinds } };
+  const { page: passed, kinds, keep, go } = reply;
+  return { ok: true, reply: {
+    page: passed               , kinds,
+    ...(typeof keep === "string" ? { keep } : {}), ...(typeof go === "string" ? { go } : {}),
+  } };
 }
 
 /** How the TUI draws a component. Input: the component. Output: nothing for an icon, the

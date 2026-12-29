@@ -1,8 +1,10 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
 import { accountsAct, accountsPage } from "./accounts.ts";
 import { poolsAct, poolsPage } from "./pools.ts";
+import { forgetWait, waitsOnSignIn } from "./sign_in.ts";
 
 const KINDS = ["model.ModelChanged"];
 
@@ -12,7 +14,9 @@ let page = "accounts";
  * the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   page = input.page;
-  return reply(page === "pools" ? await poolsPage(host) : await accountsPage(host), KINDS);
+  forgetWait();
+  const tree = page === "pools" ? await poolsPage(host) : await accountsPage(host);
+  return reply(tree, waitsOnSignIn() ? [...KINDS, TICK] : KINDS);
 }
 
 /** Runs one press. Inputs: the bound host and the action with its input values. Output: none. */

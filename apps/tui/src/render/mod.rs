@@ -120,7 +120,9 @@ fn lines(
         | Component::List { .. }
         | Component::ListRow { .. }
         | Component::Card { .. } => column(page, below, 0, depth + 1, budget, theme, glyphs),
-        Component::Drawer { title } => {
+        Component::Drawer { title }
+        | Component::Menu { label: title }
+        | Component::Fold { title, .. } => {
             let mut out = vec![styled(one_line(title), Role::Heading, theme)];
             out.extend(column(page, below, 0, depth + 1, budget, theme, glyphs));
             out
@@ -138,6 +140,7 @@ fn lines(
         Component::Split {
             direction: Direction::Row,
             ratio,
+            ..
         } if budget >= usize::from(SPLIT_SIDE_CELLS_MIN) => {
             sides(page, below, *ratio, depth + 1, budget, theme, glyphs)
         }
@@ -242,7 +245,9 @@ fn leaf_lines(
         | Component::Tabs { .. }
         | Component::Split { .. }
         | Component::Grid { .. }
-        | Component::Form { .. } => unreachable!("containers are drawn by lines"),
+        | Component::Form { .. }
+        | Component::Menu { .. }
+        | Component::Fold { .. } => unreachable!("containers are drawn by lines"),
     }
 }
 

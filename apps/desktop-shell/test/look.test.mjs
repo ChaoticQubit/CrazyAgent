@@ -27,6 +27,7 @@ const SURFACES = ["bg", "surface", "surface-2"];
 const TEXT = [
   ...["text", "text-2", "text-3"].flatMap((ink) => SURFACES.map((under) => [ink, under])),
   ["text", "surface-3"], ["text-2", "surface-3"], ["on-primary", "primary"], ["on-primary", "primary-hover"],
+  ["accent-text", "bg"], ["accent-text", "surface"], ["accent-text", "accent-soft"],
   ...["ok", "warn", "danger", "running"].flatMap((tone) => [[tone, "bg"], [tone, "surface"], [tone, `${tone}-soft`]]),
 ];
 const EDGES = SURFACES.slice(0, 2).flatMap((under) => [["border-input", under], ["focus", under]]);
@@ -41,6 +42,15 @@ for (const [name, theme] of Object.entries(themes)) {
     }
   });
 }
+
+const PAPER = { bg: "#f2eee6", primary: "#c23a20", focus: "#e5482d", "terminal-cursor": "#ff6a45" };
+const INK = { bg: "#161513", primary: "#ff6a45", focus: "#ff8a6b", "terminal-cursor": "#ff6a45" };
+
+test("the colours are 2.4.4's paper and vermilion in light, dark and system", () => {
+  for (const [name, expected] of [["light", PAPER], ["dark", INK], ["system", INK]]) {
+    for (const [token, value] of Object.entries(expected)) assert.equal(themes[name][token], value, `${name} --${token}`);
+  }
+});
 
 test("every motion either takes its time from a duration token or waits for no preference", () => {
   const reduced = body("@media (prefers-reduced-motion: reduce)");
