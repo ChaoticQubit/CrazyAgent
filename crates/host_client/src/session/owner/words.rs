@@ -11,8 +11,9 @@ const NAMING: Duration = Duration::from_secs(2);
 
 /// The input fields with no row: a revision or digest the host checks and writes nowhere, and
 /// the warning the sheet shows as its own words.
-const ROWLESS: [(&str, &str); 7] = [
+const ROWLESS: [(&str, &str); 8] = [
     ("agent_desk.create_repository", "digest"),
+    ("mcp.approve", "version"),
     ("project_policy.save", "version"),
     ("project_policy.save_full_access", "version"),
     ("project_policy.save_full_access", "access_warning"),
@@ -84,6 +85,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         "Decides whether the plugins the app needs can be turned off." ["on" "Turning them off"];
     "folders.keep_found" "Copy skills from your other coding tools"
         "The app keeps its own copy of each skill named below." ["names" "Skill"];
+    "mcp.approve" "Approve an MCP server"
+        "Agents you start from now on get this server, and it runs inside their sandbox. With no project named, every project gets it."
+        ["id" "Server", "runs" "Command and arguments", "url" "Address", "project" "Project"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];

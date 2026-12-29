@@ -16,6 +16,7 @@ import * as github from "./github.ts";
 import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
 import * as landing from "./landing.ts";
+import * as mcp from "./mcp.ts";
 import * as message_rows from "./message_rows.ts";
 import * as model from "./model.ts";
 import * as model_rows from "./model_rows.ts";
@@ -54,6 +55,7 @@ export {
   harness,
   installer,
   landing,
+  mcp,
   message_rows,
   model,
   model_rows,
@@ -240,6 +242,12 @@ export const CAPABILITIES: readonly Capability[] = [
   installer.RUN,
   installer.FINISH,
   landing.DIFF,
+  mcp.SERVERS,
+  mcp.ADD,
+  mcp.CHANGE,
+  mcp.REMOVE,
+  mcp.SET_ON,
+  mcp.APPROVE,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,

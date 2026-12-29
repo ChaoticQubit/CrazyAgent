@@ -1,0 +1,121 @@
+import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { add, approve, change, remove, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
+import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { drafted, formTree } from "./form.ts";
+import type { Form } from "./form.ts";
+import { card } from "./servers.ts";
+
+const KINDS = ["mcp.McpChanged"];
+const CHANGED = "This server changed. Check it again.";
+const SENTENCES: Readonly<Record<string, string>> = {
+  mcp_name_invalid: "Use 1 to 64 lowercase letters, digits, - or _ for the name. The app keeps a few names for itself.",
+  mcp_name_taken: "An MCP server with this name already exists.",
+  mcp_server_limit: "You can add up to 50 MCP servers.",
+  mcp_server_missing: "This MCP server was removed.",
+  mcp_server_changed: CHANGED,
+  mcp_command_invalid: "Enter the full path to the command, starting with /.",
+  mcp_args_invalid: "Use up to 32 arguments of at most 1024 characters each, 4096 in all.",
+  mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
+  mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+  plugin_off: "MCP servers are turned off under App plugins.",
+};
+
+let here: string | null = null;
+let form: Form | null = null;
+let removing: string | null = null;
+let problem = "";
+
+function sentence(refusal: Refusal): string {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return SENTENCES[code] ?? "That did not work. Try again.";
+}
+
+function removal(id: string): Tree {
+  return el(
+    { kind: "dialog", title: "Remove this MCP server?", close: "remove-no" },
+    text(`Agents stop getting ${clean(id)} from their next start.`),
+    row(button("Cancel", "remove-no"), button("Remove", `remove-yes:${id}`, [], { look: "danger" })),
+  );
+}
+
+function listed(all: readonly Server[]): readonly Tree[] {
+  if (all.length === 0) return form === null ? [el({ kind: "empty", text: "No MCP servers yet" })] : [];
+  return all.map((server) => card(server, here));
+}
+
+/** Draws the owner's MCP servers, for every project in Settings and for one project on its
+ * settings. Inputs: the bound host and the page asked for. Output: the reply. */
+export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
+  here = input.target.kind === "project" ? input.target.id : null;
+  const read = await servers(host, here);
+  const top = [
+    heading("MCP servers"),
+    text("Extra tools for agents. You approve each server before any agent gets it. Agents get a change from their next start.", "muted"),
+  ];
+  if (!read.ok) {
+    return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
+  }
+  const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
+  return reply(stack(
+    ...top,
+    ...opening,
+    ...listed(read.value),
+    ...(removing === null ? [] : [removal(removing)]),
+  ), KINDS);
+}
+
+async function found(host: Host, id: string): Promise<Server | undefined> {
+  const read = await servers(host, here);
+  return read.ok ? read.value.find((server) => server.id === id) : undefined;
+}
+
+async function approving(host: Host, version: string, id: string): Promise<void> {
+  const server = await found(host, id);
+  if (server === undefined || String(server.version) !== version) {
+    problem = CHANGED;
+    return;
+  }
+  report(await approve(host, server.id, server.runs, server.url, server.project, server.version));
+}
+
+async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {
+  const draft = drafted(inputs);
+  const done = open.server === null
+    ? await add(host, (inputs["name"] ?? "").trim(), here, draft)
+    : await change(host, open.server.id, draft, open.server.version);
+  if (report(done)) form = null;
+}
+
+function report(done: Result<null>): boolean {
+  if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
+  return done.ok;
+}
+
+/** Carries out one action of the page. Inputs: the bound host, the action id and the form's
+ * inputs. Output: none. */
+export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
+  const inputs = press.inputs ?? {};
+  const [verb, first = "", second = ""] = press.id.split(":");
+  problem = "";
+  if (verb === "add") form = { server: null, kind: "command" };
+  if (verb === "cancel") form = null;
+  if (verb === "kind" && form !== null) form = { server: form.server, kind: inputs["kind"] === "url" ? "url" : "command" };
+  if (verb === "edit") {
+    const server = await found(host, first);
+    form = server === undefined ? null : { server, kind: server.url === null ? "command" : "url" };
+  }
+  if (verb === "save" && form !== null) await saving(host, form, inputs);
+  if (verb === "approve") await approving(host, first, second);
+  if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "remove") removing = first;
+  if (verb === "remove-no") removing = null;
+  if (verb === "remove-yes") {
+    removing = null;
+    report(await remove(host, first));
+  }
+}

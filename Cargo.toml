@@ -33,6 +33,7 @@ members = [
     "plugins/t2/harnesses",
     "plugins/t2/installers",
     "plugins/t2/packs",
+    "plugins/t2/mcp",
     "apps/host",
     "apps/desktop-shell",
     "apps/tui",

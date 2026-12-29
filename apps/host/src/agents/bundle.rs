@@ -14,6 +14,8 @@ use super::briefed::{WORD_BYTES_MAX, toml_text};
 use super::channel::tool::SERVER_NAME;
 
 mod codex_hooks;
+#[cfg(all(test, unix))]
+mod mcp_tests;
 mod packs;
 #[cfg(test)]
 mod tests;

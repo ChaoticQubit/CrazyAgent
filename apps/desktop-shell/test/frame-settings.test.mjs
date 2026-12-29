@@ -14,7 +14,7 @@ test("Settings lists the placed areas and names every other one as coming later"
     assert.ok(later.includes(name), name);
   }
   assert.ok(!later.includes("Pools") && !later.includes("Quitting") && !later.includes("IDE"));
-  assert.ok(later.includes("Right-click menus.") && later.includes("MCP servers for agents, and a switch for each tool."));
+  assert.ok(later.includes("Right-click menus.") && later.includes("A switch for each tool of an MCP server."));
 });
 
 test("an area with no page opens the first placed one, else the later list", () => {

@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
 /// owner's confirmation: each with exactly those verbs and why a screen may call them.
-const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 6] = [
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 7] = [
     (
         "agent_desk.write",
         &[
@@ -44,6 +44,12 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 6] = [
             "harness.sign_in_code",
         ],
         "steps of a sign-in the owner already confirmed and the choice of a found program",
+    ),
+    (
+        "mcp.write",
+        &["mcp.add", "mcp.change", "mcp.remove", "mcp.set_on"],
+        "the owner's list of servers; a server added or changed reaches no agent until the owner \
+         approves it",
     ),
     (
         "github.account",

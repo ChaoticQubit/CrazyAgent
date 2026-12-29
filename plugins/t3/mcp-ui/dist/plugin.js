@@ -1,0 +1,532 @@
+const __m0 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const list = (...rows                 )       => el({ kind: "list", selectable: false }, ...rows);
+const listRow = (icon               , ...kids                 )       => el({ kind: "list_row", action: null, icon }, ...kids);
+const icon = (name        )       => el({ kind: "icon", name });
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                   = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [], asks       = {})              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
+}
+return { el, stack, row, list, listRow, icon, heading, text, button, clean, actionable, reply };
+})();
+
+const __m1 = (() => {
+const TEXT_BYTES_MAX = 8_192;
+const BYTES_MAX = 4_194_304;
+const LIST_ITEMS_MAX = 64;
+
+const U64_LIMIT = 1n << 64n;
+const DECIMAL = /^(0|[1-9][0-9]{0,19})$/;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+async function call   (
+  host      ,
+  capability            ,
+  input                                  ,
+  decode                    ,
+)                     {
+  let reply           ;
+  try {
+    reply = await host.call(capability.name, input);
+  } catch {
+    return { ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } };
+  }
+  if ("refused" in reply) {
+    return { ok: false, refusal: reply.refused };
+  }
+  return { ok: true, value: decode(reply.ok) };
+}
+
+function subscribe   (
+  host      ,
+  kinds                   ,
+  decode                                        ,
+  after               ,
+  handler                                                                      ,
+)              {
+  if (kinds.length === 0 || kinds.length > LIST_ITEMS_MAX) {
+    throw new RangeError("sdk_subscribe_kinds");
+  }
+  const start = after === null ? null : encodeU64(after);
+  const wanted = new Set(kinds);
+  const undecodable = () =>
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_event_undecodable" } });
+  let last = after;
+  let open = true;
+  const onRecord = (record             )       => {
+    if (!open) {
+      return;
+    }
+    let seq        ;
+    try {
+      seq = decodeU64(record.seq);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (last !== null && seq <= last) {
+      return;
+    }
+    last = seq;
+    if (!wanted.has(record.kind)) {
+      return;
+    }
+    let event          ;
+    try {
+      event = decode(record.kind, record.body);
+    } catch {
+      undecodable();
+      return;
+    }
+    if (event !== null) {
+      handler({ ok: true, value: { seq, event } });
+    }
+  };
+  let stop             ;
+  try {
+    stop = host.subscribe(kinds, start, onRecord);
+  } catch {
+    open = false;
+    handler({ ok: false, refusal: { kind: "failed", code: "sdk_transport_failed" } });
+    return () => {};
+  }
+  return () => {
+    if (open) {
+      open = false;
+      stop();
+    }
+  };
+}
+
+function encodeU64(value        )         {
+  if (value < 0n || value >= U64_LIMIT) {
+    throw new RangeError("sdk_u64_out_of_range");
+  }
+  return value.toString(10);
+}
+
+function decodeU64(value      )         {
+  if (typeof value !== "string" || !DECIMAL.test(value)) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  const parsed = BigInt(value);
+  if (parsed >= U64_LIMIT) {
+    throw new TypeError("sdk_wire_u64");
+  }
+  return parsed;
+}
+
+function encodeBytes(value            )         {
+  let text = "";
+  for (let index = 0; index < value.length; index += 3) {
+    const a = value[index] ;
+    const b = value[index + 1];
+    const c = value[index + 2];
+    text += ALPHABET[a >> 2] ;
+    text += ALPHABET[((a & 3) << 4) | ((b ?? 0) >> 4)] ;
+    text += b === undefined ? "=" : ALPHABET[((b & 15) << 2) | ((c ?? 0) >> 6)] ;
+    text += c === undefined ? "=" : ALPHABET[c & 63] ;
+  }
+  return text;
+}
+
+function decodeBytes(value      )             {
+  if (typeof value !== "string" || value.length % 4 !== 0) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+  const out = new Uint8Array((value.length / 4) * 3 - pad);
+  let at = 0;
+  for (let index = 0; index < value.length; index += 4) {
+    const quad = [0, 1, 2, 3].map((offset) => {
+      const char = value[index + offset] ;
+      return char === "=" && index + offset >= value.length - pad ? 0 : ALPHABET.indexOf(char);
+    });
+    if (quad.some((sextet) => sextet < 0)) {
+      throw new TypeError("sdk_wire_bytes");
+    }
+    const triple = (quad[0]  << 18) | (quad[1]  << 12) | (quad[2]  << 6) | quad[3] ;
+    for (const shift of [16, 8, 0]) {
+      if (at < out.length) {
+        out[at++] = (triple >> shift) & 255;
+      }
+    }
+  }
+  if (encodeBytes(out) !== value) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  return out;
+}
+return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
+})();
+
+const __m2 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeServer(value        )       {
+  return {
+    id: value.id,
+    project: value.project,
+    runs: value.runs,
+    url: value.url,
+    on: value.on,
+    on_here: value.on_here,
+    state: value.state,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeServer(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_server");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    project: record.project                 ,
+    runs: record.runs                            ,
+    url: record.url                 ,
+    on: record.on           ,
+    on_here: record.on_here           ,
+    state: record.state               ,
+    version: decodeU64(record.version),
+  };
+}
+
+const SERVERS             = {
+  name: "mcp.servers",
+  tier: "t2",
+  needs: "mcp.read",
+};
+
+function servers(host      , project               )                                     {
+  return call(host, SERVERS, { project }, (value) => (value                   ).map(decodeServer));
+}
+
+const ADD             = {
+  name: "mcp.add",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function add(
+  host      ,
+  id        ,
+  project               ,
+  draft       ,
+)                        {
+  return call(host, ADD, { id, project, draft }, () => null);
+}
+
+const CHANGE             = {
+  name: "mcp.change",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function change(
+  host      ,
+  id        ,
+  draft       ,
+  version        ,
+)                        {
+  return call(host, CHANGE, { id, draft, version: encodeU64(version) }, () => null);
+}
+
+const REMOVE             = {
+  name: "mcp.remove",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
+const SET_ON             = {
+  name: "mcp.set_on",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function setOn(
+  host      ,
+  id        ,
+  project               ,
+  on         ,
+)                        {
+  return call(host, SET_ON, { id, project, on }, () => null);
+}
+
+const APPROVE             = {
+  name: "mcp.approve",
+  tier: "t2",
+  needs: "mcp.confirm",
+};
+
+function approve(
+  host      ,
+  id        ,
+  runs                          ,
+  url               ,
+  project               ,
+  version        ,
+)                        {
+  return call(host, APPROVE, { id, runs, url, project, version: encodeU64(version) }, () => null);
+}
+
+const MCP_EVENT_KINDS = ["McpChanged"]         ;
+
+function decodeMcpEvent(kind        , body      )                  {
+  switch (kind) {
+    case "McpChanged":
+      return { kind: "McpChanged", body: body               };
+    default:
+      return null;
+  }
+}
+return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, MCP_EVENT_KINDS, decodeMcpEvent };
+})();
+
+const __m3 = (() => {
+const { button, el, heading, row, stack, text } = __m0;
+const KINDS = [{ value: "command", label: "Command on this computer" }, { value: "url", label: "URL" }];
+
+const field = (id        , label        , value        , multiline = false)       =>
+  el({ kind: "field", id, label, value, multiline });
+
+function drafted(inputs                                  )        {
+  if (inputs["kind"] === "url") return { runs: null, url: (inputs["url"] ?? "").trim() };
+  const lines = (inputs["args"] ?? "").split("\n").map((line) => line.replace(/\r$/u, ""));
+  return { runs: [(inputs["command"] ?? "").trim(), ...lines.filter((line) => line.trim() !== "")], url: null };
+}
+
+function formTree({ server, kind }      , said                 )       {
+  const runs = server?.runs ?? [];
+  const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
+  const typed = kind === "url"
+    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer.", "muted")]
+    : [
+      field("command", "Command", runs[0] ?? ""),
+      text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),
+      field("args", "Arguments", runs.slice(1).join("\n"), true),
+      text("One per line. Agents run it exactly as written, inside their sandbox.", "muted"),
+    ];
+  const name = server !== null ? []
+    : [field("name", "Name", ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
+  return el(
+    { kind: "card" },
+    stack(
+      heading(server === null ? "Add MCP server" : `Change ${server.id}`),
+      el(
+        { kind: "form", id: "server", label: server === null ? "Add server" : "Save", submit: { id: "save", inputs: ids } },
+        ...name,
+        el({ kind: "segmented", id: "kind", label: "Type", choices: KINDS, selected: kind === "url" ? 1 : 0, change: { id: "kind", inputs: ["kind"] } }),
+        ...typed,
+      ),
+      ...said,
+      text(server === null ? "It waits for your approval before agents get it." : "A change means you approve it again.", "muted"),
+      row(button("Cancel", "cancel", [], { look: "quiet" })),
+    ),
+  );
+}
+return { drafted, formTree };
+})();
+
+const __m4 = (() => {
+const { actionable, button, clean, el, heading, icon, row, stack, text } = __m0;
+function facts(server        , here               )       {
+  const runs = server.runs ?? [];
+  const what                                         = server.url !== null ? [["Address", server.url]]
+    : runs.map((word, at) => [at === 0 ? "Command" : "Argument", word]         );
+  const place = server.project === null ? "Every project" : here === null ? "One project" : "This project";
+  return el({
+    kind: "kv",
+    rows: [...what, ["For", place]         ].map(([key, value]) => ({ key, value: clean(value), tone: "normal"          })),
+  });
+}
+
+function status(server        , here               )       {
+  const off = !server.on || (here !== null && !server.on_here);
+  const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"]
+    : off ? ["Turned off", "muted"]          : ["Approved", "success"]         ;
+  return el({ kind: "status_chip", text: word, tone });
+}
+
+function toggle(server        , here               )                  {
+  if (here !== null && !server.on) return [text("Turned off for every project in Settings.", "muted")];
+  const label = here !== null ? "On in this project" : server.project === null ? "On for every project" : "On";
+  return [el({
+    kind: "switch", id: `on.${server.id}`, label, on: here === null ? server.on : server.on_here,
+    change: { id: `toggle:${server.id}`, inputs: [`on.${server.id}`] },
+  })];
+}
+
+function card(server        , here               )       {
+  if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
+  const waiting = server.state === "needs_approval";
+  const owned = here === null || server.project === here;
+  const approve = waiting
+    ? [button("Approve", `approve:${server.version}:${server.id}`, [], { look: "primary" })] : [];
+  const manage = owned ? [
+    button("Change", `edit:${server.id}`, [], { look: "quiet" }),
+    button("Remove", `remove:${server.id}`, [], { look: "quiet" }),
+  ] : [];
+  return el(
+    { kind: "card" },
+    stack(
+      row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
+      facts(server, here),
+      ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
+      row(...approve, ...toggle(server, here), ...manage),
+    ),
+  );
+}
+return { card };
+})();
+
+const { button, clean, el, heading, reply, row, stack, text } = __m0;
+const { add, approve, change, remove, servers, setOn } = __m2;
+const { drafted, formTree } = __m3;
+const { card } = __m4;
+
+const KINDS = ["mcp.McpChanged"];
+const CHANGED = "This server changed. Check it again.";
+const SENTENCES                                   = {
+  mcp_name_invalid: "Use 1 to 64 lowercase letters, digits, - or _ for the name. The app keeps a few names for itself.",
+  mcp_name_taken: "An MCP server with this name already exists.",
+  mcp_server_limit: "You can add up to 50 MCP servers.",
+  mcp_server_missing: "This MCP server was removed.",
+  mcp_server_changed: CHANGED,
+  mcp_command_invalid: "Enter the full path to the command, starting with /.",
+  mcp_args_invalid: "Use up to 32 arguments of at most 1024 characters each, 4096 in all.",
+  mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
+  mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+  plugin_off: "MCP servers are turned off under App plugins.",
+};
+
+let here                = null;
+let form              = null;
+let removing                = null;
+let problem = "";
+
+function sentence(refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return SENTENCES[code] ?? "That did not work. Try again.";
+}
+
+function removal(id        )       {
+  return el(
+    { kind: "dialog", title: "Remove this MCP server?", close: "remove-no" },
+    text(`Agents stop getting ${clean(id)} from their next start.`),
+    row(button("Cancel", "remove-no"), button("Remove", `remove-yes:${id}`, [], { look: "danger" })),
+  );
+}
+
+function listed(all                   )                  {
+  if (all.length === 0) return form === null ? [el({ kind: "empty", text: "No MCP servers yet" })] : [];
+  return all.map((server) => card(server, here));
+}
+
+async function render(host      , input             )                       {
+  here = input.target.kind === "project" ? input.target.id : null;
+  const read = await servers(host, here);
+  const top = [
+    heading("MCP servers"),
+    text("Extra tools for agents. You approve each server before any agent gets it. Agents get a change from their next start.", "muted"),
+  ];
+  if (!read.ok) {
+    return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
+  }
+  const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
+  const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
+  return reply(stack(
+    ...top,
+    ...opening,
+    ...listed(read.value),
+    ...(removing === null ? [] : [removal(removing)]),
+  ), KINDS);
+}
+
+async function found(host      , id        )                              {
+  const read = await servers(host, here);
+  return read.ok ? read.value.find((server) => server.id === id) : undefined;
+}
+
+async function approving(host      , version        , id        )                {
+  const server = await found(host, id);
+  if (server === undefined || String(server.version) !== version) {
+    problem = CHANGED;
+    return;
+  }
+  report(await approve(host, server.id, server.runs, server.url, server.project, server.version));
+}
+
+async function saving(host      , open      , inputs                                  )                {
+  const draft = drafted(inputs);
+  const done = open.server === null
+    ? await add(host, (inputs["name"] ?? "").trim(), here, draft)
+    : await change(host, open.server.id, draft, open.server.version);
+  if (report(done)) form = null;
+}
+
+function report(done              )          {
+  if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
+  return done.ok;
+}
+
+async function act(host      , press                                                                             )                {
+  const inputs = press.inputs ?? {};
+  const [verb, first = "", second = ""] = press.id.split(":");
+  problem = "";
+  if (verb === "add") form = { server: null, kind: "command" };
+  if (verb === "cancel") form = null;
+  if (verb === "kind" && form !== null) form = { server: form.server, kind: inputs["kind"] === "url" ? "url" : "command" };
+  if (verb === "edit") {
+    const server = await found(host, first);
+    form = server === undefined ? null : { server, kind: server.url === null ? "command" : "url" };
+  }
+  if (verb === "save" && form !== null) await saving(host, form, inputs);
+  if (verb === "approve") await approving(host, first, second);
+  if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "remove") removing = first;
+  if (verb === "remove-no") removing = null;
+  if (verb === "remove-yes") {
+    removing = null;
+    report(await remove(host, first));
+  }
+}
+
+export { render, act };

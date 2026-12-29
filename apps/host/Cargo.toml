@@ -35,6 +35,7 @@ crazyagent-plugin-app-settings = { path = "../../plugins/t2/app-settings" }
 crazyagent-plugin-github = { path = "../../plugins/t2/github" }
 crazyagent-plugin-installers = { path = "../../plugins/t2/installers" }
 crazyagent-plugin-packs = { path = "../../plugins/t2/packs" }
+crazyagent-plugin-mcp = { path = "../../plugins/t2/mcp" }
 crazyagent-plugin-model-access = { path = "../../plugins/t1/model-access" }
 crazyagent-plugin-projects = { path = "../../plugins/t1/projects" }
 crazyagent-plugin-workflow = { path = "../../plugins/t1/workflow" }

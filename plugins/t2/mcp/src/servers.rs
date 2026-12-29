@@ -1,0 +1,304 @@
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use sdk::Refusal;
+use sdk::generated::mcp::{Draft, Server, ServerState};
+use sdk::json::{self, Json};
+
+use crate::rules::{self, refused};
+
+#[cfg(test)]
+mod tests;
+
+/// Where each server's record is stored, before its name.
+const KEY: &str = "server.";
+/// The most servers the owner can add, all projects together.
+const SERVERS_MAX: usize = 50;
+/// The most projects one server can be switched off in.
+const OFF_MAX: usize = 256;
+const PROJECT_BYTES_MAX: usize = 256;
+
+/// The plugin's own store.
+pub(crate) trait Store {
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal>;
+    fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Refusal>;
+    fn remove(&mut self, key: &str) -> Result<(), Refusal>;
+    /// Every stored key.
+    fn keys(&self) -> Result<Vec<String>, Refusal>;
+}
+
+/// What a server runs, or where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Form {
+    pub(crate) runs: Option<Vec<String>>,
+    pub(crate) url: Option<String>,
+}
+
+/// One server as stored.
+#[derive(Debug, Clone)]
+pub(crate) struct Record {
+    /// The one project it is for, none for every project.
+    project: Option<String>,
+    pub(crate) form: Form,
+    on: bool,
+    off_in: Vec<String>,
+    /// Exactly what the owner last approved.
+    approved: Option<Form>,
+    version: u64,
+}
+
+impl Record {
+    /// Whether the server is on for a project.
+    pub(crate) fn reaches(&self, project: &str) -> bool {
+        self.on
+            && self.project.as_deref().is_none_or(|only| only == project)
+            && !self.off_in.iter().any(|off| off == project)
+    }
+}
+
+/// Whether the owner approved the server exactly as it is now, and it is still a shape that
+/// may run.
+pub(crate) fn approved(record: &Record) -> bool {
+    record.approved.as_ref() == Some(&record.form)
+        && rules::form(record.form.runs.as_deref(), record.form.url.as_deref()).is_ok()
+}
+
+fn optional(text: Option<&str>) -> Json {
+    text.map_or_else(Json::null, Json::text)
+}
+
+fn form_json(form: &Form) -> Json {
+    let runs = form.runs.as_ref().map_or_else(Json::null, |words| {
+        Json::list(words.iter().map(|word| Json::text(word)))
+    });
+    Json::object([("runs", runs), ("url", optional(form.url.as_deref()))])
+}
+
+fn written(record: &Record) -> Vec<u8> {
+    Json::object([
+        ("project", optional(record.project.as_deref())),
+        ("form", form_json(&record.form)),
+        ("on", Json::bool(record.on)),
+        (
+            "off_in",
+            Json::list(record.off_in.iter().map(|project| Json::text(project))),
+        ),
+        (
+            "approved",
+            record.approved.as_ref().map_or_else(Json::null, form_json),
+        ),
+        (
+            "version",
+            Json::number(i64::try_from(record.version).unwrap_or(i64::MAX)),
+        ),
+    ])
+    .write()
+}
+
+fn texts(value: &Json) -> Option<Vec<String>> {
+    value
+        .items()?
+        .map(|item| item.as_text().map(String::from))
+        .collect()
+}
+
+fn text_or_none(value: &Json) -> Option<Option<String>> {
+    match value.is_null() {
+        true => Some(None),
+        false => value.as_text().map(|text| Some(String::from(text))),
+    }
+}
+
+fn form_of(value: &Json) -> Option<Form> {
+    let runs = value.field("runs")?;
+    Some(Form {
+        runs: match runs.is_null() {
+            true => None,
+            false => Some(texts(runs)?),
+        },
+        url: text_or_none(value.field("url")?)?,
+    })
+}
+
+fn read(bytes: &[u8]) -> Option<Record> {
+    let value = json::read(bytes).ok()?;
+    let approved = value.field("approved")?;
+    Some(Record {
+        project: text_or_none(value.field("project")?)?,
+        form: form_of(value.field("form")?)?,
+        on: value.field("on")?.as_bool()?,
+        off_in: texts(value.field("off_in")?)?,
+        approved: match approved.is_null() {
+            true => None,
+            false => Some(form_of(approved)?),
+        },
+        version: value.field("version")?.as_unsigned()?,
+    })
+}
+
+/// Every server that reads back under a name that may still be used, in name order.
+pub(crate) fn records(store: &dyn Store) -> Result<Vec<(String, Record)>, Refusal> {
+    let mut found = Vec::new();
+    for key in store.keys()? {
+        let Some(id) = key.strip_prefix(KEY) else {
+            continue;
+        };
+        if rules::name(id).is_err() {
+            continue;
+        }
+        if let Some(record) = store.get(&key)?.and_then(|bytes| read(&bytes)) {
+            found.push((String::from(id), record));
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found.truncate(SERVERS_MAX);
+    Ok(found)
+}
+
+fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
+    rules::name(id)?;
+    store
+        .get(&format!("{KEY}{id}"))?
+        .and_then(|bytes| read(&bytes))
+        .ok_or_else(|| refused("mcp_server_missing"))
+}
+
+fn save(store: &mut dyn Store, id: &str, record: &Record) -> Result<(), Refusal> {
+    store.put(&format!("{KEY}{id}"), written(record))
+}
+
+fn project_id(project: &str) -> Result<(), Refusal> {
+    if project.is_empty() || project.len() > PROJECT_BYTES_MAX {
+        return Err(refused("mcp_project_invalid"));
+    }
+    Ok(())
+}
+
+/// The servers a screen shows. Input: the project looked at, none for the app's settings.
+/// Output: for a project its own and every project's, else all of them.
+pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Server>, Refusal> {
+    let shown = records(store)?.into_iter().filter(|(_, record)| {
+        project.is_none_or(|here| record.project.as_deref().is_none_or(|only| only == here))
+    });
+    Ok(shown
+        .map(|(id, record)| Server {
+            state: match approved(&record) {
+                true => ServerState::Approved,
+                false => ServerState::NeedsApproval,
+            },
+            on_here: project.is_none_or(|here| !record.off_in.iter().any(|off| off == here)),
+            id,
+            project: record.project,
+            runs: record.form.runs,
+            url: record.form.url,
+            on: record.on,
+            version: record.version,
+        })
+        .collect())
+}
+
+/// Saves a new server, which waits for the owner's approval.
+pub(crate) fn add(
+    store: &mut dyn Store,
+    id: &str,
+    project: Option<String>,
+    draft: Draft,
+) -> Result<(), Refusal> {
+    rules::name(id)?;
+    if let Some(project) = &project {
+        project_id(project)?;
+    }
+    rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
+    let key = format!("{KEY}{id}");
+    if store.get(&key)?.is_some() {
+        return Err(refused("mcp_name_taken"));
+    }
+    if records(store)?.len() >= SERVERS_MAX {
+        return Err(refused("mcp_server_limit"));
+    }
+    let record = Record {
+        project,
+        form: Form {
+            runs: draft.runs,
+            url: draft.url,
+        },
+        on: true,
+        off_in: Vec::new(),
+        approved: None,
+        version: 1,
+    };
+    save(store, id, &record)
+}
+
+/// Changes what a server runs; a different form drops the approval.
+pub(crate) fn change(
+    store: &mut dyn Store,
+    id: &str,
+    draft: Draft,
+    version: u64,
+) -> Result<(), Refusal> {
+    let mut record = record(store, id)?;
+    if record.version != version {
+        return Err(refused("mcp_server_changed"));
+    }
+    rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
+    let form = Form {
+        runs: draft.runs,
+        url: draft.url,
+    };
+    if form == record.form {
+        return Ok(());
+    }
+    record.form = form;
+    record.approved = None;
+    record.version = record.version.saturating_add(1);
+    save(store, id, &record)
+}
+
+pub(crate) fn remove(store: &mut dyn Store, id: &str) -> Result<(), Refusal> {
+    rules::name(id)?;
+    store.remove(&format!("{KEY}{id}"))
+}
+
+/// Turns a server on or off, for one project or everywhere. The approval stays.
+pub(crate) fn set_on(
+    store: &mut dyn Store,
+    id: &str,
+    project: Option<&str>,
+    on: bool,
+) -> Result<(), Refusal> {
+    let mut record = record(store, id)?;
+    match project {
+        None => record.on = on,
+        Some(project) => {
+            project_id(project)?;
+            record.off_in.retain(|off| off != project);
+            if !on {
+                if record.off_in.len() >= OFF_MAX {
+                    return Err(refused("mcp_project_limit"));
+                }
+                record.off_in.push(project.into());
+            }
+        }
+    }
+    save(store, id, &record)
+}
+
+/// Records the owner's approval. Inputs: the server and everything the owner's sheet showed.
+/// Output: Ok only when that is exactly the server as stored, or the refusal.
+pub(crate) fn approve(
+    store: &mut dyn Store,
+    id: &str,
+    shown: Form,
+    project: Option<&str>,
+    version: u64,
+) -> Result<(), Refusal> {
+    let mut record = record(store, id)?;
+    if record.version != version || record.form != shown || record.project.as_deref() != project {
+        return Err(refused("mcp_server_changed"));
+    }
+    rules::form(shown.runs.as_deref(), shown.url.as_deref())?;
+    record.approved = Some(shown);
+    save(store, id, &record)
+}

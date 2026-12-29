@@ -118,6 +118,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
   Object.freeze({ route: "clone", slot: "main", plugin: "github-ui", page: "clone", label: "Clone from GitHub", target: null }),
   Object.freeze({ route: "settings/github", slot: "main", plugin: "github-ui", page: "account", label: "GitHub", target: null }),
+  Object.freeze({ route: "settings/plugins", slot: "main", plugin: "mcp-ui", page: "servers", label: "MCP servers", target: null }),
   Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
   Object.freeze({ route: "settings/notifications", slot: "main", plugin: "settings-ui", page: "notify", label: "Notifications", target: null }),
   Object.freeze({ route: "settings/quit", slot: "main", plugin: "settings-ui", page: "quit", label: "Quitting", target: null }),
@@ -140,6 +141,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({
     route: "project/settings", slot: "main", plugin: "project-ui", page: "settings", label: "General", target: "id",
   }),
+  Object.freeze({ route: "project/settings", slot: "main", plugin: "mcp-ui", page: "servers", label: "MCP servers", target: "id" }),
   Object.freeze({ route: "project/settings-overview", slot: "main", plugin: "project-ui", page: "settings-overview", label: "Overview", target: "id" }),
   Object.freeze({ route: "project/settings-pool", slot: "main", plugin: "project-ui", page: "settings-pool", label: "Pool", target: "id" }),
   Object.freeze({ route: "project/settings-access", slot: "main", plugin: "project-ui", page: "settings-access", label: "Agent access", target: "id" }),

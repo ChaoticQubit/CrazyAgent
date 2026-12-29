@@ -1,0 +1,54 @@
+import { actionable, button, clean, el, heading, icon, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+
+function facts(server: Server, here: string | null): Tree {
+  const runs = server.runs ?? [];
+  const what: readonly (readonly [string, string])[] = server.url !== null ? [["Address", server.url]]
+    : runs.map((word, at) => [at === 0 ? "Command" : "Argument", word] as const);
+  const place = server.project === null ? "Every project" : here === null ? "One project" : "This project";
+  return el({
+    kind: "kv",
+    rows: [...what, ["For", place] as const].map(([key, value]) => ({ key, value: clean(value), tone: "normal" as const })),
+  });
+}
+
+function status(server: Server, here: string | null): Tree {
+  const off = !server.on || (here !== null && !server.on_here);
+  const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"] as const
+    : off ? ["Turned off", "muted"] as const : ["Approved", "success"] as const;
+  return el({ kind: "status_chip", text: word, tone });
+}
+
+function toggle(server: Server, here: string | null): readonly Tree[] {
+  if (here !== null && !server.on) return [text("Turned off for every project in Settings.", "muted")];
+  const label = here !== null ? "On in this project" : server.project === null ? "On for every project" : "On";
+  return [el({
+    kind: "switch", id: `on.${server.id}`, label, on: here === null ? server.on : server.on_here,
+    change: { id: `toggle:${server.id}`, inputs: [`on.${server.id}`] },
+  })];
+}
+
+/** One server's card: what it runs or where it is, whether agents get it, and what the owner
+ * can do with it. A server for every project is changed and removed in Settings only.
+ * Inputs: the server and the project looked at, none in Settings. Output: the card. */
+export function card(server: Server, here: string | null): Tree {
+  if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
+  const waiting = server.state === "needs_approval";
+  const owned = here === null || server.project === here;
+  const approve = waiting
+    ? [button("Approve", `approve:${server.version}:${server.id}`, [], { look: "primary" })] : [];
+  const manage = owned ? [
+    button("Change", `edit:${server.id}`, [], { look: "quiet" }),
+    button("Remove", `remove:${server.id}`, [], { look: "quiet" }),
+  ] : [];
+  return el(
+    { kind: "card" },
+    stack(
+      row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
+      facts(server, here),
+      ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
+      row(...approve, ...toggle(server, here), ...manage),
+    ),
+  );
+}

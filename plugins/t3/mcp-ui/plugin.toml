@@ -1,0 +1,7 @@
+plugin = "mcp-ui"
+tier = "t3"
+kind = "ui"
+version = 1
+permissions = ["mcp.confirm", "mcp.events", "mcp.read", "mcp.write"]
+module = "dist/plugin.js"
+files = ["dist/plugin.js"]

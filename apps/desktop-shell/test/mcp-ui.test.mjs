@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+
+const command = (over = {}) => ({
+  id: "docs", project: null, runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null,
+  on: true, on_here: true, state: "needs_approval", version: "3", ...over,
+});
+const settings = { page: "settings", target: { kind: "none" } };
+const project = { page: "settings", target: { kind: "project", id: "p1" } };
+const served = (servers, more = {}) => loadPlugin("mcp-ui", {
+  "mcp.servers": () => ok(servers), "mcp.add": ok(null), "mcp.change": ok(null), "mcp.remove": ok(null),
+  "mcp.set_on": ok(null), "mcp.approve": ok(null), ...more,
+});
+const kinds = (reply) => reply.page.nodes.map((node) => node.component);
+const writes = (plugin) => plugin.calls.filter(([name]) => name !== "mcp.servers");
+
+test("a waiting server shows its full command and Approve sends exactly that text", async () => {
+  const plugin = await served([command()]);
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    for (const word of ["docs", "/usr/local/bin/docs", "--root", "/srv/my docs", "Needs approval"]) {
+      assert.ok(texts(reply.page).includes(word), word);
+    }
+  }
+  assert.ok(actions(desktop.page).includes("approve:3:docs"));
+  await plugin.act("approve:3:docs");
+  assert.deepEqual(writes(plugin), [["mcp.approve", {
+    id: "docs", runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null, project: null, version: "3",
+  }]]);
+});
+
+test("Approve sends nothing when the server changed since it was drawn", async () => {
+  let version = "3";
+  const plugin = await served([], { "mcp.servers": () => ok([command({ version })]) });
+  await plugin.render(settings);
+  version = "4";
+  await plugin.act("approve:3:docs");
+  assert.deepEqual(writes(plugin), []);
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("This server changed. Check it again."));
+});
+
+test("an approved server offers no Approve, and an empty page says so", async () => {
+  const approved = await served([command({ state: "approved" })]);
+  const reply = await approved.render(settings);
+  assert.ok(texts(reply.page).includes("Approved"));
+  assert.ok(!actions(reply.page).some((id) => id.startsWith("approve:")));
+  const none = await served([]);
+  const empty = await none.render(settings);
+  assert.ok(texts(empty.page).includes("No MCP servers yet"));
+});
+
+test("a refused read says it could not load and offers to try again", async () => {
+  const plugin = await served([], { "mcp.servers": refused("offline") });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).includes("Couldn't load your MCP servers."));
+  assert.ok(actions(reply.page).includes("retry"));
+});
+
+test("adding a command sends the program and one argument per line, for the page's place", async () => {
+  for (const [input, scope] of [[settings, null], [project, "p1"]]) {
+    const plugin = await served([]);
+    await plugin.render(input);
+    await plugin.act("add");
+    const form = await plugin.render(input);
+    assert.ok(kinds(form).some((part) => part.kind === "field" && part.id === "args" && part.multiline));
+    await plugin.act("save", { name: " docs ", kind: "command", command: " /bin/docs ", args: "--port\n8 1\n\n" });
+    assert.deepEqual(writes(plugin), [["mcp.add", {
+      id: "docs", project: scope, draft: { runs: ["/bin/docs", "--port", "8 1"], url: null },
+    }]]);
+    const after = await plugin.render(input);
+    assert.ok(!kinds(after).some((part) => part.kind === "form"), "the form closes");
+  }
+});
+
+test("adding an address sends it, after the type is switched", async () => {
+  const plugin = await served([]);
+  await plugin.render(settings);
+  await plugin.act("add");
+  await plugin.act("kind", { kind: "url", name: "web" });
+  const form = await plugin.render(settings);
+  assert.ok(kinds(form).some((part) => part.kind === "field" && part.id === "url"));
+  assert.ok(!kinds(form).some((part) => part.id === "command"));
+  await plugin.act("save", { name: "web", kind: "url", url: "https://example.com/mcp" });
+  assert.deepEqual(writes(plugin), [["mcp.add", {
+    id: "web", project: null, draft: { runs: null, url: "https://example.com/mcp" },
+  }]]);
+});
+
+test("a refused save keeps the form open and says why in plain words", async () => {
+  const sentences = {
+    mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+    mcp_command_invalid: "Enter the full path to the command, starting with /.",
+    mcp_name_taken: "An MCP server with this name already exists.",
+  };
+  for (const [code, sentence] of Object.entries(sentences)) {
+    const plugin = await served([], { "mcp.add": { refused: { kind: "rejected", code } } });
+    await plugin.render(settings);
+    await plugin.act("add");
+    await plugin.act("save", { name: "docs", kind: "command", command: "docs", args: "" });
+    const reply = await plugin.render(settings);
+    assert.ok(texts(reply.page).includes(sentence), sentence);
+    const drawn = kinds(reply).map((part) => part.kind);
+    assert.ok(drawn.includes("form") && drawn.indexOf("notice") > drawn.indexOf("form"), "said by the button");
+    assert.ok(!texts(reply.page).some((value) => value.includes(code)), "no code shows");
+  }
+});
+
+test("changing a server starts from what it runs and sends the version it started from", async () => {
+  const plugin = await served([command({ state: "approved" })]);
+  await plugin.render(settings);
+  await plugin.act("edit:docs");
+  const form = await plugin.render(settings);
+  const values = Object.fromEntries(kinds(form).filter((part) => part.kind === "field").map((part) => [part.id, part.value]));
+  assert.deepEqual(values, { command: "/usr/local/bin/docs", args: "--root\n/srv/my docs" });
+  assert.ok(texts(form.page).includes("A change means you approve it again."));
+  await plugin.act("save", { kind: "command", command: "/usr/local/bin/docs", args: "--root\n/srv/other" });
+  assert.deepEqual(writes(plugin), [["mcp.change", {
+    id: "docs", draft: { runs: ["/usr/local/bin/docs", "--root", "/srv/other"], url: null }, version: "3",
+  }]]);
+});
+
+test("the switch turns a server off here or everywhere", async () => {
+  for (const [input, scope] of [[settings, null], [project, "p1"]]) {
+    const plugin = await served([command({ state: "approved" })]);
+    await plugin.render(input);
+    await plugin.act("toggle:docs", { "on.docs": "false" });
+    assert.deepEqual(writes(plugin), [["mcp.set_on", { id: "docs", project: scope, on: false }]]);
+  }
+  const off = await served([command({ on: false })]);
+  const reply = await off.render(project);
+  assert.ok(texts(reply.page).includes("Turned off for every project in Settings."));
+  assert.ok(!kinds(reply).some((part) => part.kind === "switch"));
+  assert.ok(!actions(reply.page).includes("remove:docs"), "another place's server is not removed here");
+});
+
+test("removing asks first, then removes", async () => {
+  const plugin = await served([command()]);
+  await plugin.render(settings);
+  await plugin.act("remove:docs");
+  const asked = await plugin.render(settings);
+  assert.ok(texts(asked.page).includes("Remove this MCP server?"));
+  assert.deepEqual(writes(plugin), []);
+  await plugin.act("remove-yes:docs");
+  assert.deepEqual(writes(plugin), [["mcp.remove", { id: "docs" }]]);
+});
+
+test("a command cannot pass for the page's own words or hide characters", async () => {
+  const plugin = await served([command({ runs: ["/bin/x", "Approved\u202eyes"] })]);
+  const reply = await plugin.render(settings);
+  assert.ok(!texts(reply.page).some((value) => value.includes("\u202e")));
+  const rows = kinds(reply).find((part) => part.kind === "kv").rows;
+  assert.deepEqual(rows.map((entry) => entry.key), ["Command", "Argument", "For"]);
+});
