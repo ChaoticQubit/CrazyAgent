@@ -5,8 +5,8 @@
 
 /** Loaded into the debug shell by `app.mjs`: the app never activates or shows a window.
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
- * "x y" in page pixels, `.key` typed text, `.views` the windows and
- * their native views, `.close`. Each answers in `.out`. */
+ * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.views` the
+ * windows and their native views, `.close`. Each answers in `.out`. */
 
 static void replace(Class type, SEL name, IMP with) {
     Method method = class_getInstanceMethod(type, name);
@@ -47,17 +47,26 @@ static void answer(NSString *folder, NSString *stem, id value, NSError *error) {
     [data writeToFile:out atomically:YES];
 }
 
-static void mouse(WKWebView *web, NSString *text) {
+static void button(WKWebView *web, NSEventType type, NSPoint point) {
+    NSEvent *event = [NSEvent mouseEventWithType:type location:point modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:web.window.windowNumber
+        context:nil eventNumber:0 clickCount:1 pressure:1];
+    if (type == NSEventTypeLeftMouseDown) [web mouseDown:event];
+    else [web mouseUp:event];
+}
+
+static void mouse(WKWebView *web, NSString *text, void (^done)(void)) {
     NSArray<NSString *> *at = [text componentsSeparatedByString:@" "];
     CGFloat bar = web.safeAreaInsets.top;
     NSPoint point = [web convertPoint:NSMakePoint(at[0].doubleValue, at[1].doubleValue + bar) toView:nil];
-    for (NSNumber *type in @[@(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)]) {
-        NSEvent *event = [NSEvent mouseEventWithType:type.unsignedIntegerValue location:point modifierFlags:0
-            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:web.window.windowNumber
-            context:nil eventNumber:0 clickCount:1 pressure:1];
-        if (event.type == NSEventTypeLeftMouseDown) [web mouseDown:event];
-        else [web mouseUp:event];
-    }
+    double held = at.count > 2 ? at[2].doubleValue : 0;
+    button(web, NSEventTypeLeftMouseDown, point);
+    void (^up)(void) = ^{
+        button(web, NSEventTypeLeftMouseUp, point);
+        done();
+    };
+    if (held <= 0) up();
+    else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(held * NSEC_PER_MSEC)), dispatch_get_main_queue(), up);
 }
 
 static void key(WKWebView *web, NSString *text) {
@@ -115,8 +124,7 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
         [web.window setContentSize:NSMakeSize(size[0].doubleValue, size[1].doubleValue)];
         answer(folder, stem, nil, nil);
     } else if ([file.pathExtension isEqualToString:@"mouse"]) {
-        mouse(web, text);
-        answer(folder, stem, text, nil);
+        mouse(web, text, ^{ answer(folder, stem, text, nil); });
     } else if ([file.pathExtension isEqualToString:@"key"]) {
         key(web, text);
         answer(folder, stem, text, nil);

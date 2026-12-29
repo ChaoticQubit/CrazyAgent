@@ -86,8 +86,11 @@ export class Node {
 export const trusted = (extra = {}) => ({ isTrusted: true, preventDefault() {}, ...extra });
 
 export function recording() {
+  const heard = new Map();
   const doc = {
     activeElement: null,
+    addEventListener: (type, run) => heard.set(type, [...(heard.get(type) ?? []), run]),
+    emit: (type, extra) => (heard.get(type) ?? []).forEach((run) => run(trusted(extra))),
     createElement: (tag) => new Node(doc, tag),
     createElementNS: (ns, tag) => Object.assign(new Node(doc, tag), { ns }),
   };

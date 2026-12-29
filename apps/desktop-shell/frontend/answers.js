@@ -1,0 +1,65 @@
+import { NO_DIALOG } from "./ask.js";
+
+/** The longest after a press that its act may still open the folder dialog. */
+export const PRESS_MS = 5_000;
+
+/** Gets the owner's answers to what a plugin's call asks. Inputs: the ask sheet, the session,
+ * the placement table, at, which gives the open address, now, and changed, which runs when the
+ * folder dialog opens or closes. Output: answered and picking. */
+export function createAnswers({ ask, session, places, at, now, changed }) {
+  let picking = false;
+
+  /** Shows the sheet for one ask, named for the screen that asked. Inputs: the plugin, the
+   * ask and what the frame adds to it. Output: the owner's choice. */
+  function owner(plugin, request, added = {}) {
+    const screen = places.find((place) => place.plugin === plugin.name
+      && place.page === plugin.page && place.label)?.label;
+    const choose = () => session.choose(request.ticket);
+    return ask.open(request, plugin, choose, { screen, ...added });
+  }
+
+  /** Opens the system's folder dialog for a press the owner just made, once per press, and
+   * with no press answers no. The pick is the approval, except for an ask that wants a
+   * second look, whose sheet then shows the picked folder. Inputs: the plugin and the ask.
+   * Output: the owner's choice. */
+  async function folder(plugin, request) {
+    const press = plugin.press;
+    plugin.press = null;
+    const just = press !== null && press.handle === plugin.handle && press.route === at()
+      && now() - press.at <= PRESS_MS;
+    if (!just || picking || ask.active()) return { approve: false };
+    picking = true;
+    changed();
+    const picked = await session.choose(request.ticket);
+    picking = false;
+    changed();
+    if (press.handle !== plugin.handle || press.route !== at()) return { approve: false };
+    if (picked.failed !== undefined) return owner(plugin, request, { failed: NO_DIALOG });
+    if (picked.path === undefined) return { approve: false };
+    if (request.review !== false) return owner(plugin, request, { picked: picked.path });
+    return { approve: true };
+  }
+
+  /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
+   * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
+   * shell's first answer and hold, which stops the call's clock while one prompt is open.
+   * Output: the last answer. */
+  async function answered(plugin, first, hold) {
+    let answer = await first;
+    while (answer.ask !== undefined) {
+      const { ticket } = answer.ask;
+      const resume = hold();
+      let choice = { approve: false };
+      if (resume !== null) {
+        choice = answer.ask.kind === "folder"
+          ? await folder(plugin, answer.ask)
+          : await owner(plugin, answer.ask);
+        resume();
+      }
+      answer = await session.settle(ticket, choice.approve, choice.key);
+    }
+    return answer;
+  }
+
+  return Object.freeze({ answered, picking: () => picking });
+}

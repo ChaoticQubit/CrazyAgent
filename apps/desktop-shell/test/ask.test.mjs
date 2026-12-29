@@ -3,7 +3,7 @@ import test from "node:test";
 import { FRONTEND, GO, keyPress, page, place, recording, setup, texts, trusted, where } from "./frame-support.mjs";
 
 const { ARM_MS, ASK_MS_MAX, createAsk, shown } = await import(new URL("ask.js", FRONTEND).href);
-const { PRESS_MS } = await import(new URL("frame.js", FRONTEND).href);
+const { PRESS_MS } = await import(new URL("answers.js", FRONTEND).href);
 
 const ASK = Object.freeze({
   ticket: 1, kind: "confirm", plugin: "projects-ui", capability: "projects.remove",
