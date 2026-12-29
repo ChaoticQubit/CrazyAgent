@@ -349,8 +349,12 @@ impl Dispatch {
             (result, log.healthy().is_ok())
         };
         let commits = result.is_ok() && healthy;
-        if commits && tx.commit().is_err() {
+        let ended = if commits { tx.commit() } else { tx.rollback() };
+        if commits && ended.is_err() {
             return (refused(STORE_FAILED), false);
+        }
+        if commits && capability.ends_with(".switch_plugin") {
+            self.switches.reload(&db);
         }
         (reply(result, healthy), commits)
     }

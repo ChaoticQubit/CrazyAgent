@@ -19,6 +19,20 @@ pub struct AppSettings;
 /// The served provider the host's generated `served()` names for the `app_settings` stem.
 pub static APP_SETTINGS: AppSettings = AppSettings;
 
+/// The one page allowed to change which plugins run.
+const SWITCHBOARD: &str = "settings-ui";
+
+/// Refuses a change to plugins from any other caller. Input: the caller. Output: Ok, or
+/// `app_plugin_caller`.
+fn switchboard(caller: &str) -> Result<(), Refusal> {
+    if caller == SWITCHBOARD {
+        return Ok(());
+    }
+    Err(Refusal::Rejected {
+        code: String::from("app_plugin_caller"),
+    })
+}
+
 impl Serve for AppSettings {
     /// Saves what team agents do on quit. Inputs: the host bound to this plugin, the
     /// calling plugin's id and the choice. Output: nothing, or the kernel's refusal.
@@ -136,11 +150,12 @@ impl Serve for AppSettings {
     fn switch_plugin(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         id: String,
         on: bool,
         stop_runs: bool,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::switch_plugin(host, id, on, stop_runs)
     }
 
@@ -149,9 +164,10 @@ impl Serve for AppSettings {
     fn save_when_off(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         when_off: TurnOff,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         let when_off = match when_off {
             TurnOff::RefuseCalls => settings::TurnOff::RefuseCalls,
             TurnOff::StopRuns => settings::TurnOff::StopRuns,
@@ -165,10 +181,11 @@ impl Serve for AppSettings {
     fn trust_plugin(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         id: String,
         sha256: String,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::trust_plugin(host, id, sha256)
     }
 
@@ -177,15 +194,17 @@ impl Serve for AppSettings {
     fn remove_plugin(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         id: String,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::remove_plugin(host, id)
     }
 
     /// Turns Advanced off. Inputs: the host bound to this plugin and the calling plugin's id.
     /// Output: nothing, or the kernel's refusal.
-    fn lock_advanced(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+    fn lock_advanced(&self, host: &dyn sdk::Host, caller: &'static str) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::lock_advanced(host)
     }
 
@@ -195,9 +214,10 @@ impl Serve for AppSettings {
     fn unlock_essential(
         &self,
         host: &dyn sdk::Host,
-        _caller: &'static str,
+        caller: &'static str,
         on: bool,
     ) -> Result<(), Refusal> {
+        switchboard(caller)?;
         settings::unlock_essential(host, on)
     }
 }

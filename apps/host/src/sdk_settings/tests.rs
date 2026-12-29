@@ -294,33 +294,34 @@ fn both_notifications_are_on_until_saved_and_a_saved_choice_reads_back() {
 }
 
 /// Every verb declared ahead of its leaf: the plugin that calls it, its name and an input.
-const UNBUILT: [(&str, &str, &str); 9] = [
-    ("screen", "settings.plugins", r#"{"after":null}"#),
+const UNBUILT: [(&str, &str, &str); 7] = [
     ("screen", "settings.plugin_review", "{}"),
     (
-        "screen",
-        "app_settings.switch_plugin",
-        r#"{"id":"usage-ui","on":false,"stop_runs":false}"#,
-    ),
-    (
-        "screen",
+        "settings-ui",
         "app_settings.save_when_off",
         r#"{"when_off":"stop_runs"}"#,
     ),
     (
-        "screen",
+        "settings-ui",
         "app_settings.trust_plugin",
         r#"{"id":"mine","sha256":"00"}"#,
     ),
-    ("screen", "app_settings.remove_plugin", r#"{"id":"mine"}"#),
-    ("screen", "app_settings.lock_advanced", "{}"),
-    ("screen", "app_settings.unlock_essential", r#"{"on":true}"#),
+    (
+        "settings-ui",
+        "app_settings.remove_plugin",
+        r#"{"id":"mine"}"#,
+    ),
+    ("settings-ui", "app_settings.lock_advanced", "{}"),
+    (
+        "settings-ui",
+        "app_settings.unlock_essential",
+        r#"{"on":true}"#,
+    ),
     ("screen", "update.restart_engine", "{}"),
 ];
 
 /// The verbs of [`UNBUILT`] the owner confirms.
-const UNBUILT_CONFIRMED: [&str; 5] = [
-    "app_settings.switch_plugin",
+const UNBUILT_CONFIRMED: [&str; 4] = [
     "app_settings.trust_plugin",
     "app_settings.remove_plugin",
     "app_settings.unlock_essential",
@@ -340,6 +341,11 @@ fn unbuilt_grants() -> &'static Grants {
                 ),
                 (
                     PLUGIN,
+                    Tier::T3,
+                    &["app_settings.write", "settings.read", "update.apply"],
+                ),
+                (
+                    "settings-ui",
                     Tier::T3,
                     &["app_settings.write", "settings.read", "update.apply"],
                 ),

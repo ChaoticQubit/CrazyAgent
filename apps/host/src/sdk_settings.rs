@@ -15,6 +15,9 @@ use serde_json::Value;
 mod guide;
 #[cfg(test)]
 mod guide_tests;
+mod plugins;
+#[cfg(test)]
+mod plugins_tests;
 mod profile;
 #[cfg(test)]
 mod profile_tests;
@@ -188,12 +191,22 @@ impl settings::Provide for SettingsCaps<'_, '_, '_> {
         self.save(guide::KEY, &hide)
     }
 
-    fn plugins(&self, _: &'static str, _: Option<String>) -> Result<settings::PluginPage, Refusal> {
-        Err(absent())
+    fn plugins(
+        &self,
+        _: &'static str,
+        after: Option<String>,
+    ) -> Result<settings::PluginPage, Refusal> {
+        plugins::page(self.log, after)
     }
 
-    fn switch_plugin(&self, _: &'static str, _: String, _: bool, _: bool) -> Result<(), Refusal> {
-        Err(absent())
+    fn switch_plugin(
+        &self,
+        _: &'static str,
+        id: String,
+        on: bool,
+        stop_runs: bool,
+    ) -> Result<(), Refusal> {
+        plugins::switch(self.log, &id, on, stop_runs)
     }
 
     fn save_when_off(&self, _: &'static str, _: settings::TurnOff) -> Result<(), Refusal> {
