@@ -6,6 +6,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { ProjectView } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { pickProject, projectFilter } from "./filter.ts";
 import { limitsAct, limitsSection } from "./limits.ts";
+import { heldResets } from "./resets.ts";
 import { choice, saveNotice, segmented, stored } from "./money.ts";
 import type { Option } from "./money.ts";
 
@@ -40,7 +41,7 @@ const less = (a: bigint, b: bigint): bigint => (a > b ? a - b : 0n);
 const costText = (cents: bigint, unpriced: bigint): string => (cents === 0n && unpriced > 0n ? "no price" : dollars(cents));
 
 /** Every account the pages hold, at most `ACCOUNT_READS` pages. Output: null when refused. */
-async function allAccounts(host: Host): Promise<readonly Account[] | null> {
+export async function allAccounts(host: Host): Promise<readonly Account[] | null> {
   const found: Account[] = [];
   let after: bigint | null = null;
   for (let read = 0; read < ACCOUNT_READS; read += 1) {
@@ -152,6 +153,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
   const reads = await limitReads(host);
+  const resets = await heldResets(host, settings?.spend_confirm ?? "off");
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
@@ -173,7 +175,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
-    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
+    ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, resets, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }
 

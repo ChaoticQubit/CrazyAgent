@@ -3,10 +3,12 @@ import { checkLimits, setReset } from "../../../../crates/sdk/ts/src/generated/m
 import type { Account, LimitRead, WindowUse } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { resetLines, resetNotice } from "./resets.ts";
+import type { Resets } from "./resets.ts";
+import { atText } from "./time.ts";
 
 const NEAR_LIMIT_PERCENT = 80;
 const FULL_PERCENT = 100;
-const WEEKDAY_REACH_MS = 6 * 86_400_000;
 const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
 const WHY: Readonly<Record<string, string>> = {
   usage_sign_in_lapsed: "this account is signed out. Sign in again",
@@ -15,22 +17,9 @@ const WHY: Readonly<Record<string, string>> = {
   usage_reply_invalid: "the provider's answer could not be read",
 };
 const WHY_ELSE = "the provider could not give the limits";
-const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
 
 let editing: { readonly account: string; readonly window: string } | null = null;
 let notice: { readonly words: string; readonly tone: "success" | "danger" } | null = null;
-
-const pad = (value: number): string => String(value).padStart(2, "0");
-
-/** A time on the clock: alone for today, with the weekday under six days away, else with
- * the date. Inputs: the time and now. Output: the words. */
-function atText(atMs: number, now: number): string {
-  const at = new Date(atMs);
-  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
-  if (at.toDateString() === new Date(now).toDateString()) return time;
-  if (Math.abs(atMs - now) < WEEKDAY_REACH_MS) return `${WEEKDAY.format(at)} ${time}`;
-  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
-}
 
 /** One window: its used share as a bar with the words that say it, or the words alone when no
  * share was read. Inputs: its name, what was read of it, and now. Output: the tree. */
@@ -81,7 +70,7 @@ function readLines(read: LimitRead, now: number): Tree[] {
   return lines;
 }
 
-function accountCard(account: Account, read: LimitRead | undefined, now: number): Tree {
+function accountCard(account: Account, read: LimitRead | undefined, resets: Resets, now: number): Tree {
   const id = String(account.id);
   const chips = [
     ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
@@ -93,13 +82,15 @@ function accountCard(account: Account, read: LimitRead | undefined, now: number)
     windowRows(id, "five_hour", "5-hour", account.five_hour, now),
     windowRows(id, "weekly", "Weekly", account.weekly, now),
     ...(read === undefined ? [] : readLines(read, now)),
+    ...resetLines(account, resets, now),
   );
 }
 
 /** Each account's card: how much of each usage window is used, when it resets, the owner's
- * reset time and when it was last checked, under a button that checks now. Inputs: the
- * accounts, their reads or null when refused, and now. Output: the section. */
-export function limitsSection(all: readonly Account[], reads: readonly LimitRead[] | null, now: number): Tree[] {
+ * reset time, when it was last checked and its free resets, under a button that checks now.
+ * Inputs: the accounts, their reads or null when refused, their free resets and now. Output:
+ * the section. */
+export function limitsSection(all: readonly Account[], reads: readonly LimitRead[] | null, resets: Resets, now: number): Tree[] {
   return [
     row(
       heading("Account limits"),
@@ -107,7 +98,8 @@ export function limitsSection(all: readonly Account[], reads: readonly LimitRead
     ),
     ...(reads === null ? [text("Couldn't load when limits were last checked.", "muted")] : []),
     ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
-    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), now))),
+    ...resetNotice(),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, reads?.find((read) => read.account === account.id), resets, now))),
   ];
 }
 
