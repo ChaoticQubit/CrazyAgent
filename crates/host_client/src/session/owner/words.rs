@@ -164,6 +164,10 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The app keeps its own copy of the folder you pick." [];
     "owner.trash_project" "Move a project's folder to the Trash"
         "The folder below and everything in it goes to the Trash." [];
+    "owner.move_project" "Move this project into your projects folder"
+        "The project's folder moves. Nothing in it is deleted." [];
+    "owner.copy_project" "Copy this project into your projects folder"
+        "The project's folder is copied, checked against the original." [];
 ];
 
 /// The sheet's words for a capability. Input: its name. Output: its row, none when the shell

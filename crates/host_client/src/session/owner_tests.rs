@@ -326,6 +326,8 @@ fn askable() -> BTreeSet<&'static str> {
         Folder::KeepPlace,
         Folder::Trash,
         Folder::KeepCopy,
+        Folder::MoveProject,
+        Folder::CopyProject,
     ]
     .map(|folder| {
         let name = match folder {
@@ -336,6 +338,8 @@ fn askable() -> BTreeSet<&'static str> {
             Folder::KeepPlace => "owner.add_folder_in_place",
             Folder::Trash => "owner.trash_project",
             Folder::KeepCopy => "owner.keep_folder",
+            Folder::MoveProject => "owner.move_project",
+            Folder::CopyProject => "owner.copy_project",
         };
         assert_eq!(Folder::of(name), Some(folder));
         name
@@ -504,6 +508,91 @@ fn a_folder_sheet_keeps_the_whole_name_and_path() {
         let new = ask_of(&session, "owner.new_project_folder", named).await;
         assert_eq!(new["ask"]["detail"], "a\u{202e}b");
         assert_eq!(new["ask"]["rows"], json!([["Folder name", "a\u{202e}b"]]));
+    });
+}
+
+#[test]
+fn a_project_move_sheet_shows_both_paths_from_the_host_and_takes_none_from_the_page() {
+    block_on(async {
+        let planned = r#"{"source":"/Users/a/code/shop","target":"/Users/a/CrazyAgent/shop",
+            "can_move":true,"can_copy":true,"linked":false,"worktrees":2}"#;
+        let stub = Stub::start(move |request| match request["op"].as_str() {
+            Some("pick") => Reply::Text(planned.to_owned()),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        for capability in ["owner.move_project", "owner.copy_project"] {
+            for named in [
+                json!({ "project": "p1", "path": "/etc" }),
+                json!({ "project": "p1", "source": "/etc" }),
+                json!({ "path": "/etc" }),
+            ] {
+                let reply = ask_of(&session, capability, named).await;
+                assert_eq!(reply["reply"]["refused"]["code"], "sdk_input_invalid");
+            }
+        }
+        assert_eq!(stub.count("pick"), 0);
+        let moving = ask_of(&session, "owner.move_project", json!({ "project": "p1" })).await;
+        assert_eq!(
+            moving["ask"]["action"],
+            "Move this project into your projects folder"
+        );
+        assert_eq!(
+            moving["ask"]["rows"],
+            json!([
+                ["From", "/Users/a/code/shop"],
+                ["To", "/Users/a/CrazyAgent/shop"],
+                [
+                    "Old place",
+                    "Anything that points at the old place (terminals, editors, scripts, shortcuts) stops working."
+                ],
+                [
+                    "Worktrees",
+                    "2 git worktrees of this project outside its folder stop working until you run git worktree repair in each."
+                ],
+            ])
+        );
+        let copying = ask_of(&session, "owner.copy_project", json!({ "project": "p1" })).await;
+        assert_eq!(
+            copying["ask"]["action"],
+            "Copy this project into your projects folder"
+        );
+        assert_eq!(
+            copying["ask"]["rows"],
+            json!([
+                ["From", "/Users/a/code/shop"],
+                ["To", "/Users/a/CrazyAgent/shop"],
+                [
+                    "Old folder",
+                    "The copy becomes the project. The old folder stays where it is."
+                ],
+                [
+                    "Worktrees",
+                    "2 git worktrees of this project outside its folder stay linked to the old folder."
+                ],
+            ])
+        );
+    });
+}
+
+#[test]
+fn a_project_that_cannot_be_moved_says_so_before_any_sheet() {
+    block_on(async {
+        let planned = r#"{"source":"/Volumes/x/shop","target":"/Users/a/CrazyAgent/shop",
+            "can_move":false,"can_copy":true,"linked":false,"worktrees":0}"#;
+        let stub = Stub::start(move |request| match request["op"].as_str() {
+            Some("pick") => Reply::Text(planned.to_owned()),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        let moving = ask_of(&session, "owner.move_project", json!({ "project": "p1" })).await;
+        assert_eq!(
+            moving["reply"]["refused"]["code"],
+            "projects_move_cross_volume"
+        );
+        assert!(moving["ask"].is_null());
     });
 }
 
