@@ -7,6 +7,7 @@ use landing::{Lease, RefKind, Verb, Why};
 use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
+use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, SEQ, failed, now_ms, rejected};
@@ -287,20 +288,21 @@ impl AgentCaps {
 
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
-    /// they are the tree `shown`, the one the owner's diff was read at.
+    /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
         id: &str,
         shown: &str,
         message: &str,
+        read: Read,
     ) -> Result<Accepted, Refusal> {
         open(&Self::record(held, id)?)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-        super::diff::shown_whole(&git, &record.base, &snapshot, &tree, shown).map_err(failed)?;
+        may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
         if git.tree_of(&record.base).map_err(failed)? == tree {
             return Err(rejected("agents_nothing_to_accept"));
         }

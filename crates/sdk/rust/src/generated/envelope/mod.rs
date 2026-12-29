@@ -350,6 +350,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agents::AcceptOutput::from),
             )
         }
+        "agents.accept_unshown" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agents::AcceptUnshownInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_accept_unshown(p0, p1, p2)
+                    .map(agents::AcceptUnshownOutput::from),
+            )
+        }
         "agents.discard" => {
             let (p0, p1) = crate::wire::call_input::<agents::DiscardInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_discard(p0, p1).map(agents::DiscardOutput::from))
@@ -2194,6 +2202,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.changes" => Some(&super::agents::CHANGES),
         "agents.diff" => Some(&super::agents::DIFF),
         "agents.accept" => Some(&super::agents::ACCEPT),
+        "agents.accept_unshown" => Some(&super::agents::ACCEPT_UNSHOWN),
         "agents.discard" => Some(&super::agents::DISCARD),
         "agents.restore" => Some(&super::agents::RESTORE),
         "agents.undo" => Some(&super::agents::UNDO),

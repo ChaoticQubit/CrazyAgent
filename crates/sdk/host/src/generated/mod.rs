@@ -3157,6 +3157,27 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.accept_unshown (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_accept_unshown(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Accepted, Refusal> {
+        self.caller.call(
+            &agents::ACCEPT_UNSHOWN,
+            (id, tree, message),
+            |(id, tree, message)| agents::check_accept_unshown_input(id, tree, message),
+            |(id, tree, message)| {
+                self.providers
+                    .agents
+                    .accept_unshown(self.caller.plugin(), id, tree, message)
+            },
+            agents::check_accept_unshown_output,
+        )
+    }
+
     /// Calls agents.discard (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_discard(

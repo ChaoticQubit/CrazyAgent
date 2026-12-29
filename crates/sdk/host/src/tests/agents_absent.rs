@@ -48,6 +48,16 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         )
         .map(drop),
     );
+    seen(
+        sdk::generated::agents::Provide::accept_unshown(
+            none.agents,
+            "plugin",
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
     seen(sdk::generated::agents::Provide::discard(
         none.agents,
         "plugin",

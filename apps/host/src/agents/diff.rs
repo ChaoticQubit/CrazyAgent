@@ -5,25 +5,36 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 use super::git::Git;
 use super::{AgentCaps, Held, failed, rejected};
 
-/// Whether the changes from `base` to `snapshot` are the ones the owner read, all of them.
-/// Inputs: the git, the base, the snapshot commit, its tree and the tree the diff was read at.
-/// Output: nothing, `agents_changes_moved` for another tree, or `agents_changes_too_large`
-/// for a patch the diff cannot show whole.
-pub(super) fn shown_whole(
+/// What the owner read of a change before accepting it: every line, or for one the diff
+/// cannot show whole, only the files' names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Read {
+    Whole,
+    Names,
+}
+
+/// Whether the changes from `base` to `snapshot` are the ones the owner read, and in the way
+/// `read` says. Inputs: the git, the base, the snapshot commit, its tree, the tree the diff
+/// was read at and what was read. Output: nothing, `agents_changes_moved` for another tree,
+/// `agents_changes_too_large` for names alone of a diff that must be read whole but cannot
+/// be, or `agents_changes_shown_whole` for names alone of one that can.
+pub(super) fn may_land(
     git: &Git<'_>,
     base: &str,
     snapshot: &str,
     tree: &str,
     shown: &str,
+    read: Read,
 ) -> Result<(), &'static str> {
     if tree != shown {
         return Err("agents_changes_moved");
     }
     let out = git.patch(base, snapshot)?;
-    if diff::patch(&out, false)?.overflow {
-        return Err("agents_changes_too_large");
+    match (diff::patch(&out, false)?.overflow, read) {
+        (false, Read::Whole) | (true, Read::Names) => Ok(()),
+        (true, Read::Whole) => Err("agents_changes_too_large"),
+        (false, Read::Names) => Err("agents_changes_shown_whole"),
     }
-    Ok(())
 }
 
 impl AgentCaps {

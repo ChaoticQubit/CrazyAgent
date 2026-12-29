@@ -164,6 +164,16 @@ impl agents::Provide for Seen {
     ) -> Result<Accepted, Refusal> {
         self.commit(format!("accept {id} {} {message}", tree.len()))
     }
+    fn accept_unshown(
+        &self,
+        _: &'static str,
+        id: String,
+        _: String,
+        message: String,
+    ) -> Result<agents::Accepted, Refusal> {
+        self.note(format!("accept_unshown {id} {message}"));
+        Ok(agents::Accepted { commit: "c".into() })
+    }
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
         self.unit(format!("discard {id} {}", &tree[..4]))
     }

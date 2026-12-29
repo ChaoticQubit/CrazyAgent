@@ -262,6 +262,14 @@ pub trait Host {
         message: alloc::string::String,
     ) -> Result<agents::Accepted, Refusal>;
 
+    /// Calls agents.accept_unshown (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_accept_unshown(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<agents::Accepted, Refusal>;
+
     /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_discard(
         &self,
