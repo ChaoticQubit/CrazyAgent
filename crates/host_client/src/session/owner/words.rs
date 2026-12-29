@@ -151,6 +151,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["run" "Run"];
     "workflow.start" "Start a workflow on a project" "Agents start working on the project."
         ["project" "Project", "workflow" "Workflow", "input" "Workflow input"];
+    "mcp.save_secret" "Save a key for an MCP server"
+        "Agents that use this server can read this key. It is kept in your system's key store."
+        ["id" "Server", "name" "Key name", "reaches" "Runs"];
     "secrets.put_from_owner" "Save a key you type"
         "The key is kept and sent only to the addresses listed below." [];
     "owner.set_projects_folder" "Choose your projects folder"

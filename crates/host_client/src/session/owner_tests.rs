@@ -1,5 +1,5 @@
 use super::words::ACTIONS;
-use super::{ASKS_MAX, Folder, KEY_BYTES_MAX, PUT_KEY, Phase, Session};
+use super::{ASKS_MAX, Folder, KEY_BYTES_MAX, PUT_KEY, Phase, SERVER_KEY, Session};
 use crate::block_on;
 use crate::session::tests::{Reply, Stub};
 use crate::session::{State, Timing};
@@ -155,6 +155,38 @@ fn a_typed_key_goes_once_on_its_own_request_and_comes_back_nowhere() {
             .iter()
             .filter(|request| request.get("secret").is_some());
         assert_eq!(carried.count(), 1);
+    });
+}
+
+#[test]
+fn a_servers_key_is_asked_for_with_the_server_the_name_and_who_can_read_it() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("call") => Reply::Say(
+                r#"{"refusal":{"kind":"rejected","code":"secret_owner_entry_missing"},"ask":{"plugin":"mcp","hosts":["mcp-server:docs"]}}"#,
+            ),
+            _ => Reply::Usual,
+        })
+        .await;
+        let input = json!({ "id": "docs", "name": "API_KEY", "reaches": "/bin/docs serve" });
+        let answer = stub
+            .session()
+            .call("mcp-ui", Phase::Act, "mcp.save_secret", &input)
+            .await;
+        let ask = &answer["ask"];
+        assert_eq!(ask["kind"], "secret");
+        assert_eq!(ask["action"], "Save a key for an MCP server");
+        assert!(ask["words"].as_str().unwrap().contains("can read"), "{ask}");
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Built-in plugin", "mcp"],
+                ["Server", "docs"],
+                ["Key name", "API_KEY"],
+                ["Runs", "/bin/docs serve"]
+            ])
+        );
+        assert_eq!(ask["open"], false);
     });
 }
 
@@ -340,7 +372,7 @@ fn askable() -> BTreeSet<&'static str> {
         assert_eq!(Folder::of(name), Some(folder));
         name
     });
-    let others = CONFIRMED.iter().copied().chain([PUT_KEY]);
+    let others = CONFIRMED.iter().copied().chain([PUT_KEY, SERVER_KEY]);
     others.chain(folders).collect()
 }
 

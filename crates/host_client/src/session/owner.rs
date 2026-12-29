@@ -29,6 +29,9 @@ fn shown_rows(rows: Vec<(&'static str, String)>) -> Value {
 /// The capability whose words name a request for a key.
 const PUT_KEY: &str = "secrets.put_from_owner";
 
+/// The call whose key sheet has words and rows of its own.
+const SERVER_KEY: &str = "mcp.save_secret";
+
 /// What the owner is asked for: a confirmation, a key for the plugin that asked, with the
 /// hosts it may be sent to, or a folder, with the path once one was picked.
 enum Want {
@@ -175,6 +178,7 @@ impl Session {
         let want = want(capability, reply)?;
         let named = match want {
             Want::Confirm => capability,
+            Want::Key { .. } if capability == SERVER_KEY => SERVER_KEY,
             Want::Key { .. } => PUT_KEY,
             Want::Folder { .. } => return None,
         };
@@ -191,9 +195,14 @@ impl Session {
                 } else {
                     "Outside plugin"
                 };
-                let mut sheet = parts::Sheet::default();
-                sheet.say(label, asker.as_str());
-                sheet.unnamed = sent_input.as_object().is_some_and(|sent| !sent.is_empty());
+                let mut sheet = match named == SERVER_KEY {
+                    true => self.rows(action, &sent_input).await,
+                    false => parts::Sheet {
+                        unnamed: sent_input.as_object().is_some_and(|sent| !sent.is_empty()),
+                        ..parts::Sheet::default()
+                    },
+                };
+                sheet.rows.insert(0, (label, asker.clone()));
                 sheet
             }
             Want::Confirm | Want::Folder { .. } => self.rows(action, &sent_input).await,
