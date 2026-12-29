@@ -5,7 +5,7 @@ extern crate alloc;
 
 use sdk::Refusal;
 use sdk::generated::app_settings::{
-    FoundUpdate, LeftRunning, OnQuit, QuitChoice, Serve, UpdateChannel,
+    FoundUpdate, LeftRunning, NotifyChoice, OnQuit, QuitChoice, Serve, UpdateChannel,
 };
 use sdk::generated::{settings, update};
 
@@ -38,6 +38,23 @@ impl Serve for AppSettings {
                     LeftRunning::Never => settings::LeftRunning::Never,
                 },
                 hours: choice.hours,
+            },
+        )
+    }
+
+    /// Saves which notifications the app sends. Inputs: the host bound to this plugin, the
+    /// calling plugin's id and the choice. Output: nothing, or the kernel's refusal.
+    fn save_notify(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        choice: NotifyChoice,
+    ) -> Result<(), Refusal> {
+        settings::save_notify(
+            host,
+            settings::NotifySettings {
+                questions: choice.questions,
+                finished: choice.finished,
             },
         )
     }

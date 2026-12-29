@@ -139,12 +139,13 @@ export function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = nul
     emit(type, event) { this.on.get(type)(event); },
   };
   const location = { hash };
+  const history = { replaceState: (_state, _title, next) => calls.replaced.push(next) };
   const frame = createFrame({
     document: doc,
     root,
     target,
     location,
-    history: { replaceState: (_state, _title, next) => calls.replaced.push(next) },
+    history,
     storage: storage ?? { setItem: (name, value) => calls.saved.push([name, value]) },
     start: (name) => {
       if (control.fail === name) throw new Error(`start ${name}`);
@@ -166,7 +167,7 @@ export function setup({ places = KEYS_ONLY, hash = "", mac = true, storage = nul
     places,
     session,
   });
-  return { doc, root, workers, calls, target, location, frame, mac, control };
+  return { doc, root, workers, calls, target, location, history, frame, mac, control };
 }
 
 export const row = (extra) => ({ route: "home", slot: "main", plugin: "alpha", page: "one", label: "One", target: null, ...extra });

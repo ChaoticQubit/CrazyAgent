@@ -13,6 +13,8 @@ const FAILED: &str = "folder_dialog_failed";
 pub enum Title {
     SetHome,
     MoveHome,
+    CopyIn,
+    KeepPlace,
 }
 
 #[cfg(target_os = "macos")]
@@ -23,6 +25,12 @@ fn dialog(title: Title) -> Option<Command> {
         }
         Title::MoveHome => {
             "POSIX path of (choose folder with prompt \"Choose the new folder for your projects.\")"
+        }
+        Title::CopyIn => {
+            "POSIX path of (choose folder with prompt \"Choose the folder to copy into your projects.\")"
+        }
+        Title::KeepPlace => {
+            "POSIX path of (choose folder with prompt \"Choose the folder to add as a project.\")"
         }
     };
     let mut command = Command::new("/usr/bin/osascript");
@@ -35,6 +43,8 @@ fn dialog(title: Title) -> Option<Command> {
     let title = match title {
         Title::SetHome => "--title=Choose the folder that holds your projects.",
         Title::MoveHome => "--title=Choose the new folder for your projects.",
+        Title::CopyIn => "--title=Choose the folder to copy into your projects.",
+        Title::KeepPlace => "--title=Choose the folder to add as a project.",
     };
     let program = ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]
         .iter()
@@ -51,6 +61,8 @@ fn dialog(title: Title) -> Option<Command> {
     let title = match title {
         Title::SetHome => "Choose the folder that holds your projects.",
         Title::MoveHome => "Choose the new folder for your projects.",
+        Title::CopyIn => "Choose the folder to copy into your projects.",
+        Title::KeepPlace => "Choose the folder to add as a project.",
     };
     let script = format!(
         "Add-Type -AssemblyName System.Windows.Forms; \

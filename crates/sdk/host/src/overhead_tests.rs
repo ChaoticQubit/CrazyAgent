@@ -2,7 +2,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
-use sdk::settings::{self, LeftRunning, OnQuit, Provide, QuitSettings};
+use sdk::settings::{self, LeftRunning, NotifySettings, OnQuit, Provide, QuitSettings};
 use sdk::{Capability, Refusal, Tier};
 
 use crate::{Bound, Providers};
@@ -29,6 +29,14 @@ impl Provide for Noop {
     fn save_quit(&self, caller: &'static str, settings: QuitSettings) -> Result<(), Refusal> {
         black_box((caller, settings));
         Ok(())
+    }
+
+    fn save_notify(&self, _: &'static str, _: NotifySettings) -> Result<(), Refusal> {
+        unreachable!("the row never reaches the notification save")
+    }
+
+    fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
+        unreachable!("the row never reaches the notification read")
     }
 }
 

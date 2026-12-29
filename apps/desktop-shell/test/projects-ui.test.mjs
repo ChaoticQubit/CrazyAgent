@@ -15,7 +15,7 @@ test("33 projects show 32 cards and More reads after the 32nd", async () => {
   const first = (await plugin.render({ page: "projects" })).page;
   assert.equal(first.nodes.filter((node) => node.component.kind === "card").length, 32);
   assert.ok(texts(first).includes("Project 32") && !texts(first).includes("Project 33"));
-  assert.deepEqual(actions(first).slice(0, 2), ["new:open", "go:project:overview:p1"]);
+  assert.deepEqual(actions(first).slice(0, 3), ["new:open", "existing:open", "go:project:overview:p1"]);
   assert.ok(actions(first).includes("more:p32"));
   await plugin.act("more:p32");
   const second = (await plugin.render({ page: "projects" })).page;
@@ -221,6 +221,37 @@ test("the page after New project offers to start the new project's research", as
   const { page, kinds } = await plugin.render({ page: "projects" });
   assert.ok(actions(page).some((id) => id.startsWith("run:research:")));
   assert.ok(kinds.includes("workflow.WorkflowRunStarted"));
+});
+
+const HOME_PAGE = { page: "projects" };
+
+test("an existing folder is added where it is, and a copy still running is added when it is there", async () => {
+  const plugin = await loadPlugin("projects-ui", {
+    "projects.cards": ok({ cards: [], more: false }),
+    "owner.add_folder_in_place": ok({ folder: "Ledger" }),
+    "projects.adopt": ok({ id: "p9", name: "Ledger", repository_count: 0 }),
+    "owner.copy_folder_in": ok({ folder: "Big", copying: true }),
+  });
+  await plugin.act("existing:open");
+  await plugin.act("existing:here");
+  assert.deepEqual(plugin.calls.at(-1), ["projects.adopt", { folder: "Ledger" }]);
+  assert.ok(texts((await plugin.render(HOME_PAGE)).page).includes("Ledger is added."));
+  await plugin.act("existing:close");
+  await plugin.act("existing:open");
+  await plugin.act("existing:copy");
+  assert.deepEqual(plugin.calls.at(-1), ["owner.copy_folder_in", {}]);
+  assert.ok(texts((await plugin.render(HOME_PAGE)).page).includes("Big is still copying into your projects folder."));
+});
+
+test("a refused folder says why and adds nothing", async () => {
+  const plugin = await loadPlugin("projects-ui", {
+    "projects.cards": ok({ cards: [], more: false }),
+    "owner.add_folder_in_place": refused("home_source_owner"),
+  });
+  await plugin.act("existing:open");
+  await plugin.act("existing:here");
+  assert.ok(texts((await plugin.render(HOME_PAGE)).page).includes("This folder belongs to another user, so it can't be added."));
+  assert.ok(!plugin.calls.some(([name]) => name === "projects.adopt"));
 });
 
 test("a new project's plain folder offers its first commit and asks for it", async () => {

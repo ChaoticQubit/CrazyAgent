@@ -2,6 +2,12 @@ enum OnQuit { keep_running, stop }
 enum LeftRunning { after_hours, never }
 type QuitChoice { on_quit: OnQuit, left_running: LeftRunning, hours: u16 }
 enum UpdateChannel { stable, dev }
+type NotifyChoice { questions: bool, finished: bool }
+capability app_settings.save_notify(settings: NotifyChoice) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Change when the app sends a system notification"
 type FoundUpdate { version: text, current_version: text, notes: option<text> }
 capability app_settings.save_quit(settings: QuitChoice) -> unit
   tier: t2

@@ -7,7 +7,7 @@ use kernel_storage::namespace::{self, Namespace};
 use rusqlite::Transaction;
 use sdk::Refusal;
 use sdk::generated::sandbox;
-use sdk::settings::{self, LeftRunning, OnQuit, QuitSettings};
+use sdk::settings::{self, LeftRunning, NotifySettings, OnQuit, QuitSettings};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
@@ -16,6 +16,19 @@ mod tests;
 
 const QUIT_KEY: &str = "settings/quit";
 const SANDBOX_KEY: &str = "settings/sandbox";
+const NOTIFY_KEY: &str = "settings/notify";
+
+/// Both notifications are on until the owner turns one off.
+const NOTIFY_DEFAULT: NotifySettings = NotifySettings {
+    questions: true,
+    finished: true,
+};
+
+/// What a saved record that cannot be read back means: nothing is sent.
+const NOTIFY_UNREADABLE: NotifySettings = NotifySettings {
+    questions: false,
+    finished: false,
+};
 const HOURS_MIN: u16 = 1;
 const HOURS_MAX: u16 = 168;
 const HOURS_DEFAULT: u16 = 24;
@@ -127,6 +140,17 @@ impl settings::Provide for SettingsCaps<'_, '_, '_> {
 
     fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
         quit_settings(self.log.tx()).map_err(failed)
+    }
+
+    fn save_notify(&self, _: &'static str, settings: NotifySettings) -> Result<(), Refusal> {
+        self.save(NOTIFY_KEY, &settings)
+    }
+
+    fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
+        let Some(bytes) = record(self.log.tx(), NOTIFY_KEY).map_err(failed)? else {
+            return Ok(NOTIFY_DEFAULT);
+        };
+        Ok(serde_json::from_slice(&bytes).unwrap_or(NOTIFY_UNREADABLE))
     }
 }
 

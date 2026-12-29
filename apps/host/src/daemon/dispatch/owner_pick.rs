@@ -4,17 +4,21 @@ use crate::sdk_fs::FsCaps;
 use bus_gateway::{Confirmed, Gateway};
 use kernel_storage::fs_home::home::{self, PendingHome};
 use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
-use kernel_storage::fs_home::{move_home, watch};
+use kernel_storage::fs_home::{add, move_home, watch};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
 use sdk::generated::envelope::call_wire;
 use sdk_host::{Bound, Providers};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::{PoisonError, mpsc};
+use std::time::Duration;
 
 /// The most bytes of a new folder's name.
 const NAME_BYTES_MAX: usize = 255;
+
+/// The longest a pick waits for a copy before it answers that the copy goes on.
+const COPY_WAIT: Duration = Duration::from_secs(5);
 
 /// The capability that moves the projects folder to a picked place.
 const MOVE_HOME: &str = "projects.move_home";
@@ -23,7 +27,8 @@ const MOVE_HOME: &str = "projects.move_home";
 const END_MOVE: &str = "projects.end_move";
 
 /// What the owner picked, by the request that carries it: the first projects folder, a new
-/// folder in it, a place to move it to, or the end of a move that will not run.
+/// folder in it, a place to move it to, the end of a move that will not run, or a folder to
+/// copy in or to keep where it is.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Picking {
@@ -31,13 +36,18 @@ pub enum Picking {
     NewFolder,
     MoveHome,
     DropMove,
+    CopyIn,
+    KeepPlace,
+    PlanTrash,
+    Trash,
 }
 
 impl Picking {
     /// The permission the session's plugin must hold for this pick.
     pub fn needs(self) -> &'static str {
         match self {
-            Self::SetHome | Self::NewFolder => "projects.write",
+            Self::SetHome | Self::NewFolder | Self::CopyIn | Self::KeepPlace => "projects.write",
+            Self::PlanTrash | Self::Trash => "projects.remove",
             Self::MoveHome | Self::DropMove => "projects.move",
         }
     }
@@ -99,6 +109,10 @@ fn set_home(db: &mut Connection, state_root: &Path, path: &str) -> Result<(), &'
 fn new_folder(db: &Connection, name: &str) -> Result<(), &'static str> {
     if !folder_name(name) {
         return Err("home_folder_name");
+    }
+    let kept = add::places(db).map_err(|_| crate::session::STORE_FAILED)?;
+    if kept.iter().any(|held| held.eq_ignore_ascii_case(name)) {
+        return Err("home_folder_exists");
     }
     let saved = home::home(db)
         .map_err(|_| crate::session::STORE_FAILED)?
@@ -163,12 +177,88 @@ fn plan_move(
 }
 
 impl Dispatch {
+    /// Copies a picked folder into the projects folder on a thread of its own, so a large
+    /// copy holds neither the store nor the request. Input: the picked path. Output:
+    /// `{"done":true,"folder":".."}`, with `"copying":true` while it still runs, or the
+    /// refusal.
+    fn copy_in(&self, value: &str) -> Vec<u8> {
+        let checked = {
+            let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+            home::home(&db)
+                .map_err(|_| crate::session::STORE_FAILED.to_owned())
+                .and_then(|saved| saved.ok_or_else(|| "projects_home_unset".to_owned()))
+                .and_then(|saved| {
+                    add::check(&saved, &self.state_root, value)
+                        .and_then(|source| add::free(&db, &source).map(|()| source))
+                        .map(|source| (saved, source))
+                        .map_err(|refusal| refusal.0)
+                })
+        };
+        let (saved, source) = match checked {
+            Ok(checked) => checked,
+            Err(code) => return refused(&code),
+        };
+        let folder = source.name.clone();
+        let (done, waiting) = mpsc::channel();
+        std::thread::spawn(move || {
+            let copied = add::copy_in(&saved, &source).map_err(|refusal| refusal.0);
+            if let Err(code) = &copied {
+                eprintln!("home_copy_refused code={code}");
+            }
+            let _ = done.send(copied);
+        });
+        let copying = match waiting.recv_timeout(COPY_WAIT) {
+            Ok(Ok(())) => false,
+            Ok(Err(code)) => return refused(&code),
+            Err(mpsc::RecvTimeoutError::Timeout) => true,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return refused("home_copy_failed"),
+        };
+        serde_json::json!({ "done": true, "folder": folder, "copying": copying })
+            .to_string()
+            .into_bytes()
+    }
+
+    /// Keeps a picked folder where it is. Input: the picked path. Output:
+    /// `{"done":true,"folder":".."}`, or the refusal.
+    fn keep_place(&self, value: &str) -> Vec<u8> {
+        let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = home::home(&db)
+            .map_err(|_| crate::session::STORE_FAILED.to_owned())
+            .and_then(|saved| saved.ok_or_else(|| "projects_home_unset".to_owned()))
+            .and_then(|saved| {
+                add::check(&saved, &self.state_root, value)
+                    .and_then(|source| add::keep(&db, &source).map(|()| source.name))
+                    .map_err(|refusal| refusal.0)
+            });
+        match kept {
+            Ok(folder) => serde_json::json!({ "done": true, "folder": folder })
+                .to_string()
+                .into_bytes(),
+            Err(code) => refused(&code),
+        }
+    }
+
     /// Serves one owner pick. Inputs: what was picked and its path or name, empty for a drop.
     /// Output: `{"done":true}`, `{"pick":"<id>"}` for a planned move, or `{"refused":".."}`.
     pub fn pick(&self, picking: Picking, value: &str) -> Vec<u8> {
+        if picking == Picking::CopyIn {
+            return self.copy_in(value);
+        }
+        if picking == Picking::KeepPlace {
+            return self.keep_place(value);
+        }
+        if picking == Picking::PlanTrash {
+            return self.plan_trash(value);
+        }
+        if picking == Picking::Trash {
+            return self.trash(value);
+        }
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         let done = match picking {
+            Picking::CopyIn | Picking::KeepPlace | Picking::PlanTrash | Picking::Trash => {
+                unreachable!("answered above")
+            }
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),
             Picking::NewFolder => new_folder(&db, value).map(|()| None),
             Picking::DropMove => {

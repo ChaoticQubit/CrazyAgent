@@ -303,6 +303,16 @@ impl settings::Provide for Noop {
         black_box(settings);
         Ok(())
     }
+
+    fn save_notify(&self, _: &'static str, _: settings::NotifySettings) -> Result<(), Refusal> {
+        Ok(())
+    }
+
+    fn notify(&self, _: &'static str) -> Result<settings::NotifySettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    }
 }
 
 impl update::Provide for Noop {

@@ -2,21 +2,6 @@ import type {
   KeyHint, Node, RenderInput,
 } from "../../../../crates/sdk/ts/src/ui.ts";
 
-/** The desktop's app-wide shortcuts in the order its dialog lists them, `Cmd` standing for
- * the shortcut key the client names. */
-const DESKTOP_SHORTCUTS: readonly (readonly [string, string])[] = [
-  ["Cmd+K", "Go to anything"],
-  ["Cmd+/", "Keyboard shortcuts"],
-  ["Cmd+N", "New project"],
-  ["Cmd+,", "Settings"],
-  ["Cmd+[  Cmd+]", "Back, forward"],
-  ["Cmd+1  Cmd+2  ...", "Project tabs, in the order shown"],
-  ["Enter", "Send a message or prompt"],
-  ["Shift+Enter", "New line in a message or prompt"],
-  ["Esc", "Close a dialog or panel"],
-  ["Arrow keys", "Move a focused box in the team graph"],
-];
-
 /** The TUI help's closing note. */
 const TUI_NOTE = "Letter keys work outside fields. In tmux, use Ctrl-J for a new line.";
 
@@ -35,15 +20,12 @@ function hints(pairs: readonly (readonly [string, string])[]): KeyHint[] {
   return pairs.map(([keys, meaning]) => ({ keys, meaning }));
 }
 
-/** The desktop page: the "Keyboard shortcuts" dialog with one untitled key list, each `Cmd`
- * named as the client's shortcut key. Input: the render input. Output: the nodes. */
+/** The desktop page: the "Keyboard shortcuts" dialog with one untitled key list, which is
+ * the table of keys the client handles. Input: the render input. Output: the nodes. */
 function desktopPage(input: RenderInput): Node[] {
-  const named = DESKTOP_SHORTCUTS.map(([keys, meaning]) =>
-    [keys.replace(/\bCmd\b/g, input.modifier), meaning] as const);
-  invariant(named.length === DESKTOP_SHORTCUTS.length, "every shortcut is listed");
   return [
     { component: { kind: "dialog", title: "Keyboard shortcuts" }, children: [1] },
-    { component: { kind: "key_list", title: "", rows: hints(named) } },
+    { component: { kind: "key_list", title: "", rows: [...input.keys] } },
   ];
 }
 
@@ -54,7 +36,7 @@ function tuiPage(input: RenderInput): Node[] {
   const { left, right, up, down } = input.arrows;
   const ctrl = (key: string): string => `${input.modifier}-${key}`;
   const everywhere = hints([
-    [ctrl("K"), "Go to anything"], ["Esc", "Back or cancel"], ["Tab", "Next field or panel"],
+    [ctrl("K"), "Go to anything"], ["Esc", "Close or cancel"], ["Tab", "Next field or panel"],
     ["Shift-Tab", "Previous"], [`Shift-${left}${right}`, "Next tab"], ["?", "This help"],
     [ctrl("Q"), "Quit"],
   ]);
@@ -64,8 +46,7 @@ function tuiPage(input: RenderInput): Node[] {
     ["Shift-Enter", "New line, if supported"],
   ]);
   const lists = hints([
-    [`${up}${down}`, "Move"], ["PgUp PgDn", "Page"], ["Home End", "First, last"],
-    ["/", "Filter"], ["Space", "Select"], ["Enter", "Open"],
+    [`${up}${down}`, "Move"], ["PgUp PgDn", "Page"], ["Space", "Select"], ["Enter", "Open"],
   ]);
   const list = (title: string, rows: KeyHint[], key_width: number): Node =>
     ({ component: { kind: "key_list", title, rows, key_width } });

@@ -119,6 +119,19 @@ pub trait Host {
     /// Calls agent_desk.remove (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.landing (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_landing(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<agent_desk::Landing, Refusal>;
+
+    /// Calls agent_desk.save_landing (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_save_landing(
+        &self,
+        project: alloc::string::String,
+        landing: agent_desk::Landing,
+    ) -> Result<(), Refusal>;
+
     /// Calls agent_desk.cleanup (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_cleanup(&self) -> Result<agent_desk::CleanupSettings, Refusal>;
 
@@ -245,6 +258,16 @@ pub trait Host {
     /// Calls agents.remove (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_remove(&self, id: alloc::string::String) -> Result<(), Refusal>;
 
+    /// Calls agents.landing (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_landing(&self, project: alloc::string::String) -> Result<agents::Landing, Refusal>;
+
+    /// Calls agents.save_landing (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_landing(
+        &self,
+        project: alloc::string::String,
+        landing: agents::Landing,
+    ) -> Result<(), Refusal>;
+
     /// Calls agents.cleanup (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_cleanup(&self) -> Result<agents::CleanupSettings, Refusal>;
 
@@ -297,6 +320,10 @@ pub trait Host {
 
     /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
+
+    /// Calls app_settings.save_notify (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_notify(&self, settings: app_settings::NotifyChoice)
+    -> Result<(), Refusal>;
 
     /// Calls app_settings.save_quit (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_quit(&self, settings: app_settings::QuitChoice) -> Result<(), Refusal>;
@@ -1119,6 +1146,12 @@ pub trait Host {
 
     /// Calls service.uninstall (service.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn service_uninstall(&self) -> Result<(), Refusal>;
+
+    /// Calls settings.save_notify (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_notify(&self, settings: settings::NotifySettings) -> Result<(), Refusal>;
+
+    /// Calls settings.notify (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_notify(&self) -> Result<settings::NotifySettings, Refusal>;
 
     /// Calls settings.save_quit (settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn settings_save_quit(&self, settings: settings::QuitSettings) -> Result<(), Refusal>;

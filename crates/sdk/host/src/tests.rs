@@ -3,7 +3,7 @@ use std::cell::{Cell, RefCell};
 use bus_gateway::{AllOn, Gateway, Grants, Refusals};
 use sdk::net;
 use sdk::secrets::{self, Secret};
-use sdk::settings::{self, LeftRunning, OnQuit, Provide, QuitSettings};
+use sdk::settings::{self, LeftRunning, NotifySettings, OnQuit, Provide, QuitSettings};
 use sdk::{Capability, Refusal, TEXT_BYTES_MAX, Tier};
 
 use super::*;
@@ -42,6 +42,16 @@ impl Provide for CountingProvider {
         self.caller.set(Some(caller));
         self.last.set(Some(settings));
         self.answer.clone()
+    }
+
+    fn save_notify(&self, _: &'static str, _: NotifySettings) -> Result<(), Refusal> {
+        self.answer.clone()
+    }
+
+    fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
     }
 }
 
@@ -875,6 +885,18 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
     );
     agents_absent::calls(&none, &seen);
+    seen(sdk::generated::settings::Provide::notify(none.settings, "plugin").map(drop));
+    seen(
+        sdk::generated::settings::Provide::save_notify(
+            none.settings,
+            "plugin",
+            sdk::generated::settings::NotifySettings {
+                questions: true,
+                finished: true,
+            },
+        )
+        .map(drop),
+    );
     seen(
         sdk::generated::context_rows::Provide::texts(
             none.context_rows,
@@ -1321,5 +1343,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 113);
+    assert_eq!(kernel, 117);
 }

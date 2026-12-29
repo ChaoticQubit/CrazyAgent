@@ -56,3 +56,92 @@ pub(super) fn give(
     }
     Ok(())
 }
+
+/// The most bytes read of an agent's ref file or packed refs.
+const REFS_BYTES_MAX: u64 = 1024 * 1024;
+
+/// A plain file inside the agent's git folder, read as text. The agent writes this folder,
+/// so a link that leaves it, or a file too large for refs, reads as absent.
+fn inside(git: &Path, name: &str) -> Option<String> {
+    let folder = fs::canonicalize(git).ok()?;
+    let file = fs::canonicalize(folder.join(name)).ok()?;
+    let found = fs::metadata(&file).ok()?;
+    let plain = file.starts_with(&folder) && found.is_file() && found.len() <= REFS_BYTES_MAX;
+    plain.then(|| fs::read_to_string(&file).ok()).flatten()
+}
+
+fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The commit the agent's branch is on in the git folder of its own, read as files with no
+/// git run there. Inputs: the worktree and the agent's branch. Output: the commit, or
+/// `agents_own_branch_failed`.
+pub(super) fn head(worktree: &Path, branch: &str) -> Result<String, &'static str> {
+    let git = worktree.join(".git");
+    if !fs::symlink_metadata(&git).is_ok_and(|found| found.is_dir()) {
+        return Err(FAILED);
+    }
+    let name = format!("refs/heads/{branch}");
+    let loose = inside(&git, &name).map(|text| text.trim().to_owned());
+    let packed = || {
+        inside(&git, "packed-refs")?.lines().find_map(|line| {
+            let (commit, held) = line.split_once(' ')?;
+            (held == name).then(|| commit.to_owned())
+        })
+    };
+    loose
+        .or_else(packed)
+        .filter(|text| is_commit(text))
+        .ok_or(FAILED)
+}
+
+/// Makes the repository the host packs an agent's commits from: its own files only, which
+/// borrow the objects of the agent and of the project, so no setting of the agent's is read.
+/// Inputs: the folder to make, the project root, the worktree, the branch and its commit.
+/// Output: done, or `agents_own_branch_failed`.
+pub(super) fn staging(
+    folder: &Path,
+    root: &Path,
+    worktree: &Path,
+    branch: &str,
+    head: &str,
+) -> Result<(), &'static str> {
+    let failed = |_| FAILED;
+    let theirs = worktree.join(".git/objects");
+    if !fs::symlink_metadata(&theirs).is_ok_and(|found| found.is_dir()) {
+        return Err(FAILED);
+    }
+    let ours = root.join(".git/objects");
+    let lines: Option<Vec<&str>> = [&theirs, &ours]
+        .iter()
+        .map(|path| path.to_str().filter(|text| !text.contains('\n')))
+        .collect();
+    let alternates = format!("{}\n", lines.ok_or(FAILED)?.join("\n"));
+    let name = folder.join("refs/heads").join(branch);
+    for made in [
+        folder.join("objects/info").as_path(),
+        name.parent().ok_or(FAILED)?,
+    ] {
+        fs::create_dir_all(made).map_err(failed)?;
+    }
+    fs::write(folder.join("objects/info/alternates"), alternates).map_err(failed)?;
+    fs::write(name, format!("{head}\n")).map_err(failed)?;
+    fs::write(folder.join("HEAD"), format!("ref: refs/heads/{branch}\n")).map_err(failed)
+}
+
+/// Writes an empty repository of the host's own that reads the project's objects and none of
+/// the agent's. Inputs: the new folder and the project folder. Output: none, or the code.
+pub(super) fn quarantine(folder: &Path, root: &Path) -> Result<(), &'static str> {
+    let failed = |_| FAILED;
+    let ours = root.join(".git/objects");
+    let line = ours
+        .to_str()
+        .filter(|text| !text.contains('\n'))
+        .ok_or(FAILED)?;
+    for made in ["objects/info", "refs"] {
+        fs::create_dir_all(folder.join(made)).map_err(failed)?;
+    }
+    fs::write(folder.join("objects/info/alternates"), format!("{line}\n")).map_err(failed)?;
+    fs::write(folder.join("HEAD"), "ref: refs/heads/main\n").map_err(failed)
+}

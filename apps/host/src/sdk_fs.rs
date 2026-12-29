@@ -1,3 +1,4 @@
+use kernel_storage::fs_home::add;
 use kernel_storage::fs_home::held::{self, Held};
 use kernel_storage::fs_home::home::{self, MoveMode};
 use kernel_storage::fs_home::move_dir::{MoveRefusal, move_into};
@@ -69,19 +70,28 @@ impl<'a> FsCaps<'a> {
     /// generation 0 for a scan, or `fs_home_failed` / `fs_home_unset`.
     fn snapshot(&self, fresh: bool) -> Result<(u64, Vec<String>, bool), Refusal> {
         let saved = self.saved_home()?;
-        match self.watch.filter(|live| live.home() == saved) {
-            Some(live) => {
-                if fresh {
-                    live.refresh();
+        let kept = add::places(self.state).map_err(|_| Refusal::Failed {
+            code: "fs_home_failed".to_owned(),
+        })?;
+        let (generation, mut folders, readable) =
+            match self.watch.filter(|live| live.home() == saved) {
+                Some(live) => {
+                    if fresh {
+                        live.refresh();
+                    }
+                    let (generation, folders) = live.folders();
+                    (generation, folders, live.watching())
                 }
-                let (generation, folders) = live.folders();
-                Ok((generation, folders, live.watching()))
-            }
-            None => match watch::scan(&saved) {
-                Ok(folders) => Ok((0, folders, true)),
-                Err(_) => Ok((0, Vec::new(), false)),
-            },
-        }
+                None => match watch::scan(&saved) {
+                    Ok(folders) => (0, folders, true),
+                    Err(_) => (0, Vec::new(), false),
+                },
+            };
+        folders.extend(kept);
+        folders.sort();
+        folders.dedup();
+        folders.truncate(FOLDERS_MAX);
+        Ok((generation, folders, readable))
     }
 }
 
@@ -122,7 +132,13 @@ impl fs::Provide for FsCaps<'_> {
         let saved = self.saved_home()?;
         let repositories = folders
             .iter()
-            .filter(|name| saved.join(name).join(".git").symlink_metadata().is_ok())
+            .filter(|name| {
+                let folder = add::place(self.state, name)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| saved.join(name));
+                folder.join(".git").symlink_metadata().is_ok()
+            })
             .cloned()
             .collect();
         let unfinished = move_home::unfinished(self.state)

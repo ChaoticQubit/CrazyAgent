@@ -14,6 +14,20 @@ export const PROJECT_TAB_ORDER = Object.freeze([
   "terminals", "metrics", "settings",
 ]);
 
+/** The project tabs that have a page, in the order shown. Input: a checked placement table.
+ * Output: each tab's segment and label. */
+export function projectTabs(places) {
+  const found = new Map();
+  const rank = (place) => PROJECT_TAB_ORDER.indexOf(place.route.split("/")[1]);
+  for (const place of places.filter((row) => row.slot === "tabs").sort((left, right) => rank(left) - rank(right))) {
+    const [family, segment] = place.route.split("/");
+    if (family !== "project" || found.has(segment)) continue;
+    if (!places.some((other) => other.slot === "main" && other.route === place.route)) continue;
+    found.set(segment, { segment, label: place.label });
+  }
+  return [...found.values()];
+}
+
 /** Throws when a placement belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
   if (!condition) throw new Error(`places invariant: ${message}`);
@@ -66,6 +80,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "project/process", slot: "main", plugin: "context-ui", page: "process", label: "Process", target: "id" }),
   Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
   Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
+  Object.freeze({ route: "settings/notifications", slot: "main", plugin: "settings-ui", page: "notify", label: "Notifications", target: null }),
   Object.freeze({ route: "settings/quit", slot: "main", plugin: "settings-ui", page: "quit", label: "Quitting", target: null }),
   Object.freeze({ route: "settings/sandbox", slot: "main", plugin: "settings-ui", page: "sandbox", label: "Sandbox", target: null }),
   Object.freeze({ route: "settings/service", slot: "main", plugin: "settings-ui", page: "service", label: "Service", target: null }),

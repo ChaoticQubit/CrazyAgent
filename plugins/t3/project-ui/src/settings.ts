@@ -4,6 +4,7 @@ import type { ApplyWhen, RefreshSettings, RefreshWhen, SetupFields } from "../..
 import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { accessAct, accessSection, forgetAccess } from "./access.ts";
+import { forgetLanding, landingAct, landingSection } from "./landing.ts";
 import { PLATFORMS, codeOf, projectName, prose } from "./common.ts";
 import { poolSection, savePoolChoice } from "./pool.ts";
 import { forgetRemove, removeAct, removeSection, removedPage } from "./remove.ts";
@@ -75,6 +76,7 @@ export async function settingsPage(host: Host, id: string, mac: boolean): Promis
     note = "";
     forgetAccess();
     forgetRemove();
+    forgetLanding();
   }
   const gone = removedPage();
   if (gone !== null) return gone;
@@ -88,6 +90,7 @@ export async function settingsPage(host: Host, id: string, mac: boolean): Promis
     await poolSection(host, id),
     ...(read.ok ? [refreshing(read.value.refresh)] : []),
     await accessSection(host, id, mac),
+    await landingSection(host, id),
     removeSection(),
   );
 }
@@ -129,5 +132,6 @@ export async function settingsAct(host: Host, id: string, inputs: { readonly [ke
   if (id === "save-refresh") await saveOverviewSettings(host, project, inputs);
   if (id === "save-pool") note = await savePoolChoice(host, project, inputs);
   await accessAct(host, project, id, inputs);
+  await landingAct(host, project, id, inputs);
   await removeAct(host, project, id);
 }

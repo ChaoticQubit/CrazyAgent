@@ -130,7 +130,7 @@ test("Ctrl+/ opens it off a Mac and Cmd+/ does not", () => {
   assert.equal(workers.length, 0);
   target.emit("keydown", keyPress("/", { ctrlKey: true }));
   assert.equal(workers.length, 1);
-  assert.deepEqual(workers[0].posted[0].input.keys.map((hint) => hint.keys), ["Ctrl+/", "Esc"]);
+  assert.deepEqual(workers[0].posted[0].input.keys.map((hint) => hint.keys), ["Ctrl+K", "Ctrl+/", "Ctrl+N", "Ctrl+,", "Ctrl+[  Ctrl+]", "Ctrl+1  Ctrl+2  ...", "Esc"]);
 });
 
 test("Esc closes the top overlay, ends its worker and restores focus; a second Esc is not consumed", () => {

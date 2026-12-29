@@ -22,15 +22,15 @@ test("the shortcut key is Cmd alone on a Mac and Ctrl alone elsewhere, never wit
   assert.ok(!shortcutKey(press("/"), true));
 });
 
-test("the table lists Cmd+/ and Esc and its hints name this platform's key", () => {
+test("the table lists its keys and its hints name this platform's key", () => {
   const table = keyTable(true);
-  assert.deepEqual(table.map((entry) => entry.keys), ["Cmd+/", "Esc"]);
+  assert.deepEqual(table.map((entry) => entry.keys), ["Cmd+K", "Cmd+/", "Cmd+N", "Cmd+,", "Cmd+[  Cmd+]", "Cmd+1  Cmd+2  ...", "Esc"]);
   assert.ok(Object.isFrozen(table));
-  assert.deepEqual(keyHints(table, "Cmd"), [
+  assert.deepEqual(keyHints(table, "Cmd").filter((hint) => hint.keys === "Cmd+/" || hint.keys === "Esc"), [
     { keys: "Cmd+/", meaning: "Keyboard shortcuts" },
     { keys: "Esc", meaning: "Close a dialog or panel" },
   ]);
-  assert.deepEqual(keyHints(keyTable(false), "Ctrl").map((hint) => hint.keys), ["Ctrl+/", "Esc"]);
+  assert.deepEqual(keyHints(keyTable(false), "Ctrl").map((hint) => hint.keys), ["Ctrl+K", "Ctrl+/", "Ctrl+N", "Ctrl+,", "Ctrl+[  Ctrl+]", "Ctrl+1  Ctrl+2  ...", "Esc"]);
   const input = { client: "desktop", keys: keyHints(table, "Cmd"), arrows: { left: "l", right: "r", up: "u", down: "d" }, modifier: "Cmd", page: "main", target: { kind: "none" } };
   assert.equal(checkInput(input), null);
 });
@@ -61,7 +61,7 @@ test("an untrusted, modified or unrelated key runs nothing", () => {
   for (const event of [
     press("/", { metaKey: true, isTrusted: false }), press("Escape", { isTrusted: undefined }),
     press("Escape", { metaKey: true }), press("Escape", { shiftKey: true }),
-    press("/", { ctrlKey: true }), press("/"), press("k", { metaKey: true }),
+    press("/", { ctrlKey: true }), press("/"), press("j", { metaKey: true }),
   ]) {
     assert.equal(dispatch(table, event, run), false);
     assert.equal(event.prevented, 0);

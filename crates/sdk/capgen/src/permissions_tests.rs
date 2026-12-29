@@ -139,6 +139,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "agent_desk.discard",
         "agent_desk.remove",
         "agent_desk.remove_leftover",
+        "agent_desk.save_landing",
         "app_settings.set_channel",
         "harness.sign_in",
         "harness.sign_out",

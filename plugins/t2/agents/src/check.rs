@@ -4,6 +4,7 @@ use sdk::Refusal;
 /// The most bytes of a task or a message, what one text value of a call holds.
 const TASK_BYTES_MAX: usize = sdk::TEXT_BYTES_MAX;
 const ID_BYTES_MAX: usize = 64;
+const BRANCH_BYTES_MAX: usize = 255;
 const PROJECT_BYTES_MAX: usize = 128;
 const AGENT_PREFIX: &str = "ag-";
 
@@ -49,6 +50,19 @@ pub fn project(id: &str) -> Result<(), Refusal> {
     refuse(
         !id.is_empty() && id.len() <= PROJECT_BYTES_MAX && !id.chars().any(char::is_control),
         "agents_project_unknown",
+    )
+}
+
+/// A branch name as typed: bounded and free of control characters. The kernel decides
+/// whether it names a branch.
+///
+/// # Errors
+///
+/// `agents_landing_branch_invalid` for a longer name or one with a control character.
+pub fn branch(name: &str) -> Result<(), Refusal> {
+    refuse(
+        name.len() <= BRANCH_BYTES_MAX && !name.chars().any(char::is_control),
+        "agents_landing_branch_invalid",
     )
 }
 
