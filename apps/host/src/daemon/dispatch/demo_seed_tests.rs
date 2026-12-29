@@ -88,8 +88,8 @@ fn a_demo_cut_off_at_any_step_is_finished_by_the_next_try() {
     assert_eq!(empty.make(), Ok(()));
     empty.is_whole();
 
-    for whole in 0..FILES.len() {
-        for cut in [0, 5, FILES[whole].1.len()] {
+    for (whole, (_, body)) in FILES.iter().enumerate() {
+        for cut in [0, 5, body.len()] {
             let mut rig = rig();
             rig.half(whole, cut);
             assert_eq!(rig.make(), Ok(()), "{whole} {cut}");

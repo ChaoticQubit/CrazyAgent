@@ -2960,8 +2960,9 @@ const __m13 = (() => {
 const { finished, list: agentList, open, repository, start } = __m5;
 const { list: harnessList } = __m6;
 const { pools } = __m7;
-const { adopt, list, saveSetup } = __m1;
+const { adopt, saveSetup } = __m1;
 const { list: questionList } = __m8;
+const { guide } = __m2;
 const { gitStep, makeCommit } = __m9;
 const { actionable, button, clean, el, heading, list: rows, listRow, row, stack, text } = __m4;
 const { firstAccounts } = __m10;
@@ -2980,8 +2981,6 @@ const SETUP = {
 const PROVIDER_HARNESS                                   = { claude: "claude-code", chatgpt: "codex" };
 const HARNESSES = ["claude-code", "codex"];
 const NONE = "none";
-const PAGE = 32;
-const PAGES = 8;
 
 const SENTENCES                                   = {
   home_folder_exists: "Your projects folder already holds a project or folder named CrazyAgent demo. Rename or move it, then try again.",
@@ -2998,17 +2997,9 @@ const CLOSED       = { step: "closed", made: false, project: null, note: "" };
 let flow       = CLOSED;
 
 async function demoProject(host      )                         {
-  let after                = null;
-  for (let page = 0; page < PAGES; page += 1) {
-    const read = await list(host, after, PAGE);
-    if (!read.ok) return null;
-    const found = read.value.items.find((project) => project.name === NAME);
-    if (found !== undefined) return actionable(found.id) ? found.id : null;
-    const last                     = read.value.items.at(-1)?.id;
-    if (!read.value.more || last === undefined) return null;
-    after = last;
-  }
-  return null;
+  const read = await guide(host);
+  const found = read.ok ? read.value.demo : null;
+  return found !== null && actionable(found) ? found : null;
 }
 
 const note = ()         => (flow.note === "" ? [] : [text(clean(flow.note), "warning")]);
@@ -3036,9 +3027,12 @@ function form(offered                        )       {
 
 const card = (...kids                 )       => el({ kind: "card", action: null }, stack(...kids));
 
-async function hasAgent(host      , project        )                   {
+async function agentsOf(host      , project        )                                                                {
   const [live, ended] = [await agentList(host, project, 0), await finished(host, project, 0)];
-  return !live.ok || !ended.ok || live.value.items.length + ended.value.items.length > 0;
+  return {
+    running: live.ok && live.value.items.some((agent) => agent.state === "running"),
+    any: !live.ok || !ended.ok || live.value.items.length + ended.value.items.length > 0,
+  };
 }
 
 async function offer(host      )                {
@@ -3047,8 +3041,9 @@ async function offer(host      )                {
     return card(form(read.ok ? read.value.pools.filter((pool) => actionable(pool.id)) : null));
   }
   const project = await demoProject(host);
-  if (project !== null && (flow.step === "started" || await hasAgent(host, project))) {
-    const words = flow.step === "started" ? "The demo's agent is running." : "Your demo project is ready.";
+  const agents = project === null ? null : await agentsOf(host, project);
+  if (project !== null && agents !== null && (flow.step === "started" || agents.any)) {
+    const words = agents.running ? "The demo's agent is running." : "Your demo project is ready.";
     return card(heading("Try the demo"), text(`${words} Open it to follow the guide.`, "muted"),
       row(button("Open the demo", `go:project:agents:${project}`)));
   }
@@ -3094,6 +3089,7 @@ async function create(host      , pool        , desktop         )               
   const added = await adopt(host, NAME);
   if (!added.ok) return stop(refused(added.refusal, "Couldn't add the demo project."));
   const project = added.value.id;
+  if (await demoProject(host) !== project) return stop(SENTENCES["home_folder_exists"] );
   at = { ...at, project };
   const pooled = await assignPool(host, project, pool);
   if (!pooled.ok) return stop(refused(pooled.refusal, "Couldn't give the demo its pool."));

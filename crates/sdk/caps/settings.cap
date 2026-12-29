@@ -27,7 +27,7 @@ enum AnswerDetail { terse, detailed }
 enum Initiative { ask_first, act_first }
 type Profile { name: text, role: text, bio: text, preferred_stack: list<text>, detail: AnswerDetail, initiative: Initiative }
 enum TurnOff { refuse_calls, stop_runs }
-type Guide { hidden: bool, project: bool, agent: bool, question: bool, accepted: bool }
+type Guide { hidden: bool, project: bool, agent: bool, question: bool, accepted: bool, demo: option<text> }
 enum PluginOrigin { bundled, user }
 enum PluginState { on, off, needs_review, changed, needs_key, refused }
 type PluginPermission { name: text, words: text }

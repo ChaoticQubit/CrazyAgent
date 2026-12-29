@@ -2985,6 +2985,7 @@ interface settings-types {
     agent: bool,
     question: bool,
     accepted: bool,
+    demo: option<string>,
   }
 
   record plugin-permission {
