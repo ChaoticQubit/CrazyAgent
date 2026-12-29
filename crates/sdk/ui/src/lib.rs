@@ -49,6 +49,92 @@ pub const MARKDOWN_BYTES_MAX: usize = 1_048_576;
 pub const DIFF_LINES_MAX: usize = 512;
 /// The most UTF-8 bytes all the line texts of one diff may hold together.
 pub const DIFF_BYTES_MAX: usize = 98_304;
+/// The most bytes of text a page may ask its client to keep for it, as UTF-8.
+pub const KEEP_BYTES_MAX: usize = 1_024;
+/// The icons a button or a list row may name, sorted: the 2.4.4 set.
+pub const ICON_NAMES: &[&str] = &[
+    "arrow-left",
+    "arrow-right",
+    "blocks",
+    "book-open",
+    "bot",
+    "boxes",
+    "brain",
+    "check",
+    "chevron-down",
+    "chevron-left",
+    "chevron-right",
+    "circle-alert",
+    "circle-check",
+    "circle-dashed",
+    "circle-pause",
+    "circle-stop",
+    "circle-x",
+    "clock",
+    "copy",
+    "cpu",
+    "ellipsis",
+    "external-link",
+    "file",
+    "file-code",
+    "file-image",
+    "file-spreadsheet",
+    "file-text",
+    "folder",
+    "folder-input",
+    "folder-open",
+    "folder-plus",
+    "funnel",
+    "git-branch",
+    "globe",
+    "hard-drive",
+    "hourglass",
+    "house",
+    "inbox",
+    "info",
+    "key-round",
+    "layers",
+    "layout-template",
+    "lightbulb",
+    "link",
+    "list-checks",
+    "loader-circle",
+    "lock",
+    "log-in",
+    "log-out",
+    "message-square",
+    "minus",
+    "monitor",
+    "moon",
+    "palette",
+    "pencil",
+    "plug",
+    "plus",
+    "power-off",
+    "puzzle",
+    "refresh-cw",
+    "search",
+    "send",
+    "server",
+    "settings",
+    "shield-check",
+    "sparkles",
+    "square",
+    "square-terminal",
+    "sun",
+    "swords",
+    "terminal",
+    "trash",
+    "trending-up",
+    "triangle-alert",
+    "upload",
+    "user-round",
+    "users",
+    "wifi-off",
+    "wrench",
+    "x",
+    "zap",
+];
 
 const _: () = assert!(NODES_MAX <= u16::MAX as usize);
 const _: () = assert!(DEPTH_MAX <= NODES_MAX);
@@ -61,6 +147,7 @@ const _: () = assert!(PAGE_ID_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(ACTION_NAME_BYTES_MAX + 1 + IDENTITY_BYTES_MAX <= ID_BYTES_MAX);
 const _: () = assert!(REPLY_BYTES_MAX >= NODES_MAX * 64);
 const _: () = assert!(TEXT_BYTES_MAX < MARKDOWN_BYTES_MAX);
+const _: () = assert!(KEEP_BYTES_MAX < TEXT_BYTES_MAX);
 const _: () = assert!(MARKDOWN_BYTES_MAX < REPLY_BYTES_MAX / 2);
 const _: () = assert!(TEXT_BYTES_MAX < DIFF_BYTES_MAX && DIFF_BYTES_MAX < MARKDOWN_BYTES_MAX);
 
@@ -110,6 +197,9 @@ pub struct RenderInput {
     pub modifier: Modifier,
     pub page: PageId,
     pub target: Target,
+    /// What this page last asked to have kept, for this plugin, page and target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
 }
 
 /// What a plugin's `render` returns: the page, and the event kinds whose arrival draws it again.
@@ -118,6 +208,12 @@ pub struct RenderInput {
 pub struct RenderReply {
     pub page: Page,
     pub kinds: Vec<String>,
+    /// Text the client hands back as [`RenderInput::keep`]; never a secret or typed text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<String>,
+    /// A `go:` action the client obeys once, right after the owner's own press on this page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<String>,
 }
 
 /// A page that passed [`check`]. Only [`check`] and [`decode_reply`] build one: the field is
@@ -154,6 +250,8 @@ impl CheckedPage {
 pub struct CheckedReply {
     pub page: CheckedPage,
     pub kinds: Vec<String>,
+    pub keep: Option<String>,
+    pub go: Option<String>,
 }
 
 /// A page: a flat table of nodes, children named by index so a tree crosses any boundary as
@@ -272,6 +370,15 @@ pub enum Tone {
     Danger,
 }
 
+/// How much weight a button is drawn with; one without it is a plain button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Look {
+    Primary,
+    Quiet,
+    Danger,
+}
+
 /// A view only the desktop can draw; the TUI shows its fallback line instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -282,7 +389,9 @@ pub enum Feature {
 }
 
 /// The components a page is built from. Containers are stack, list, list row, card, dialog,
-/// drawer, tabs, split, grid and form; every other component is a leaf. `OwnerConfirmation` is
+/// drawer, tabs, split, grid, form, menu and fold; every other component is a leaf. A menu
+/// holds at most [`ITEMS_MAX`] buttons behind its label; a fold hides its children under a
+/// title until opened. `OwnerConfirmation` is
 /// reserved for the clients' own drawing and is refused in any page. A key list's `key_width`
 /// is a TUI-only hint for its key column in cells; None means the longest key plus two. A
 /// split holds exactly two children and gives the first `ratio` percent of the room. A form
@@ -312,12 +421,20 @@ pub enum Component {
         label: String,
         action: Action,
         key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Look>,
+        /// One of [`ICON_NAMES`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
     },
     List {
         selectable: bool,
     },
     ListRow {
         action: Option<Action>,
+        /// One of [`ICON_NAMES`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
     },
     Card {
         action: Option<Action>,
@@ -332,23 +449,35 @@ pub enum Component {
         label: String,
         value: String,
         multiline: bool,
+        /// Asks for the keyboard once, when the field first appears.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus: Option<bool>,
     },
     Select {
         id: String,
         label: String,
         choices: Vec<Choice>,
         selected: u16,
+        /// Run when the owner picks another value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<Action>,
     },
     Segmented {
         id: String,
         label: String,
         choices: Vec<Choice>,
         selected: u16,
+        /// Run when the owner picks another value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<Action>,
     },
     Switch {
         id: String,
         label: String,
         on: bool,
+        /// Run when the owner picks another value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<Action>,
     },
     Dialog {
         title: String,
@@ -360,6 +489,9 @@ pub enum Component {
         id: String,
         labels: Vec<String>,
         selected: u16,
+        /// Run when the owner picks another value.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<Action>,
     },
     StatusChip {
         text: String,
@@ -391,6 +523,9 @@ pub enum Component {
     Split {
         direction: Direction,
         ratio: u8,
+        /// Takes the window's height, each side scrolling alone.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<bool>,
     },
     Table {
         columns: Vec<Column>,
@@ -425,6 +560,13 @@ pub enum Component {
         series: Vec<String>,
         bars: Vec<ChartBar>,
     },
+    Menu {
+        label: String,
+    },
+    Fold {
+        title: String,
+        open: bool,
+    },
     OwnerConfirmation {},
 }
 
@@ -455,6 +597,8 @@ impl Component {
                 | Self::Split { .. }
                 | Self::Grid { .. }
                 | Self::Form { .. }
+                | Self::Menu { .. }
+                | Self::Fold { .. }
         )
     }
 

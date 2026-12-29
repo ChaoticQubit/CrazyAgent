@@ -7,7 +7,8 @@ import {
 } from "./view-rich.js";
 
 export const DRAWN_KINDS = Object.freeze([
-  "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
+  "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "menu",
+  "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
   "diff", "message", "icon", "chart",
@@ -96,6 +97,14 @@ function overlay(key, kind, title, kids) {
   });
 }
 
+function folded(key, component, kids) {
+  const title = component.kind === "menu" ? component.label : component.title;
+  return h("details", key, `ui-${component.kind}`, {
+    attrs: component.open === true ? { open: "" } : {},
+    kids: [h("summary", "title", "", { text: title }), ...kids],
+  });
+}
+
 function split(key, component, kids) {
   invariant(kids.length === 2, "a split holds two children");
   return h("div", key, `ui-split ui-${component.direction}`, {
@@ -134,6 +143,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "tabs": return tabs(key, component, kids);
     case "form": return form(key, component, kids);
     case "dialog": case "drawer": return overlay(key, component.kind, component.title, kids);
+    case "menu": case "fold": return folded(key, component, kids);
     case "heading": return h("h3", key, "ui-heading", { text: component.text });
     case "text": return h("p", key, textClass(component.tone), { text: component.text });
     case "status_chip": {

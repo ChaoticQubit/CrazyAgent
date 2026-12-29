@@ -7,7 +7,8 @@ const { DRAWN_KINDS, view } = await import(new URL("view.js", FRONTEND).href);
 const { checkReply } = await import(new URL("sdk/ui.js", FRONTEND).href);
 
 const DRAWN = [
-  "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "heading", "text",
+  "stack", "grid", "split", "list", "list_row", "card", "dialog", "drawer", "menu",
+  "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
   "diff", "message", "icon", "chart",
@@ -34,9 +35,9 @@ function sdkKinds() {
 
 const text = (tone = "normal") => ({ kind: "text", text: "t", tone });
 
-test("the kind set comes from the SDK and the view draws the 19 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon and chart", () => {
+test("the kind set comes from the SDK and the view draws the 21 layout and display kinds, the 7 input kinds, the 3 rich kinds, icon and chart", () => {
   const sdk = sdkKinds();
-  assert.equal(sdk.length, 32);
+  assert.equal(sdk.length, 34);
   assert.deepEqual([...DRAWN_KINDS].sort(), [...DRAWN].sort());
   for (const kind of DRAWN_KINDS) assert.ok(sdk.includes(kind), kind);
   const later = sdk.filter((kind) => !DRAWN_KINDS.includes(kind) && kind !== "owner_confirmation");
@@ -269,4 +270,11 @@ test("view keeps the loading, load_error and stopped pages of the runner drawabl
   assert.equal(node.cls, "dialog");
   assert.equal(node.kids[1].kids[0].attrs.role, "alert");
   assert.equal(node.kids[1].kids[0].kids[1].text, "This plugin took too long and was stopped.");
+});
+
+test("a menu and a fold are titled lists, a fold open only when it says so", () => {
+  const fold = drawn({ kind: "fold", title: "Finished", open: true }, [text()]);
+  assert.deepEqual([fold.tag, fold.attrs.open, fold.kids[0].text], ["details", "", "Finished"]);
+  const menu = drawn({ kind: "menu", label: "More" }, [{ kind: "button", label: "x", action: { id: "a" } }]);
+  assert.deepEqual([menu.tag, menu.attrs.open, menu.kids.length], ["details", undefined, 2]);
 });

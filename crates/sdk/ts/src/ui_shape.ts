@@ -6,33 +6,48 @@ export const ITEMS_MAX = 64;
 export const TABLE_COLUMNS_MAX = 8;
 /** The most lines one diff may hold. */
 export const DIFF_LINES_MAX = 512;
+/** The most bytes of text a page may ask its client to keep for it, as UTF-8. */
+export const KEEP_BYTES_MAX = 1_024;
+/** The icons a button or a list row may name: the 2.4.4 set, as the Rust `ui::ICON_NAMES`. */
+export const ICON_NAMES: ReadonlySet<string> = new Set(`
+arrow-left arrow-right blocks book-open bot boxes brain check chevron-down chevron-left
+chevron-right circle-alert circle-check circle-dashed circle-pause circle-stop circle-x clock
+copy cpu ellipsis external-link file file-code file-image file-spreadsheet file-text folder
+folder-input folder-open folder-plus funnel git-branch globe hard-drive hourglass house inbox
+info key-round layers layout-template lightbulb link list-checks loader-circle lock log-in
+log-out message-square minus monitor moon palette pencil plug plus power-off puzzle
+refresh-cw search send server settings shield-check sparkles square square-terminal sun
+swords terminal trash trending-up triangle-alert upload user-round users wifi-off wrench x
+zap
+`.trim().split(/\s+/u));
 /** The work one reply may cost to check, in units bounded by its compact JSON size. It is not
  * the Rust byte cap: this check may accept a reply Rust refuses as too large, never the reverse. */
 export const REPLY_BYTES_MAX = 4_194_304;
 
 type Spec =
   | "text" | "text?" | "id" | "u8" | "u8?" | "u16" | "bool" | "action" | "action?"
-  | "rows" | "choices" | "labels" | "columns" | "table_rows" | "kv_rows" | "diff_lines" | "bars"
+  | "bool?" | "look?" | "rows" | "choices" | "labels" | "columns" | "table_rows" | "kv_rows" | "diff_lines" | "bars"
   | readonly string[];
 
+const LOOKS = ["primary", "quiet", "danger"] as const;
 const TONES = ["normal", "muted", "accent", "success", "warning", "danger"] as const;
 const DIFF_KINDS = ["hunk", "context", "add", "remove", "no_newline"] as const;
 const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   stack: { direction: ["row", "column"], gap: "u8" },
   heading: { text: "text" },
   text: { text: "text", tone: TONES },
-  button: { label: "text", action: "action", key: "text?" },
+  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?" },
   list: { selectable: "bool" },
-  list_row: { action: "action?" },
+  list_row: { action: "action?", icon: "text?" },
   card: { action: "action?" },
   key_list: { title: "text", rows: "rows", key_width: "u8?" },
-  field: { id: "text", label: "text", value: "text", multiline: "bool" },
-  select: { id: "text", label: "text", choices: "choices", selected: "u16" },
-  segmented: { id: "text", label: "text", choices: "choices", selected: "u16" },
-  switch: { id: "text", label: "text", on: "bool" },
+  field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },
+  select: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  segmented: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  switch: { id: "text", label: "text", on: "bool", change: "action?" },
   dialog: { title: "text" },
   drawer: { title: "text" },
-  tabs: { id: "text", labels: "labels", selected: "u16" },
+  tabs: { id: "text", labels: "labels", selected: "u16", change: "action?" },
   status_chip: { text: "text", tone: TONES },
   notice: { text: "text", tone: TONES },
   empty: { text: "text" },
@@ -40,7 +55,7 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   load_error: { text: "text" },
   icon: { name: "text" },
   desktop_only: { feature: ["chart", "terminal", "graph"], title: "text", handle: "text?" },
-  split: { direction: ["row", "column"], ratio: "u8" },
+  split: { direction: ["row", "column"], ratio: "u8", fill: "bool?" },
   table: { columns: "columns", rows: "table_rows" },
   kv: { rows: "kv_rows" },
   form: { id: "text", label: "text", submit: "action" },
@@ -49,6 +64,8 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   grid: { columns: "u8" },
   message: { author: "text", tone: TONES, text: "text", time: "text?" },
   chart: { title: "text", series: "labels", bars: "bars" },
+  menu: { label: "text" },
+  fold: { title: "text", open: "bool" },
   owner_confirmation: {},
 };
 
@@ -184,6 +201,8 @@ function fits(value: unknown, spec: Spec, budget: Budget): boolean {
     case "u8?": return isAbsent(value, budget) || isUint(value, 0xff, budget);
     case "u16": return isUint(value, 0xffff, budget);
     case "bool": charge(budget, 1); return typeof value === "boolean";
+    case "bool?": return isAbsent(value, budget) || typeof value === "boolean";
+    case "look?": return isAbsent(value, budget) || fits(value, LOOKS, budget);
     case "action": return isAction(value, budget);
     case "action?": return isAbsent(value, budget) || isAction(value, budget);
     case "labels": return isArrayOf(value, text, budget);
@@ -230,7 +249,7 @@ function isComponent(value: unknown, budget: Budget): boolean {
   const fields = Object.keys(spec);
   const optional = fields.filter((field) => {
     const each = spec[field];
-    return each === "text?" || each === "action?" || each === "u8?";
+    return typeof each === "string" && each.endsWith("?");
   });
   const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
   return hasKeys(value, required, optional, budget)
@@ -257,7 +276,10 @@ export type Shape = "malformed" | "fits" | "too_large";
 export function replyShape(value: unknown): Shape {
   const budget: Budget = { left: REPLY_BYTES_MAX };
   try {
-    if (!isBag(value, budget) || !hasKeys(value, ["page", "kinds"], [], budget)) return "malformed";
+    if (!isBag(value, budget) || !hasKeys(value, ["page", "kinds"], ["keep", "go"], budget)
+      || ![value.keep, value.go].every((each) => isAbsent(each, budget) || isText(each, budget))) {
+      return "malformed";
+    }
     const page = value.page;
     if (!isBag(page, budget) || !hasKeys(page, ["nodes", "root"], [], budget)
       || !isUint(page.root, 0xffff, budget)) {

@@ -2,10 +2,10 @@ use std::collections::BTreeSet;
 
 use crate::{
     ARROW_CHARS_MAX, Action, CHART_SERIES_MAX, ChartBar, CheckedPage, CheckedReply, Choice, Column,
-    Component, DEPTH_MAX, DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ID_BYTES_MAX,
-    ITEMS_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node, Page, PageId, REPLY_BYTES_MAX,
-    RenderInput, RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN, TABLE_COLUMNS_MAX, TEXT_BYTES_MAX,
-    TableRow, UiRefusal, WIDTH_CELLS_MAX,
+    Component, DEPTH_MAX, DIFF_BYTES_MAX, DIFF_LINES_MAX, DiffLine, GRID_COLUMNS_MAX, ICON_NAMES,
+    ID_BYTES_MAX, ITEMS_MAX, KEEP_BYTES_MAX, KeyHint, KvRow, MARKDOWN_BYTES_MAX, NODES_MAX, Node,
+    Page, PageId, REPLY_BYTES_MAX, RenderInput, RenderReply, SPLIT_RATIO_MAX, SPLIT_RATIO_MIN,
+    TABLE_COLUMNS_MAX, TEXT_BYTES_MAX, TableRow, UiRefusal, WIDTH_CELLS_MAX,
 };
 
 /// Checks what a host is about to hand a plugin's `render`, with the same text rules as a
@@ -31,6 +31,7 @@ pub fn check_input(input: &RenderInput) -> Result<(), UiRefusal> {
     for text in keys.chain(glyphs) {
         check_text(text, 0).map_err(|refusal| refuse(refusal.code, None))?;
     }
+    check_keep(input.keep.as_deref())?;
     assert!(input.keys.len() <= ITEMS_MAX);
     assert!(PageId::parse(input.page.as_str()).is_ok());
     assert!(glyphs.iter().all(|arrow| !arrow.is_empty()));
@@ -48,7 +49,8 @@ pub(crate) fn refuse(code: &'static str, node: Option<u16>) -> UiRefusal {
 /// Decodes a plugin's encoded reply and checks it. Input: the reply's JSON bytes. Output: the
 /// reply, or `ui_reply_too_large`, `ui_malformed` (bad JSON, an unknown or missing field, an
 /// unknown component, a value out of its type), a page refusal from [`check`], or a kinds
-/// refusal (`ui_too_many_items`, `ui_bad_kind`).
+/// refusal (`ui_too_many_items`, `ui_bad_kind`), a text refusal of `keep` past
+/// [`KEEP_BYTES_MAX`], or `ui_bad_go` for a `go` that is not a `go:` id.
 pub fn decode_reply(bytes: &[u8]) -> Result<CheckedReply, UiRefusal> {
     if bytes.len() > REPLY_BYTES_MAX {
         return Err(refuse("ui_reply_too_large", None));
@@ -57,12 +59,34 @@ pub fn decode_reply(bytes: &[u8]) -> Result<CheckedReply, UiRefusal> {
         serde_json::from_slice(bytes).map_err(|_| refuse("ui_malformed", None))?;
     let page = check(reply.page)?;
     check_kinds(&reply.kinds)?;
+    check_keep(reply.keep.as_deref())?;
+    check_go(reply.go.as_deref())?;
     assert!(page.page().nodes.len() <= NODES_MAX);
     assert!(reply.kinds.len() <= ITEMS_MAX);
     Ok(CheckedReply {
         page,
         kinds: reply.kinds,
+        keep: reply.keep,
+        go: reply.go,
     })
+}
+
+/// Checks the text a page keeps. Input: the text, if any. Output: nothing, or a text refusal
+/// against [`KEEP_BYTES_MAX`], at no node.
+fn check_keep(keep: Option<&str>) -> Result<(), UiRefusal> {
+    keep.map_or(Ok(()), |text| {
+        check_text_within(text, 0, KEEP_BYTES_MAX).map_err(|refusal| refuse(refusal.code, None))
+    })
+}
+
+/// Checks where a page asks to go. Input: the action id, if any. Output: nothing, or
+/// `ui_bad_go` unless it is an id that starts with `go:` and names something after it.
+fn check_go(go: Option<&str>) -> Result<(), UiRefusal> {
+    let bad = go.is_some_and(|id| !is_id(id) || id.len() <= 3 || !id.starts_with("go:"));
+    if bad {
+        return Err(refuse("ui_bad_go", None));
+    }
+    Ok(())
 }
 
 /// Checks a page once, in O(nodes): its size and root, each node's own fields, that the child
@@ -110,6 +134,9 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
     match component {
         Component::OwnerConfirmation {} => Err(refuse("ui_reserved_component", Some(at))),
         Component::Stack { .. } | Component::List { .. } => Ok(()),
+        Component::Menu { label: text } | Component::Fold { title: text, .. } => {
+            check_text(text, at)
+        }
         Component::Heading { text }
         | Component::Text { text, .. }
         | Component::StatusChip { text, .. }
@@ -126,14 +153,23 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
         Component::Markdown { text } => check_text_within(text, at, MARKDOWN_BYTES_MAX),
         Component::Diff { path, lines } => check_diff(path, lines, at),
         Component::Icon { name } => check_id(name, at),
-        Component::Button { label, action, key } => {
+        Component::Button {
+            label,
+            action,
+            key,
+            icon,
+            ..
+        } => {
             check_text(label, at)?;
             key.as_deref().map_or(Ok(()), |key| check_text(key, at))?;
+            check_icon(icon.as_deref(), at)?;
             check_action(action, at)
         }
-        Component::ListRow { action } | Component::Card { action } => action
-            .as_ref()
-            .map_or(Ok(()), |action| check_action(action, at)),
+        Component::ListRow { action, icon } => {
+            check_icon(icon.as_deref(), at)?;
+            check_change(action.as_ref(), at)
+        }
+        Component::Card { action } => check_change(action.as_ref(), at),
         Component::KeyList {
             title,
             rows,
@@ -146,34 +182,42 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             check_text(label, at)?;
             check_text(value, at)
         }
-        Component::Switch { id, label, .. } => {
+        Component::Switch {
+            id, label, change, ..
+        } => {
             check_id(id, at)?;
-            check_text(label, at)
+            check_text(label, at)?;
+            check_change(change.as_ref(), at)
         }
         Component::Select {
             id,
             label,
             choices,
             selected,
+            change,
         }
         | Component::Segmented {
             id,
             label,
             choices,
             selected,
+            change,
         } => {
             check_id(id, at)?;
             check_text(label, at)?;
-            check_choices(choices, *selected, at)
+            check_choices(choices, *selected, at)?;
+            check_change(change.as_ref(), at)
         }
         Component::Tabs {
             id,
             labels,
             selected,
+            change,
         } => {
             check_id(id, at)?;
             check_items(labels.len(), *selected, at)?;
-            labels.iter().try_for_each(|label| check_text(label, at))
+            labels.iter().try_for_each(|label| check_text(label, at))?;
+            check_change(change.as_ref(), at)
         }
         Component::Split { ratio, .. } => {
             if (SPLIT_RATIO_MIN..=SPLIT_RATIO_MAX).contains(ratio) {
@@ -207,6 +251,21 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             time.as_deref().map_or(Ok(()), |time| check_text(time, at))
         }
     }
+}
+
+/// Checks an action a component may carry. Inputs: the action, if any, and its node index.
+/// Output: as [`check_action`].
+fn check_change(action: Option<&Action>, at: u16) -> Result<(), UiRefusal> {
+    action.map_or(Ok(()), |action| check_action(action, at))
+}
+
+/// Checks an icon name. Inputs: the name, if any, and its node index. Output: nothing, or
+/// `ui_bad_icon` for a name outside [`ICON_NAMES`].
+fn check_icon(icon: Option<&str>, at: u16) -> Result<(), UiRefusal> {
+    if icon.is_some_and(|name| ICON_NAMES.binary_search(&name).is_err()) {
+        return Err(refuse("ui_bad_icon", Some(at)));
+    }
+    Ok(())
 }
 
 /// Checks a table. Inputs: its columns, rows and node index. Output: nothing, or
@@ -397,7 +456,7 @@ fn check_text(text: &str, at: u16) -> Result<(), UiRefusal> {
 /// control character other than a line feed, or `ui_text_bidi` for a direction control.
 fn check_text_within(text: &str, at: u16, bytes_max: usize) -> Result<(), UiRefusal> {
     assert!(usize::from(at) < NODES_MAX);
-    assert!(bytes_max == TEXT_BYTES_MAX || bytes_max == MARKDOWN_BYTES_MAX);
+    assert!([KEEP_BYTES_MAX, TEXT_BYTES_MAX, MARKDOWN_BYTES_MAX].contains(&bytes_max));
     if text.len() > bytes_max {
         return Err(refuse("ui_text_too_long", Some(at)));
     }
@@ -445,7 +504,7 @@ fn check_id(id: &str, at: u16) -> Result<(), UiRefusal> {
 }
 
 /// Checks one node's children against the page: a leaf has none, each index is in range, a
-/// list holds only rows, a row sits only in a list, tabs have one child per label, and a
+/// list holds only rows, a row sits only in a list, a menu holds at most [`ITEMS_MAX`] buttons, tabs have one child per label, and a
 /// split has exactly two. Inputs: the page, the node and its index. Output: nothing, or the
 /// refusal.
 fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
@@ -462,10 +521,17 @@ fn check_children(page: &Page, node: &Node, at: u16) -> Result<(), UiRefusal> {
         return Err(refuse("ui_split_children", Some(at)));
     }
     let is_list = matches!(node.component, Component::List { .. });
+    let is_menu = matches!(node.component, Component::Menu { .. });
+    if is_menu && node.children.len() > ITEMS_MAX {
+        return Err(refuse("ui_too_many_items", Some(at)));
+    }
     for &child in &node.children {
         let Some(below) = page.nodes.get(usize::from(child)) else {
             return Err(refuse("ui_child_out_of_range", Some(at)));
         };
+        if is_menu && !matches!(below.component, Component::Button { .. }) {
+            return Err(refuse("ui_menu_child_not_button", Some(child)));
+        }
         let is_row = matches!(below.component, Component::ListRow { .. });
         if is_list && !is_row {
             return Err(refuse("ui_list_child_not_row", Some(child)));
@@ -608,12 +674,16 @@ fn input_id(component: &Component) -> Option<&str> {
     }
 }
 
-/// The actions a component runs: a button's, a row's or card's, a form's submit, or each
-/// table row's. Input: the component. Output: the actions, in row order for a table.
+/// The actions a component runs: a button's, a row's or card's, a form's submit, an input's
+/// change, or each table row's. Input: the component. Output: the actions, in row order for a table.
 fn actions_of(component: &Component) -> impl Iterator<Item = &Action> {
     let single = match component {
         Component::Button { action, .. } | Component::Form { submit: action, .. } => Some(action),
-        Component::ListRow { action } | Component::Card { action } => action.as_ref(),
+        Component::ListRow { action, .. } | Component::Card { action } => action.as_ref(),
+        Component::Select { change, .. }
+        | Component::Segmented { change, .. }
+        | Component::Switch { change, .. }
+        | Component::Tabs { change, .. } => change.as_ref(),
         _ => None,
     };
     let rows = match component {

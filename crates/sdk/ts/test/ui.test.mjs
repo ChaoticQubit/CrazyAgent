@@ -5,8 +5,9 @@ import { readFileSync } from "node:fs";
 import {
   ARROW_CHARS_MAX, DEPTH_MAX, DESKTOP_ONLY_LINE, DIFF_BYTES_MAX, DIFF_LINES_MAX, ITEMS_MAX,
   IDENTITY_BYTES_MAX, MARKDOWN_BYTES_MAX, NODES_MAX, PAGE_ID_BYTES_MAX, TEXT_BYTES_MAX,
-  checkInput, checkReply, diffLine, plainText, tuiForm,
+  KEEP_BYTES_MAX, checkInput, checkReply, diffLine, plainText, tuiForm,
 } from "../src/ui.ts";
+import { el, reply as layout } from "../src/page_kit.ts";
 
 const shared = JSON.parse(
   readFileSync(new URL("../../ui/fixture/replies.json", import.meta.url), "utf8"),
@@ -398,4 +399,29 @@ test("the diff line builder gives each shared output and it passes the diff rule
     assert.ok(!line.text.includes("\n"), `case: ${name}`);
     assert.equal(verdict(reply([diff("a.rs", [[kind, line.text]])])), "ok", `case: ${name}`);
   }
+});
+
+test("a menu holds at most the item limit of buttons", () => {
+  const buttons = (count) => layout(el({ kind: "menu", label: "More" }, ...Array.from({ length: count },
+    (_, at) => el({ kind: "button", label: "x", action: { id: `a${at}` } }))));
+  assert.equal(verdict(buttons(ITEMS_MAX)), "ok");
+  assert.equal(verdict(buttons(ITEMS_MAX + 1)), "ui_too_many_items");
+});
+
+test("what a page keeps is bounded on the way out and on the way back", () => {
+  const input = {
+    client: "desktop", keys: [], arrows: { left: "<", right: ">", up: "^", down: "v" },
+    modifier: "Cmd", page: "main", target: { kind: "none" },
+  };
+  const held = "k".repeat(KEEP_BYTES_MAX);
+  assert.equal(KEEP_BYTES_MAX, 1_024);
+  assert.equal(checkInput({ ...input, keep: held }), null);
+  assert.equal(checkInput({ ...input, keep: null }), null);
+  assert.equal(checkInput({ ...input, keep: `${held}k` }), "ui_text_too_long");
+  assert.equal(checkInput({ ...input, keep: "a\u001b" }), "ui_text_control");
+  assert.equal(checkInput({ ...input, keep: 7 }), "ui_malformed");
+  const kept = checkReply(layout(el({ kind: "empty", text: "x" }), [], { keep: held, go: "go:home" }));
+  assert.deepEqual([kept.reply.keep, kept.reply.go], [held, "go:home"]);
+  const over = checkReply(layout(el({ kind: "empty", text: "x" }), [], { keep: `${held}k` }));
+  assert.deepEqual(over, { ok: false, code: "ui_text_too_long", node: null });
 });
