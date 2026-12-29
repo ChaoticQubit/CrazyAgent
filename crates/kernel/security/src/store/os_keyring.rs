@@ -1,19 +1,14 @@
-use super::{SecretRef, Store, checked_name, open_os_keyring, parts, reference};
+use super::git_helper::helper_value;
+use super::{SecretRef, Store, checked_name, parts, reference};
 use crate::error::StoreError;
-use crate::secret::Piece::Plain;
 use crate::secret::SecretString;
-use crate::secret::sized;
 use keyring_core::{CredentialStore, Entry};
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 
-pub const GIT_HELPER_COMMAND: &str = "git-credential";
 const NAMESPACE_ROOT: &str = "dev.crazyagent.";
-const GIT_REQUEST_BYTES_MAX: u64 = 64 * 1024;
-const USERNAME_BYTES_MAX: usize = 64;
 
 pub(super) type Connect = fn() -> keyring_core::Result<Arc<CredentialStore>>;
 pub(super) type EntryFor = fn(&CredentialStore, &str, &str) -> keyring_core::Result<Entry>;
@@ -113,61 +108,8 @@ impl Store for OsKeyring {
     ) -> Result<String, StoreError> {
         let (service, _) = parts(reference)?;
         owned_service(&self.namespace, service)?;
-        let username = checked_username(username)?;
-        let shown = self
-            .executable
-            .to_str()
-            .filter(|text| {
-                self.executable.is_absolute() && !text.chars().any(|c| c == '\'' || c.is_control())
-            })
-            .ok_or_else(unavailable)?;
-        let executable = if cfg!(target_os = "windows") {
-            shown.replace('\\', "/")
-        } else {
-            shown.to_owned()
-        };
-        Ok(format!(
-            "!'{executable}' {GIT_HELPER_COMMAND} '{}' '{}' '{username}'",
-            self.namespace,
-            reference.as_str()
-        ))
+        helper_value(&self.executable, &self.namespace, reference, username, None)
     }
-}
-
-/// Answers one git credential helper call made through `crazyagent git-credential`.
-/// Inputs: namespace, reference and user name from the helper value, git's operation,
-/// git's request and the answer stream. Output: `username` and `password` lines for `get`;
-/// nothing for `store` or `erase`, so git never replaces or deletes the engine's item.
-pub fn answer_git_credential(
-    namespace: &str,
-    reference: &str,
-    username: &str,
-    operation: &str,
-    input: impl Read,
-    mut output: impl Write,
-) -> Result<(), StoreError> {
-    let username = checked_username(username)?;
-    let reference = SecretRef::try_from(reference)?;
-    parts(&reference)?;
-    let mut request = Vec::new();
-    let read = input.take(GIT_REQUEST_BYTES_MAX).read_to_end(&mut request);
-    crate::secret::wipe(&mut request);
-    read.map_err(|_| StoreError::code("credential_helper_io_failed"))?;
-    if operation != "get" {
-        return Ok(());
-    }
-    let secret = open_os_keyring(namespace)?.get(&reference)?;
-    let mut answer = sized(&[
-        Plain("username="),
-        Plain(username),
-        Plain("\npassword="),
-        Plain(secret.expose()),
-        Plain("\n"),
-    ])
-    .ok_or_else(|| StoreError::code("credential_helper_io_failed"))?;
-    let written = output.write_all(&answer).and_then(|()| output.flush());
-    crate::secret::wipe(&mut answer);
-    written.map_err(|_| StoreError::code("credential_helper_io_failed"))
 }
 
 fn checked_namespace(namespace: &str) -> Result<&str, StoreError> {
@@ -187,18 +129,6 @@ fn owned_service<'a>(namespace: &str, service: &'a str) -> Result<&'a str, Store
         return Err(StoreError::code("credential_namespace_refused"));
     }
     Ok(service)
-}
-
-fn checked_username(username: &str) -> Result<&str, StoreError> {
-    if username.is_empty()
-        || username.len() > USERNAME_BYTES_MAX
-        || !username
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-    {
-        return Err(StoreError::code("credential_name_invalid"));
-    }
-    Ok(username)
 }
 
 fn bounded<T: Send + 'static>(

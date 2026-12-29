@@ -140,7 +140,11 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "agent_desk.remove",
         "agent_desk.remove_leftover",
         "agent_desk.save_landing",
+        "app_settings.remove_plugin",
         "app_settings.set_channel",
+        "app_settings.switch_plugin",
+        "app_settings.trust_plugin",
+        "app_settings.unlock_essential",
         "harness.sign_in",
         "harness.sign_out",
         "project_policy.save",
@@ -150,6 +154,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "projects.move_project",
         "projects.overview_refresh",
         "projects.remove",
+        "projects.roadmap_status_refresh",
         "questions.answer",
         "questions.dismiss",
         "questions.dismiss_many",
@@ -160,6 +165,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "update.install",
         "update.link_cli",
         "update.restart",
+        "update.restart_engine",
         "workflow.cancel",
         "workflow.dismiss",
         "workflow.retry",
@@ -376,6 +382,23 @@ fn a_served_stem_is_written_into_its_providers_grant() {
         ),
         "{flat}"
     );
+}
+
+#[test]
+fn a_net_section_is_written_into_the_host_capture_and_send_tables() {
+    let text = format!(
+        "{}[net]\nhosts = [\"api.example.com\", \"example.com\"]\n[net.capture]\n\"example.com\" = [\"access_token\"]\n[net.send]\naccess_token = {{ hosts = [\"api.example.com\"], keep_as = \"token\" }}\n",
+        manifest("linked", "t2", "[\"net.request\"]")
+    );
+    let files = served("net", &[], &[("t2", "linked", &text)]).expect("the tables generate");
+    let flat: String = files[0].1.split_whitespace().collect();
+    for row in [
+        "pubconstBUNDLED_HOSTS:[(&str,&[&str]);1]=[(\"linked\",&[\"api.example.com\",\"example.com\"])];",
+        "[(\"linked\",\"example.com\",&[\"access_token\"])];",
+        "[(\"linked\",\"access_token\",&[\"api.example.com\"],Some(\"token\"),)];",
+    ] {
+        assert!(flat.contains(row), "{row} in {flat}");
+    }
 }
 
 #[test]

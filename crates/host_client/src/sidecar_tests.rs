@@ -1,0 +1,368 @@
+use super::*;
+use std::collections::BTreeMap;
+use std::process::Command;
+use std::sync::OnceLock;
+
+/// Cargo's target folder, the one above this test binary that holds `CACHEDIR.TAG`.
+fn target_root() -> PathBuf {
+    std::env::current_exe()
+        .unwrap()
+        .ancestors()
+        .find(|folder| folder.join("CACHEDIR.TAG").is_file())
+        .expect("the test binary lies under cargo's target folder")
+        .to_path_buf()
+}
+
+/// The real host binary, built once per process into a target folder of its own, so the
+/// build never replaces a binary another test of the same run is starting.
+pub(crate) fn host_binary() -> &'static Path {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let cargo = std::env::var_os("CARGO").expect("cargo sets CARGO for a test");
+        let built = Command::new(cargo)
+            .args([
+                "build",
+                "-p",
+                "crazyagent-host",
+                "--bin",
+                "crazyagent-host",
+                "--locked",
+                "--message-format=json-render-diagnostics",
+                "--target-dir",
+            ])
+            .arg(target_root().join("host-under-test"))
+            .stderr(Stdio::inherit())
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "the host binary builds");
+        let program = String::from_utf8(built.stdout)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|message| message["target"]["name"] == "crazyagent-host")
+            .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+            .expect("cargo reports the host executable");
+        assert!(
+            program.is_file(),
+            "the host binary is at {}",
+            program.display()
+        );
+        program
+    })
+}
+
+pub(crate) fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
+    BTreeMap::from([
+        ("HOME", base.to_path_buf()),
+        ("XDG_DATA_HOME", base.to_path_buf()),
+        ("LOCALAPPDATA", base.to_path_buf()),
+        ("CRAZYAGENT_HOME", base.join("legacy")),
+    ])
+}
+
+fn host_over(base: &Path) -> Command {
+    let mut command = Command::new(host_binary());
+    command.envs(fixture_env(base));
+    command
+}
+
+const STAND_IN_ENV: &str = "CRAZYAGENT_SHELL_STAND_IN";
+
+fn stand_in(mode: &str) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "sidecar::tests::stand_in_host", "--nocapture"])
+        .env(STAND_IN_ENV, mode);
+    command
+}
+
+#[cfg(unix)]
+fn hex_of(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str()
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[cfg(windows)]
+fn hex_of(path: &Path) -> String {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .map(|unit| format!("{unit:04x}"))
+        .collect()
+}
+
+fn record_of(path: &Path) -> String {
+    format!(
+        "host_serving endpoint_hex={} engine_root_hex={} endpoint={} engine_root={}",
+        hex_of(path),
+        hex_of(path),
+        path.display(),
+        path.display()
+    )
+}
+
+fn serving_line() -> String {
+    record_of(&std::env::temp_dir().join("host.sock"))
+}
+
+#[test]
+fn stand_in_host() {
+    use std::io::Write;
+    let Some(mode) = std::env::var_os(STAND_IN_ENV) else {
+        return;
+    };
+    let mut err = io::stderr();
+    match mode.to_str().unwrap() {
+        "drain" => {
+            writeln!(err, "{}", serving_line()).unwrap();
+            let filler = "x".repeat(100);
+            for _ in 0..20_000 {
+                if writeln!(err, "{filler}").is_err() {
+                    std::process::exit(3);
+                }
+            }
+            std::process::exit(0);
+        }
+        "relative" => {
+            writeln!(err, "{}", record_of(Path::new("relative.sock"))).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        "non_utf8" => {
+            err.write_all(b"noise \xff\xfe bytes\n").unwrap();
+            writeln!(err, "{}", serving_line()).unwrap();
+            std::process::exit(0);
+        }
+        "paced" => {
+            let (_held, never) = mpsc::channel::<()>();
+            for step in 0..5 {
+                writeln!(err, "starting {step}").unwrap();
+                let _ = never.recv_timeout(Duration::from_millis(150));
+            }
+            writeln!(err, "{}", serving_line()).unwrap();
+            loop {
+                std::thread::park();
+            }
+        }
+        other => panic!("unknown stand-in mode {other}"),
+    }
+}
+
+#[test]
+fn the_sidecar_keeps_draining_the_hosts_stderr_for_its_life() {
+    let mut sidecar = Sidecar::launch(stand_in("drain")).unwrap();
+    let status = sidecar.child.as_mut().unwrap().wait().unwrap();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the host's later stderr lines are read"
+    );
+}
+
+#[test]
+fn a_non_utf8_stderr_line_does_not_end_the_reader() {
+    let sidecar = Sidecar::launch(stand_in("non_utf8")).unwrap();
+    assert!(sidecar.endpoint().is_absolute());
+}
+
+#[test]
+fn a_relative_endpoint_is_refused_and_the_host_is_stopped() {
+    let Err(LinkError::Refused(text)) = Sidecar::launch(stand_in("relative")) else {
+        panic!("a relative endpoint must be refused");
+    };
+    assert!(text.contains("relative.sock"), "{text}");
+}
+
+#[test]
+fn one_deadline_covers_every_stderr_line_of_a_start() {
+    let started = Instant::now();
+    let outcome = Sidecar::launch_within(stand_in("paced"), Duration::from_millis(400));
+    assert!(
+        matches!(outcome, Err(LinkError::TimedOut(_))),
+        "a host serving after the deadline times out even while it keeps writing"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_host_that_closes_stderr_but_keeps_running_does_not_hang_the_start() {
+    let (done, outcome) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut command = Command::new("sh");
+        command.args(["-c", "exec 2>&-; exec tail -f /dev/null"]);
+        let _ = done.send(Sidecar::launch(command).map(|_| ()));
+    });
+    let result = outcome
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the start returns once stderr closes");
+    assert!(matches!(result, Err(LinkError::Refused(_))));
+}
+
+#[test]
+fn a_host_whose_owner_dies_stops_and_leaves_its_state_root_free() {
+    let base = tempfile::tempdir().unwrap();
+    let mut command = Sidecar::owned(host_binary());
+    command.envs(fixture_env(base.path()));
+    let mut orphan = Sidecar::launch(command).unwrap();
+    let capability = orphan.endpoint().with_file_name("owner-desktop.cap");
+    assert!(capability.is_file());
+    assert!(!orphan.exited(), "a held stdin keeps the host running");
+    let child = orphan.child.as_mut().unwrap();
+    drop(child.stdin.take().expect("the sidecar pipes stdin"));
+    let status = child.wait().unwrap();
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "the host ends itself with its stdin"
+    );
+    assert!(!capability.exists(), "the host unlinks what it made");
+    let mut command = Sidecar::owned(host_binary());
+    command.envs(fixture_env(base.path()));
+    Sidecar::launch(command).expect("the next shell starts its own host");
+}
+
+#[test]
+fn a_second_sidecar_reaches_the_host_that_already_runs() {
+    let base = tempfile::tempdir().unwrap();
+    let first = Sidecar::launch(host_over(base.path())).unwrap();
+    let mut second = Sidecar::launch(host_over(base.path())).unwrap();
+    assert_eq!(second.endpoint(), first.endpoint());
+    assert!(second.child.is_none() && !second.exited());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_background_host_outlives_its_sidecar_and_logs_to_its_state_root() {
+    let base = tempfile::tempdir().unwrap();
+    let mut command = Sidecar::background(host_binary());
+    command.envs(fixture_env(base.path()));
+    let mut first = Sidecar::launch(command).unwrap();
+    first.outlives = true;
+    let pid = first.child.as_ref().unwrap().id().to_string();
+    let endpoint = first.endpoint().to_path_buf();
+    drop(first);
+    let again = Sidecar::launch(host_over(base.path())).unwrap();
+    let reached = again.child.is_none() && again.endpoint() == endpoint;
+    let log = endpoint.parent().unwrap().join("host.log");
+    let logged = log.is_file();
+    let ended = Command::new("kill").arg(&pid).status().unwrap();
+    assert!(ended.success() && reached && logged, "{reached} {logged}");
+}
+
+fn endpoint_in(line: &str) -> PathBuf {
+    endpoint_of(line).unwrap().unwrap()
+}
+
+#[test]
+fn a_record_round_trips_paths_that_text_cannot_split() {
+    let marker = Path::new("/data/ engine_root=/x/host.sock");
+    let spaced = Path::new("/a b/Application Support/host.sock");
+    for path in [marker, spaced] {
+        assert_eq!(endpoint_in(&record_of(path)), path);
+    }
+    assert!(endpoint_of("host_swept runs=0").is_none());
+}
+
+#[test]
+fn only_the_hex_tokens_are_read() {
+    let path = std::env::temp_dir().join("host.sock");
+    let hex = hex_of(&path);
+    let line = format!("host_serving endpoint_hex={hex} endpoint=/lies engine_root=/lies");
+    assert_eq!(endpoint_in(&line), path);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_utf8_path_round_trips_exactly() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = Path::new(std::ffi::OsStr::from_bytes(b"/data/\xff\xfe/host.sock"));
+    assert_eq!(endpoint_in(&record_of(path)), path);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lone_surrogate_round_trips_exactly() {
+    use std::os::windows::ffi::OsStringExt;
+    let name = std::ffi::OsString::from_wide(&[0x43, 0x3a, 0x5c, 0xd800, 0x5c, 0x68]);
+    let path = PathBuf::from(name);
+    assert_eq!(endpoint_in(&record_of(&path)), path);
+}
+
+#[test]
+fn a_malformed_record_is_refused() {
+    for line in [
+        "host_serving ",
+        "host_serving /plain/host.sock",
+        "host_serving endpoint_hex=",
+        "host_serving endpoint_hex=abc",
+        "host_serving endpoint_hex=zz",
+        "host_serving endpoint_hex=2F61",
+        "host_serving endpoint_hex=2f61 engine_root_hex=",
+        "host_serving endpoint_hex=2f61 engine_root_hex=0",
+        "host_serving engine_root_hex=2f61 endpoint_hex=2f61",
+    ] {
+        assert!(endpoint_of(line).unwrap().is_err(), "{line}");
+    }
+}
+
+#[test]
+fn a_malformed_record_ends_the_start() {
+    let (lines, heard) = mpsc::channel();
+    lines
+        .send("host_serving endpoint_hex=zz".to_owned())
+        .unwrap();
+    let outcome = await_serving(&heard, Instant::now() + Duration::from_secs(5));
+    let Err(LinkError::Refused(text)) = outcome else {
+        panic!("a malformed record must be refused");
+    };
+    assert!(text.contains(MALFORMED), "{text}");
+}
+
+#[test]
+fn a_serving_line_after_the_deadline_is_not_accepted() {
+    let (lines, heard) = mpsc::channel();
+    for step in 0..50 {
+        lines.send(format!("starting {step}")).unwrap();
+    }
+    lines.send(serving_line()).unwrap();
+    let outcome = await_serving(&heard, Instant::now());
+    assert!(
+        matches!(outcome, Err(LinkError::TimedOut(_))),
+        "{outcome:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pending_host_is_stopped_when_dropped() {
+    use std::io::Read;
+    let mut command = Command::new("tail");
+    command.args(["-f", "/dev/null"]).stdout(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    drop(Pending(Some(child)));
+    let mut rest = Vec::new();
+    out.read_to_end(&mut rest).unwrap();
+}
+
+#[test]
+fn a_failure_reason_is_cut_to_the_bound_on_a_character_edge() {
+    let long = "é".repeat(FAILURE_BYTES_MAX);
+    let cut = clipped(&long);
+    assert!(cut.len() <= FAILURE_BYTES_MAX);
+    assert!(long.starts_with(&cut));
+    assert_eq!(clipped("short"), "short");
+}
+
+#[test]
+fn a_client_started_host_runs_in_its_own_folder() {
+    let program = std::env::temp_dir().join("app").join("crazyagent-host");
+    let (command, _) = Sidecar::apart(&program);
+    assert_eq!(command.get_current_dir(), program.parent());
+}

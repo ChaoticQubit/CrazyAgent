@@ -596,3 +596,139 @@ fn an_overview_full_in_every_tab_and_proposal_reads_whole() {
         assert_eq!(tab.proposal.as_deref(), Some(text.as_slice()));
     }
 }
+
+#[test]
+fn a_roadmap_check_is_wished_run_once_stored_and_goes_with_the_project() {
+    use crazyagent_plugin_projects as plugin;
+    use sdk::generated::projects::RoadmapItemStatus as Status;
+
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let write = |text: &str| {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_propose(host, &id, text.to_owned())
+        })
+        .unwrap();
+        let held = case
+            .call(READER, |host| projects::roadmap(host, id.clone()))
+            .unwrap();
+        case.call(READER, |host| {
+            projects::roadmap_accept(host, id.clone(), held.version, held.proposal_version)
+        })
+        .unwrap();
+    };
+    let read = || {
+        case.call(READER, |host| projects::roadmap_status(host, id.clone()))
+            .unwrap()
+    };
+    let ask = || {
+        case.owner_call("projects.roadmap_status_refresh", |host| {
+            projects::roadmap_status_refresh(host, id.clone())
+        })
+    };
+    let wanted = || case.call(PLUGIN, plugin::roadmap_statuses_wanted).unwrap();
+    let start = |run: u64| {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_status_started(host, &id, run)
+        })
+        .unwrap()
+    };
+    let running = || case.call(PLUGIN, plugin::roadmap_statuses_running).unwrap();
+    let choose = |roadmap| {
+        let choices = RefreshSettings {
+            overview: RefreshWhen::AfterLanding,
+            apply: ApplyWhen::AlwaysAsk,
+            roadmap,
+        };
+        case.call(READER, |host| {
+            projects::save_refresh(host, id.clone(), choices)
+        })
+        .unwrap();
+    };
+    assert_eq!(
+        case.call(READER, |host| projects::roadmap_status_refresh(
+            host,
+            id.clone()
+        )),
+        Err(Refusal::Failed {
+            code: "capability_needs_owner".to_owned()
+        })
+    );
+    let listed: String = (1..=200).map(|n| format!("- Item {n}\n")).collect();
+    write(&listed);
+    assert_eq!(start(1), None, "nothing is wished for");
+    ask().unwrap();
+    assert!(read().stale && read().pages.is_empty());
+    assert_eq!(wanted(), std::slice::from_ref(&id));
+    let mut states = start(1).unwrap();
+    assert_eq!(states.len(), 200);
+    assert_eq!(running(), [(id.clone(), 1)]);
+    assert!(read().running && !read().stale && wanted().is_empty());
+    assert_eq!(start(2), None, "one run at a time");
+    case.call(PLUGIN, |host| plugin::roadmap_status_landed(host, &id))
+        .unwrap();
+    assert!(wanted().is_empty(), "a landing waits for the run to end");
+    for state in &mut states {
+        state.status = Status::Done;
+        state.evidence = "a".repeat(400);
+    }
+    let finish = |run: u64, outcome: Result<(&[_], u64), &str>| {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_status_finish(host, &id, run, outcome)
+        })
+        .unwrap()
+    };
+    assert!(finish(1, Ok((&states, 7))));
+    assert!(!finish(1, Err("late")), "a second finish stores nothing");
+    assert_eq!(wanted(), std::slice::from_ref(&id));
+    let done = read();
+    assert_eq!(
+        done.pages
+            .iter()
+            .map(|page| page.items.len())
+            .collect::<Vec<_>>(),
+        [50, 50, 50, 50]
+    );
+    assert_eq!((done.checked_ms, done.running), (Some(7), false));
+    assert_eq!(done.pages[3].items[49].status, Status::Done);
+    assert_eq!(done.pages[3].items[49].evidence.len(), 300);
+    start(2).unwrap();
+    assert!(finish(2, Err("no reply")));
+    assert_eq!(read().problem.as_deref(), Some("no reply"));
+    assert_eq!(read().checked_ms, Some(7));
+    write("- Item 70\n- New\n");
+    let changed = read();
+    let shown: Vec<_> = changed.pages[0]
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.status))
+        .collect();
+    assert_eq!(shown, [("Item 70", Status::Done), ("New", Status::Pending)]);
+    ask().unwrap();
+    choose(RefreshWhen::Off);
+    assert!(!read().running && !read().stale);
+    assert_eq!(ask(), Err(rejected("roadmap_status_off")));
+    choose(RefreshWhen::RefreshOnly);
+    assert!(wanted().is_empty(), "Off drops the wish");
+    ask().unwrap();
+    start(3).unwrap();
+    choose(RefreshWhen::Off);
+    choose(RefreshWhen::RefreshOnly);
+    assert!(running().is_empty(), "Off drops the claim");
+    ask().unwrap();
+    start(4).unwrap();
+    assert!(!finish(3, Err("late")), "a closed run ends nothing");
+    assert!(finish(4, Ok((&states[..1], 9))));
+    case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
+        .unwrap();
+    let keys = case
+        .call(PLUGIN, |host| sdk::generated::storage::keys(host, None))
+        .unwrap()
+        .keys;
+    assert!(
+        !keys
+            .iter()
+            .any(|key| ["e/", "i/", "w/"].iter().any(|kept| key.starts_with(kept))),
+        "{keys:?}"
+    );
+}

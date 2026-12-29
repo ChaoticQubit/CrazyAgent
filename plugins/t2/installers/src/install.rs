@@ -16,7 +16,10 @@ pub const QUEUE_KEY: &str = "queue";
 pub const RUNNING_KEY: &str = "running";
 
 /// The tools setup installs, after the harnesses in the queue's numbering.
-pub const TOOLS: [&str; 2] = ["uv", "node"];
+pub const TOOLS: [&str; 4] = ["uv", "node", "graphify", "headroom"];
+
+/// The tools setup installs with uv, by id, each with its Python package.
+const UV_TOOLS: [(&str, &str); 2] = [("graphify", "graphifyy"), ("headroom", "headroom-ai")];
 
 /// The program setup reports but never installs.
 pub const MANUAL_TOOL: &str = "git";
@@ -260,6 +263,12 @@ fn recipe_of(keep: &mut dyn Runs, started: Entry) -> Result<Option<InstallRecipe
     let Some(pin) = keep.pin(started.id())? else {
         return Ok(None);
     };
+    if let Some((_, package)) = UV_TOOLS.iter().find(|(id, _)| *id == started.id()) {
+        recipe.installer = Installer::UvTool;
+        recipe.name = String::from(*package);
+        recipe.version = Some(pin.version);
+        return Ok(Some(recipe));
+    }
     recipe.installer = match started.id() {
         "uv" => Installer::UvRelease,
         _ => Installer::NodeArchive,

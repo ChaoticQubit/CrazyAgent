@@ -362,6 +362,9 @@ pub fn save_refresh(
     };
     let apply = APPLIES.iter().position(|known| *known == choices.apply);
     let apply = u8::try_from(apply.expect("every choice is numbered")).expect("two fit a u8");
+    if choices.roadmap == RefreshWhen::Off {
+        crate::roadmap_status::drop_claim(host, &project)?;
+    }
     let mut record = Writer::new();
     record.byte(refresh(choices.overview));
     record.byte(apply);

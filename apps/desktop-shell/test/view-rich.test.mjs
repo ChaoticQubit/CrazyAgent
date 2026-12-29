@@ -246,12 +246,13 @@ test("a navigating tag or attribute is a broken belief, never a node", () => {
 
 const { ICONS, SVG_NS, iconShapes } = await import(new URL("icons.js", FRONTEND).href);
 const ICON_DIR = new URL("../lucide/", import.meta.url);
-const NAMES = ["circle-alert", "circle-check", "file", "inbox", "info", "triangle-alert"];
-const SVG_SHAPES = ["path", "circle", "line", "polyline"];
+const { ICON_NAMES } = await import(new URL("sdk/ui_shape.js", FRONTEND).href);
+const NAMES = [...ICON_NAMES].sort();
+const SVG_SHAPES = ["path", "circle", "line", "polyline", "rect"];
 
 function reference(name) {
   const source = readFileSync(new URL(`${name}.svg`, ICON_DIR), "utf8");
-  return [...source.matchAll(/<(path|circle|line|polyline) ([^>]*?)\/>/g)].map((found) => ({
+  return [...source.matchAll(/<(path|circle|line|polyline|rect) ([^>]*?)\s*\/>/g)].map((found) => ({
     tag: found[1],
     attrs: Object.fromEntries([...found[2].matchAll(/([a-zA-Z0-9]+)="([^"]*)"/g)].map((pair) => [pair[1], pair[2]])),
   }));
@@ -303,7 +304,7 @@ test("an unknown icon name draws nothing, and so does a prototype key", () => {
 test("an icon holds no link, style, handler, script, use, foreign object or image", () => {
   for (const name of NAMES) {
     const { tags, attrs, texts } = everything(drawn({ kind: "icon", name }));
-    assert.deepEqual([...tags].sort(), ["circle", "line", "path", "polyline", "svg"].filter((tag) => tags.has(tag)), name);
+    assert.deepEqual([...tags].sort(), ["circle", "line", "path", "polyline", "rect", "svg"].filter((tag) => tags.has(tag)), name);
     for (const tag of ["use", "foreignObject", "image", "script", "a", "style", "animate", "set"]) assert.ok(!tags.has(tag), tag);
     for (const attr of attrs) assert.ok(!BARRED.includes(attr) && !attr.startsWith("on") && !attr.includes(":"), attr);
     assert.deepEqual(texts, []);

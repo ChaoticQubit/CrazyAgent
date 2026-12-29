@@ -38,6 +38,80 @@ impl Provide for Noop {
     fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
         unreachable!("the row never reaches the notification read")
     }
+
+    fn profile(&self, _: &'static str) -> Result<sdk::generated::settings::Profile, Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn save_profile(
+        &self,
+        _: &'static str,
+        _: sdk::generated::settings::Profile,
+    ) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn guide(&self, _: &'static str) -> Result<sdk::generated::settings::Guide, Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn hide_guide(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn plugins(
+        &self,
+        _: &'static str,
+        _: Option<std::string::String>,
+    ) -> Result<sdk::generated::settings::PluginPage, Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn switch_plugin(
+        &self,
+        _: &'static str,
+        _: std::string::String,
+        _: bool,
+        _: bool,
+    ) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn save_when_off(
+        &self,
+        _: &'static str,
+        _: sdk::generated::settings::TurnOff,
+    ) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn plugin_review(
+        &self,
+        _: &'static str,
+    ) -> Result<Option<sdk::generated::settings::Review>, Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn trust_plugin(
+        &self,
+        _: &'static str,
+        _: std::string::String,
+        _: std::string::String,
+    ) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn remove_plugin(&self, _: &'static str, _: std::string::String) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn lock_advanced(&self, _: &'static str) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
+
+    fn unlock_essential(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
 }
 
 /// A secrets provider the row never reaches: it times only the quit save.
@@ -346,6 +420,10 @@ impl sdk::generated::update::Provide for NoUpdate {
             code: "cap_provider_absent".to_owned(),
         })
     }
+
+    fn restart_engine(&self, _: &'static str) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
+    }
 }
 
 /// A refusal sink the row never reaches: the bound plugin holds its grant.
@@ -604,6 +682,10 @@ impl sdk::generated::update::Provide for Saved {
         Err(Refusal::Failed {
             code: "cap_provider_absent".to_owned(),
         })
+    }
+
+    fn restart_engine(&self, _: &'static str) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
     }
 }
 

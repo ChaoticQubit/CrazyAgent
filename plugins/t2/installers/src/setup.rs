@@ -12,7 +12,7 @@ use crate::install::{self, Kind, MANUAL_TOOL, Runs, TOOLS};
 pub const NO_INSTALLER: &str = "setup_no_installer";
 
 /// Each tool with the file the host would start, and whether the app can install it. Input:
-/// the host. Output: uv, Node and git, in that order.
+/// the host. Output: each tool the app installs, in [`TOOLS`]'s order, then git.
 pub(crate) fn status(keep: &mut dyn Runs) -> Result<Vec<Tool>, Refusal> {
     TOOLS
         .iter()
@@ -34,7 +34,7 @@ pub(crate) fn status(keep: &mut dyn Runs) -> Result<Vec<Tool>, Refusal> {
         .collect()
 }
 
-/// Queues the install of uv or Node. Inputs: the host and the tool id. Output: nothing,
+/// Queues the install of one of [`TOOLS`]. Inputs: the host and the tool id. Output: nothing,
 /// or `setup_no_installer` for git, `installer_unknown` for any other id, or
 /// `installer_queued`.
 pub(crate) fn start(keep: &mut dyn Runs, id: &str) -> Result<(), Refusal> {

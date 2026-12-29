@@ -41,7 +41,7 @@ export function sentence(code) {
 /** The open terminals and which one is in front. It asks the shell for everything and never
  * sees a terminal's bytes. `measure` answers the box's place as {rect, viewport, covered} or
  * null when no box is on screen; `draw` is told the new state after each change. */
-export function createTerminals({ invoke, channel, measure, draw }) {
+export function createTerminals({ invoke, channel, measure, draw, reveal }) {
   const items = new Map();
   let selected = null;
   let pending = null;
@@ -51,7 +51,7 @@ export function createTerminals({ invoke, channel, measure, draw }) {
   function state() {
     const listed = [...items.values()].map(({ terminal, title, view }) => ({ terminal, title, live: view !== null }));
     const current = items.get(selected);
-    return { items: listed, selected, message: current?.note || message };
+    return { items: listed, selected, message: current?.note || message, used: items.size > 0 || pending !== null || opening };
   }
 
   const changed = () => draw(state());
@@ -64,9 +64,18 @@ export function createTerminals({ invoke, channel, measure, draw }) {
     return name;
   }
 
+  /** Asks the shell for its menu on the view in front, at the point the view was
+   * right-clicked. Inputs: the item, the view that said so and its event. */
+  function menu(item, view, { x, y }) {
+    if (view === null || item.view !== view || item.terminal !== selected) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    invoke("terminal_menu", { view, x, y }).catch(() => {});
+  }
+
   function hear(item, view) {
     const events = channel();
     events.onmessage = (event) => {
+      if (event?.type === "menu") return menu(item, view(), event);
       if (event?.type !== "ended") return;
       item.note = sentence(event.code);
       if (event.closed === true && item.view === view()) item.view = null;
@@ -101,15 +110,18 @@ export function createTerminals({ invoke, channel, measure, draw }) {
       opening = false;
     }
     changed();
+    if (view !== null) reveal();
     place();
     if (view !== null && selected === item.terminal) await invoke("terminal_ask", { view, ask: "focus" }).catch(() => {});
     await launch();
   }
 
   /** Puts each view where it belongs: the one in front over the box, every other one, and all
-   * of them while the box is gone or covered, out of sight. Only a change is sent. */
+   * of them while the box is gone or covered, out of sight. Only a change is sent. A refusal
+   * is forgotten once the box is gone. */
   function place() {
     const at = measure();
+    if (at === null) message = "";
     for (const item of items.values()) {
       if (item.view === null) continue;
       const front = at !== null && item.terminal === selected;
@@ -150,6 +162,8 @@ export function createTerminals({ invoke, channel, measure, draw }) {
       if (asked === null) return false;
       if (asked.target.kind === "agent" && items.has(asked.target.id)) show(asked.target.id);
       else pending = asked;
+      changed();
+      reveal();
       launch();
       return true;
     },
@@ -172,7 +186,8 @@ export function createTerminals({ invoke, channel, measure, draw }) {
         changed();
       });
     },
-    /** Copies the selection, or jumps to the latest output, of the terminal in front. */
+    /** Copies the selection or the whole output, pastes the clipboard, or jumps to the
+     * latest output, in the terminal in front. Input: `copy`, `output`, `paste` or `jump`. */
     async ask(what) {
       const item = items.get(selected);
       if (item === undefined || item.view === null) return;

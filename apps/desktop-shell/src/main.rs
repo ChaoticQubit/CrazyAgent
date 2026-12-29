@@ -1,6 +1,7 @@
 mod link;
 mod notify;
 mod terminal_commands;
+mod terminal_menu;
 mod terminals;
 mod updates;
 
@@ -160,8 +161,11 @@ fn main() {
             terminal_commands::terminal_place,
             terminal_commands::terminal_ask,
             terminal_commands::terminal_close,
-            terminal_commands::terminal_list
+            terminal_commands::terminal_list,
+            terminal_menu::terminal_menu
         ])
+        .manage(terminal_menu::MenuTarget::default())
+        .on_menu_event(terminal_menu::chosen)
         .on_page_load(|webview, load| {
             if load.event() == tauri::webview::PageLoadEvent::Started {
                 native_terminal::host::window_gone(webview.app_handle(), webview.label());

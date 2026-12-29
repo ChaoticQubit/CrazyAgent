@@ -10,7 +10,9 @@ use crate::layout::{self, HostLayout};
 mod tests;
 
 /// The program names a plugin may ask for.
-pub const PROGRAMS: [&str; 5] = ["claude", "codex", "node", "uv", "git"];
+pub const PROGRAMS: [&str; 7] = [
+    "claude", "codex", "node", "uv", "git", "graphify", "headroom",
+];
 
 /// A name the host does not search for.
 pub const UNKNOWN: &str = "programs_unknown";
@@ -37,9 +39,18 @@ fn probed(program: &Path, seed: FindingSeed) -> Option<String> {
 }
 
 impl Programs {
-    fn of(layout: &HostLayout) -> Self {
+    /// The search for one program. A tool the app installs with uv is looked for only
+    /// where the app links it, so a copy the owner installed is never listed or run.
+    fn of(layout: &HostLayout, program: &str) -> Self {
         let seed = layout::host_finding_seed(layout);
         let places = Places::from_environment(Some(layout.state_root()), seed.clone());
+        if installers::TOOL_PINS.iter().any(|pin| pin.id == program) {
+            #[cfg(unix)]
+            let own = vec![layout.setup().setup.join(super::uv_tool::PROGRAMS_FOLDER)];
+            #[cfg(not(unix))]
+            let own = Vec::new();
+            return Self::over(places, seed, own, probed);
+        }
         #[cfg(unix)]
         let mut folders = {
             let setup = layout.setup();
@@ -109,16 +120,13 @@ impl HostPrograms {
 }
 
 /// The release the app would install for a tool on this computer: none for a program the
-/// app does not install and on a target with no pin.
+/// app does not install and on a target with no pin. A uv tool has no archive, so its hash
+/// is empty: its lock names each wheel's.
 fn pinned(program: &str) -> Option<Pin> {
     #[cfg(unix)]
     {
         use kernel_processes::install::{InstallRecipe, Verb};
-        let tool = match program {
-            "uv" => installers::Installer::Uv,
-            "node" => installers::Installer::Node,
-            _ => return None,
-        };
+        let tool = installers::installer(program).ok()?;
         match installers::recipe(tool, Verb::Install, super::native::HOST_TARGET).ok()? {
             InstallRecipe::UvRelease {
                 version,
@@ -133,6 +141,11 @@ fn pinned(program: &str) -> Option<Pin> {
                 version,
                 target,
                 sha256,
+            }),
+            InstallRecipe::UvTool { version, .. } => Some(Pin {
+                version,
+                target: super::native::HOST_TARGET.to_owned(),
+                sha256: String::new(),
             }),
             _ => None,
         }
@@ -161,7 +174,7 @@ impl Provide for HostPrograms {
     }
 
     fn find(&self, caller: &'static str, program: String) -> Result<Vec<Program>, Refusal> {
-        Programs::of(&self.0).find(caller, program)
+        Programs::of(&self.0, &program).find(caller, program)
     }
 }
 
