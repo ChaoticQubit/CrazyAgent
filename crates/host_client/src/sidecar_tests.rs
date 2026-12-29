@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_binary::build_host;
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -13,44 +14,10 @@ fn target_root() -> PathBuf {
         .to_path_buf()
 }
 
-/// The real host binary, built once per process into a target folder of its own, so the
-/// build never replaces a binary another test of the same run is starting.
+/// The real host binary, built once per process.
 pub(crate) fn host_binary() -> &'static Path {
     static BUILT: OnceLock<PathBuf> = OnceLock::new();
-    BUILT.get_or_init(|| {
-        let cargo = std::env::var_os("CARGO").expect("cargo sets CARGO for a test");
-        let built = Command::new(cargo)
-            .args([
-                "build",
-                "-p",
-                "crazyagent-host",
-                "--bin",
-                "crazyagent-host",
-                "--features",
-                "test-support",
-                "--locked",
-                "--message-format=json-render-diagnostics",
-                "--target-dir",
-            ])
-            .arg(target_root().join("host-under-test"))
-            .stderr(Stdio::inherit())
-            .output()
-            .unwrap();
-        assert!(built.status.success(), "the host binary builds");
-        let program = String::from_utf8(built.stdout)
-            .unwrap()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-            .filter(|message| message["target"]["name"] == "crazyagent-host")
-            .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-            .expect("cargo reports the host executable");
-        assert!(
-            program.is_file(),
-            "the host binary is at {}",
-            program.display()
-        );
-        program
-    })
+    BUILT.get_or_init(|| build_host(&target_root()))
 }
 
 pub(crate) fn fixture_env(base: &Path) -> BTreeMap<&'static str, PathBuf> {
@@ -66,6 +33,17 @@ fn host_over(base: &Path) -> Command {
     let mut command = Command::new(host_binary());
     command.envs(fixture_env(base));
     command
+}
+
+#[cfg(unix)]
+#[test]
+fn a_later_build_of_the_helper_leaves_the_file_a_row_starts_in_place() {
+    use std::os::unix::fs::MetadataExt;
+    let given = host_binary();
+    let before = std::fs::metadata(given).unwrap().ino();
+    build_host(&target_root());
+    let after = std::fs::metadata(given).map(|meta| meta.ino()).ok();
+    assert_eq!(after, Some(before), "{}", given.display());
 }
 
 const STAND_IN_ENV: &str = "CRAZYAGENT_SHELL_STAND_IN";
