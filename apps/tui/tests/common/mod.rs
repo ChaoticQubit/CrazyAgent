@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use kernel_processes::{host_root, spawn_gate};
 
+pub mod played;
+
 #[path = "../../../../crates/test_support/host_binary/mod.rs"]
 mod host_binary;
 

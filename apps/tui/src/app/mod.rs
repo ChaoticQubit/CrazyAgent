@@ -132,6 +132,10 @@ struct Asked {
     focus: Vec<Item>,
     go: Option<Route>,
     switches: bool,
+    /// The focused control of a page before this draw, and what it stands for.
+    held: Option<(u64, Stop, String)>,
+    /// Where that control is now.
+    moved: Option<Item>,
 }
 
 /// The whole client.
@@ -405,9 +409,12 @@ impl App {
     /// Runs every page's plugin as far as it can go. Input: the time.
     pub fn pump(&mut self, now: Instant) {
         self.expire_asks(now);
+        let mut asked = Asked {
+            held: self.held(),
+            ..Asked::default()
+        };
         let mut pages = std::mem::take(&mut self.pages);
         let mut stopped = Vec::new();
-        let mut asked = Asked::default();
         for page in &mut pages {
             self.pump_page(page, now, &mut stopped, &mut asked);
             self.render(page, now);
@@ -429,6 +436,16 @@ impl App {
         self.start_new_project(now);
         self.ask_go_to(now);
         self.hand_over(now);
+    }
+
+    /// The focused control of a page and what it stands for.
+    fn held(&self) -> Option<(u64, Stop, String)> {
+        let Some(Item::Page { page: serial, stop }) = self.focused() else {
+            return None;
+        };
+        let page = self.pages.iter().find(|page| page.serial == serial)?;
+        let name = page.values.stands_for(page.shown.page(), stop)?;
+        Some((serial, stop, name))
     }
 
     /// Runs the acts of pages the owner has left, then releases them.
@@ -460,6 +477,9 @@ impl App {
             }),
             _ => false,
         };
+        if let Some(item) = asked.moved {
+            self.focus = Some(item);
+        }
         let items = self.items();
         let asking = asked.focus.into_iter().find(|item| items.contains(item));
         if let Some(item) = asking.filter(|_| !in_use) {
@@ -516,6 +536,7 @@ impl App {
                 page.shown = reply.page;
                 page.kinds = reply.kinds;
                 page.running = None;
+                follow(page, asked, now);
                 if std::mem::take(&mut page.acted) {
                     let from = page.pressed.take();
                     if from.as_ref() == Some(&self.route) {
@@ -607,6 +628,31 @@ impl App {
     pub fn busy(&self) -> bool {
         let working = |page: &Instance| page.running.is_some() || (page.dirty && page.js.is_some());
         !self.leaving.is_empty() || self.pages.iter().any(working)
+    }
+}
+
+/// Keeps the focus on the control it was on when a draw moved it, and when the control is
+/// gone holds back presses for a dwell, so one typed for it never reaches what took its place.
+fn follow(page: &mut Instance, asked: &mut Asked, now: Instant) {
+    let Some((serial, stop, name)) = &asked.held else {
+        return;
+    };
+    if *serial != page.serial {
+        return;
+    }
+    let drawn = page.shown.page();
+    let same = |at: &Stop| page.values.stands_for(drawn, *at).as_ref() == Some(name);
+    if same(stop) {
+        return;
+    }
+    match page.values.stops(drawn).into_iter().find(same) {
+        Some(stop) => {
+            asked.moved = Some(Item::Page {
+                page: *serial,
+                stop,
+            });
+        }
+        None => page.quiet_until = Some(now + Duration::from_millis(ACT_DWELL_MS)),
     }
 }
 

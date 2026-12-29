@@ -452,6 +452,25 @@ impl Values {
         }
     }
 
+    /// What a control stands for across draws: the action it presses, the input it holds or
+    /// its title. Inputs: the page and the stop. Output: the name, none for no control.
+    pub fn stands_for(&self, page: &Page, stop: Stop) -> Option<String> {
+        let node = page.nodes.get(usize::from(stop.node))?;
+        match &node.component {
+            Component::Button { action, .. } => Some(action.id.clone()),
+            Component::ListRow { action, .. } | Component::Card { action } => {
+                action.as_ref().map(|action| action.id.clone())
+            }
+            Component::Table { rows, .. } => {
+                let row = rows.get(usize::from(stop.row?))?;
+                row.action.as_ref().map(|action| action.id.clone())
+            }
+            Component::Menu { label } | Component::Form { label, .. } => Some(label.clone()),
+            Component::Fold { title, .. } => Some(title.clone()),
+            other => input_of(other).map(|(id, _)| id.to_owned()),
+        }
+    }
+
     /// The submit of the form that holds a stop. Inputs: the page and the stop. Output: the
     /// action, none outside a form.
     pub fn submit(&self, page: &Page, stop: Stop) -> Option<Activation> {
