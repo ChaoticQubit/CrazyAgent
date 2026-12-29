@@ -1,9 +1,9 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { notify } from "../../../../crates/sdk/ts/src/generated/settings.ts";
 import { saveNotify } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
-import { button, el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { failed, noted, top, unread } from "./common.ts";
+import { noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
 
 const CHOICES = [
@@ -14,7 +14,10 @@ const CHOICES = [
 let note: Note = null;
 
 const choice = (id: string, label: string, on: boolean): Tree =>
-  el({ kind: "segmented", id, label, choices: CHOICES, selected: on ? 0 : 1 });
+  el({
+    kind: "segmented", id, label, choices: CHOICES, selected: on ? 0 : 1,
+    change: { id: `notify:save:${id}`, inputs: ["questions", "finished"] },
+  });
 
 /** The Notifications page. Input: the bound host. Output: the page. */
 export async function draw(host: Host): Promise<Tree> {
@@ -27,7 +30,6 @@ export async function draw(host: Host): Promise<Tree> {
     choice("finished", "An agent finished", read.value.finished),
     text("A notification names the project and nothing else.", "muted"),
     ...noted(note),
-    button("Save changes", "notify:save", ["questions", "finished"]),
   );
 }
 
@@ -38,7 +40,7 @@ export async function save(host: Host, inputs: Readonly<Record<string, string>>)
   const saved = await saveNotify(host, { questions: questions === "on", finished: finished === "on" });
   note = saved.ok
     ? { tone: "success", text: "Notification settings saved." }
-    : failed("Couldn't save the notification settings.", saved.refusal);
+    : { tone: "danger", text: "Couldn't save the notification settings because CrazyAgent couldn't write them." };
 }
 
 /** Drops what the last act said. */

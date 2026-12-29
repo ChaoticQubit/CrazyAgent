@@ -76,7 +76,9 @@ const followed = { "update.settings": ok({ current_version: "2.5.0", channel: "s
 
 test("picking the dev channel calls the served verb, and the followed channel calls nothing", async () => {
   const plugin = await loadPlugin("settings-ui", { ...followed, "app_settings.set_channel": ok(null) });
-  await plugin.renderBoth({ page: "updates" });
+  const { desktop } = await plugin.renderBoth({ page: "updates" });
+  assert.deepEqual(found(desktop.page, "channel").change, { id: "updates:channel", inputs: ["channel"] });
+  assert.ok(!texts(desktop.page).includes("Change channel"));
   await plugin.act("updates:channel", { channel: "stable" });
   await plugin.act("updates:channel", { channel: "nightly" });
   assert.ok(!plugin.calls.some(([name]) => name === "app_settings.set_channel"));
@@ -89,7 +91,7 @@ test("Check now shows a found version with no install action", async () => {
     ...followed,
     "app_settings.check_update": ok({ version: "2.6.0", current_version: "2.5.0", notes: "a\u202eb" }),
   });
-  const bare = ["updates:channel", "updates:check", "updates:cli"];
+  const bare = ["updates:check", "updates:cli"];
   assert.deepEqual(actions((await plugin.render({ page: "updates" })).page), bare);
   await plugin.act("updates:check");
   const { page } = await plugin.render({ page: "updates" });
@@ -169,7 +171,7 @@ test("after a stale version Try again checks, then offers the newer one", async 
       "app_settings.check_update": () => ok({ version: latest, current_version: "2.5.0", notes: null }),
       "update.install": ok(null),
     });
-    assert.deepEqual(actions(await drawn(plugin)), ["updates:channel", "updates:check", "updates:cli"]);
+    assert.deepEqual(actions(await drawn(plugin)), ["updates:check", "updates:cli"]);
     latest = "2.7.0";
     await plugin.act("updates:check");
     assert.ok(actions(await drawn(plugin)).includes("updates:install"));
@@ -189,7 +191,9 @@ test("a declined or refused confirmation leaves the page as it was", async () =>
       const before = await drawn(plugin);
       await plugin.act(id, { channel: "dev" });
       assert.equal(plugin.calls.at(-1)[0], verb);
-      assert.deepEqual(await drawn(plugin), before, `${verb} ${code}`);
+      const after = await drawn(plugin);
+      assert.deepEqual(after, before, `${verb} ${code}`);
+      if (stageName === "idle") assert.equal(found(after, "channel").selected, 0, "the old channel stays");
     }
   }
 });
@@ -296,6 +300,20 @@ test("notifications shows the saved choices and saves both", async () => {
   for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("Notifications"));
   assert.equal(found(desktop.page, "questions").selected, 0);
   assert.equal(found(desktop.page, "finished").selected, 1);
-  await plugin.act("notify:save", { questions: "off", finished: "on" });
+  const inputs = ["questions", "finished"];
+  for (const id of inputs) assert.deepEqual(found(desktop.page, id).change, { id: `notify:save:${id}`, inputs }, id);
+  assert.ok(!texts(desktop.page).includes("Save changes"));
+  await plugin.act("notify:save:questions", { questions: "off", finished: "on" });
   assert.deepEqual(plugin.calls.at(-1), ["app_settings.save_notify", { settings: { questions: false, finished: true } }]);
+});
+
+test("a refused notification choice draws the stored one and says why in one sentence", async () => {
+  const plugin = await loadPlugin("settings-ui", {
+    "settings.notify": ok({ questions: true, finished: false }),
+    "app_settings.save_notify": refused("store_full"),
+  });
+  await plugin.act("notify:save:finished", { questions: "off", finished: "off" });
+  const { page } = await plugin.render({ page: "notify" });
+  assert.equal(found(page, "questions").selected, 0);
+  assert.ok(texts(page).includes("Couldn't save the notification settings because CrazyAgent couldn't write them."));
 });

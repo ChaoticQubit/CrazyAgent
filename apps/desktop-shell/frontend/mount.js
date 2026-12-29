@@ -133,13 +133,14 @@ export function createMount(document, container, host) {
   }
 
   /** A pick of the owner's: holds the value and runs the change action, if the value is new.
-   * A pick the frame refuses to send goes back. Inputs: the input id, the value, the action. */
+   * The host is told it is a pick, so it can hold one it cannot send yet. A pick the frame
+   * refuses goes back. Inputs: the input id, the value, the action. */
   function choose(id, value, change) {
     const was = held.get(id)?.value;
     invariant(was !== undefined, `${id} is a held input`);
     if (was === value) return;
     setHeld(id, value);
-    if (change === undefined || host.act(change.id, collect(held, change.inputs)) !== false) return;
+    if (change === undefined || host.act(change.id, collect(held, change.inputs), true) !== false) return;
     if (held.has(id)) setHeld(id, was);
   }
 

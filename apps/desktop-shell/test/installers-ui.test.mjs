@@ -6,6 +6,7 @@ const PAGE = { page: "harnesses" };
 const RULES = { mode: "check_and_update", when: "on_button", online: "off", install: "on" };
 const ended = (id, at, extra = {}) => ({ id, ok: true, code: null, output: "", ended_ms: String(at), ...extra });
 const harness = (id, name, path = null) => ({ id, name, path, version: path === null ? null : "1.2.0", chosen: false });
+const found = (page, id) => page.nodes.map((node) => node.component).find((component) => component.id === id);
 const tool = (id, path = null, installable = true) => ({ id, path, version: path === null ? null : "3", installable });
 
 /** A fake host with a fake installer queue: an asked install waits until the test runs it. */
@@ -51,7 +52,7 @@ test("lists each harness and tool without inventing a latest version", async () 
   }
   assert.ok(!seen.some((line) => /up to date/iu.test(line)));
   const ids = actions(page);
-  for (const id of ["update:claude-code", "install:codex", "tool:node", "save", "check"]) assert.ok(ids.includes(id), id);
+  for (const id of ["update:claude-code", "install:codex", "tool:node", "check"]) assert.ok(ids.includes(id), id);
   assert.ok(!ids.includes("tool:git") && !ids.includes("install:claude-code") && !ids.includes("install-many"));
 });
 
@@ -89,15 +90,40 @@ test("installs several picked harnesses and skips one already waiting", async ()
   assert.ok(!plugin.calls.slice(before).some(([name]) => name === "installer.install_many"));
 });
 
-test("settings that forbid install or update hide the buttons and save sends all four", async () => {
+test("settings that forbid install or update hide the buttons and a pick sends all four", async () => {
   const { plugin, draw } = await open({ rules: { ...RULES, mode: "check_only", install: "off" } });
   const ids = actions(await draw());
   assert.ok(!ids.includes("install:codex") && !ids.includes("update:claude-code"));
-  await plugin.act("save", RULES);
+  await plugin.act("save:mode", RULES);
   assert.deepEqual(plugin.calls.at(-1), ["installer.save_settings", { settings: RULES }]);
   const count = plugin.calls.length;
-  await plugin.act("save", { ...RULES, mode: "sometimes" });
+  await plugin.act("save:mode", { ...RULES, mode: "sometimes" });
   assert.equal(plugin.calls.length, count);
+});
+
+const FIELD_IDS = ["mode", "when", "online", "install"];
+
+test("each update setting is saved when picked, with no Save button", async () => {
+  const { draw } = await open();
+  const page = await draw();
+  for (const id of FIELD_IDS) assert.deepEqual(found(page, id).change, { id: `save:${id}`, inputs: FIELD_IDS }, id);
+  assert.ok(!texts(page).includes("Save"));
+});
+
+test("a refused setting draws the stored choice and says why under Updates", async () => {
+  const { plugin, draw } = await open({}, { "installer.save_settings": refused("store_full") });
+  await plugin.act("save:mode", { ...RULES, mode: "off" });
+  const page = await draw();
+  assert.equal(found(page, "mode").selected, 0);
+  const seen = texts(page);
+  const why = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
+  assert.ok(seen.indexOf(why) > seen.indexOf("Updates"), seen.join(" | "));
+});
+
+test("a saved setting says nothing more than the new choice", async () => {
+  const { plugin, draw } = await open({}, { "installer.save_settings": ok(null) });
+  await plugin.act("save:mode", RULES);
+  assert.ok(!texts(await draw()).some((line) => /saved|save/iu.test(line)));
 });
 
 test("a chosen file is one the search still offers", async () => {
@@ -127,7 +153,7 @@ test("a refused read says so and a refused write explains", async () => {
 
 test("no harnesses and no tools draws the page with only its own controls", async () => {
   const { draw } = await open({ rows: [] }, { "setup.status": ok([]) });
-  assert.deepEqual(actions(await draw()).sort(), ["check", "save"]);
+  assert.deepEqual(actions(await draw()).sort(), ["check"]);
 });
 
 test("a Python tool is offered by name and says when uv has to come first", async () => {

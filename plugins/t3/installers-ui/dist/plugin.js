@@ -777,9 +777,8 @@ return { toolName, toolSection, installTool };
 
 const __m8 = (() => {
 const { saveSettings, settings } = __m3;
-const { button, el, heading, stack, text } = __m0;
-const { refusalWords } = __m4;
-const SAVED = "Settings saved.";
+const { el, heading, stack, text } = __m0;
+const UNSAVED = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
 
 const FIELDS                                                                                           = [
   { id: "mode", label: "Harness updates", choices: [["check_and_update", "Check and update"], ["check_only", "Check only"], ["off", "Off"]] },
@@ -787,6 +786,8 @@ const FIELDS                                                                    
   { id: "online", label: "Newer versions of self-updating installs", choices: [["on", "Look them up on the vendor's site"], ["off", "Don't look them up"]] },
   { id: "install", label: "Install from the app", choices: [["on", "Offer Install for harnesses that are not installed"], ["off", "Don't offer Install"]] },
 ];
+
+let problem = "";
 
 async function updateSection(host      )                {
   const read = await settings(host);
@@ -797,26 +798,28 @@ async function updateSection(host      )                {
       kind: "segmented", id, label,
       choices: choices.map(([value, words]) => ({ value, label: words })),
       selected: Math.max(0, choices.findIndex(([value]) => value === read.value[id])),
+      change: { id: `save:${id}`, inputs: FIELDS.map((field) => field.id) },
     })),
-    button("Save", "save", FIELDS.map((field) => field.id)),
+    ...(problem === "" ? [] : [text(problem, "warning")]),
   );
 }
 
-async function save(host      , inputs                                     )                  {
+async function save(host      , inputs                                     )                {
   if (!FIELDS.every(({ id, choices }) => choices.some(([value]) => value === inputs[id]))) {
-    return "Couldn't save the setting.";
+    problem = UNSAVED;
+    return;
   }
   const next = { mode: inputs.mode, when: inputs.when, online: inputs.online, install: inputs.install }                  ;
   const done = await saveSettings(host, next);
-  return done.ok ? SAVED : refusalWords(done.refusal);
+  problem = done.ok ? "" : UNSAVED;
 }
-return { SAVED, updateSection, save };
+return { updateSection, save };
 })();
 
 const { button, clean, heading, reply, stack, text } = __m0;
 const { harnessAct, harnessSection } = __m5;
 const { installTool, toolSection } = __m7;
-const { SAVED, save, updateSection } = __m8;
+const { save, updateSection } = __m8;
 
 const KINDS = [
   "harness.HarnessPathChosen",
@@ -833,7 +836,7 @@ async function render(host      , _input             )                       {
   return reply(stack(
     heading("Harnesses"),
     button("Check again", "check"),
-    ...(note === "" ? [] : [text(clean(note), note === SAVED ? "success" : "warning")]),
+    ...(note === "" ? [] : [text(clean(note), "warning")]),
     await harnessSection(host),
     await toolSection(host),
     await updateSection(host),
@@ -842,7 +845,7 @@ async function render(host      , _input             )                       {
 
 async function act(host      , action                                                                                )                {
   const inputs = action.inputs ?? {};
-  if (action.id === "save") note = await save(host, inputs);
+  if (action.id.startsWith("save:")) await save(host, inputs);
   else if (action.id.startsWith("tool:")) note = await installTool(host, action.id.slice("tool:".length));
   else note = await harnessAct(host, action.id, inputs);
 }
