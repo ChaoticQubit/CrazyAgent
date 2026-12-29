@@ -4,9 +4,9 @@ import { fileURLToPath } from "node:url";
 
 const SOURCE = new URL("../../../crates/sdk/ts/src/", import.meta.url);
 const OUT = new URL("../frontend/sdk/", import.meta.url);
-const FILES = ["ui", "plain", "ui_shape"];
-const SPECIFIERS = 5;
-const SPECIFIER = /(from\s+"\.\/[a-z_]+)(?:\.ts)?"/gu;
+const FILES = ["ui", "plain", "ui_shape", "utf8"];
+const SPECIFIERS = 6;
+const SPECIFIER = /(from\s+"\.\/[a-z0-9_]+)(?:\.ts)?"/gu;
 /** One link in a plugin's Markdown."],
   ["const FENCE =", "/** Draws one link:"],
 ];
@@ -29,8 +29,8 @@ function convert(source) {
 }
 
 /**
- * The generated checker files: `ui.js`, `plain.js` and `ui_shape.js` from the SDK's
- * `ui.ts`, `plain.ts` and `ui_shape.ts`. Output: a map from file name to text. Throws when
+ * The generated checker files: `ui.js`, `plain.js`, `ui_shape.js` and `utf8.js` from
+ * the SDK's sources of those names. Output: a map from file name to text. Throws when
  * the rewritten import count is not the expected one or a `.ts` import is left.
  */
 export function generate() {

@@ -343,7 +343,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         assert!(!text.contains("plugins/"), "{name} names a plugin bundle");
         assert!(!text.contains("keys-help.js"), "{name}");
         let allowed: &[&str] = if name.starts_with("sdk/") {
-            &["./ui_shape.js", "./plain.js"]
+            &["./ui_shape.js", "./plain.js", "./utf8.js"]
         } else if name == "plugin.js" {
             &["./sdk/ui.js"]
         } else if name == "view.js" {
@@ -563,7 +563,7 @@ fn the_plugin_worker_is_served_under_its_own_policy() {
 
 fn run_checker(cases: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["ui.js", "plain.js", "ui_shape.js"] {
+    for name in ["ui.js", "plain.js", "ui_shape.js", "utf8.js"] {
         std::fs::copy(
             root().join("frontend/sdk").join(name),
             dir.path().join(name),
