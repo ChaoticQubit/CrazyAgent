@@ -10,7 +10,9 @@ const ACCOUNT_READS = 4;
 const ROWS_MAX = 64;
 const DAYS_BEFORE = 6;
 const DAY_MS = 86_400_000;
-const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const COMPACT = typeof Intl === "undefined"
+  ? null
+  : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 const tokens = (row: ModelUsage | undefined): bigint => (row === undefined ? 0n : row.input_tokens + row.output_tokens);
 const cents = (row: ModelUsage | undefined): bigint => row?.cents ?? 0n;
@@ -46,7 +48,7 @@ function table(today: readonly ModelUsage[], week: readonly ModelUsage[], all: r
     .map((id) => ({ day: now.get(id), week: long.get(id), of: (long.get(id) ?? now.get(id)) as ModelUsage }))
     .sort((a, b) => desc(tokens(a.week), tokens(b.week)) || desc(cents(a.week), cents(b.week)))
     .slice(0, ROWS_MAX);
-  const span = (row: ModelUsage | undefined): string[] => [COMPACT.format(tokens(row)), ...(priced ? [dollars(cents(row))] : [])];
+  const span = (row: ModelUsage | undefined): string[] => [COMPACT?.format(tokens(row)) ?? `${tokens(row)}`, ...(priced ? [dollars(cents(row))] : [])];
   const columns = ["Account", "Model", "Tokens today", ...(priced ? ["Cost today"] : []), "Tokens, 7 days", ...(priced ? ["Cost, 7 days"] : [])];
   return el({
     kind: "table",

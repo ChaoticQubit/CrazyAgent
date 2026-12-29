@@ -191,702 +191,446 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 
 const __m2 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
-function encodeOverviewTab(value             )       {
+function encodeAgent(value       )       {
   return {
-    tab: value.tab,
-    text: encodeBytes(value.text),
-    version: encodeU64(value.version),
-    edited: value.edited,
-    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
-    proposal_version: encodeU64(value.proposal_version),
+    id: value.id,
+    project: value.project,
+    harness: value.harness,
+    task: value.task,
+    state: value.state,
+    branch: value.branch,
+    base: value.base,
+    target: value.target,
+    terminal: value.terminal,
+    started_ms: encodeU64(value.started_ms),
   };
 }
 
-function decodeOverviewTab(value      )              {
+function decodeAgent(value      )        {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_overview_tab");
+    throw new TypeError("sdk_wire_agent");
   }
   const record = value                                    ;
   return {
-    tab: record.tab                 ,
-    text: decodeBytes(record.text),
-    version: decodeU64(record.version),
-    edited: record.edited           ,
-    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
-    proposal_version: decodeU64(record.proposal_version),
+    id: record.id          ,
+    project: record.project          ,
+    harness: record.harness          ,
+    task: record.task          ,
+    state: record.state          ,
+    branch: record.branch          ,
+    base: record.base          ,
+    target: record.target          ,
+    terminal: record.terminal           ,
+    started_ms: decodeU64(record.started_ms),
   };
 }
 
-function encodeOverview(value          )       {
+function encodeAgentList(value           )       {
   return {
-    tabs: value.tabs.map(encodeOverviewTab),
-    refresh: value.refresh,
+    items: value.items.map(encodeAgent),
+    more: value.more,
   };
 }
 
-function decodeOverview(value      )           {
+function decodeAgentList(value      )            {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_overview");
+    throw new TypeError("sdk_wire_agent_list");
   }
   const record = value                                    ;
   return {
-    tabs: (record.tabs                   ).map(decodeOverviewTab),
-    refresh: record.refresh                   ,
+    items: (record.items                   ).map(decodeAgent),
+    more: record.more           ,
   };
 }
 
-function encodeRoadmapStatus(value               )       {
+function encodeAgentOutput(value             )       {
   return {
+    data: encodeBytes(value.data),
+    next: encodeU64(value.next),
+    ended: value.ended,
+    dropped: encodeU64(value.dropped),
+  };
+}
+
+function decodeAgentOutput(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_output");
+  }
+  const record = value                                    ;
+  return {
+    data: decodeBytes(record.data),
+    next: decodeU64(record.next),
+    ended: record.ended           ,
+    dropped: decodeU64(record.dropped),
+  };
+}
+
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
     pages: value.pages,
-    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
-    running: value.running,
-    stale: value.stale,
-    refresh: value.refresh,
-    problem: value.problem,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
   };
 }
 
-function decodeRoadmapStatus(value      )                {
+function decodeDiff(value      )       {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_roadmap_status");
+    throw new TypeError("sdk_wire_diff");
   }
   const record = value                                    ;
   return {
-    pages: record.pages                              ,
-    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
-    running: record.running           ,
-    stale: record.stale           ,
-    refresh: record.refresh               ,
-    problem: record.problem                 ,
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
   };
 }
 
-function encodeRoadmap(value         )       {
-  return {
-    text: encodeBytes(value.text),
-    version: encodeU64(value.version),
-    edited: value.edited,
-    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
-    proposal_version: encodeU64(value.proposal_version),
-  };
+const START             = {
+  name: "agent_desk.start",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function start(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, START, { project, harness, task }, decodeAgent);
 }
 
-function decodeRoadmap(value      )          {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_roadmap");
-  }
-  const record = value                                    ;
-  return {
-    text: decodeBytes(record.text),
-    version: decodeU64(record.version),
-    edited: record.edited           ,
-    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
-    proposal_version: decodeU64(record.proposal_version),
-  };
+const OPEN             = {
+  name: "agent_desk.open",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function open(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, OPEN, { project, harness, task }, decodeAgent);
+}
+
+const COUNTS             = {
+  name: "agent_desk.counts",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function counts(host      )                               {
+  return call(host, COUNTS, {}, (value) => value               );
 }
 
 const LIST             = {
-  name: "projects.list",
-  tier: "t1",
-  needs: "projects.read",
+  name: "agent_desk.list",
+  tier: "t2",
+  needs: "agent_desk.read",
 };
 
-function list(
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, decodeAgentList);
+}
+
+const GIVEN             = {
+  name: "agent_desk.given",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function given(host      , id        )                             {
+  return call(host, GIVEN, { id }, (value) => value             );
+}
+
+const OUTPUT             = {
+  name: "agent_desk.output",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function output(host      , id        , from        )                               {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
+}
+
+const SEND             = {
+  name: "agent_desk.send",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function send(host      , id        , text        )                        {
+  return call(host, SEND, { id, text }, () => null);
+}
+
+const STOP             = {
+  name: "agent_desk.stop",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function stop(host      , id        )                        {
+  return call(host, STOP, { id }, () => null);
+}
+
+const INTERRUPT             = {
+  name: "agent_desk.interrupt",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function interrupt(host      , id        )                        {
+  return call(host, INTERRUPT, { id }, () => null);
+}
+
+const RESTART             = {
+  name: "agent_desk.restart",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restart(host      , id        )                        {
+  return call(host, RESTART, { id }, () => null);
+}
+
+const CHANGES             = {
+  name: "agent_desk.changes",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function changes(host      , id        , after        )                              {
+  return call(host, CHANGES, { id, after }, (value) => value              );
+}
+
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
+const ACCEPT             = {
+  name: "agent_desk.accept",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function accept(host      , id        , tree        )                            {
+  return call(host, ACCEPT, { id, tree }, (value) => value            );
+}
+
+const DISCARD             = {
+  name: "agent_desk.discard",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discard(host      , id        )                        {
+  return call(host, DISCARD, { id }, () => null);
+}
+
+const RESTORE             = {
+  name: "agent_desk.restore",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restore(host      , id        )                        {
+  return call(host, RESTORE, { id }, () => null);
+}
+
+const UNDO             = {
+  name: "agent_desk.undo",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function undo(host      , id        )                        {
+  return call(host, UNDO, { id }, () => null);
+}
+
+const UPDATE             = {
+  name: "agent_desk.update",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function update(host      , id        )                        {
+  return call(host, UPDATE, { id }, () => null);
+}
+
+const BRANCHES             = {
+  name: "agent_desk.branches",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function branches(host      , project        )                              {
+  return call(host, BRANCHES, { project }, (value) => value              );
+}
+
+const REPOSITORY             = {
+  name: "agent_desk.repository",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function repository(host      , project        )                              {
+  return call(host, REPOSITORY, { project }, (value) => value              );
+}
+
+const CREATE_REPOSITORY             = {
+  name: "agent_desk.create_repository",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function createRepository(
   host      ,
-  after               ,
-  limit        ,
-)                               {
-  return call(host, LIST, { after, limit }, (value) => value               );
+  project        ,
+  commit                   ,
+  left_out                   ,
+  digest        ,
+)                            {
+  return call(
+    host,
+    CREATE_REPOSITORY,
+    {
+      project,
+      commit,
+      left_out,
+      digest,
+    },
+    (value) => value            ,
+  );
 }
 
-const CARDS             = {
-  name: "projects.cards",
-  tier: "t1",
-  needs: "projects.read",
+const COMMIT_OWNER_FILES             = {
+  name: "agent_desk.commit_owner_files",
+  tier: "t2",
+  needs: "agent_desk.confirm",
 };
 
-function cards(host      , after               , limit        )                            {
-  return call(host, CARDS, { after, limit }, (value) => value            );
+function commitOwnerFiles(
+  host      ,
+  project        ,
+  message        ,
+)                            {
+  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
 }
 
-const FOUND             = {
-  name: "projects.found",
-  tier: "t1",
-  needs: "projects.read",
+const FINISHED             = {
+  name: "agent_desk.finished",
+  tier: "t2",
+  needs: "agent_desk.read",
 };
 
-function found(host      , after               , limit        )                             {
-  return call(host, FOUND, { after, limit }, (value) => value             );
-}
-
-const HOME             = {
-  name: "projects.home",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function home(host      )                              {
-  return call(host, HOME, {}, (value) => value              );
-}
-
-const SETUP             = {
-  name: "projects.setup",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function setup(host      , project        )                               {
-  return call(host, SETUP, { project }, (value) => value               );
-}
-
-const SAVE_SETUP             = {
-  name: "projects.save_setup",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function saveSetup(host      , project        , setup             )                        {
-  return call(host, SAVE_SETUP, { project, setup }, () => null);
-}
-
-const ADOPT             = {
-  name: "projects.adopt",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function adopt(host      , folder        )                               {
-  return call(host, ADOPT, { folder }, (value) => value               );
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, decodeAgentList);
 }
 
 const REMOVE             = {
-  name: "projects.remove",
-  tier: "t1",
-  needs: "projects.remove",
+  name: "agent_desk.remove",
+  tier: "t2",
+  needs: "agent_desk.confirm",
 };
 
-function remove(host      , project        )                           {
-  return call(host, REMOVE, { project }, (value) => value           );
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
 }
 
-const MOVE_PROJECT             = {
-  name: "projects.move_project",
-  tier: "t1",
-  needs: "projects.move",
+const LANDING             = {
+  name: "agent_desk.landing",
+  tier: "t2",
+  needs: "agent_desk.read",
 };
 
-function moveProject(
+function landing(host      , project        )                           {
+  return call(host, LANDING, { project }, (value) => value           );
+}
+
+const SAVE_LANDING             = {
+  name: "agent_desk.save_landing",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function saveLanding(host      , project        , landing         )                        {
+  return call(host, SAVE_LANDING, { project, landing }, () => null);
+}
+
+const CLEANUP             = {
+  name: "agent_desk.cleanup",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function cleanup(host      )                                   {
+  return call(host, CLEANUP, {}, (value) => value                   );
+}
+
+const SAVE_CLEANUP             = {
+  name: "agent_desk.save_cleanup",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveCleanup(host      , settings                 )                        {
+  return call(host, SAVE_CLEANUP, { settings }, () => null);
+}
+
+const LEFTOVERS             = {
+  name: "agent_desk.leftovers",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function leftovers(
   host      ,
   project        ,
-  name        ,
+  after        ,
 )                                {
-  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
 }
 
-const END_MOVE             = {
-  name: "projects.end_move",
-  tier: "t1",
-  needs: "projects.move",
+const REMOVE_LEFTOVER             = {
+  name: "agent_desk.remove_leftover",
+  tier: "t2",
+  needs: "agent_desk.confirm",
 };
 
-function endMove(host      , finish         )                        {
-  return call(host, END_MOVE, { finish }, () => null);
+function removeLeftover(host      , project        , name        )                        {
+  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
 
-const MOVE_HOME             = {
-  name: "projects.move_home",
-  tier: "t1",
-  needs: "projects.move",
-};
+const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
 
-function moveHome(host      , target          )                                     {
-  return call(host, MOVE_HOME, { target }, (value) => value                     );
-}
-
-const ROADMAP             = {
-  name: "projects.roadmap",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function roadmap(host      , project        )                           {
-  return call(host, ROADMAP, { project }, decodeRoadmap);
-}
-
-const ROADMAP_ACCEPT             = {
-  name: "projects.roadmap_accept",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapAccept(
-  host      ,
-  project        ,
-  version        ,
-  proposal_version        ,
-)                          {
-  return call(
-    host,
-    ROADMAP_ACCEPT,
-    {
-      project,
-      version: encodeU64(version),
-      proposal_version: encodeU64(proposal_version),
-    },
-    decodeU64,
-  );
-}
-
-const ROADMAP_REJECT             = {
-  name: "projects.roadmap_reject",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapReject(host      , project        )                        {
-  return call(host, ROADMAP_REJECT, { project }, () => null);
-}
-
-const ROADMAP_STATUS             = {
-  name: "projects.roadmap_status",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function roadmapStatus(host      , project        )                                 {
-  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
-}
-
-const ROADMAP_STATUS_REFRESH             = {
-  name: "projects.roadmap_status_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapStatusRefresh(host      , project        )                        {
-  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
-}
-
-const OVERVIEW_REFRESH             = {
-  name: "projects.overview_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewRefresh(host      , project        )                        {
-  return call(host, OVERVIEW_REFRESH, { project }, () => null);
-}
-
-const OVERVIEW             = {
-  name: "projects.overview",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function overview(host      , project        )                            {
-  return call(host, OVERVIEW, { project }, decodeOverview);
-}
-
-const OVERVIEW_SAVE             = {
-  name: "projects.overview_save",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewSave(
-  host      ,
-  project        ,
-  tab               ,
-  text            ,
-  version        ,
-)                          {
-  return call(
-    host,
-    OVERVIEW_SAVE,
-    {
-      project,
-      tab,
-      text: encodeBytes(text),
-      version: encodeU64(version),
-    },
-    decodeU64,
-  );
-}
-
-const OVERVIEW_ACCEPT             = {
-  name: "projects.overview_accept",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewAccept(
-  host      ,
-  project        ,
-  tab               ,
-  version        ,
-  proposal_version        ,
-)                          {
-  return call(
-    host,
-    OVERVIEW_ACCEPT,
-    {
-      project,
-      tab,
-      version: encodeU64(version),
-      proposal_version: encodeU64(proposal_version),
-    },
-    decodeU64,
-  );
-}
-
-const OVERVIEW_REJECT             = {
-  name: "projects.overview_reject",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewReject(
-  host      ,
-  project        ,
-  tab               ,
-)                        {
-  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
-}
-
-const SAVE_REFRESH             = {
-  name: "projects.save_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function saveRefresh(
-  host      ,
-  project        ,
-  settings                 ,
-)                        {
-  return call(host, SAVE_REFRESH, { project, settings }, () => null);
-}
-
-const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
-
-function decodeProjectsEvent(kind        , body      )                       {
+function decodeAgentDeskEvent(kind        , body      )                        {
   switch (kind) {
-    case "ProjectsChanged":
-      return { kind: "ProjectsChanged", body: body                    };
+    case "AgentsChanged":
+      return { kind: "AgentsChanged", body: body                  };
     default:
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m3 = (() => {
-const { list } = __m2;
-const NAME_PAGE = 32;
-const NAME_PAGES = 16;
-const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
-
-const PLATFORMS                                                                         = [
-  { value: "website", label: "Website" },
-  { value: "mobile_app", label: "Mobile app" },
-  { value: "desktop_app", label: "Desktop app" },
-  { value: "cli", label: "CLI" },
-  { value: "api_backend", label: "API or backend" },
-  { value: "other", label: "Other" },
-];
-
-async function projectName(host      , project        )                         {
-  let after                = null;
-  for (let page = 0; page < NAME_PAGES; page += 1) {
-    const listed = await list(host, after, NAME_PAGE);
-    if (!listed.ok) return null;
-    const found = listed.value.items.find((item) => item.id === project);
-    if (found !== undefined) return found.name;
-    const last = listed.value.items.at(-1);
-    if (!listed.value.more || last === undefined) return null;
-    after = last.id;
-  }
-  return null;
-}
-
-function prose(value        )         {
-  return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
-}
-
-function codeOf(refusal         )         {
-  return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
-}
-
-function utf8(value        )             {
-  const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
-  const bytes           = [];
-  for (let at = 0; at < encoded.length; at += 1) {
-    if (encoded[at] === "%") {
-      bytes.push(Number.parseInt(encoded.slice(at + 1, at + 3), 16));
-      at += 2;
-    } else {
-      bytes.push(encoded.charCodeAt(at));
-    }
-  }
-  return Uint8Array.from(bytes);
-}
-
-function fromUtf8(bytes            )         {
-  return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
-}
-return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
-})();
-
-const __m4 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
-function encodeStoredPolicy(value              )       {
-  return {
-    policy: value.policy,
-    read_paths: value.read_paths,
-    hidden_paths: value.hidden_paths,
-    version: encodeU64(value.version),
-  };
-}
-
-function decodeStoredPolicy(value      )               {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_stored_policy");
-  }
-  const record = value                                    ;
-  return {
-    policy: record.policy                 ,
-    read_paths: record.read_paths                     ,
-    hidden_paths: record.hidden_paths                     ,
-    version: decodeU64(record.version),
-  };
-}
-
-function encodeReadme(value        )       {
-  return {
-    name: value.name,
-    text: encodeBytes(value.text),
-    cut: value.cut,
-  };
-}
-
-function decodeReadme(value      )         {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_readme");
-  }
-  const record = value                                    ;
-  return {
-    name: record.name          ,
-    text: decodeBytes(record.text),
-    cut: record.cut           ,
-  };
-}
-
-const CHOICES             = {
-  name: "project_policy.choices",
-  tier: "kernel",
-  needs: "project_policy.read",
-};
-
-function choices(host      , project        )                                 {
-  return call(host, CHOICES, { project }, (value) => value                 );
-}
-
-const GET             = {
-  name: "project_policy.get",
-  tier: "kernel",
-  needs: "project_policy.read",
-};
-
-function get(host      , project        )                                {
-  return call(host, GET, { project }, decodeStoredPolicy);
-}
-
-const SAVE             = {
-  name: "project_policy.save",
-  tier: "kernel",
-  needs: "project_policy.write",
-};
-
-function save(
-  host      ,
-  project        ,
-  policy               ,
-  read_paths                   ,
-  hidden_paths                   ,
-  version        ,
-)                          {
-  return call(
-    host,
-    SAVE,
-    {
-      project,
-      policy,
-      read_paths,
-      hidden_paths,
-      version: encodeU64(version),
-    },
-    decodeU64,
-  );
-}
-
-const SAVE_FULL_ACCESS             = {
-  name: "project_policy.save_full_access",
-  tier: "kernel",
-  needs: "project_policy.write",
-};
-
-function saveFullAccess(
-  host      ,
-  access_warning        ,
-  project        ,
-  policy        ,
-  read_paths                   ,
-  hidden_paths                   ,
-  version        ,
-)                          {
-  return call(
-    host,
-    SAVE_FULL_ACCESS,
-    {
-      access_warning,
-      project,
-      policy,
-      read_paths,
-      hidden_paths,
-      version: encodeU64(version),
-    },
-    decodeU64,
-  );
-}
-
-const INSTRUCTION_FILE             = {
-  name: "project_policy.instruction_file",
-  tier: "kernel",
-  needs: "project_policy.read",
-};
-
-function instructionFile(
-  host      ,
-  project        ,
-  name        ,
-)                                   {
-  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
-}
-
-const README             = {
-  name: "project_policy.readme",
-  tier: "kernel",
-  needs: "project_policy.read",
-};
-
-function readme(host      , project        )                                 {
-  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
-}
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
-})();
-
-const __m5 = (() => {
-const { readme } = __m4;
-const { clean, el, stack, text } = __m0;
-const { codeOf, fromUtf8, prose } = __m3;
-const OWN = "This is the project's own file. Edit it in the project.";
-const CUT = " Showing the first part of a long file.";
-const NONE = "This project has no README file.";
-
-async function readmePanel(host      , id        )                                                         {
-  const read = await readme(host, id);
-  if (!read.ok) {
-    const code = clean(codeOf(read.refusal));
-    return { ok: false, tree: el({ kind: "load_error", text: `Couldn't load the README. (${code})` }) };
-  }
-  const file = read.value;
-  if (file === null) return { ok: true, tree: text(NONE, "muted") };
-  const about = `${clean(file.name)} ${OWN}${file.cut ? CUT : ""}`;
-  const shown = el({ kind: "markdown", text: prose(fromUtf8(file.text)) });
-  return { ok: true, tree: stack(text(about, "muted"), shown) };
-}
-return { readmePanel };
-})();
-
-const __m6 = (() => {
-const { roadmap, roadmapAccept, roadmapReject } = __m2;
-const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf, fromUtf8, prose } = __m3;
-const FAILURES                                      = {
-  overview_tab_changed: "Someone changed the roadmap since you opened it. Look it over and choose again.",
-  overview_no_proposal: "There is no proposed roadmap any more.",
-  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
-};
-
-let shown                                                                 = null;
-let reviewing = false;
-let note = "";
-
-const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
-
-function proposed(read         , proposal            )       {
-  if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
-  return stack(
-    heading("Proposed roadmap"),
-    ...(read.edited
-      ? [el({ kind: "notice", text: "You edited the roadmap. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
-      : []),
-    text("The roadmap now", "muted"),
-    read.text.length > 0 ? body(read.text) : text("Not written yet.", "muted"),
-    text("Proposed", "muted"),
-    body(proposal),
-    row(button("Accept", "roadmap:accept"), button("Reject", "roadmap:reject"), button("Close", "roadmap:close")),
-  );
-}
-
-async function roadmapSection(host      , project        )                                                              {
-  if (shown !== null && shown.project !== project) {
-    reviewing = false;
-    note = "";
-  }
-  const read = await roadmap(host, project);
-  if (!read.ok) {
-    shown = null;
-    const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
-    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
-  }
-  shown = { project, roadmap: read.value };
-  const { proposal } = read.value;
-  if (proposal === null) reviewing = false;
-  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
-  return {
-    tree: stack(
-      heading("Roadmap"),
-      ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-      ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
-    ),
-    waiting: proposal !== null,
-  };
-}
-
-async function settle(result                          )                {
-  const done = await result;
-  if (done.ok) {
-    reviewing = false;
-    return;
-  }
-  const code = codeOf(done.refusal);
-  note = FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
-}
-
-async function roadmapAct(host      , id        )                {
-  note = "";
-  if (id === "roadmap:review") reviewing = true;
-  if (id === "roadmap:close") reviewing = false;
-  if (shown === null || shown.roadmap.proposal === null) return;
-  const { project, roadmap: held } = shown;
-  if (id === "roadmap:accept") await settle(roadmapAccept(host, project, held.version, held.proposal_version));
-  if (id === "roadmap:reject") await settle(roadmapReject(host, project));
-}
-return { roadmapSection, roadmapAct };
-})();
-
-const __m7 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeWindowUse(value           )       {
   return {
@@ -1523,16 +1267,1230 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
+const __m4 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeStoredPolicy(value              )       {
+  return {
+    policy: value.policy,
+    read_paths: value.read_paths,
+    hidden_paths: value.hidden_paths,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredPolicy(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_policy");
+  }
+  const record = value                                    ;
+  return {
+    policy: record.policy                 ,
+    read_paths: record.read_paths                     ,
+    hidden_paths: record.hidden_paths                     ,
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
+  };
+}
+
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
+}
+
+const GET             = {
+  name: "project_policy.get",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function get(host      , project        )                                {
+  return call(host, GET, { project }, decodeStoredPolicy);
+}
+
+const SAVE             = {
+  name: "project_policy.save",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function save(
+  host      ,
+  project        ,
+  policy               ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE,
+    {
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const SAVE_FULL_ACCESS             = {
+  name: "project_policy.save_full_access",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function saveFullAccess(
+  host      ,
+  access_warning        ,
+  project        ,
+  policy        ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE_FULL_ACCESS,
+    {
+      access_warning,
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const INSTRUCTION_FILE             = {
+  name: "project_policy.instruction_file",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function instructionFile(
+  host      ,
+  project        ,
+  name        ,
+)                                   {
+  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
+}
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
+})();
+
+const __m5 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeOverviewTab(value             )       {
+  return {
+    tab: value.tab,
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeOverviewTab(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview_tab");
+  }
+  const record = value                                    ;
+  return {
+    tab: record.tab                 ,
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeOverview(value          )       {
+  return {
+    tabs: value.tabs.map(encodeOverviewTab),
+    refresh: value.refresh,
+  };
+}
+
+function decodeOverview(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview");
+  }
+  const record = value                                    ;
+  return {
+    tabs: (record.tabs                   ).map(decodeOverviewTab),
+    refresh: record.refresh                   ,
+  };
+}
+
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+const LIST             = {
+  name: "projects.list",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function list(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(host, LIST, { after, limit }, (value) => value               );
+}
+
+const CARDS             = {
+  name: "projects.cards",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function cards(host      , after               , limit        )                            {
+  return call(host, CARDS, { after, limit }, (value) => value            );
+}
+
+const FOUND             = {
+  name: "projects.found",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function found(host      , after               , limit        )                             {
+  return call(host, FOUND, { after, limit }, (value) => value             );
+}
+
+const HOME             = {
+  name: "projects.home",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function home(host      )                              {
+  return call(host, HOME, {}, (value) => value              );
+}
+
+const SETUP             = {
+  name: "projects.setup",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function setup(host      , project        )                               {
+  return call(host, SETUP, { project }, (value) => value               );
+}
+
+const SAVE_SETUP             = {
+  name: "projects.save_setup",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveSetup(host      , project        , setup             )                        {
+  return call(host, SAVE_SETUP, { project, setup }, () => null);
+}
+
+const ADOPT             = {
+  name: "projects.adopt",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function adopt(host      , folder        )                               {
+  return call(host, ADOPT, { folder }, (value) => value               );
+}
+
+const REMOVE             = {
+  name: "projects.remove",
+  tier: "t1",
+  needs: "projects.remove",
+};
+
+function remove(host      , project        )                           {
+  return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const MOVE_PROJECT             = {
+  name: "projects.move_project",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveProject(
+  host      ,
+  project        ,
+  name        ,
+)                                {
+  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+}
+
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
+const MOVE_HOME             = {
+  name: "projects.move_home",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveHome(host      , target          )                                     {
+  return call(host, MOVE_HOME, { target }, (value) => value                     );
+}
+
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW             = {
+  name: "projects.overview",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function overview(host      , project        )                            {
+  return call(host, OVERVIEW, { project }, decodeOverview);
+}
+
+const OVERVIEW_SAVE             = {
+  name: "projects.overview_save",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewSave(
+  host      ,
+  project        ,
+  tab               ,
+  text            ,
+  version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_SAVE,
+    {
+      project,
+      tab,
+      text: encodeBytes(text),
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_ACCEPT             = {
+  name: "projects.overview_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewAccept(
+  host      ,
+  project        ,
+  tab               ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_ACCEPT,
+    {
+      project,
+      tab,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_REJECT             = {
+  name: "projects.overview_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewReject(
+  host      ,
+  project        ,
+  tab               ,
+)                        {
+  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
+}
+
+const SAVE_REFRESH             = {
+  name: "projects.save_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveRefresh(
+  host      ,
+  project        ,
+  settings                 ,
+)                        {
+  return call(host, SAVE_REFRESH, { project, settings }, () => null);
+}
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+})();
+
+const __m6 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeNewQuestion(value             )       {
+  return {
+    project: value.project,
+    key: value.key,
+    run: encodeU64(value.run),
+    workflow: value.workflow,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+  };
+}
+
+function decodeNewQuestion(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_new_question");
+  }
+  const record = value                                    ;
+  return {
+    project: record.project          ,
+    key: record.key          ,
+    run: decodeU64(record.run),
+    workflow: record.workflow          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+  };
+}
+
+function encodeQuestion(value          )       {
+  return {
+    id: encodeU64(value.id),
+    project: value.project,
+    asker: value.asker,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+    status: value.status,
+    version: encodeU64(value.version),
+    answer: value.answer,
+    created: encodeU64(value.created),
+    settled: value.settled === null ? null : encodeU64(value.settled),
+    closed_by: value.closed_by,
+  };
+}
+
+function decodeQuestion(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    asker: record.asker          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+    status: record.status                  ,
+    version: decodeU64(record.version),
+    answer: record.answer                 ,
+    created: decodeU64(record.created),
+    settled: record.settled === null ? null : decodeU64(record.settled),
+    closed_by: record.closed_by                   ,
+  };
+}
+
+function encodeQuestionPage(value              )       {
+  return {
+    items: value.items.map(encodeQuestion),
+    next: value.next === null ? null : encodeU64(value.next),
+  };
+}
+
+function decodeQuestionPage(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeQuestion),
+    next: record.next === null ? null : decodeU64(record.next),
+  };
+}
+
+function encodeRead(value      )       {
+  return {
+    id: encodeU64(value.id),
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeRead(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_read");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeRefused(value         )       {
+  return {
+    id: encodeU64(value.id),
+    code: value.code,
+  };
+}
+
+function decodeRefused(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_refused");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    code: record.code          ,
+  };
+}
+
+function encodeDismissed(value           )       {
+  return {
+    settled: value.settled.map(encodeU64),
+    stale: value.stale.map(encodeU64),
+    refused: value.refused.map(encodeRefused),
+  };
+}
+
+function decodeDismissed(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_dismissed");
+  }
+  const record = value                                    ;
+  return {
+    settled: (record.settled                   ).map(decodeU64),
+    stale: (record.stale                   ).map(decodeU64),
+    refused: (record.refused                   ).map(decodeRefused),
+  };
+}
+
+const ASK             = {
+  name: "questions.ask",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function ask(host      , question             )                          {
+  return call(host, ASK, { question: encodeNewQuestion(question) }, decodeU64);
+}
+
+const WITHDRAW             = {
+  name: "questions.withdraw",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function withdraw(host      , id        , version        )                              {
+  return call(
+    host,
+    WITHDRAW,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const LIST             = {
+  name: "questions.list",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function list(
+  host      ,
+  project        ,
+  after               ,
+)                                {
+  return call(
+    host,
+    LIST,
+    {
+      project,
+      after: after === null ? null : encodeU64(after),
+    },
+    decodeQuestionPage,
+  );
+}
+
+const COUNTS             = {
+  name: "questions.counts",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function counts(host      , after               )                             {
+  return call(host, COUNTS, { after }, (value) => value             );
+}
+
+const ANSWER             = {
+  name: "questions.answer",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function answer(
+  host      ,
+  id        ,
+  version        ,
+  picks                   ,
+  comment               ,
+)                              {
+  return call(
+    host,
+    ANSWER,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+      picks,
+      comment,
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS             = {
+  name: "questions.dismiss",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismiss(host      , id        , version        )                              {
+  return call(
+    host,
+    DISMISS,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS_MANY             = {
+  name: "questions.dismiss_many",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismissMany(host      , items                 )                             {
+  return call(host, DISMISS_MANY, { items: items.map(encodeRead) }, decodeDismissed);
+}
+
+function decodeQuestionAsked(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_asked");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+  };
+}
+
+function decodeQuestionSettled(value      )                  {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_settled");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    status: record.status                  ,
+  };
+}
+
+const QUESTIONS_EVENT_KINDS = ["QuestionAsked", "QuestionSettled"]         ;
+
+function decodeQuestionsEvent(kind        , body      )                        {
+  switch (kind) {
+    case "QuestionAsked":
+      return { kind: "QuestionAsked", body: decodeQuestionAsked(body) };
+    case "QuestionSettled":
+      return { kind: "QuestionSettled", body: decodeQuestionSettled(body) };
+    default:
+      return null;
+  }
+}
+return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
+})();
+
+const __m7 = (() => {
+const TICK = "clock.Tick";
+return { TICK };
+})();
+
 const __m8 = (() => {
-const { accounts, money, projectUsage } = __m7;
+const { list } = __m5;
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
+const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
+
+const PLATFORMS                                                                         = [
+  { value: "website", label: "Website" },
+  { value: "mobile_app", label: "Mobile app" },
+  { value: "desktop_app", label: "Desktop app" },
+  { value: "cli", label: "CLI" },
+  { value: "api_backend", label: "API or backend" },
+  { value: "other", label: "Other" },
+];
+
+async function projectName(host      , project        )                         {
+  let after                = null;
+  for (let page = 0; page < NAME_PAGES; page += 1) {
+    const listed = await list(host, after, NAME_PAGE);
+    if (!listed.ok) return null;
+    const found = listed.value.items.find((item) => item.id === project);
+    if (found !== undefined) return found.name;
+    const last = listed.value.items.at(-1);
+    if (!listed.value.more || last === undefined) return null;
+    after = last.id;
+  }
+  return null;
+}
+
+function prose(value        )         {
+  return value.replace(/\r\n?/gu, "\n").replace(HIDDEN, " ");
+}
+
+function codeOf(refusal         )         {
+  return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
+}
+
+function utf8(value        )             {
+  const encoded = encodeURIComponent(value.replace(/\p{Surrogate}/gu, String.fromCharCode(0xfffd)));
+  const bytes           = [];
+  for (let at = 0; at < encoded.length; at += 1) {
+    if (encoded[at] === "%") {
+      bytes.push(Number.parseInt(encoded.slice(at + 1, at + 3), 16));
+      at += 2;
+    } else {
+      bytes.push(encoded.charCodeAt(at));
+    }
+  }
+  return Uint8Array.from(bytes);
+}
+
+function fromUtf8(bytes            )         {
+  return decodeURIComponent(Array.from(bytes, (byte) => `%${byte.toString(16).padStart(2, "0")}`).join(""));
+}
+return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
+})();
+
+const __m9 = (() => {
+const { counts: working, list, stop } = __m2;
+const { pools } = __m3;
+const { choices } = __m4;
+const { setup } = __m5;
+const { counts: asked } = __m6;
+const { actionable, button, clean, el, heading, stack, text } = __m0;
+const { TICK } = __m7;
+const { codeOf, projectName, prose } = __m8;
+const HEAD_KINDS = [
+  "projects.ProjectsChanged",
+  "agent_desk.AgentsChanged",
+  "questions.QuestionAsked",
+  "questions.QuestionSettled",
+  "model.ModelChanged",
+  TICK,
+];
+
+const AGENT_PAGES = 16;
+const COUNT_PAGES = 16;
+const NAME_SHOWN = 48;
+const ABOUT_SHOWN = 120;
+const FACT_SHOWN = 64;
+
+const LEVELS                                        = {
+  sandboxed: "Sandboxed",
+  own_branch: "Own branch",
+  full: "Full access",
+};
+
+let project                = null;
+let asking = false;
+let drawn                    = [];
+let note = "";
+
+const many = (count        , one        )         => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+function short(value        , max        )         {
+  const chars = [...value];
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`;
+}
+
+const line = (gap        , ...kids                 )       => el({ kind: "stack", direction: "row", gap }, ...kids);
+const chip = (words        , tone                       )       => el({ kind: "status_chip", tone, text: words });
+
+async function runningAgents(host      , id        )                          {
+  const ids           = [];
+  let after = 0;
+  for (let page = 0; page < AGENT_PAGES; page += 1) {
+    const read = await list(host, id, after);
+    if (!read.ok) return null;
+    ids.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agent.id));
+    after += read.value.items.length;
+    if (!read.value.more || read.value.items.length === 0) return { ids, more: false };
+  }
+  return { ids, more: true };
+}
+
+async function waitingIn(host      , id        )                         {
+  let after                = null;
+  for (let page = 0; page < COUNT_PAGES; page += 1) {
+    const read                                    = await asked(host, after);
+    if (!read.ok) return null;
+    const found = read.value.counts.find((item) => item.project === id);
+    if (found !== undefined) return found.pending;
+    after = read.value.next;
+    if (after === null) return 0;
+  }
+  return null;
+}
+
+async function workingIn(host      , id        )                         {
+  const read = await working(host);
+  if (!read.ok) return null;
+  const found = read.value.items.find((item) => item.project === id);
+  if (found !== undefined) return found.running;
+  return read.value.more ? null : 0;
+}
+
+function title(name               )                                                           {
+  if (name === null) return { shown: heading("Project name unavailable"), full: [] };
+  const full = clean(name);
+  if ([...full].length <= NAME_SHOWN) return { shown: heading(full), full: [] };
+  return { shown: heading(short(full, NAME_SHOWN)), full: [el({ kind: "fold", title: "Full name", open: false }, text(full))] };
+}
+
+function chips(agents               , waiting               )         {
+  const found         = [];
+  if (agents === null) found.push(text("Agents unavailable", "muted"));
+  else if (agents > 0) found.push(chip(`${many(agents, "agent")} working`, "success"));
+  if (waiting === null) found.push(text("Questions unavailable", "muted"));
+  else if (waiting > 0) found.push(chip(many(waiting, "question"), "warning"));
+  return found;
+}
+
+async function description(host      , id        )                  {
+  const read = await setup(host, id);
+  if (!read.ok) return [text("Description unavailable", "muted")];
+  const about = prose(read.value.about).trim();
+  if (about === "") return [];
+  const first = about.split("\n", 1)[0] ;
+  if (first === about && [...about].length <= ABOUT_SHOWN) return [text(about)];
+  const start = short(first, ABOUT_SHOWN);
+  return [el(
+    { kind: "fold", title: start.endsWith("…") ? start : `${start} …`, open: false },
+    el({ kind: "markdown", text: about }),
+  )];
+}
+
+function fact(icon        , value        )       {
+  const shown = [...value].length <= FACT_SHOWN
+    ? text(value, "muted")
+    : el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted"));
+  return line(1, el({ kind: "icon", name: icon }), shown);
+}
+
+async function accessFact(host      , id        )                {
+  const read = await choices(host, id);
+  if (!read.ok) return fact("shield-check", "Access unavailable");
+  const level = LEVELS[read.value.access] ?? clean(read.value.access);
+  const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
+  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`);
+}
+
+async function poolFact(host      , id        )                  {
+  const read = await pools(host);
+  if (!read.ok) return [fact("users", "Pool unavailable")];
+  const held = read.value.pools.find((pool) => pool.projects.includes(id));
+  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`)];
+}
+
+function menu(id        , running                )       {
+  return el(
+    { kind: "menu", label: "Project actions" },
+    ...(running !== null && running.ids.length > 0
+      ? [button("Stop all", "head:stop-ask", [], { look: "danger", icon: "circle-stop" })]
+      : []),
+    button("Project settings", `go:project:settings:${id}`, [], { icon: "settings" }),
+  );
+}
+
+function question(running         )       {
+  const count = many(running.ids.length, "agent");
+  return el(
+    { kind: "dialog", title: "Stop all agents?", close: "head:stop-cancel" },
+    text(`This stops ${count} in this project, open terminal sessions included. Their changes are kept.`),
+    ...(running.more ? [text("More are running. Choose Stop all again for the rest.", "muted")] : []),
+    line(
+      2,
+      button("Cancel", "head:stop-cancel"),
+      button(`Stop ${count}`, "head:stop-confirm", [], { look: "danger" }),
+    ),
+  );
+}
+
+async function headPage(host      , id        )                {
+  if (id !== project) {
+    project = id;
+    asking = false;
+    note = "";
+  }
+  const name = await projectName(host, id);
+  const running = await runningAgents(host, id);
+  const agents = await workingIn(host, id);
+  const waiting = await waitingIn(host, id);
+  const about = await description(host, id);
+  const facts = [await accessFact(host, id), ...await poolFact(host, id)];
+  if (running === null || running.ids.length === 0) asking = false;
+  drawn = asking ? running .ids : [];
+  const named = title(name);
+  return el(
+    { kind: "stack", direction: "column", gap: 1 },
+    line(3, named.shown, ...chips(agents, waiting), ...(actionable(id) ? [menu(id, running)] : [])),
+    ...named.full,
+    ...about,
+    line(4, ...facts),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(asking ? [question(running )] : []),
+  );
+}
+
+async function stopDrawn(host      , id        )                {
+  const still = await runningAgents(host, id);
+  if (still === null) {
+    note = "Couldn't read the agents, so none were stopped. Try again.";
+    return;
+  }
+  const codes           = [];
+  for (const agent of drawn.filter((each) => still.ids.includes(each))) {
+    const done = await stop(host, agent);
+    if (!done.ok) codes.push(codeOf(done.refusal));
+  }
+  if (codes.length > 0) note = `${many(codes.length, "agent")} couldn't be stopped (${clean(codes[0] )}).`;
+}
+
+async function headAct(host      , action        )                {
+  if (project === null) return;
+  note = "";
+  if (action === "head:stop-ask") asking = true;
+  if (action === "head:stop-cancel") asking = false;
+  if (action === "head:stop-confirm" && asking) {
+    await stopDrawn(host, project);
+    asking = false;
+  }
+}
+return { HEAD_KINDS, headPage, headAct };
+})();
+
+const __m10 = (() => {
+const { readme } = __m4;
+const { clean, el, stack, text } = __m0;
+const { codeOf, fromUtf8, prose } = __m8;
+const OWN = "This is the project's own file. Edit it in the project.";
+const CUT = " Showing the first part of a long file.";
+const NONE = "This project has no README file.";
+
+async function readmePanel(host      , id        )                                                         {
+  const read = await readme(host, id);
+  if (!read.ok) {
+    const code = clean(codeOf(read.refusal));
+    return { ok: false, tree: el({ kind: "load_error", text: `Couldn't load the README. (${code})` }) };
+  }
+  const file = read.value;
+  if (file === null) return { ok: true, tree: text(NONE, "muted") };
+  const about = `${clean(file.name)} ${OWN}${file.cut ? CUT : ""}`;
+  const shown = el({ kind: "markdown", text: prose(fromUtf8(file.text)) });
+  return { ok: true, tree: stack(text(about, "muted"), shown) };
+}
+return { readmePanel };
+})();
+
+const __m11 = (() => {
+const { roadmap, roadmapAccept, roadmapReject } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf, fromUtf8, prose } = __m8;
+const FAILURES                                      = {
+  overview_tab_changed: "Someone changed the roadmap since you opened it. Look it over and choose again.",
+  overview_no_proposal: "There is no proposed roadmap any more.",
+  overview_proposal_changed: "A newer proposal replaced the one you opened. Look it over and choose again.",
+};
+
+let shown                                                                 = null;
+let reviewing = false;
+let note = "";
+
+const body = (bytes            )       => el({ kind: "markdown", text: prose(fromUtf8(bytes)) });
+
+function proposed(read         , proposal            )       {
+  if (!reviewing) return row(text("A refresh proposes a new roadmap."), button("Review roadmap", "roadmap:review"));
+  return stack(
+    heading("Proposed roadmap"),
+    ...(read.edited
+      ? [el({ kind: "notice", text: "You edited the roadmap. Accept replaces your text with the proposal; Reject keeps yours.", tone: "warning" })]
+      : []),
+    text("The roadmap now", "muted"),
+    read.text.length > 0 ? body(read.text) : text("Not written yet.", "muted"),
+    text("Proposed", "muted"),
+    body(proposal),
+    row(button("Accept", "roadmap:accept"), button("Reject", "roadmap:reject"), button("Close", "roadmap:close")),
+  );
+}
+
+async function roadmapSection(host      , project        )                                                              {
+  if (shown !== null && shown.project !== project) {
+    reviewing = false;
+    note = "";
+  }
+  const read = await roadmap(host, project);
+  if (!read.ok) {
+    shown = null;
+    const failed = el({ kind: "load_error", text: `Couldn't load the roadmap. (${clean(codeOf(read.refusal))})` });
+    return { tree: stack(heading("Roadmap"), failed, button("Try again", "retry")), waiting: false };
+  }
+  shown = { project, roadmap: read.value };
+  const { proposal } = read.value;
+  if (proposal === null) reviewing = false;
+  const written = read.value.text.length > 0 ? body(read.value.text) : text("Not written yet.", "muted");
+  return {
+    tree: stack(
+      heading("Roadmap"),
+      ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+      ...(proposal === null ? [written] : reviewing ? [proposed(read.value, proposal)] : [proposed(read.value, proposal), written]),
+    ),
+    waiting: proposal !== null,
+  };
+}
+
+async function settle(result                          )                {
+  const done = await result;
+  if (done.ok) {
+    reviewing = false;
+    return;
+  }
+  const code = codeOf(done.refusal);
+  note = FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
+}
+
+async function roadmapAct(host      , id        )                {
+  note = "";
+  if (id === "roadmap:review") reviewing = true;
+  if (id === "roadmap:close") reviewing = false;
+  if (shown === null || shown.roadmap.proposal === null) return;
+  const { project, roadmap: held } = shown;
+  if (id === "roadmap:accept") await settle(roadmapAccept(host, project, held.version, held.proposal_version));
+  if (id === "roadmap:reject") await settle(roadmapReject(host, project));
+}
+return { roadmapSection, roadmapAct };
+})();
+
+const __m12 = (() => {
+const { accounts, money, projectUsage } = __m3;
 const { clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m3;
+const { codeOf } = __m8;
 const ACCOUNTS_PER_READ = 32;
 const ACCOUNT_READS = 4;
 const ROWS_MAX = 64;
 const DAYS_BEFORE = 6;
 const DAY_MS = 86_400_000;
-const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const COMPACT = typeof Intl === "undefined"
+  ? null
+  : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
 
 const tokens = (row                        )         => (row === undefined ? 0n : row.input_tokens + row.output_tokens);
 const cents = (row                        )         => row?.cents ?? 0n;
@@ -1568,7 +2526,7 @@ function table(today                       , week                       , all   
     .map((id) => ({ day: now.get(id), week: long.get(id), of: (long.get(id) ?? now.get(id))               }))
     .sort((a, b) => desc(tokens(a.week), tokens(b.week)) || desc(cents(a.week), cents(b.week)))
     .slice(0, ROWS_MAX);
-  const span = (row                        )           => [COMPACT.format(tokens(row)), ...(priced ? [dollars(cents(row))] : [])];
+  const span = (row                        )           => [COMPACT?.format(tokens(row)) ?? `${tokens(row)}`, ...(priced ? [dollars(cents(row))] : [])];
   const columns = ["Account", "Model", "Tokens today", ...(priced ? ["Cost today"] : []), "Tokens, 7 days", ...(priced ? ["Cost, 7 days"] : [])];
   return el({
     kind: "table",
@@ -1605,13 +2563,13 @@ async function usageCard(host      , project        )                {
 return { usageCard };
 })();
 
-const __m9 = (() => {
-const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m2;
+const __m13 = (() => {
+const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } = __m3;
-const { readmePanel } = __m5;
-const { roadmapAct, roadmapSection } = __m6;
-const { usageCard } = __m8;
+const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
+const { readmePanel } = __m10;
+const { roadmapAct, roadmapSection } = __m11;
+const { usageCard } = __m12;
 const TABS                                                                    = [
   { id: "quick_info", label: "Quick info" },
   { id: "features", label: "Features" },
@@ -1703,7 +2661,7 @@ function queue(read          , roadmapWaits         )         {
     ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
     ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
   ];
-  return buttons.length === 0 ? [] : [heading("Proposals waiting for you"), row(...buttons)];
+  return buttons.length === 0 ? [] : [stack(heading("Proposals waiting for you"), row(...buttons))];
 }
 
 function refused(what        , result                 )       {
@@ -1719,7 +2677,6 @@ async function overviewPage(host      , id        )                {
     reviewing = false;
     note = "";
   }
-  const name = await projectName(host, id);
   const read = await overview(host, id);
   const fields = await setup(host, id);
   const plan = await roadmapSection(host, id);
@@ -1728,7 +2685,6 @@ async function overviewPage(host      , id        )                {
   const file = selected === "readme" ? await readmePanel(host, id) : null;
   if (file !== null) shown = null;
   return stack(
-    heading(name === null ? "Project" : clean(name)),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
     row(...tabs),
     heading(current),
@@ -1788,10 +2744,10 @@ async function overviewAct(host      , id        , inputs                       
 return { overviewPage, overviewAct };
 })();
 
-const __m10 = (() => {
+const __m14 = (() => {
 const { choices, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m3;
+const { codeOf } = __m8;
 const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 const LEVELS                   = [
@@ -1895,11 +2851,11 @@ async function saveChoices(host      , project        , held              , inpu
 return { forgetChoices, choicesSection, saveChoices };
 })();
 
-const __m11 = (() => {
+const __m15 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { choicesSection, forgetChoices, saveChoices } = __m10;
-const { codeOf } = __m3;
+const { choicesSection, forgetChoices, saveChoices } = __m14;
+const { codeOf } = __m8;
 const LISTS
 
     = [
@@ -2032,448 +2988,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { forgetAccess, accessSection, accessAct };
 })();
 
-const __m12 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
-function encodeAgent(value       )       {
-  return {
-    id: value.id,
-    project: value.project,
-    harness: value.harness,
-    task: value.task,
-    state: value.state,
-    branch: value.branch,
-    base: value.base,
-    target: value.target,
-    terminal: value.terminal,
-    started_ms: encodeU64(value.started_ms),
-  };
-}
-
-function decodeAgent(value      )        {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_agent");
-  }
-  const record = value                                    ;
-  return {
-    id: record.id          ,
-    project: record.project          ,
-    harness: record.harness          ,
-    task: record.task          ,
-    state: record.state          ,
-    branch: record.branch          ,
-    base: record.base          ,
-    target: record.target          ,
-    terminal: record.terminal           ,
-    started_ms: decodeU64(record.started_ms),
-  };
-}
-
-function encodeAgentList(value           )       {
-  return {
-    items: value.items.map(encodeAgent),
-    more: value.more,
-  };
-}
-
-function decodeAgentList(value      )            {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_agent_list");
-  }
-  const record = value                                    ;
-  return {
-    items: (record.items                   ).map(decodeAgent),
-    more: record.more           ,
-  };
-}
-
-function encodeAgentOutput(value             )       {
-  return {
-    data: encodeBytes(value.data),
-    next: encodeU64(value.next),
-    ended: value.ended,
-    dropped: encodeU64(value.dropped),
-  };
-}
-
-function decodeAgentOutput(value      )              {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_agent_output");
-  }
-  const record = value                                    ;
-  return {
-    data: decodeBytes(record.data),
-    next: decodeU64(record.next),
-    ended: record.ended           ,
-    dropped: decodeU64(record.dropped),
-  };
-}
-
-function encodeDiff(value      )       {
-  return {
-    files: value.files,
-    total: value.total,
-    cut: value.cut,
-    tree: value.tree,
-    pages: value.pages,
-    continued: value.continued,
-    lines: encodeBytes(value.lines),
-  };
-}
-
-function decodeDiff(value      )       {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_diff");
-  }
-  const record = value                                    ;
-  return {
-    files: record.files                       ,
-    total: record.total          ,
-    cut: record.cut           ,
-    tree: record.tree          ,
-    pages: record.pages          ,
-    continued: record.continued           ,
-    lines: decodeBytes(record.lines),
-  };
-}
-
-const START             = {
-  name: "agent_desk.start",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function start(
-  host      ,
-  project        ,
-  harness        ,
-  task        ,
-)                         {
-  return call(host, START, { project, harness, task }, decodeAgent);
-}
-
-const OPEN             = {
-  name: "agent_desk.open",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function open(
-  host      ,
-  project        ,
-  harness        ,
-  task        ,
-)                         {
-  return call(host, OPEN, { project, harness, task }, decodeAgent);
-}
-
-const COUNTS             = {
-  name: "agent_desk.counts",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function counts(host      )                               {
-  return call(host, COUNTS, {}, (value) => value               );
-}
-
-const LIST             = {
-  name: "agent_desk.list",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function list(host      , project        , after        )                             {
-  return call(host, LIST, { project, after }, decodeAgentList);
-}
-
-const GIVEN             = {
-  name: "agent_desk.given",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function given(host      , id        )                             {
-  return call(host, GIVEN, { id }, (value) => value             );
-}
-
-const OUTPUT             = {
-  name: "agent_desk.output",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function output(host      , id        , from        )                               {
-  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
-}
-
-const SEND             = {
-  name: "agent_desk.send",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function send(host      , id        , text        )                        {
-  return call(host, SEND, { id, text }, () => null);
-}
-
-const STOP             = {
-  name: "agent_desk.stop",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function stop(host      , id        )                        {
-  return call(host, STOP, { id }, () => null);
-}
-
-const INTERRUPT             = {
-  name: "agent_desk.interrupt",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function interrupt(host      , id        )                        {
-  return call(host, INTERRUPT, { id }, () => null);
-}
-
-const RESTART             = {
-  name: "agent_desk.restart",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function restart(host      , id        )                        {
-  return call(host, RESTART, { id }, () => null);
-}
-
-const CHANGES             = {
-  name: "agent_desk.changes",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function changes(host      , id        , after        )                              {
-  return call(host, CHANGES, { id, after }, (value) => value              );
-}
-
-const DIFF             = {
-  name: "agent_desk.diff",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function diff(host      , id        , after        )                        {
-  return call(host, DIFF, { id, after }, decodeDiff);
-}
-
-const ACCEPT             = {
-  name: "agent_desk.accept",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function accept(host      , id        , tree        )                            {
-  return call(host, ACCEPT, { id, tree }, (value) => value            );
-}
-
-const DISCARD             = {
-  name: "agent_desk.discard",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function discard(host      , id        )                        {
-  return call(host, DISCARD, { id }, () => null);
-}
-
-const RESTORE             = {
-  name: "agent_desk.restore",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function restore(host      , id        )                        {
-  return call(host, RESTORE, { id }, () => null);
-}
-
-const UNDO             = {
-  name: "agent_desk.undo",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function undo(host      , id        )                        {
-  return call(host, UNDO, { id }, () => null);
-}
-
-const UPDATE             = {
-  name: "agent_desk.update",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function update(host      , id        )                        {
-  return call(host, UPDATE, { id }, () => null);
-}
-
-const BRANCHES             = {
-  name: "agent_desk.branches",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function branches(host      , project        )                              {
-  return call(host, BRANCHES, { project }, (value) => value              );
-}
-
-const REPOSITORY             = {
-  name: "agent_desk.repository",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function repository(host      , project        )                              {
-  return call(host, REPOSITORY, { project }, (value) => value              );
-}
-
-const CREATE_REPOSITORY             = {
-  name: "agent_desk.create_repository",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function createRepository(
-  host      ,
-  project        ,
-  commit                   ,
-  left_out                   ,
-  digest        ,
-)                            {
-  return call(
-    host,
-    CREATE_REPOSITORY,
-    {
-      project,
-      commit,
-      left_out,
-      digest,
-    },
-    (value) => value            ,
-  );
-}
-
-const COMMIT_OWNER_FILES             = {
-  name: "agent_desk.commit_owner_files",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function commitOwnerFiles(
-  host      ,
-  project        ,
-  message        ,
-)                            {
-  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
-}
-
-const FINISHED             = {
-  name: "agent_desk.finished",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function finished(host      , project        , after        )                             {
-  return call(host, FINISHED, { project, after }, decodeAgentList);
-}
-
-const REMOVE             = {
-  name: "agent_desk.remove",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function remove(host      , id        )                        {
-  return call(host, REMOVE, { id }, () => null);
-}
-
-const LANDING             = {
-  name: "agent_desk.landing",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function landing(host      , project        )                           {
-  return call(host, LANDING, { project }, (value) => value           );
-}
-
-const SAVE_LANDING             = {
-  name: "agent_desk.save_landing",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function saveLanding(host      , project        , landing         )                        {
-  return call(host, SAVE_LANDING, { project, landing }, () => null);
-}
-
-const CLEANUP             = {
-  name: "agent_desk.cleanup",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function cleanup(host      )                                   {
-  return call(host, CLEANUP, {}, (value) => value                   );
-}
-
-const SAVE_CLEANUP             = {
-  name: "agent_desk.save_cleanup",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function saveCleanup(host      , settings                 )                        {
-  return call(host, SAVE_CLEANUP, { settings }, () => null);
-}
-
-const LEFTOVERS             = {
-  name: "agent_desk.leftovers",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function leftovers(
-  host      ,
-  project        ,
-  after        ,
-)                                {
-  return call(host, LEFTOVERS, { project, after }, (value) => value                );
-}
-
-const REMOVE_LEFTOVER             = {
-  name: "agent_desk.remove_leftover",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function removeLeftover(host      , project        , name        )                        {
-  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
-}
-
-const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
-
-function decodeAgentDeskEvent(kind        , body      )                        {
-  switch (kind) {
-    case "AgentsChanged":
-      return { kind: "AgentsChanged", body: body                  };
-    default:
-      return null;
-  }
-}
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
-})();
-
-const __m13 = (() => {
+const __m16 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -2553,10 +3068,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m14 = (() => {
-const { landing, saveLanding } = __m12;
+const __m17 = (() => {
+const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m13;
+const { words } = __m16;
 const MODES                                                                     = [
   { value: "squash", label: "Squash" },
   { value: "merge", label: "Merge commit" },
@@ -2604,10 +3119,10 @@ async function landingAct(host      , project        , id        , inputs       
 return { forgetLanding, landingSection, landingAct };
 })();
 
-const __m15 = (() => {
-const { pools, savePool } = __m7;
+const __m18 = (() => {
+const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
-const { codeOf } = __m3;
+const { codeOf } = __m8;
 const NONE = ":none";
 
 async function poolSection(host      , project        )                {
@@ -2655,10 +3170,10 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m16 = (() => {
-const { remove } = __m2;
+const __m19 = (() => {
+const { remove } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { codeOf } = __m3;
+const { codeOf } = __m8;
 const TRASH                                   = {
   projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
   projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",
@@ -2718,14 +3233,14 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m17 = (() => {
-const { overview, saveRefresh, saveSetup, setup } = __m2;
+const __m20 = (() => {
+const { overview, saveRefresh, saveSetup, setup } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
-const { accessAct, accessSection, forgetAccess } = __m11;
-const { forgetLanding, landingAct, landingSection } = __m14;
-const { PLATFORMS, codeOf, projectName, prose } = __m3;
-const { poolSection, savePoolChoice } = __m15;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m16;
+const { accessAct, accessSection, forgetAccess } = __m15;
+const { forgetLanding, landingAct, landingSection } = __m17;
+const { PLATFORMS, codeOf, prose } = __m8;
+const { poolSection, savePoolChoice } = __m18;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m19;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -2794,11 +3309,9 @@ async function settingsPage(host      , id        , mac         )               
   }
   const gone = removedPage();
   if (gone !== null) return gone;
-  const name = await projectName(host, id);
   const fields = await setup(host, id);
   const read = await overview(host, id);
   return stack(
-    heading(name === null ? "Project settings" : clean(name)),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     fields.ok ? general(id, fields.value) : unread("project details", fields),
     await poolSection(host, id),
@@ -2851,8 +3364,9 @@ return { settingsPage, settingsAct };
 })();
 
 const { el, reply } = __m0;
-const { overviewAct, overviewPage } = __m9;
-const { settingsAct, settingsPage } = __m17;
+const { HEAD_KINDS, headAct, headPage } = __m9;
+const { overviewAct, overviewPage } = __m13;
+const { settingsAct, settingsPage } = __m20;
 
 const KINDS = ["projects.ProjectsChanged"];
 
@@ -2861,12 +3375,14 @@ let page = "overview";
 async function render(host      , input             )                       {
   if (input.target.kind !== "project") return reply(el({ kind: "empty", text: "Pick a project on Home." }), KINDS);
   page = input.page;
+  if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
   return reply(page === "settings"
     ? await settingsPage(host, input.target.id, input.modifier === "Cmd")
     : await overviewPage(host, input.target.id), KINDS);
 }
 
 async function act(host      , action                                                                              )                {
+  if (page === "head") return headAct(host, action.id);
   const carry = page === "settings" ? settingsAct : overviewAct;
   await carry(host, action.id, action.inputs ?? {});
 }

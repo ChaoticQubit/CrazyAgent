@@ -425,6 +425,17 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-tabs:empty { display: none; }
 .frame-head { flex: none; padding: var(--space-4) var(--space-6) 0; }
 .frame-head:empty { display: none; }
+.frame-head .frame-view { min-height: 76px; }
+.frame-head .ui-row { align-items: center; min-width: 0; }
+.frame-head .frame-view > .ui-column > .ui-row:first-child { flex-wrap: nowrap; align-items: flex-start; }
+.frame-head .frame-view > .ui-column > .ui-row:first-child > :is(.badge, .ui-menu, .ui-text) { flex: none; align-self: center; }
+.frame-head .ui-row .ui-row { flex-wrap: nowrap; color: var(--text-3); }
+.frame-head .ui-row .ui-row > :not(.icon) { min-width: 0; }
+.frame-head .ui-heading { min-width: 0; overflow-wrap: anywhere; font-size: var(--font-title); line-height: var(--leading-title); font-weight: var(--weight-title); }
+.frame-head :is(.ui-text, .ui-fold > summary) { max-width: 760px; overflow-wrap: anywhere; }
+.frame-head .ui-fold > summary { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.frame-head .ui-fold > :not(summary) { max-height: 30vh; overflow: auto; }
+.frame-head .ui-menu { margin-left: auto; }
 .frame-main { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
 .frame-main > * { min-width: 0; }
 .frame-main :is(.ui-card, .ui-list, .empty-state, .notice, .ui-text, .frame-notice) { max-width: 760px; }

@@ -223,16 +223,23 @@ impl App {
             _ => None,
         };
         let slots: &[&str] = if self.overlay {
-            &["nav", "main", "overlay"]
+            &["nav", "head", "main", "overlay"]
         } else {
-            &["nav", "main"]
+            &["nav", "head", "main"]
         };
         let rows = slots
             .iter()
             .flat_map(|slot| self.places.rows.iter().filter(move |row| row.slot == *slot));
+        let every_tab = matches!(self.route, Route::Project { .. });
         rows.filter(|row| row.slot != "overlay" || row.plugin == KEYS_HELP)
-            .filter(|row| self.route.matches(&row.route))
-            .map(|row| (row.clone(), target(row)))
+            .filter(|row| self.route.matches(&row.route) || (every_tab && row.route == "project/*"))
+            .map(|row| {
+                let mut placed = row.clone();
+                if placed.slot == "head" {
+                    "main".clone_into(&mut placed.slot);
+                }
+                (placed, target(row))
+            })
             .collect()
     }
 
@@ -554,5 +561,37 @@ impl App {
                 .pages
                 .iter()
                 .any(|page| page.running.is_some() || page.dirty && page.js.is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_tab_opens_the_head_above_the_page_and_keeps_it_on_the_next_tab() {
+        let arrows = Arrows {
+            left: "<".into(),
+            right: ">".into(),
+            up: "^".into(),
+            down: "v".into(),
+        };
+        let mut app = App::new(Places::shipped(), arrows, Instant::now());
+        let head = |app: &App| {
+            let mut main = app.pages.iter().filter(|page| page.slot == "main");
+            main.next()
+                .map(|page| (page.page.clone(), page.target.clone(), page.serial))
+        };
+        let tab = |tab: &str| Route::Project {
+            id: "p1".into(),
+            tab: tab.into(),
+        };
+        app.go(tab("overview"), Instant::now());
+        let first = head(&app).expect("a head is placed");
+        assert_eq!((first.0.as_str(), first.1.as_deref()), ("head", Some("p1")));
+        app.go(tab("changes"), Instant::now());
+        assert_eq!(head(&app), Some(first));
+        app.go(Route::Home, Instant::now());
+        assert!(app.pages.iter().all(|page| page.page != "head"));
     }
 }

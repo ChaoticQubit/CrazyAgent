@@ -3,7 +3,7 @@ import { overview, overviewAccept, overviewReject, overviewSave, setup } from ".
 import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } from "./common.ts";
+import { PLATFORMS, codeOf, fromUtf8, prose, utf8 } from "./common.ts";
 import { readmePanel } from "./readme.ts";
 import { roadmapAct, roadmapSection } from "./roadmap.ts";
 import { usageCard } from "./usage.ts";
@@ -102,7 +102,7 @@ function queue(read: Overview, roadmapWaits: boolean): Tree[] {
     ...tabs.map((each) => button(`Review ${each.label}`, `waiting:${each.id}`)),
     ...(roadmapWaits ? [button("Review Roadmap", "waiting:roadmap")] : []),
   ];
-  return buttons.length === 0 ? [] : [heading("Proposals waiting for you"), row(...buttons)];
+  return buttons.length === 0 ? [] : [stack(heading("Proposals waiting for you"), row(...buttons))];
 }
 
 function refused(what: string, result: Result<unknown>): Tree {
@@ -110,7 +110,7 @@ function refused(what: string, result: Result<unknown>): Tree {
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
 }
 
-/** The Overview page of one project: its name, the four Overview tabs with their text,
+/** The Overview page of one project: the four Overview tabs with their text,
  * proposal and editor, and the setup facts. Inputs: the host and the project id. Output: the
  * page's tree. */
 export async function overviewPage(host: Host, id: string): Promise<Tree> {
@@ -121,7 +121,6 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
     reviewing = false;
     note = "";
   }
-  const name = await projectName(host, id);
   const read = await overview(host, id);
   const fields = await setup(host, id);
   const plan = await roadmapSection(host, id);
@@ -130,7 +129,6 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
   const file = selected === "readme" ? await readmePanel(host, id) : null;
   if (file !== null) shown = null;
   return stack(
-    heading(name === null ? "Project" : clean(name)),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
     row(...tabs),
     heading(current),
