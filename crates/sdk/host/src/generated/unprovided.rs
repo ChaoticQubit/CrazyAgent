@@ -1,8 +1,8 @@
 use sdk::Refusal;
 use sdk::generated::{
-    agents, context_rows, editor, events, exec, fs, git_publish, git_remote, landing, message_rows,
-    model_rows, model_store, net, process, programs, project_policy, project_rows, questions,
-    sandbox, secrets, service, settings, storage, update, workflow_graphs,
+    agents, context_rows, editor, events, exec, folders, fs, git_publish, git_remote, landing,
+    message_rows, model_rows, model_store, net, process, programs, project_policy, project_rows,
+    questions, sandbox, secrets, service, settings, storage, update, workflow_graphs,
 };
 
 use super::Providers;
@@ -387,6 +387,53 @@ impl exec::Provide for Unprovided {
     }
 
     fn stop(&self, _caller: &'static str, _run: sdk::generated::exec::Run) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+}
+
+impl folders::Provide for Unprovided {
+    fn files(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<sdk::generated::folders::FolderFile>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn read(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _path: alloc::string::String,
+        _from: u64,
+    ) -> Result<sdk::generated::folders::FilePart, Refusal> {
+        Err(unprovided())
+    }
+
+    fn found(
+        &self,
+        _caller: &'static str,
+    ) -> Result<alloc::vec::Vec<sdk::generated::folders::FoundFolder>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn drop(&self, _caller: &'static str, _id: alloc::string::String) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
+
+    fn shipped(
+        &self,
+        _caller: &'static str,
+        _name: alloc::string::String,
+    ) -> Result<alloc::string::String, Refusal> {
+        Err(unprovided())
+    }
+
+    fn keep_found(
+        &self,
+        _caller: &'static str,
+        _names: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::folders::KeptFolder>, Refusal> {
         Err(unprovided())
     }
 }
@@ -1229,6 +1276,7 @@ impl Providers<'static> {
         editor: &Unprovided,
         events: &Unprovided,
         exec: &Unprovided,
+        folders: &Unprovided,
         fs: &Unprovided,
         git_publish: &Unprovided,
         git_remote: &Unprovided,

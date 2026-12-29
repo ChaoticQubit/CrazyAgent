@@ -46,6 +46,7 @@ fn settings_only(settings: &CountingProvider) -> Providers<'_> {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         message_rows: &crate::tests::NoMessageRows,
         model_rows: &UNUSED_MODEL_ROWS,

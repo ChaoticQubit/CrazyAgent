@@ -1,6 +1,7 @@
 use super::{Dispatch, Phase};
 use crate::daemon::requests::refused;
 use crate::github_worker;
+use crate::sdk_folders;
 use crate::sdk_fs::FsCaps;
 use bus_gateway::{Confirmed, Gateway, Switches};
 use kernel_storage::fs_home::home::{self, PendingHome};
@@ -28,8 +29,8 @@ const MOVE_HOME: &str = "projects.move_home";
 const END_MOVE: &str = "projects.end_move";
 
 /// What the owner picked, by the request that carries it: the first projects folder, a new
-/// folder in it, a place to move it to, the end of a move that will not run, or a folder to
-/// copy in or to keep where it is.
+/// folder in it, a place to move it to, the end of a move that will not run, a folder to
+/// copy in or to keep where it is, or one the app keeps its own copy of.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Picking {
@@ -41,6 +42,7 @@ pub enum Picking {
     KeepPlace,
     PlanTrash,
     Trash,
+    KeepFolder,
 }
 
 impl Picking {
@@ -50,6 +52,7 @@ impl Picking {
             Self::SetHome | Self::NewFolder | Self::CopyIn | Self::KeepPlace => "projects.write",
             Self::PlanTrash | Self::Trash => "projects.remove",
             Self::MoveHome | Self::DropMove => "projects.move",
+            Self::KeepFolder => "folders.write",
         }
     }
 }
@@ -250,6 +253,26 @@ impl Dispatch {
         }
     }
 
+    /// Keeps the app's own copy of a picked folder. Input: the picked path. Output:
+    /// `{"done":true,"folder":"<id>"}`, or the refusal.
+    fn keep_folder(&self, value: &str) -> Vec<u8> {
+        let kept = safe_folder(value, &self.state_root)
+            .map_err(|code| match code {
+                "projects_home_unsafe" => "folders_unsafe",
+                _ => "folders_not_folder",
+            })
+            .and_then(|folder| sdk_folders::keep(&self.state_root, &folder));
+        match kept {
+            Ok(id) => serde_json::json!({ "done": true, "folder": id })
+                .to_string()
+                .into_bytes(),
+            Err(code) => {
+                eprintln!("folders_keep_refused code={code}");
+                refused(code)
+            }
+        }
+    }
+
     /// Serves one owner pick. Inputs: what was picked and its path or name, empty for a drop.
     /// Output: `{"done":true}`, `{"pick":"<id>"}` for a planned move, or `{"refused":".."}`.
     pub fn pick(&self, picking: Picking, value: &str) -> Vec<u8> {
@@ -258,6 +281,9 @@ impl Dispatch {
         }
         if picking == Picking::KeepPlace {
             return self.keep_place(value);
+        }
+        if picking == Picking::KeepFolder {
+            return self.keep_folder(value);
         }
         if picking == Picking::PlanTrash {
             return self.plan_trash(value);
@@ -273,7 +299,11 @@ impl Dispatch {
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         let done = match picking {
-            Picking::CopyIn | Picking::KeepPlace | Picking::PlanTrash | Picking::Trash => {
+            Picking::CopyIn
+            | Picking::KeepPlace
+            | Picking::KeepFolder
+            | Picking::PlanTrash
+            | Picking::Trash => {
                 unreachable!("answered above")
             }
             Picking::SetHome => set_home(&mut db, &self.state_root, value).map(|()| None),

@@ -8,6 +8,7 @@ import * as context_rows from "./context_rows.ts";
 import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as exec from "./exec.ts";
+import * as folders from "./folders.ts";
 import * as fs from "./fs.ts";
 import * as git_publish from "./git_publish.ts";
 import * as git_remote from "./git_remote.ts";
@@ -45,6 +46,7 @@ export {
   editor,
   events,
   exec,
+  folders,
   fs,
   git_publish,
   git_remote,
@@ -174,6 +176,12 @@ export const CAPABILITIES: readonly Capability[] = [
   exec.WRITE,
   exec.RESIZE,
   exec.STOP,
+  folders.FILES,
+  folders.READ,
+  folders.FOUND,
+  folders.DROP,
+  folders.SHIPPED,
+  folders.KEEP_FOUND,
   fs.WATCH_HOME,
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,

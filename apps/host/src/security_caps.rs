@@ -2,8 +2,8 @@ use kernel_security::error::StoreError;
 use kernel_security::net as kernel_net;
 use kernel_security::secrets::Secrets;
 use sdk::generated::{
-    agents, context_rows, editor, events, fs, landing, message_rows, model_rows, project_policy,
-    project_rows, questions, sandbox, service, update, workflow_graphs,
+    agents, context_rows, editor, events, folders, fs, landing, message_rows, model_rows,
+    project_policy, project_rows, questions, sandbox, service, update, workflow_graphs,
 };
 use sdk::secrets::Secret;
 use sdk::settings::{NotifySettings, QuitSettings};
@@ -324,6 +324,42 @@ impl service::Provide for Absent {
     }
 
     fn uninstall(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(absent())
+    }
+}
+
+impl folders::Provide for Absent {
+    fn files(&self, _: &'static str, _: String) -> Result<Vec<folders::FolderFile>, Refusal> {
+        Err(absent())
+    }
+
+    fn read(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: u64,
+    ) -> Result<folders::FilePart, Refusal> {
+        Err(absent())
+    }
+
+    fn found(&self, _: &'static str) -> Result<Vec<folders::FoundFolder>, Refusal> {
+        Err(absent())
+    }
+
+    fn drop(&self, _: &'static str, _: String) -> Result<bool, Refusal> {
+        Err(absent())
+    }
+
+    fn shipped(&self, _: &'static str, _: String) -> Result<String, Refusal> {
+        Err(absent())
+    }
+
+    fn keep_found(
+        &self,
+        _: &'static str,
+        _: Vec<String>,
+    ) -> Result<Vec<folders::KeptFolder>, Refusal> {
         Err(absent())
     }
 }

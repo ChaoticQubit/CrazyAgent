@@ -145,6 +145,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "app_settings.switch_plugin",
         "app_settings.trust_plugin",
         "app_settings.unlock_essential",
+        "folders.keep_found",
         "github.clone",
         "github.publish_approve",
         "harness.sign_in",

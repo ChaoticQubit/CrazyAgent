@@ -887,6 +887,7 @@ dependencies = [
  "crazyagent-plugin-harnesses",
  "crazyagent-plugin-installers",
  "crazyagent-plugin-model-access",
+ "crazyagent-plugin-packs",
  "crazyagent-plugin-projects",
  "crazyagent-plugin-workflow",
  "crazyagent-sdk",
@@ -1179,6 +1180,14 @@ dependencies = [
 
 [[package]]
 name = "crazyagent-plugin-model-access"
+version = "2.5.0"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
+name = "crazyagent-plugin-packs"
 version = "2.5.0"
 dependencies = [
  "crazyagent-plugin-check",

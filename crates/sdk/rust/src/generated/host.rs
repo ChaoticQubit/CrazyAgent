@@ -1,8 +1,8 @@
 use super::{
-    agent_desk, agents, app_settings, context, context_rows, editor, events, exec, fs, git_publish,
-    git_remote, github, harness, installer, landing, message_rows, model, model_rows, model_store,
-    net, process, programs, project_policy, project_rows, projects, questions, sandbox, secrets,
-    service, settings, setup, storage, update, workflow, workflow_graphs,
+    agent_desk, agents, app_settings, context, context_rows, editor, events, exec, folders, fs,
+    git_publish, git_remote, github, harness, installer, landing, message_rows, model, model_rows,
+    model_store, net, process, programs, project_policy, project_rows, projects, questions,
+    sandbox, secrets, service, settings, setup, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -556,6 +556,38 @@ pub trait Host {
 
     /// Calls exec.stop (exec.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn exec_stop(&self, run: exec::Run) -> Result<(), Refusal>;
+
+    /// Calls folders.files (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_files(
+        &self,
+        id: alloc::string::String,
+    ) -> Result<alloc::vec::Vec<folders::FolderFile>, Refusal>;
+
+    /// Calls folders.read (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_read(
+        &self,
+        id: alloc::string::String,
+        path: alloc::string::String,
+        from: u64,
+    ) -> Result<folders::FilePart, Refusal>;
+
+    /// Calls folders.found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_found(&self) -> Result<alloc::vec::Vec<folders::FoundFolder>, Refusal>;
+
+    /// Calls folders.drop (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_drop(&self, id: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls folders.shipped (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_shipped(
+        &self,
+        name: alloc::string::String,
+    ) -> Result<alloc::string::String, Refusal>;
+
+    /// Calls folders.keep_found (folders.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn folders_keep_found(
+        &self,
+        names: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<folders::KeptFolder>, Refusal>;
 
     /// Calls fs.watch_home (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_watch_home(

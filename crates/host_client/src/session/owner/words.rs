@@ -82,6 +82,8 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["id" "Plugin", "sha256" "Fingerprint"];
     "app_settings.unlock_essential" "Change the lock on essential plugins"
         "Decides whether the plugins the app needs can be turned off." ["on" "Turning them off"];
+    "folders.keep_found" "Copy skills from your other coding tools"
+        "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
@@ -149,6 +151,8 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The folder you pick is copied into your projects folder." [];
     "owner.add_folder_in_place" "Add a folder as a project"
         "The folder you pick becomes a project where it is." [];
+    "owner.keep_folder" "Keep a copy of a folder"
+        "The app keeps its own copy of the folder you pick." [];
     "owner.trash_project" "Move a project's folder to the Trash"
         "The folder below and everything in it goes to the Trash." [];
 ];
