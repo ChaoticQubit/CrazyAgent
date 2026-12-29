@@ -157,21 +157,18 @@ fn went_down(now: Option<i64>, before: Option<i64>) -> bool {
     now.zip(before).is_some_and(|(now, before)| now < before)
 }
 
-/// A fresh attempt key, a version 4 UUID.
+/// A fresh attempt key: 122 random bits written as a version 4 UUID.
 fn key() -> Option<String> {
-    let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).ok()?;
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Some(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
+    let mut random = [0_u8; 16];
+    getrandom::fill(&mut random).ok()?;
+    let marks: u128 = (0xF << 76) | (0x3 << 62);
+    let version_and_variant: u128 = (0x4 << 76) | (0x2 << 62);
+    let bits = u128::from_be_bytes(random) & !marks | version_and_variant;
+    let mut text = format!("{bits:032x}");
+    for at in [20, 16, 12, 8] {
+        text.insert(at, '-');
+    }
+    Some(text)
 }
 
 /// Queues the owner's use of one reset: a new attempt, or the open one again with its own key.
@@ -434,24 +431,20 @@ pub(super) fn consume(
     }
 }
 
-/// The outcome a consume reply names, in either case style. Input: the body.
+/// The definite answers a consume reply may give.
+const OUTCOMES: [&str; 4] = ["reset", "nothing_to_reset", "no_credit", "already_redeemed"];
+
+/// The definite answer a consume reply names, whatever its letter case or word joins. Input:
+/// the body. Output: it, none for anything else.
 fn word(body: &[u8]) -> Option<&'static str> {
-    let value: Value = serde_json::from_slice(body).ok()?;
-    let word = ["outcome", "result", "status"]
-        .iter()
-        .find_map(|name| value.get(name)?.as_str())?;
-    let squashed: String = word
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|letter| letter.to_ascii_lowercase())
-        .collect();
-    match squashed.as_str() {
-        "reset" => Some("reset"),
-        "nothingtoreset" => Some("nothing_to_reset"),
-        "nocredit" => Some("no_credit"),
-        "alreadyredeemed" => Some("already_redeemed"),
-        _ => None,
-    }
+    let reply: Value = serde_json::from_slice(body).ok()?;
+    let said = ["outcome", "result", "status"]
+        .into_iter()
+        .find_map(|field| reply[field].as_str())?
+        .replace('_', "");
+    OUTCOMES
+        .into_iter()
+        .find(|outcome| outcome.replace('_', "").eq_ignore_ascii_case(&said))
 }
 
 /// Records what a sent attempt got and asks for its account to be read again. A definite word
