@@ -21,23 +21,23 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use address::TARGET_BYTES_MAX;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use connections::CONNECTIONS_MAX;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use forward::{CURL, upstream_command, upstream_config};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use ports::{closing_bound, first_bound};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use reply::relay_reply;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use request::{BODY_BYTES_MAX, HEADER_BYTES_MAX, HEADERS_MAX, LINE_BYTES_MAX};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::io::{Read, Write};
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::net::SocketAddr;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use std::path::{Path, PathBuf};
 
 /// The refusal when the relay cannot start.
