@@ -217,6 +217,7 @@ fn secrets_not_granted(name: &'static str) -> Refusal {
 }
 
 mod agents_absent;
+mod project_policy_absent;
 mod wire_call;
 
 #[test]
@@ -1020,44 +1021,7 @@ fn each_none_provider_answers_provider_absent() {
         )
         .map(drop),
     );
-    seen(
-        sdk::generated::project_policy::Provide::get(none.project_policy, "plugin", String::new())
-            .map(drop),
-    );
-    seen(
-        sdk::generated::project_policy::Provide::instruction_file(
-            none.project_policy,
-            "plugin",
-            String::new(),
-            String::new(),
-        )
-        .map(drop),
-    );
-    seen(
-        sdk::generated::project_policy::Provide::save_full_access(
-            none.project_policy,
-            "plugin",
-            String::new(),
-            String::new(),
-            String::new(),
-            Vec::new(),
-            Vec::new(),
-            0,
-        )
-        .map(drop),
-    );
-    seen(
-        sdk::generated::project_policy::Provide::save(
-            none.project_policy,
-            "plugin",
-            String::new(),
-            None,
-            Vec::new(),
-            Vec::new(),
-            0,
-        )
-        .map(drop),
-    );
+    project_policy_absent::calls(&none, &seen);
     seen(sdk::generated::events::Provide::read(none.events, "plugin", 0, Vec::new()).map(drop));
     seen(sdk::generated::programs::Provide::find(none.programs, "plugin", String::new()).map(drop));
     seen(sdk::generated::programs::Provide::pin(none.programs, "plugin", String::new()).map(drop));
@@ -1493,5 +1457,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 131);
+    assert_eq!(kernel, 133);
 }
