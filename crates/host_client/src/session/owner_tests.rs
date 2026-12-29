@@ -7,7 +7,7 @@ use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 /// A length past anything the sheet once cut.
@@ -548,9 +548,15 @@ fn naming(request: &Value) -> Reply {
         (Some("call"), "model.profile") if request["input"].to_string().contains('3') => {
             Reply::Say(r#"{"output":{"account":"3","name":"Home","provider_name":"ChatGPT"}}"#)
         }
-        (Some("call"), "model.resets") => Reply::Say(
-            r#"{"output":{"items":[{"account":"3","count":2},{"account":"9","count":null}]}}"#,
-        ),
+        (Some("call"), "model.resets") => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+            let used = json!({
+                "account": "4", "count": 1, "state": "settled", "outcome": "reset",
+                "origin": "auto", "settled_ms": now.as_millis().to_string()
+            });
+            let items = json!([{"account":"3","count":2}, {"account":"9","count":null}, used]);
+            Reply::Text(json!({ "output": { "items": items } }).to_string())
+        }
         (Some("call"), "model.profile") => {
             Reply::Say(r#"{"refusal":{"kind":"rejected","code":"account_not_found"}}"#)
         }
@@ -648,6 +654,10 @@ fn the_sheet_for_a_free_reset_names_the_account_and_what_is_used() {
                 ["What is used", "1 free reset of the 2 this account holds"]
             ])
         );
+        let ask = asked("model.spend_reset", json!({ "account": "4" })).await;
+        let lately =
+            "CrazyAgent used one on its own less than a minute ago. This would be a second one";
+        assert_eq!(ask["rows"][2], json!(["Just used", lately]));
         let ask = asked("model.spend_reset", json!({ "account": "9" })).await;
         assert_eq!(
             ask["rows"],
@@ -681,6 +691,42 @@ fn the_sheet_for_a_free_reset_names_the_account_and_what_is_used() {
             );
         }
     });
+}
+
+#[test]
+fn the_sheet_for_a_free_reset_says_when_one_was_used_within_the_hour() {
+    let used = |changed: Value| {
+        let mut item = json!({
+            "account": "3", "count": 2, "state": "settled", "outcome": "reset",
+            "origin": "auto", "settled_ms": "1000000"
+        });
+        for (key, value) in changed.as_object().unwrap() {
+            item[key] = value.clone();
+        }
+        super::words::used_lately(&item, 1_000_000 + 5 * 60_000)
+    };
+    let own = "CrazyAgent used one on its own 5 minutes ago. This would be a second one";
+    assert_eq!(used(json!({})).as_deref(), Some(own));
+    assert_eq!(
+        used(json!({ "origin": "confirmed" })).as_deref(),
+        Some("You used one 5 minutes ago. This would be a second one")
+    );
+    assert_eq!(
+        used(json!({ "settled_ms": "1240000" })).as_deref(),
+        Some("CrazyAgent used one on its own 1 minute ago. This would be a second one")
+    );
+    for other in [
+        json!({ "outcome": "usage_rate_limited" }),
+        json!({ "state": "unknown", "outcome": null }),
+        json!({ "settled_ms": null }),
+    ] {
+        assert_eq!(used(other.clone()), None, "{other}");
+    }
+    let item = json!({ "state": "settled", "outcome": "reset", "settled_ms": "1000000" });
+    assert_eq!(
+        super::words::used_lately(&item, 1_000_000 + 61 * 60_000),
+        None
+    );
 }
 
 #[test]

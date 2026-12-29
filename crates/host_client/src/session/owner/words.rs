@@ -3,7 +3,7 @@ use super::{Phase, Session};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
 use kernel_plugin_host::shipped;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 
 /// How long all the lookups that name what a sheet is about may take together.
@@ -258,6 +258,36 @@ fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, v
     }
 }
 
+/// The answers after which a free reset was used or may have been.
+const RESET_USED: [&str; 4] = [
+    "reset",
+    "already_redeemed",
+    "usage_reset_likely_used",
+    "usage_spend_signed_out_unknown",
+];
+
+/// What the sheet for a free reset says when the account's last one is under an hour old.
+/// Inputs: the account's row of `model.resets` and the time. Output: it, none for an older,
+/// open or unused one.
+pub(super) fn used_lately(item: &Value, now_ms: u64) -> Option<String> {
+    let ended: u64 = item["settled_ms"].as_str()?.parse().ok()?;
+    let minutes = now_ms.saturating_sub(ended) / 60_000;
+    let used = item["state"] == "settled" && RESET_USED.contains(&item["outcome"].as_str()?);
+    if !used || minutes >= 60 {
+        return None;
+    }
+    let who = match item["origin"] == "auto" {
+        true => "CrazyAgent used one on its own",
+        false => "You used one",
+    };
+    let when = match minutes {
+        0 => "less than a minute".to_owned(),
+        1 => "1 minute".to_owned(),
+        more => format!("{more} minutes"),
+    };
+    Some(format!("{who} {when} ago. This would be a second one"))
+}
+
 /// The item of a reply's list with this id, as a number or a text.
 fn item<'a>(reply: &'a Value, id: &Value) -> Option<&'a Value> {
     reply["items"]
@@ -419,8 +449,8 @@ impl Session {
         Some(vec![("Project", name), ("Workflow", workflow)])
     }
 
-    /// The rows for a free reset: the account by the name the host holds and how many
-    /// resets it holds. Inputs: when naming ends and the account.
+    /// The rows for a free reset: the account by the name the host holds, how many resets it
+    /// holds and whether one was used within the hour. Inputs: when naming ends and the account.
     async fn reset_rows(&self, until: Instant, account: &Value) -> Vec<(&'static str, String)> {
         let named = json!({ "account": account });
         let profile = self.held(until, "usage-ui", "model.profile", named).await;
@@ -433,22 +463,22 @@ impl Session {
         let resets = self
             .held(until, "usage-ui", "model.resets", json!({}))
             .await;
-        let count = resets.as_ref().and_then(|list| {
+        let held = resets.as_ref().and_then(|list| {
             let items = list["items"].as_array()?;
-            let item = items.iter().find(|item| item["account"] == *account)?;
-            item["count"].as_u64()
+            items.iter().find(|item| item["account"] == *account)
         });
+        let count = held.and_then(|item| item["count"].as_u64());
         let used = match count {
             Some(count) => format!("1 free reset of the {count} this account holds"),
             None => "1 free reset. How many it holds is not known".to_owned(),
         };
-        vec![
-            (
-                "Account",
-                name.unwrap_or_else(|| format!("Account number {number}")),
-            ),
-            ("What is used", used),
-        ]
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        let now_ms = now.map_or(0, |since| since.as_millis() as u64);
+        let before = held.and_then(|item| used_lately(item, now_ms));
+        let name = name.unwrap_or_else(|| format!("Account number {number}"));
+        let mut rows = vec![("Account", name), ("What is used", used)];
+        rows.extend(before.map(|words| ("Just used", words)));
+        rows
     }
 
     /// The sheet's rows for one call. A project, agent, question or run is named as the host

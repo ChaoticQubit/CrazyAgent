@@ -1521,6 +1521,7 @@ const ENDED                                   = {
   usage_reading_old: "The limits were not read lately enough, so nothing was sent.",
   usage_spend_signed_out: "The account signed out before the request left, so no reset was used.",
   usage_spend_signed_out_unknown: "The account signed out before the provider answered, so it is not known whether a reset was used.",
+  usage_reset_just_used: "A free reset had just been used for this pool, so no second one was.",
   usage_pool_open: "The pool was no longer at its limit, so no reset was used.",
 };
 const REFUSED                                   = {
@@ -1530,6 +1531,9 @@ const REFUSED                                   = {
   usage_no_reset: "This account holds no free reset.",
   usage_reset_likely_used: LIKELY_USED,
 };
+const USED = ["reset", "already_redeemed", "usage_reset_likely_used", "usage_spend_signed_out_unknown"];
+const SECOND = "One was used within the last hour, so this would be a second.";
+const HOUR_MS = 3_600_000;
 const DECLINED = ["owner_declined", "confirm_refused", "capability_needs_owner"];
 
 let notice = "";
@@ -1569,13 +1573,18 @@ function attemptLines(held               , now        )         {
   ];
 }
 
-function use(account        , held               , confirm        )         {
+function second(held               , now        )         {
+  const lately = held.settled_ms !== null && now - Number(held.settled_ms) < HOUR_MS;
+  return held.state === "settled" && lately && USED.includes(held.outcome ?? "") ? [text(SECOND, "muted")] : [];
+}
+
+function use(account        , held               , confirm        , now        )         {
   if (confirm === "off") return held.count === 0 ? [] : [text("Using free resets is off.", "muted")];
   const out = held.state === "queued" || held.state === "sent";
   if (!held.ready || out || !actionable(account)) return [];
   const label = held.state === "unknown" ? "Try the same request again" : "Use a free reset";
   const how = confirm === "one_click" ? "now" : "ask";
-  return [row(button(label, `reset:${how}:${account}`, [], { icon: "zap" }))];
+  return [...second(held, now), row(button(label, `reset:${how}:${account}`, [], { icon: "zap" }))];
 }
 
 const atLimit = (account         )          =>
@@ -1604,7 +1613,7 @@ function resetLines(account         , all        , now        )         {
     const count = unread ? "Free resets: not read. Settings, Pools turns reading on." : countLine(held, now);
     return [text(count, "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
   }
-  return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm)];
+  return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm, now)];
 }
 
 async function resetsAct(host      , id        )                {
@@ -1990,7 +1999,7 @@ const CONFIRM_HELP                                   = {
 const ALL_LIMITED_HELP                                   = {
   notice: "When every account in a pool is at its limit, Pools names the accounts that hold a free reset.",
   no_hint: "Nothing is shown when every account in a pool is at its limit.",
-  auto_spend: "When every account in a pool is at its limit, CrazyAgent uses one free reset on its own: at most once an hour per pool, once per limit window per account, and only on a fresh count.",
+  auto_spend: "When every account in a pool is at its limit, CrazyAgent uses one free reset on its own: at most once an hour per pool, once per limit window per account, and only on a fresh count. A reset you use yourself counts too.",
 };
 const TERMS = "Anthropic may treat this as against its terms, and the risk falls on your Claude accounts.";
 const SOURCE_HELP                                   = {
