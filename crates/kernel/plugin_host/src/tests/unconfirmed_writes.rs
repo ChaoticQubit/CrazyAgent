@@ -140,7 +140,7 @@ fn a_ui_write_on_a_stem_with_confirmed_verbs_is_confirmed_or_listed_with_its_rea
 
 #[test]
 fn a_ui_manifest_gets_the_github_sign_in_and_nothing_else_that_writes() {
-    for word in ["github.write", "github.drain"] {
+    for word in ["github.publish", "github.write", "github.drain"] {
         assert_eq!(ui_held(word), Err("plugin_manifest_not_allowed"), "{word}");
     }
     let mut account: Vec<&str> = PERMISSIONS

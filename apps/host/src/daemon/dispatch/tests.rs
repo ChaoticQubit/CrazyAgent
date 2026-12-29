@@ -955,8 +955,8 @@ fn github_grants() -> &'static Grants {
                     &[
                         "github.account",
                         "github.clone",
+                        "github.publish",
                         "github.read",
-                        "github.write",
                     ],
                 ),
             ],
@@ -1015,7 +1015,8 @@ fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
         "screen",
         Phase::Act,
         "github.publish_approve",
-        r#"{"project":"p","full_name":"o/n","is_private":true,"lines":".env*\n*.pem"}"#,
+        r#"{"project":"p","account":"o","full_name":"o/n","is_private":true,"description":"",
+            "docs":false,"sends":"","older":[],"older_count":0,"lines":".env*\n*.pem"}"#,
     );
     assert_eq!(
         approve["refusal"]["code"], "capability_needs_owner",

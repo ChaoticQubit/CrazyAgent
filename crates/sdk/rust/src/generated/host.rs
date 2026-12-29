@@ -686,6 +686,9 @@ pub trait Host {
     /// Calls github.owners (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_owners(&self) -> Result<github::OwnerList, Refusal>;
 
+    /// Calls github.owners_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_owners_load(&self) -> Result<(), Refusal>;
+
     /// Calls github.publish_start (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_publish_start(
         &self,
@@ -700,8 +703,14 @@ pub trait Host {
     fn github_publish_approve(
         &self,
         project: alloc::string::String,
+        account: alloc::string::String,
         full_name: alloc::string::String,
         is_private: bool,
+        description: alloc::string::String,
+        docs: bool,
+        sends: alloc::string::String,
+        older: alloc::vec::Vec<alloc::string::String>,
+        older_count: u32,
         lines: alloc::string::String,
     ) -> Result<(), Refusal>;
 
@@ -724,6 +733,9 @@ pub trait Host {
     /// Calls github.prompt (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_prompt(&self, project: alloc::string::String) -> Result<bool, Refusal>;
 
+    /// Calls github.prompt_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_prompt_load(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls github.answer_prompt (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_answer_prompt(
         &self,
@@ -742,6 +754,9 @@ pub trait Host {
 
     /// Calls github.rules (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_rules(&self, project: alloc::string::String) -> Result<github::RuleReport, Refusal>;
+
+    /// Calls github.rules_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_rules_load(&self, project: alloc::string::String) -> Result<(), Refusal>;
 
     /// Calls github.set_rule (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_set_rule(

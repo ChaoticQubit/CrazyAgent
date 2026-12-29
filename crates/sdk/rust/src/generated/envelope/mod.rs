@@ -838,6 +838,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_input::<github::OwnersInput>(input)?.into_parts();
             crate::wire::call_output(host.github_owners().map(github::OwnersOutput::from))
         }
+        "github.owners_load" => {
+            crate::wire::call_input::<github::OwnersLoadInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.github_owners_load()
+                    .map(github::OwnersLoadOutput::from),
+            )
+        }
         "github.publish_start" => {
             let (p0, p1) =
                 crate::wire::call_input::<github::PublishStartInput>(input)?.into_parts();
@@ -851,10 +858,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.github_publish(p0).map(github::PublishOutput::from))
         }
         "github.publish_approve" => {
-            let (p0, p1, p2, p3) =
+            let (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9) =
                 crate::wire::call_input::<github::PublishApproveInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.github_publish_approve(p0, p1, p2, p3)
+                host.github_publish_approve(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9)
                     .map(github::PublishApproveOutput::from),
             )
         }
@@ -892,6 +899,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<github::PromptInput>(input)?.into_parts();
             crate::wire::call_output(host.github_prompt(p0).map(github::PromptOutput::from))
         }
+        "github.prompt_load" => {
+            let (p0,) = crate::wire::call_input::<github::PromptLoadInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.github_prompt_load(p0)
+                    .map(github::PromptLoadOutput::from),
+            )
+        }
         "github.answer_prompt" => {
             let (p0, p1) =
                 crate::wire::call_input::<github::AnswerPromptInput>(input)?.into_parts();
@@ -914,6 +928,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "github.rules" => {
             let (p0,) = crate::wire::call_input::<github::RulesInput>(input)?.into_parts();
             crate::wire::call_output(host.github_rules(p0).map(github::RulesOutput::from))
+        }
+        "github.rules_load" => {
+            let (p0,) = crate::wire::call_input::<github::RulesLoadInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.github_rules_load(p0)
+                    .map(github::RulesLoadOutput::from),
+            )
         }
         "github.set_rule" => {
             let (p0, p1, p2) = crate::wire::call_input::<github::SetRuleInput>(input)?.into_parts();
@@ -2088,6 +2109,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "github.clone" => Some(&super::github::CLONE),
         "github.clone_status" => Some(&super::github::CLONE_STATUS),
         "github.owners" => Some(&super::github::OWNERS),
+        "github.owners_load" => Some(&super::github::OWNERS_LOAD),
         "github.publish_start" => Some(&super::github::PUBLISH_START),
         "github.publish" => Some(&super::github::PUBLISH),
         "github.publish_approve" => Some(&super::github::PUBLISH_APPROVE),
@@ -2096,10 +2118,12 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "github.publish_continue" => Some(&super::github::PUBLISH_CONTINUE),
         "github.publish_discard" => Some(&super::github::PUBLISH_DISCARD),
         "github.prompt" => Some(&super::github::PROMPT),
+        "github.prompt_load" => Some(&super::github::PROMPT_LOAD),
         "github.answer_prompt" => Some(&super::github::ANSWER_PROMPT),
         "github.defaults" => Some(&super::github::DEFAULTS),
         "github.save_defaults" => Some(&super::github::SAVE_DEFAULTS),
         "github.rules" => Some(&super::github::RULES),
+        "github.rules_load" => Some(&super::github::RULES_LOAD),
         "github.set_rule" => Some(&super::github::SET_RULE),
         "github.take" => Some(&super::github::TAKE),
         "github.run" => Some(&super::github::RUN),

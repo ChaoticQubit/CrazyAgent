@@ -771,6 +771,12 @@ impl github::Serve for Unserved {
         })
     }
 
+    fn owners_load(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn publish_start(
         &self,
         _host: &dyn sdk::Host,
@@ -799,8 +805,14 @@ impl github::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _project: alloc::string::String,
+        _account: alloc::string::String,
         _full_name: alloc::string::String,
         _is_private: bool,
+        _description: alloc::string::String,
+        _docs: bool,
+        _sends: alloc::string::String,
+        _older: alloc::vec::Vec<alloc::string::String>,
+        _older_count: u32,
         _lines: alloc::string::String,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
@@ -864,6 +876,17 @@ impl github::Serve for Unserved {
         })
     }
 
+    fn prompt_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn answer_prompt(
         &self,
         _host: &dyn sdk::Host,
@@ -903,6 +926,17 @@ impl github::Serve for Unserved {
         _caller: &'static str,
         _project: alloc::string::String,
     ) -> Result<sdk::generated::github::RuleReport, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn rules_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
         })
@@ -4574,6 +4608,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls github.owners_load (github.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_owners_load(&self) -> Result<(), Refusal> {
+        self.caller.serve(
+            &github::OWNERS_LOAD,
+            (),
+            |_| github::check_owners_load_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.github.owners_load(&host, self.caller.plugin())
+            },
+            github::check_owners_load_output,
+        )
+    }
+
     /// Calls github.publish_start (github.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn github_publish_start(
@@ -4628,17 +4681,68 @@ impl sdk::Host for Bound<'_, '_> {
     fn github_publish_approve(
         &self,
         project: alloc::string::String,
+        account: alloc::string::String,
         full_name: alloc::string::String,
         is_private: bool,
+        description: alloc::string::String,
+        docs: bool,
+        sends: alloc::string::String,
+        older: alloc::vec::Vec<alloc::string::String>,
+        older_count: u32,
         lines: alloc::string::String,
     ) -> Result<(), Refusal> {
         self.caller.serve(
             &github::PUBLISH_APPROVE,
-            (project, full_name, is_private, lines),
-            |(project, full_name, is_private, lines)| {
-                github::check_publish_approve_input(project, full_name, is_private, lines)
+            (
+                project,
+                account,
+                full_name,
+                is_private,
+                description,
+                docs,
+                sends,
+                older,
+                older_count,
+                lines,
+            ),
+            |(
+                project,
+                account,
+                full_name,
+                is_private,
+                description,
+                docs,
+                sends,
+                older,
+                older_count,
+                lines,
+            )| {
+                github::check_publish_approve_input(
+                    project,
+                    account,
+                    full_name,
+                    is_private,
+                    description,
+                    docs,
+                    sends,
+                    older,
+                    older_count,
+                    lines,
+                )
             },
-            |provider, (project, full_name, is_private, lines)| {
+            |provider,
+             (
+                project,
+                account,
+                full_name,
+                is_private,
+                description,
+                docs,
+                sends,
+                older,
+                older_count,
+                lines,
+            )| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -4648,8 +4752,14 @@ impl sdk::Host for Bound<'_, '_> {
                     &host,
                     self.caller.plugin(),
                     project,
+                    account,
                     full_name,
                     is_private,
+                    description,
+                    docs,
+                    sends,
+                    older,
+                    older_count,
                     lines,
                 )
             },
@@ -4766,6 +4876,27 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls github.prompt_load (github.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_prompt_load(&self, project: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &github::PROMPT_LOAD,
+            project,
+            |project| github::check_prompt_load_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .github
+                    .prompt_load(&host, self.caller.plugin(), project)
+            },
+            github::check_prompt_load_output,
+        )
+    }
+
     /// Calls github.answer_prompt (github.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn github_answer_prompt(
@@ -4857,6 +4988,27 @@ impl sdk::Host for Bound<'_, '_> {
                     .rules(&host, self.caller.plugin(), project)
             },
             github::check_rules_output,
+        )
+    }
+
+    /// Calls github.rules_load (github.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_rules_load(&self, project: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &github::RULES_LOAD,
+            project,
+            |project| github::check_rules_load_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .github
+                    .rules_load(&host, self.caller.plugin(), project)
+            },
+            github::check_rules_load_output,
         )
     }
 

@@ -196,6 +196,11 @@ impl Serve for Github {
         answer(&[])
     }
 
+    /// Serves github.owners_load. Output: the refusal of [`answer`].
+    fn owners_load(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        answer(&[])
+    }
+
     /// Serves github.publish_start. Output: the refusal of [`answer`].
     fn publish_start(
         &self,
@@ -228,13 +233,22 @@ impl Serve for Github {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
+        account: String,
         full_name: String,
         _is_private: bool,
+        description: String,
+        _docs: bool,
+        _sends: String,
+        older: Vec<String>,
+        _older_count: u32,
         lines: String,
     ) -> Result<(), Refusal> {
         answer(&[
             Input::Text(&project, PROJECT_BYTES_MAX),
+            Input::Text(&account, OWNER_BYTES_MAX),
             Input::Text(&full_name, FULL_NAME_BYTES_MAX),
+            Input::Text(&description, DESCRIPTION_BYTES_MAX),
+            Input::List(&older, FINDINGS_MAX, PATH_BYTES_MAX),
             Input::Lines(&lines),
         ])
     }
@@ -293,6 +307,16 @@ impl Serve for Github {
         answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
     }
 
+    /// Serves github.prompt_load. Output: the refusal of [`answer`].
+    fn prompt_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<(), Refusal> {
+        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+    }
+
     /// Serves github.answer_prompt. Output: the refusal of [`answer`].
     fn answer_prompt(
         &self,
@@ -331,6 +355,16 @@ impl Serve for Github {
         _caller: &'static str,
         project: String,
     ) -> Result<RuleReport, Refusal> {
+        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+    }
+
+    /// Serves github.rules_load. Output: the refusal of [`answer`].
+    fn rules_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<(), Refusal> {
         answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
     }
 
