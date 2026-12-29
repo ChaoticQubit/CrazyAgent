@@ -384,6 +384,8 @@ jobs:
       - name: Install IDE extension dependencies
         working-directory: apps/ide-extension
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check the IDE extension's committed build
+        run: make extension-check
       - name: Install rcli source dependencies
         working-directory: .local-state/tools/rcli-source
         run: bun install --frozen-lockfile --ignore-scripts
