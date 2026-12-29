@@ -1,0 +1,24 @@
+type Local { repository: bool, history: bool, branch: option<text>, remote: option<text>, gitignore: bytes, workflows: bool }
+type Finding { path: text, line: u32, kind: text }
+type Scan { findings: list<Finding>, more: bool }
+type Committed { branch: text, commit: text }
+capability git_publish.inspect(project: text) -> Local
+  tier: kernel
+  needs: git_publish.read
+  access: read
+  words: "Read whether a project is a git repository and what it ignores"
+capability git_publish.scan(project: text, written: list<text>) -> Scan
+  tier: kernel
+  needs: git_publish.read
+  access: read
+  words: "Look through the files a publish would send for secrets"
+capability git_publish.prepare(project: text, lines: text, docs: bool, dependabot: bool, security: bool) -> list<text>
+  tier: kernel
+  needs: git_publish.write
+  access: write
+  words: "Write the ignore and repository files a publish needs into a project"
+capability git_publish.commit(project: text, written: list<text>, login: text, user_id: u64) -> Committed
+  tier: kernel
+  needs: git_publish.write
+  access: write
+  words: "Commit only a publish you approved; anything else is refused"

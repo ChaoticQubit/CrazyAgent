@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { FRONTEND, PLACES, checkPlaces, setup, where, withClass } from "./frame-support.mjs";
 
-const { PROJECT_TAB_ORDER } = await import(new URL("places.js", FRONTEND).href);
+const { PROJECT_TAB_ICONS, PROJECT_TAB_ORDER } = await import(new URL("places.js", FRONTEND).href);
+const { iconShapes } = await import(new URL("icons.js", FRONTEND).href);
 const css = readFileSync(new URL("page.css", FRONTEND), "utf8");
 
 const row = (route, slot, plugin, page, label) => ({ route, slot, plugin, page, label, target: null });
@@ -58,7 +59,7 @@ test("the frame reads navigation, then tabs, then settings areas, then the page"
   const { root } = setup({ hash: "#/home" });
   const shell = withClass(root, "frame")[0];
   assert.deepEqual(shell.childNodes.map((node) => node.className), ["frame-nav", "frame-body"]);
-  assert.deepEqual(shell.childNodes[1].childNodes.map((node) => node.className), ["frame-tabs", "settings-nav", "frame-main"]);
+  assert.deepEqual(shell.childNodes[1].childNodes.map((node) => node.className), ["frame-head", "frame-tabs", "settings-nav", "frame-main"]);
 });
 
 test("the frame takes the height the link bar leaves, and the bar leaves none when connected", () => {
@@ -66,4 +67,40 @@ test("the frame takes the height the link bar leaves, and the bar leaves none wh
   assert.match(css, /#frame \{ flex: 1; min-height: 0; \}/u);
   assert.match(css, /#link:empty \{ display: none; \}/u);
   assert.doesNotMatch(css, /#frame \{[^}]*height: 100%/u);
+});
+
+const head = { route: "project/*", slot: "head", plugin: "head", page: "head", label: "Head", target: "id" };
+
+test("the head stays across a project's tabs, is replaced with the project and is gone elsewhere", () => {
+  const places = [head, ...tab("overview"), ...tab("agents")];
+  const app = setup({ places, hash: "#/project/p1/overview" });
+  const { root, workers, location, target } = app;
+  const heads = () => workers.filter((worker) => worker.name === "head");
+  const region = () => withClass(root, "frame-head")[0];
+  const open = (hash) => {
+    location.hash = hash;
+    target.emit("hashchange", {});
+  };
+  open("#/project/p1/agents");
+  assert.deepEqual([heads().length, heads()[0].ended, region().childNodes.length], [1, 0, 1]);
+  open("#/project/p2/agents");
+  assert.deepEqual([heads().length, heads()[0].ended, region().childNodes.length], [2, 1, 1]);
+  open("#/home");
+  assert.deepEqual([heads()[1].ended, region().childNodes.length], [1, 0]);
+  assert.match(css, /\.frame-head:empty \{ display: none; \}/u);
+});
+
+test("a route covering every project tab is not a tab's own route", () => {
+  assert.throws(() => checkPlaces([{ ...head, slot: "tabs" }]), /has a tab order/u);
+});
+
+test("every project tab has an icon the table draws, before its label", () => {
+  for (const segment of PROJECT_TAB_ORDER) assert.notEqual(iconShapes(PROJECT_TAB_ICONS[segment]), null, segment);
+  const places = ["overview", "agents"].flatMap(tab);
+  const { root } = setup({ places, hash: "#/project/p1/overview" });
+  for (const node of withClass(root, "frame-tabs")[0].childNodes) {
+    const [glyph] = node.childNodes;
+    assert.deepEqual([glyph.tag, glyph.getAttribute("aria-hidden")], ["svg", "true"]);
+    assert.ok(glyph.childNodes.length > 0);
+  }
 });

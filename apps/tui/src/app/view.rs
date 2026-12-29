@@ -1,7 +1,7 @@
 //! What the frame holds about one drawn page: the values the user put in its inputs, the
 //! controls that take focus and the action each one sends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ::ui::{Action, Component, Page};
 
@@ -35,12 +35,51 @@ struct Held {
     first: String,
     value: String,
     editor: Option<TextField>,
+    change: Option<Action>,
+    pending: bool,
+}
+
+/// A fold or a menu as the owner left it.
+struct Popup {
+    name: (String, usize),
+    first: bool,
+    open: bool,
+    menu: bool,
+}
+
+/// A pick to send: the input, the value the page showed before it and the change action.
+pub struct Pick {
+    pub id: String,
+    pub was: String,
+    pub action: Activation,
+}
+
+fn change_of(component: &Component) -> Option<&Action> {
+    match component {
+        Component::Switch { change, .. }
+        | Component::Tabs { change, .. }
+        | Component::Select { change, .. }
+        | Component::Segmented { change, .. } => change.as_ref(),
+        _ => None,
+    }
+}
+
+fn holds(page: &Page, at: u16, wanted: u16, depth: usize) -> bool {
+    let below = page.nodes.get(usize::from(at));
+    at == wanted
+        || (depth <= WALK_DEPTH_MAX
+            && below.is_some_and(|node| {
+                node.children
+                    .iter()
+                    .any(|&child| holds(page, child, wanted, depth + 1))
+            }))
 }
 
 /// The values held for a page's inputs, by input id.
 #[derive(Default)]
 pub struct Values {
     held: BTreeMap<String, Held>,
+    popups: BTreeMap<u16, Popup>,
 }
 
 fn input_of(component: &Component) -> Option<(&str, String)> {
@@ -104,6 +143,12 @@ fn walk(page: &Page, at: u16, depth: usize, values: &Values, found: &mut Vec<Sto
             }
             return;
         }
+        Component::Menu { .. } | Component::Fold { .. } => {
+            found.push(stop);
+            if !values.is_open(at) {
+                return;
+            }
+        }
         _ => {}
     }
     for &child in &node.children {
@@ -116,14 +161,18 @@ fn walk(page: &Page, at: u16, depth: usize, values: &Values, found: &mut Vec<Sto
 
 impl Values {
     /// Keeps what the user typed across a redraw: a held value stays while the page draws
-    /// the same first value and still offers it. Input: the new page.
+    /// the same first value and still offers it. A control with a change action holds only
+    /// a pick not yet sent. A fold or a menu stays as it was left while the page draws it
+    /// the same. Input: the new page.
     pub fn settle(&mut self, page: &Page) {
         let mut next = BTreeMap::new();
         for node in &page.nodes {
             let Some((id, first)) = input_of(&node.component) else {
                 continue;
             };
+            let change = change_of(&node.component).cloned();
             let old = self.held.remove(id);
+            let old = old.filter(|old| change.is_none() || (old.pending && old.first == first));
             let kept = old.filter(|old| match &node.component {
                 Component::Tabs { labels, .. } => {
                     old.value.parse::<usize>().is_ok_and(|at| at < labels.len())
@@ -153,11 +202,148 @@ impl Values {
                     value: first.clone(),
                     first: first.clone(),
                     editor,
+                    change: None,
+                    pending: false,
                 }
             });
-            next.insert(id.to_owned(), held);
+            next.insert(id.to_owned(), Held { change, ..held });
         }
         self.held = next;
+        self.settle_popups(page);
+    }
+
+    fn settle_popups(&mut self, page: &Page) {
+        let old: Vec<Popup> = std::mem::take(&mut self.popups).into_values().collect();
+        let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+        for (at, node) in page.nodes.iter().enumerate() {
+            let (title, first, menu) = match &node.component {
+                Component::Menu { label } => (label, false, true),
+                Component::Fold { title, open } => (title, *open, false),
+                _ => continue,
+            };
+            let nth = seen.entry(title).or_default();
+            let name = (title.clone(), *nth);
+            *nth += 1;
+            let kept = old
+                .iter()
+                .find(|old| old.name == name && old.menu == menu && old.first == first);
+            let open = kept.map_or(first, |old| old.open);
+            let Ok(at) = u16::try_from(at) else {
+                continue;
+            };
+            let popup = Popup {
+                name,
+                first,
+                open,
+                menu,
+            };
+            self.popups.insert(at, popup);
+        }
+    }
+
+    fn is_open(&self, node: u16) -> bool {
+        self.popups.get(&node).is_some_and(|popup| popup.open)
+    }
+
+    /// Opens a closed fold or menu and closes an open one. Input: the stop. Output: whether
+    /// it is one.
+    pub fn toggle(&mut self, stop: Stop) -> bool {
+        let popup = self.popups.get_mut(&stop.node);
+        popup.map(|popup| popup.open = !popup.open).is_some()
+    }
+
+    /// Closes the open menu that holds a node. Inputs: the page and the node. Output: the
+    /// menu's stop, none outside an open menu.
+    pub fn close_menu(&mut self, page: &Page, node: u16) -> Option<Stop> {
+        let (&at, popup) = self
+            .popups
+            .iter_mut()
+            .find(|(at, popup)| popup.menu && popup.open && holds(page, **at, node, 0))?;
+        popup.open = false;
+        Some(Stop {
+            node: at,
+            row: None,
+        })
+    }
+
+    /// Closes every menu the focus is not in. Inputs: the page and the focused node, if it
+    /// is on this page.
+    pub fn leave_menus(&mut self, page: &Page, focus: Option<u16>) {
+        for (&at, popup) in &mut self.popups {
+            if popup.menu && !focus.is_some_and(|node| holds(page, at, node, 0)) {
+                popup.open = false;
+            }
+        }
+    }
+
+    /// Whether a stop is a control whose pick is sent. Inputs: the page and the stop.
+    pub fn saves(&self, page: &Page, stop: Stop) -> bool {
+        let node = page.nodes.get(usize::from(stop.node));
+        node.is_some_and(|node| change_of(&node.component).is_some())
+    }
+
+    /// Whether the control at a stop holds a pick not yet sent. Inputs: the page and the stop.
+    pub fn picking(&self, page: &Page, stop: Stop) -> bool {
+        let node = page.nodes.get(usize::from(stop.node));
+        let held = node
+            .and_then(|node| input_of(&node.component))
+            .and_then(|(id, _)| self.held.get(id));
+        held.is_some_and(|held| held.pending)
+    }
+
+    /// Whether any pick is not yet sent.
+    pub fn has_pick(&self) -> bool {
+        self.held.values().any(|held| held.pending)
+    }
+
+    /// Takes the next pick to send and holds its value as the one shown. A pick back on the
+    /// shown value is dropped. Output: the pick, none when nothing changed.
+    pub fn take_pick(&mut self) -> Option<Pick> {
+        loop {
+            let (id, held) = self.held.iter_mut().find(|(_, held)| held.pending)?;
+            held.pending = false;
+            if held.value == held.first {
+                continue;
+            }
+            let id = id.clone();
+            let was = std::mem::replace(&mut held.first, held.value.clone());
+            let change = held.change.clone()?;
+            let action = self.collect(&change);
+            return Some(Pick { id, was, action });
+        }
+    }
+
+    /// Puts an input back on a value. Inputs: the input id and the value.
+    pub fn revert(&mut self, id: &str, was: &str) {
+        if let Some(held) = self.held.get_mut(id) {
+            was.clone_into(&mut held.first);
+            was.clone_into(&mut held.value);
+            held.pending = false;
+        }
+    }
+
+    /// Puts every pick not yet sent back on the value the page shows.
+    pub fn drop_picks(&mut self) {
+        for held in self.held.values_mut().filter(|held| held.pending) {
+            held.value.clone_from(&held.first);
+            held.pending = false;
+        }
+    }
+
+    /// The ids of the inputs held. Output: the ids.
+    pub fn ids(&self) -> BTreeSet<String> {
+        self.held.keys().cloned().collect()
+    }
+
+    /// The first drawn field that asks for the focus and is new. Inputs: the page and the
+    /// ids held before it was drawn. Output: its stop, or none.
+    pub fn asking(&self, page: &Page, before: &BTreeSet<String>) -> Option<Stop> {
+        self.stops(page).into_iter().find(|stop| {
+            matches!(
+                &page.nodes[usize::from(stop.node)].component,
+                Component::Field { id, focus: Some(true), .. } if !before.contains(id)
+            )
+        })
     }
 
     fn tab(&self, id: &str) -> usize {
@@ -212,6 +398,7 @@ impl Values {
         if let Some(value) = offered.get(next) {
             held.value.clone_from(value);
         }
+        held.pending = held.change.is_some();
         true
     }
 
@@ -268,16 +455,6 @@ impl Values {
     /// The submit of the form that holds a stop. Inputs: the page and the stop. Output: the
     /// action, none outside a form.
     pub fn submit(&self, page: &Page, stop: Stop) -> Option<Activation> {
-        fn holds(page: &Page, at: u16, wanted: u16, depth: usize) -> bool {
-            let below = page.nodes.get(usize::from(at));
-            at == wanted
-                || (depth <= WALK_DEPTH_MAX
-                    && below.is_some_and(|node| {
-                        node.children
-                            .iter()
-                            .any(|&child| holds(page, child, wanted, depth + 1))
-                    }))
-        }
         let form = (0..page.nodes.len()).find_map(|at| {
             let at = u16::try_from(at).ok()?;
             match &page.nodes[usize::from(at)].component {
@@ -341,6 +518,19 @@ impl Values {
                 _ => {}
             }
         }
+        for (&at, popup) in &self.popups {
+            let Some(node) = shown.nodes.get_mut(usize::from(at)) else {
+                continue;
+            };
+            if let Component::Menu { label: title } | Component::Fold { title, .. } =
+                &mut node.component
+            {
+                title.push_str(if popup.open { " [-]" } else { " [+]" });
+            }
+            if !popup.open {
+                node.children.clear();
+            }
+        }
         if let Some(stop) = focus {
             self.mark(&mut shown, stop);
         }
@@ -358,7 +548,9 @@ impl Values {
             | Component::Switch { label, .. }
             | Component::Select { label, .. }
             | Component::Segmented { label, .. }
-            | Component::Form { label, .. } => label.insert(0, FOCUS_MARK),
+            | Component::Form { label, .. }
+            | Component::Menu { label }
+            | Component::Fold { title: label, .. } => label.insert(0, FOCUS_MARK),
             Component::Field {
                 id, label, value, ..
             } => {

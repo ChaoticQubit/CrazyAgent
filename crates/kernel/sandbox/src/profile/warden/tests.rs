@@ -16,9 +16,12 @@ fn the_profile_every_agent_gets_confines_its_signals_and_a_looser_one_does_not()
         format!("{generated}(allow signal)\n"),
         format!("{generated}(allow signal (target others))\n"),
         format!("{generated}(allow file-read* signal)\n"),
+        format!("{generated}(allow file-read* (subpath \"/a\\\"b\")) (allow signal)\n"),
     ] {
         assert!(!confines_signals(&looser), "{looser}");
     }
+    let named = format!("{generated}(allow file-read* (subpath \"/Users/a/signal-app\"))\n");
+    assert!(confines_signals(&named), "{named}");
 }
 
 #[test]
@@ -32,6 +35,24 @@ fn only_the_session_shim_under_a_confining_profile_gets_a_warden() {
     bare.arg("-f").arg(&run.profile).arg("/bin/sh");
     assert!(!wardable(&bare).unwrap());
     assert!(!wardable(&Command::new("/bin/sh")).unwrap());
+    let mut pane = Command::new(super::super::SANDBOX_EXEC);
+    pane.arg("-f")
+        .arg(&run.profile)
+        .args(crate::profile::command::PANE_SHIM)
+        .arg("/bin/sh");
+    assert!(wardable(&pane).unwrap());
+    let on_terminal = |inner: &Command| {
+        let [shim, words @ ..] = kernel_processes::exec::TERMINAL_SHIM;
+        let mut command = Command::new(shim);
+        command
+            .args(words)
+            .arg(inner.get_program())
+            .args(inner.get_args());
+        command
+    };
+    assert!(wardable(&on_terminal(&run.command(&run.profile))).unwrap());
+    assert!(!wardable(&on_terminal(&run.command(&loose))).unwrap());
+    assert!(!wardable(&on_terminal(&bare)).unwrap());
 }
 
 #[test]

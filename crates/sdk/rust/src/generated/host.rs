@@ -1,8 +1,8 @@
 use super::{
-    agent_desk, agents, app_settings, context, context_rows, editor, events, exec, fs, harness,
-    installer, landing, message_rows, model, model_rows, model_store, net, process, programs,
-    project_policy, project_rows, projects, questions, sandbox, secrets, service, settings, setup,
-    storage, update, workflow, workflow_graphs,
+    agent_desk, agents, app_settings, context, context_rows, editor, events, exec, fs, git_publish,
+    git_remote, github, harness, installer, landing, message_rows, model, model_rows, model_store,
+    net, process, programs, project_policy, project_rows, projects, questions, sandbox, secrets,
+    service, settings, setup, storage, update, workflow, workflow_graphs,
 };
 use crate::Refusal;
 
@@ -544,6 +544,172 @@ pub trait Host {
 
     /// Calls fs.end_home_move (fs.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn fs_end_home_move(&self, finish: bool) -> Result<(), Refusal>;
+
+    /// Calls git_publish.inspect (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_inspect(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<git_publish::Local, Refusal>;
+
+    /// Calls git_publish.scan (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_scan(
+        &self,
+        project: alloc::string::String,
+        written: alloc::vec::Vec<alloc::string::String>,
+    ) -> Result<git_publish::Scan, Refusal>;
+
+    /// Calls git_publish.prepare (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_prepare(
+        &self,
+        project: alloc::string::String,
+        lines: alloc::string::String,
+        docs: bool,
+        dependabot: bool,
+        security: bool,
+    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+
+    /// Calls git_publish.commit (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_commit(
+        &self,
+        project: alloc::string::String,
+        written: alloc::vec::Vec<alloc::string::String>,
+        login: alloc::string::String,
+        user_id: u64,
+    ) -> Result<git_publish::Committed, Refusal>;
+
+    /// Calls git_remote.clone (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_remote_clone(
+        &self,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        token: super::secrets::Secret,
+    ) -> Result<git_remote::Cloned, Refusal>;
+
+    /// Calls git_remote.push (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_remote_push(
+        &self,
+        project: alloc::string::String,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        commit: alloc::string::String,
+        branch: alloc::string::String,
+        token: super::secrets::Secret,
+    ) -> Result<(), Refusal>;
+
+    /// Calls git_remote.keep_cli_token (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_remote_keep_cli_token(&self) -> Result<bool, Refusal>;
+
+    /// Calls github.status (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_status(&self) -> Result<github::Status, Refusal>;
+
+    /// Emits a batch of github.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn github_emit_batch(&self, events: &[github::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls github.sign_in (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_sign_in(&self) -> Result<(), Refusal>;
+
+    /// Emits GithubChanged (github.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn github_emit_github_changed(&self, body: &github::GithubChanged) -> Result<(), Refusal>;
+
+    /// Calls github.cancel_sign_in (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_cancel_sign_in(&self) -> Result<(), Refusal>;
+
+    /// Calls github.use_cli (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_use_cli(&self) -> Result<(), Refusal>;
+
+    /// Calls github.save_token (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_save_token(&self) -> Result<(), Refusal>;
+
+    /// Calls github.sign_out (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_sign_out(&self) -> Result<(), Refusal>;
+
+    /// Calls github.repos (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_repos(&self, page: u32) -> Result<github::RepoPage, Refusal>;
+
+    /// Calls github.clone (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_clone(&self, full_name: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls github.clone_status (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_clone_status(&self) -> Result<github::CloneStatus, Refusal>;
+
+    /// Calls github.owners (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_owners(&self) -> Result<github::OwnerList, Refusal>;
+
+    /// Calls github.publish_start (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish_start(
+        &self,
+        project: alloc::string::String,
+        plan: github::Plan,
+    ) -> Result<(), Refusal>;
+
+    /// Calls github.publish (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish(&self, project: alloc::string::String) -> Result<github::Publish, Refusal>;
+
+    /// Calls github.publish_approve (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish_approve(
+        &self,
+        project: alloc::string::String,
+        full_name: alloc::string::String,
+        is_private: bool,
+        lines: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls github.publish_exclude (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish_exclude(
+        &self,
+        project: alloc::string::String,
+        path: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls github.publish_recheck (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish_recheck(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls github.publish_continue (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish_continue(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls github.publish_discard (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_publish_discard(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls github.prompt (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_prompt(&self, project: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls github.answer_prompt (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_answer_prompt(
+        &self,
+        project: alloc::string::String,
+        answer: github::PromptAnswer,
+    ) -> Result<(), Refusal>;
+
+    /// Calls github.defaults (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_defaults(&self) -> Result<alloc::vec::Vec<github::RuleChoice>, Refusal>;
+
+    /// Calls github.save_defaults (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_save_defaults(
+        &self,
+        rules: alloc::vec::Vec<github::RuleChoice>,
+    ) -> Result<(), Refusal>;
+
+    /// Calls github.rules (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_rules(&self, project: alloc::string::String) -> Result<github::RuleReport, Refusal>;
+
+    /// Calls github.set_rule (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_set_rule(
+        &self,
+        project: alloc::string::String,
+        rule: alloc::string::String,
+        on: bool,
+    ) -> Result<(), Refusal>;
+
+    /// Calls github.take (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_take(&self, now_ms: u64) -> Result<core::option::Option<github::Work>, Refusal>;
+
+    /// Calls github.run (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_run(&self, work: github::Work) -> Result<github::Ended, Refusal>;
+
+    /// Calls github.finish (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_finish(&self, ended: github::Ended) -> Result<(), Refusal>;
 
     /// Calls harness.list (harness.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn harness_list(&self) -> Result<alloc::vec::Vec<harness::HarnessRow>, Refusal>;

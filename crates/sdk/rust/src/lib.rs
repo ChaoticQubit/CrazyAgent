@@ -2,13 +2,15 @@
 
 extern crate alloc;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::large_const_arrays)]
 pub mod generated;
 
 /// The SDK modules capgen writes from `capgen/fixture_served`: a kernel stem and two
 /// plugin-served stems, for the host crate's served rows; never part of a release build.
 #[cfg(feature = "test-support")]
 pub mod fixture_served;
+/// JSON for plugins: bounded reading, typed access, and a writer for request bodies.
+pub mod json;
 pub mod wire;
 pub use generated::CAPABILITIES;
 pub use generated::host::Host;
@@ -107,5 +109,7 @@ pub mod fixture_generated;
 pub mod fixture_two;
 #[cfg(test)]
 pub mod fixture_wire;
+#[cfg(test)]
+mod json_tests;
 #[cfg(test)]
 mod tests;
