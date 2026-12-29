@@ -183,6 +183,7 @@ pub struct Pane {
     pub dirty: bool,
     button_down: bool,
     keys: bool,
+    typing: bool,
     replies: Replies,
 }
 
@@ -197,6 +198,7 @@ impl Pane {
             dirty: false,
             button_down: false,
             keys,
+            typing: true,
             replies: Replies::default(),
         };
         assert!(!pane.ready());
@@ -386,7 +388,7 @@ impl Pane {
     }
 
     fn reads_mouse(&self, option: bool) -> bool {
-        self.keys && !option && self.mouse_mode()
+        self.keys && self.typing && !option && self.mouse_mode()
     }
 }
 
@@ -400,6 +402,10 @@ impl Pane {
         if !self.ready() {
             return Action::Nothing;
         }
+        let owner = matches!(
+            input,
+            Input::Text(_) | Input::Key { .. } | Input::Paste { .. }
+        );
         let action = match input {
             Input::Text(bytes) => self.typed(bytes),
             Input::Key { key, mods } => self.key(key, mods),
@@ -413,6 +419,9 @@ impl Pane {
             Input::Drag { cell, option } => self.drag(cell, option),
             Input::Paste { text } => self.paste(text),
         };
+        if owner && !self.typing && matches!(action, Action::Input { .. } | Action::Paste { .. }) {
+            return Action::Nothing;
+        }
         if let Action::Input { bytes, .. } = &action {
             assert!(!bytes.is_empty() && bytes.len() <= INPUT_BYTES_MAX);
         }
@@ -456,6 +465,30 @@ impl Pane {
         self.dirty = true;
         assert_eq!(term.grid().display_offset(), after);
         Action::Local
+    }
+
+    /// Says whether the owner's own keys, paste and mouse reach the program. Off, the view
+    /// still scrolls, selects and answers the program. Input: whether they do.
+    pub fn set_typing(&mut self, on: bool) {
+        self.typing = on;
+    }
+
+    /// A message the owner sent from the box beside the terminal: one paste, then Enter, each
+    /// to be written by itself. Input: the text.
+    ///
+    /// # Errors
+    ///
+    /// As [`Pane::seed`], and `native_terminal_message_empty` for text that types nothing.
+    pub fn message(&mut self, text: &str) -> Result<[Vec<u8>; 2], &'static str> {
+        let empty = "native_terminal_message_empty";
+        let Action::Paste { text } = self.seed(text)? else {
+            return Err(empty);
+        };
+        let pasted = self.paste_bytes(&text);
+        if pasted.is_empty() {
+            return Err(empty);
+        }
+        Ok([pasted, b"\r".to_vec()])
     }
 
     /// Takes a drafted message as the owner's paste, as the xterm panel's console seed does:

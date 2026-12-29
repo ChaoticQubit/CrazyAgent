@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { THEME_KEY, applyTheme, readTheme, themeSection } from "../frontend/theme.js";
+import { THEME_KEY, applyTheme, holdWindow, readTheme, themeSection } from "../frontend/theme.js";
 
 function element() {
   const node = {
@@ -66,4 +66,18 @@ test("a kept choice applies, a junk one is System, and a refused write says so",
   buttons[2].listeners.get("click")(trusted());
   assert.equal(theme(doc), "dark");
   assert.match(notice.textContent, /couldn't keep it/u);
+});
+
+test("a pick is told to the shell, which holds the window to it", () => {
+  const { doc, storage } = rig();
+  const asked = [];
+  const invoke = async (command, args) => { asked.push([command, args]); };
+  const { buttons } = parts(themeSection(doc, storage, true, (choice) => holdWindow(invoke, choice)));
+  buttons[2].listeners.get("click")(trusted());
+  buttons[0].listeners.get("click")(trusted());
+  assert.deepEqual(asked, [["window_theme", { choice: "dark" }], ["window_theme", { choice: "system" }]]);
+});
+
+test("a shell that refuses the window's theme is let be", async () => {
+  await holdWindow(async () => { throw new Error("no window"); }, "light");
 });

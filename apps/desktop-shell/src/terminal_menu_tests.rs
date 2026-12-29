@@ -103,3 +103,10 @@ fn only_the_shells_own_webview_may_ask_for_the_menu() {
     assert!(refusal("main").contains("terminal_menu_point_invalid"));
     assert!(refusal("other").contains("not allowed"));
 }
+
+#[test]
+fn paste_is_offered_only_where_typing_reaches_the_program() {
+    let asks = |typing| entries(typing).map(|entry| entry.2).collect::<Vec<_>>();
+    assert_eq!(asks(true), ["copy", "output", "paste", "jump"]);
+    assert_eq!(asks(false), ["copy", "output", "jump"]);
+}

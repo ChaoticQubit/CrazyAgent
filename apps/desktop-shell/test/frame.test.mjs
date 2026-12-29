@@ -247,7 +247,7 @@ test("S154: a storage that throws never breaks the route", () => {
 
 test("the frame names no markup writer and sets no style attribute", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const name of ["frame.js", "sections.js", "keep.js", "places.js", "route.js", "keys.js"]) {
+  for (const name of ["frame.js", "sections.js", "theme.js", "terminal-settings.js", "keep.js", "places.js", "route.js", "keys.js"]) {
     const text = readFileSync(new URL(name, FRONTEND), "utf8");
     for (const banned of ["innerHTML", "outerHTML", "insertAdjacentHTML", "setAttribute(\"style\"", "cssText", "document.write"]) {
       assert.ok(!text.includes(banned), `${name} uses ${banned}`);
@@ -436,4 +436,22 @@ test("the Theme area is built by the frame and leaves the page on another area",
   location.hash = "#/settings/quit";
   target.emit("hashchange", {});
   assert.equal(withClass(root, "settings-theme").length, 0);
+});
+
+test("the Terminal area is built by the frame once the shell hands it the terminal choices", () => {
+  const places = place({ route: "settings/quit", plugin: "beta", page: "quit" });
+  const without = setup({ places, hash: "#/settings/terminal" });
+  assert.equal(withClass(without.root, "settings-terminal").length, 0);
+  let drawn = null;
+  const terminal = { section: () => {
+    drawn ??= without.doc.createElement("section");
+    drawn.className = "settings-terminal";
+    return drawn;
+  } };
+  const { root, location, target, workers } = setup({ places, hash: "#/settings/terminal", terminal });
+  assert.equal(withClass(root, "settings-terminal").length, 1);
+  assert.equal(workers.length, 0);
+  location.hash = "#/settings/quit";
+  target.emit("hashchange", {});
+  assert.equal(withClass(root, "settings-terminal").length, 0);
 });

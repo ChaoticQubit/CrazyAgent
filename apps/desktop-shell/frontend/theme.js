@@ -35,36 +35,33 @@ function keepTheme(storage, choice) {
   }
 }
 
-/** The Theme page of Settings, built by the frame because the choice is client state that no
- * plugin can reach. Only trusted events pick. Inputs: the document, the storage and whether
- * this is a Mac. Output: the section. */
-export function themeSection(doc, storage, mac) {
-  const el = (tag, cls = "", text = null) => {
-    const node = doc.createElement(tag);
-    if (cls !== "") node.className = cls;
-    if (text !== null) node.textContent = text;
-    return node;
-  };
-  const section = el("section", "settings-theme");
-  section.setAttribute("aria-label", "Theme");
-  const group = el("div", "segmented");
-  group.setAttribute("role", "radiogroup");
-  group.setAttribute("aria-label", "Theme");
-  const notice = el("p", "frame-error");
-  const follows = mac ? "System follows your Mac." : "System follows your computer's light or dark setting.";
-  const buttons = CHOICES.map(([, label]) => el("button", "", label));
+/** Asks the shell to hold the window, its bar and its menus to a choice. Inputs: the shell's
+ * `invoke` and system, light or dark. Output: none. */
+export function holdWindow(invoke, choice) {
+  return invoke("window_theme", { choice }).catch(() => {});
+}
 
-  const mark = (choice) => CHOICES.forEach(([value], at) => {
-    buttons[at].setAttribute("aria-checked", String(value === choice));
-    buttons[at].setAttribute("tabindex", value === choice ? "0" : "-1");
+/** A control holding one of a closed list, moved through with the arrows. Only trusted
+ * events pick. Inputs: the document, the control's name, the choices as value and words, the
+ * one held now and what a pick does. Output: the control. */
+export function radios(doc, label, choices, held, picked) {
+  const group = doc.createElement("div");
+  group.className = "segmented";
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", label);
+  const buttons = choices.map(([, words]) => {
+    const button = doc.createElement("button");
+    button.textContent = words;
+    return button;
+  });
+  const mark = (value) => choices.forEach(([each], at) => {
+    buttons[at].setAttribute("aria-checked", String(each === value));
+    buttons[at].setAttribute("tabindex", each === value ? "0" : "-1");
   });
   const pick = (at) => {
-    const choice = CHOICES[at][0];
-    applyTheme(doc, choice);
-    notice.textContent = keepTheme(storage, choice) ? "" : NOT_KEPT;
-    mark(choice);
+    mark(choices[at][0]);
+    picked(choices[at][0]);
   };
-
   buttons.forEach((button, at) => {
     button.setAttribute("type", "button");
     button.setAttribute("role", "radio");
@@ -74,13 +71,35 @@ export function themeSection(doc, storage, mac) {
     button.addEventListener("keydown", (event) => {
       if (event.isTrusted !== true || !Object.hasOwn(STEPS, event.key)) return;
       event.preventDefault();
-      const next = (at + STEPS[event.key] + CHOICES.length) % CHOICES.length;
+      const next = (at + STEPS[event.key] + choices.length) % choices.length;
       pick(next);
       buttons[next].focus();
     });
   });
-  mark(readTheme(storage));
+  mark(held);
   group.append(...buttons);
+  return group;
+}
+
+/** The Theme page of Settings, built by the frame because the choice is client state that no
+ * plugin can reach. Inputs: the document, the storage, whether this is a Mac and what else a
+ * pick does. Output: the section. */
+export function themeSection(doc, storage, mac, picked = () => {}) {
+  const el = (tag, cls = "", text = null) => {
+    const node = doc.createElement(tag);
+    if (cls !== "") node.className = cls;
+    if (text !== null) node.textContent = text;
+    return node;
+  };
+  const section = el("section", "settings-theme");
+  section.setAttribute("aria-label", "Theme");
+  const notice = el("p", "frame-error");
+  const follows = mac ? "System follows your Mac." : "System follows your computer's light or dark setting.";
+  const group = radios(doc, "Theme", CHOICES, readTheme(storage), (choice) => {
+    applyTheme(doc, choice);
+    notice.textContent = keepTheme(storage, choice) ? "" : NOT_KEPT;
+    picked(choice);
+  });
   section.append(el("h2", "", "Theme"), el("p", "", `${follows} This choice is kept in this app only.`), group, notice);
   return section;
 }

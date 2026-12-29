@@ -220,6 +220,23 @@ impl Default for Theme {
     }
 }
 
+/// The colours for a light terminal, each readable on its white background.
+pub fn light_theme() -> Theme {
+    let ansi = [
+        0x1b1a17, 0xb3261e, 0x286b43, 0x7d4b00, 0x1f5fa8, 0x8a3a7c, 0x16696e, 0x6b665c, 0x625e55,
+        0xc23a20, 0x1f7a48, 0x8f5a00, 0x2a6fc0, 0xa04a92, 0x1d7a80, 0x45423b,
+    ];
+    Theme {
+        background: hex(0xffffff),
+        foreground: hex(0x1b1a17),
+        cursor: hex(0xc23a20),
+        cursor_accent: hex(0xffffff),
+        selection: hex(0xc23a20),
+        selection_alpha: 0.22,
+        ansi: ansi.map(hex),
+    }
+}
+
 /// The theme as the page sends it: one CSS colour string per field, named as xterm names
 /// them.
 #[derive(serde::Deserialize, Debug)]
@@ -425,6 +442,18 @@ pub fn cell_px(face: FaceEm, font_px: f64, scale: f64) -> (f64, f64) {
     (width, height)
 }
 
+/// The families this system can draw with, by the names [`font_for`] takes, each once and in
+/// the list's order.
+pub fn families() -> Vec<&'static str> {
+    let mut found = Vec::new();
+    for (css, family, _) in FAMILIES {
+        if !found.contains(&family) && font_for(css).is_ok() {
+            found.push(family);
+        }
+    }
+    found
+}
+
 /// The first family of a CSS font list the native view can draw with and whose faces are
 /// present: built in, or an installed system file. Families it does not know count as not
 /// installed. Input: the list. Output: (family, source), or `native_terminal_style_invalid`.
@@ -541,6 +570,40 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    #[test]
+    fn every_listed_family_is_drawn_and_listed_once() {
+        let listed = families();
+        assert_eq!(listed.first(), Some(&"JetBrains Mono"));
+        for (at, family) in listed.iter().enumerate() {
+            assert_eq!(font_for(family).expect("a font").0, *family);
+            assert!(!listed[..at].contains(family), "{family}");
+        }
+    }
+
+    #[test]
+    fn every_light_colour_reads_on_the_light_background() {
+        let light = |c: Rgb| {
+            let part = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(c.r) + 0.7152 * part(c.g) + 0.0722 * part(c.b)
+        };
+        let theme = light_theme();
+        for color in theme
+            .ansi
+            .into_iter()
+            .chain([theme.foreground, theme.cursor])
+        {
+            let ratio = (light(theme.background) + 0.05) / (light(color) + 0.05);
+            assert!(ratio >= 4.5, "{color:?} {ratio}");
+        }
+    }
+
     #[test]
     fn a_style_checks_its_size_and_font() {
         let theme = Theme::default();

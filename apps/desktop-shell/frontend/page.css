@@ -121,6 +121,7 @@
   --z-toast: 50;
   color-scheme: light;
 }
+:root[data-terminal="light"] { --terminal-bg: #ffffff; --terminal-fg: #1b1a17; --terminal-cursor: #c23a20; }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
@@ -631,6 +632,10 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .terminal-tabs .btn { display: block; flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .terminal-tabs .btn[aria-pressed="true"] { border-color: var(--accent-text); background: var(--accent-soft); color: var(--accent-text); }
 .terminal-screen { height: 320px; border-radius: var(--radius-control); background: var(--terminal-bg); }
+.terminal-composer { display: flex; gap: var(--space-2); align-items: flex-end; }
+.terminal-composer[hidden] { display: none; }
+.settings-theme.settings-terminal { justify-items: stretch; max-width: 560px; }
+.terminal-composer > .textarea { flex: 1 1 0; min-width: 0; min-height: 0; resize: none; }
 .terminal-box [hidden] { display: none; }
 .frame-main:has(> [data-plugin="agents-ui"] .ui-fill) { overflow: hidden; padding: var(--space-3) var(--space-4); }
 [data-plugin="agents-ui"] .ui-split.ui-fill { flex: 1 1 0; flex-wrap: nowrap; min-height: 0; }
