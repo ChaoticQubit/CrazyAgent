@@ -1516,6 +1516,11 @@ const ENDED                                   = {
   usage_spend_not_signed_in: "Couldn't read the sign-in, so no reset was used.",
   usage_spend_not_sent: "The app stopped before the request left, so no reset was used.",
   usage_no_reset: "No free reset was left, so nothing was sent.",
+  usage_reset_unknown: "How many free resets the account held was not known, so nothing was sent.",
+  usage_reset_likely_used: "The provider's answer was lost. The account held fewer resets after it, so one was likely used.",
+  usage_reading_old: "The limits were not read lately enough, so nothing was sent.",
+  usage_spend_signed_out: "The account signed out before the request left, so no reset was used.",
+  usage_spend_signed_out_unknown: "The account signed out before the provider answered, so it is not known whether a reset was used.",
   usage_pool_open: "The pool was no longer at its limit, so no reset was used.",
 };
 const REFUSED                                   = {
@@ -1559,7 +1564,7 @@ function attemptLines(held               , now        )         {
   const reading = held.blocked === "usage_reset_unknown" && held.count !== null;
   const own = held.origin === "auto" ? "On its own: " : "";
   return [
-    text(`${own}${ENDED[held.outcome ?? ""] ?? "No reset was used."}${when}`, "muted"),
+    text(`${own}${ENDED[held.outcome ?? ""] ?? "It is not known how the last try ended."}${when}`, "muted"),
     ...(reading ? [text("The new count is read before another can be used.", "muted")] : []),
   ];
 }

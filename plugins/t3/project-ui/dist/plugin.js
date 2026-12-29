@@ -2868,13 +2868,13 @@ function line(item          , id        , now        , goal               )     
   ));
 }
 
-function folded(group      , at        , id        , now        , more         )       {
+function folded(group      , at        , id        , now        , part         )       {
   const count = group.rows.length;
   const all = whole.has(group.goal);
-  const items = `${count}${more ? "+" : ""} ${count === 1 ? "item" : "items"}`;
-  const last = ago(Number(group.rows[0] .at_ms), now).toLowerCase();
+  const items = `${count} ${count === 1 ? "item" : "items"}${part ? " on this page" : ""}`;
+  const last = skip === 0 ? ` · last ${ago(Number(group.rows[0] .at_ms), now).toLowerCase()}` : "";
   return el(
-    { kind: "fold", title: `${group.goal} · ${items} · last ${last}`, open: true },
+    { kind: "fold", title: `${group.goal} · ${items}${last}`, open: true },
     list(...(all ? group.rows : group.rows.slice(0, GOAL_ROWS)).map((item) => line(item, id, now, null))),
     ...(all || count <= GOAL_ROWS ? [] : [button(`Show all (${count})`, `activity:all:${at}`)]),
   );
@@ -2885,7 +2885,7 @@ function rows(read              , id        , now        )         {
   if (timeline) return [list(...read.items.map((item) => line(item, id, now, nameOf(item))))];
   const found = grouped(read.items);
   goals = found.map((each) => each.goal);
-  return found.map((group, at) => folded(group, at, id, now, read.more));
+  return found.map((group, at) => folded(group, at, id, now, read.more || skip > 0));
 }
 
 async function activityCard(host      , id        )                {
@@ -2954,6 +2954,10 @@ const REASONS                                                   = {
   not_a_program: "it does not start with a program's name.",
 };
 
+const CHANGED                                     = new Set                       ([
+  "part_of_longer_command", "too_long", "line_break", "hidden_character", "look_alike_character",
+]);
+
 const UNSEEN = /(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const OFF = "Running commands is turned off for this project.";
 const ELSEWHERE = "To run a command, use the desktop app.";
@@ -2989,7 +2993,7 @@ async function commandsSection(host      , project        , selected        , de
     const shown = UNSEEN.test(item.text) ? clean(item.text) : item.text;
     return listRow("terminal", row(
       text(shown),
-      ...(desktop && shown === item.text ? [button("Copy", `copy-line:${at}`)] : []),
+      ...(desktop && shown === item.text && !CHANGED.has(item.problem) ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
         : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
     ));

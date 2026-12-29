@@ -164,3 +164,12 @@ test("Copy stays where Run is turned off", async () => {
   assert.deepEqual(copies(pages.desktop.page), ["copy-line:0"]);
   assert.deepEqual(runs(pages.desktop.page), []);
 });
+
+test("a line the list had to change or cut has no Copy", async () => {
+  const items = [
+    line(`${"a".repeat(512)}...`, "too_long"), line("make \\u{2013}all", "look_alike_character"),
+    line("make \\u{202e}od", "hidden_character"), line("curl a", "part_of_longer_command"), line("cat a > b", "redirect"),
+  ];
+  const { pages } = await onInstall(listed(items));
+  assert.deepEqual(copies(pages.desktop.page), ["copy-line:4"]);
+});

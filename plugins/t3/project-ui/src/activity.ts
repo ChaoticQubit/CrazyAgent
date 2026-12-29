@@ -49,13 +49,13 @@ function line(item: Activity, id: string, now: number, goal: string | null): Tre
   ));
 }
 
-function folded(group: Goal, at: number, id: string, now: number, more: boolean): Tree {
+function folded(group: Goal, at: number, id: string, now: number, part: boolean): Tree {
   const count = group.rows.length;
   const all = whole.has(group.goal);
-  const items = `${count}${more ? "+" : ""} ${count === 1 ? "item" : "items"}`;
-  const last = ago(Number(group.rows[0]!.at_ms), now).toLowerCase();
+  const items = `${count} ${count === 1 ? "item" : "items"}${part ? " on this page" : ""}`;
+  const last = skip === 0 ? ` · last ${ago(Number(group.rows[0]!.at_ms), now).toLowerCase()}` : "";
   return el(
-    { kind: "fold", title: `${group.goal} · ${items} · last ${last}`, open: true },
+    { kind: "fold", title: `${group.goal} · ${items}${last}`, open: true },
     list(...(all ? group.rows : group.rows.slice(0, GOAL_ROWS)).map((item) => line(item, id, now, null))),
     ...(all || count <= GOAL_ROWS ? [] : [button(`Show all (${count})`, `activity:all:${at}`)]),
   );
@@ -66,7 +66,7 @@ function rows(read: ActivityList, id: string, now: number): Tree[] {
   if (timeline) return [list(...read.items.map((item) => line(item, id, now, nameOf(item))))];
   const found = grouped(read.items);
   goals = found.map((each) => each.goal);
-  return found.map((group, at) => folded(group, at, id, now, read.more));
+  return found.map((group, at) => folded(group, at, id, now, read.more || skip > 0));
 }
 
 /** What happened in one project, by goal or as a timeline, one page of the host's rows at a

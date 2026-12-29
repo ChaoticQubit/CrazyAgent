@@ -27,6 +27,11 @@ const REASONS: { readonly [problem in CommandProblem]: string } = {
   not_a_program: "it does not start with a program's name.",
 };
 
+/** The problems of a line whose text here is not the text the overview holds. */
+const CHANGED: ReadonlySet<CommandProblem | null> = new Set<CommandProblem | null>([
+  "part_of_longer_command", "too_long", "line_break", "hidden_character", "look_alike_character",
+]);
+
 const UNSEEN = /(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const OFF = "Running commands is turned off for this project.";
 const ELSEWHERE = "To run a command, use the desktop app.";
@@ -68,7 +73,7 @@ export async function commandsSection(host: Host, project: string, selected: str
     const shown = UNSEEN.test(item.text) ? clean(item.text) : item.text;
     return listRow("terminal", row(
       text(shown),
-      ...(desktop && shown === item.text ? [button("Copy", `copy-line:${at}`)] : []),
+      ...(desktop && shown === item.text && !CHANGED.has(item.problem) ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
         : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
     ));
