@@ -3,6 +3,7 @@ import { overview, overviewAccept, overviewReject, overviewSave, setup } from ".
 import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { actionable, button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { activityAct, activityCard } from "./activity.ts";
 import { commandsSection } from "./commands.ts";
 import { PLATFORMS, codeOf, fromUtf8, prose, utf8 } from "./common.ts";
 import { readmePanel } from "./readme.ts";
@@ -149,6 +150,7 @@ export async function overviewPage(host: Host, id: string, desktop: boolean): Pr
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
     ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
+    await activityCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),
     plan.tree,
     await usageCard(host, id),
@@ -170,6 +172,7 @@ async function settle(result: Promise<Result<unknown>>): Promise<string | null> 
 export async function overviewAct(host: Host, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
   if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
   if (id.startsWith("roadmap:")) return roadmapAct(host, id);
+  if (id.startsWith("activity:")) return activityAct(id, inputs);
   note = "";
   if (id.startsWith("waiting:")) {
     selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;

@@ -27,7 +27,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "project_policy.choices": ok({ access: "sandboxed", network: "open", levels: [], toolchains: [] }),
   "model.pools": ok({ pools: [] }),
   "model.project_usage": ok({ rows: [], more: false }),
-  "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), ...fixtures,
+  "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), "agent_desk.activity": ok({ items: [], more: false }), ...fixtures,
 });
 const markdown = (page) => page.nodes.filter((node) => node.component.kind === "markdown").map((node) => node.component.text);
 const field = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "field");

@@ -23,6 +23,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
   "projects.roadmap": ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" }),
   "project_policy.shell": ok(null),
+  "agent_desk.activity": ok({ items: [], more: false }),
   ...fixtures,
 });
 const commandCalls = (plugin) => plugin.calls.filter(([name]) => name === "projects.commands");

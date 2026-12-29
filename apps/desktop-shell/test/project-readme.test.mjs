@@ -19,6 +19,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
   "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
   "projects.roadmap": ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" }),
+  "agent_desk.activity": ok({ items: [], more: false }),
   ...fixtures,
 });
 const readme = (text, cut = false) => ok({ name: "README.md", text: wireBytes(text), cut });

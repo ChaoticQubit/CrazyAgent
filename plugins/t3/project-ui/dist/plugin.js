@@ -2596,6 +2596,212 @@ return { HEAD_KINDS, headPage, headAct };
 })();
 
 const __m10 = (() => {
+const { clean } = __m0;
+const PICK_COMMENT_BYTES_MAX = 2048;
+const LONE_ANSWER_BYTES_MAX = 4096;
+const STALE_LINE = "This question changed. Review it again.";
+const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
+
+const HIDDEN = /[^\P{Cc}\n]|\p{Cf}/gu;
+const LONE = /\p{Cs}/gu;
+const TITLE_CHARS_MAX = 60;
+
+function prose(value        )         {
+  return value.replace(HIDDEN, " ");
+}
+
+function askerLabel(asker        )         {
+  const [kind, ...rest] = asker.split(":");
+  const tail = rest.join(":");
+  if (kind === "master") return "Master";
+  if (kind === "agent" && tail !== "") return clean(`Agent ${tail}`);
+  if (kind === "terminal" && tail !== "") return clean(`Asked in the terminal of agent ${tail}`);
+  if (kind === "engine") {
+    if (tail === "mapping") return "Project mapping";
+    if (tail === "planning") return "Roadmap planning";
+    if (tail.startsWith("research:")) return clean(`Research: ${tail.slice("research:".length).replaceAll("_", " ")}`);
+    if (tail.startsWith("landing:")) return "Landing changes";
+    if (tail.startsWith("github-rule:")) return clean(`GitHub rule proposal ${tail.slice("github-rule:".length)}`);
+  }
+  return clean(asker);
+}
+
+function askerTitle(question          )         {
+  const [line = ""] = question.asker.startsWith("agent:") ? question.asker_task.trimStart().split("\n", 1) : [];
+  const points = [...clean(line.replace(LONE, " ")).trim()];
+  if (points.length === 0) return askerLabel(question.asker);
+  return points.length > TITLE_CHARS_MAX ? `${points.slice(0, TITLE_CHARS_MAX - 1).join("").trimEnd()}…` : points.join("");
+}
+
+function statusChip(question          )                                                 {
+  if (question.status !== "pending") {
+    if (question.closed_by === "asker") return { word: "Withdrawn by the agent", tone: "muted" };
+    if (question.closed_by === "replaced") return { word: "Asked again as a choice", tone: "muted" };
+    if (question.closed_by === "run_ended") return { word: "Its run ended", tone: "muted" };
+  }
+  if (question.status === "pending") return { word: "Waiting for you", tone: "warning" };
+  if (question.status === "answered") return { word: "Answered", tone: "success" };
+  if (question.status === "answered_in_terminal") return { word: "Answered in the terminal", tone: "success" };
+  return { word: "Dismissed", tone: "muted" };
+}
+
+function ago(at        , now        )         {
+  const minutes = Math.floor((now - at) / 60_000);
+  if (minutes < 1) return "Just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return days === 1 ? "Yesterday" : `${days} days ago`;
+}
+
+function settledNote(kind                          , asker        )         {
+  const [source] = asker.split(":");
+  if (source === "terminal" && kind === "dismissed") return "Dismissed. Nothing is sent to the agent's terminal.";
+  if (source === "engine") {
+    return kind === "answered"
+      ? "Answered. The project's master gets your answer once, if its conversation has room."
+      : "Dismissed. The project's master is told once, if its conversation has room.";
+  }
+  return kind === "answered" ? "Answered. The agent that asked gets your answer once." : "Dismissed. The agent that asked is told once.";
+}
+
+const REFUSALS                                   = {
+  questions_stale: STALE_LINE,
+  questions_not_found: "This question is no longer there. The list shows what is left.",
+  questions_answer_invalid: EMPTY_LINE,
+  questions_option_invalid: "That option isn't on this question. Review it again.",
+  questions_text_invalid: "The answer has hidden characters CrazyAgent can't keep. Remove them, then answer again.",
+  questions_project_missing: "This project is no longer in CrazyAgent.",
+  questions_unavailable: "Questions aren't ready in this engine yet.",
+  questions_outcome_unknown: "CrazyAgent couldn't confirm what happened. Check the list before you try again.",
+  questions_in_terminal: "This question was asked in an agent's terminal. Answer it there.",
+  questions_delivery_full: "The master's conversation is full right now. Try again after it reads its messages.",
+  questions_bulk_invalid: "Dismiss between 1 and 50 waiting questions at once.",
+  confirm_refused: "Nothing was sent.",
+};
+
+function refusalLine(code        )         {
+  return Object.hasOwn(REFUSALS, code) ? REFUSALS[code]  : clean(`The engine couldn't take this request (${code}).`);
+}
+
+function codeOf(refusal         )         {
+  return "code" in refusal ? refusal.code : refusal.kind;
+}
+
+function bulkDismissedLine(settled        , stale        , refused                    )         {
+  const parts = [`Dismissed ${settled} ${settled === 1 ? "question" : "questions"}.`];
+  if (stale > 0) parts.push(`${stale} changed since you read them. Review them again.`);
+  if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
+  return parts.join(" ");
+}
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+})();
+
+const __m11 = (() => {
+const { activity } = __m2;
+const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
+const { ago } = __m10;
+const { codeOf } = __m8;
+const PAGE_ROWS = 64;
+const GOAL_ROWS = 8;
+const UNNAMED = "Without a goal";
+const ICONS                                      = {
+  started: "zap", resumed: "refresh-cw", finished: "circle-check", failed: "circle-x", stopped: "circle-stop",
+  accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
+  research_started: "search", research_saved: "file-text", research_failed: "circle-x",
+};
+
+let project                = null;
+let timeline = false;
+let skip = 0;
+let goals           = [];
+let whole = new Set        ();
+
+const nameOf = (item          )         => clean(item.goal) || UNNAMED;
+
+function grouped(items                     )         {
+  const found = new Map                    ();
+  for (const item of items) {
+    const rows = found.get(nameOf(item));
+    if (rows === undefined) found.set(nameOf(item), [item]);
+    else rows.push(item);
+  }
+  return [...found].map(([goal, rows]) => ({ goal, rows }));
+}
+
+function line(item          , id        , now        , goal               )       {
+  const when = ago(Number(item.at_ms), now);
+  const leads = item.kind === "accepted" && actionable(id)
+    ? [button("Open Changes", `go:project:changes:${id}`)]
+    : [];
+  return listRow(ICONS[item.kind] ?? "clock", row(
+    stack(text(clean(item.text)), text(goal === null ? when : `${when} · ${goal}`, "muted")),
+    ...leads,
+  ));
+}
+
+function folded(group      , at        , id        , now        , more         )       {
+  const count = group.rows.length;
+  const all = whole.has(group.goal);
+  const items = `${count}${more ? "+" : ""} ${count === 1 ? "item" : "items"}`;
+  const last = ago(Number(group.rows[0] .at_ms), now).toLowerCase();
+  return el(
+    { kind: "fold", title: `${group.goal} · ${items} · last ${last}`, open: true },
+    list(...(all ? group.rows : group.rows.slice(0, GOAL_ROWS)).map((item) => line(item, id, now, null))),
+    ...(all || count <= GOAL_ROWS ? [] : [button(`Show all (${count})`, `activity:all:${at}`)]),
+  );
+}
+
+function rows(read              , id        , now        )         {
+  if (read.items.length === 0) return [text("Nothing has happened here yet.", "muted")];
+  if (timeline) return [list(...read.items.map((item) => line(item, id, now, nameOf(item))))];
+  const found = grouped(read.items);
+  goals = found.map((each) => each.goal);
+  return found.map((group, at) => folded(group, at, id, now, read.more));
+}
+
+async function activityCard(host      , id        )                {
+  if (id !== project) {
+    project = id;
+    timeline = false;
+    skip = 0;
+    whole = new Set();
+  }
+  const read = await activity(host, id, skip);
+  if (!read.ok) {
+    const words = `Couldn't load the activity. (${clean(codeOf(read.refusal))})`;
+    return el({ kind: "card" }, heading("Activity"), el({ kind: "load_error", text: words }), button("Try again", "retry"));
+  }
+  const pages = [
+    ...(skip === 0 ? [] : [button("Newer", "activity:newer")]),
+    ...(read.value.more ? [button("Older", "activity:older")] : []),
+  ];
+  const view = el({
+    kind: "segmented", id: "activity", label: "Activity as",
+    choices: [{ value: "goals", label: "By goal" }, { value: "timeline", label: "Timeline" }],
+    selected: timeline ? 1 : 0, change: { id: "activity:view", inputs: ["activity"] },
+  });
+  return el(
+    { kind: "card" },
+    heading("Activity"),
+    ...(read.value.items.length === 0 ? [] : [view]),
+    ...rows(read.value, id, Date.now()),
+    ...(pages.length === 0 ? [] : [row(...pages)]),
+  );
+}
+
+function activityAct(id        , inputs                                    )       {
+  if (id === "activity:view") timeline = inputs.activity === "timeline";
+  if (id === "activity:older") skip += PAGE_ROWS;
+  if (id === "activity:newer") skip = Math.max(0, skip - PAGE_ROWS);
+  const goal = id.startsWith("activity:all:") ? goals[Number(id.slice("activity:all:".length))] : undefined;
+  if (goal !== undefined) whole.add(goal);
+}
+return { activityCard, activityAct };
+})();
+
+const __m12 = (() => {
 const { shell } = __m4;
 const { commands } = __m5;
 const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
@@ -2669,7 +2875,7 @@ async function commandsSection(host      , project        , selected        , de
 return { commandsSection };
 })();
 
-const __m11 = (() => {
+const __m13 = (() => {
 const { readme } = __m4;
 const { clean, el, stack, text } = __m0;
 const { codeOf, fromUtf8, prose } = __m8;
@@ -2692,7 +2898,7 @@ async function readmePanel(host      , id        )                              
 return { readmePanel };
 })();
 
-const __m12 = (() => {
+const __m14 = (() => {
 const { roadmap, roadmapAccept, roadmapReject } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, fromUtf8, prose } = __m8;
@@ -2778,7 +2984,7 @@ async function roadmapAct(host      , id        )                {
 return { roadmapSection, roadmapAct };
 })();
 
-const __m13 = (() => {
+const __m15 = (() => {
 const { accounts, money, projectUsage } = __m3;
 const { clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -2868,14 +3074,15 @@ async function usageCard(host      , project        )                {
 return { usageCard };
 })();
 
-const __m14 = (() => {
+const __m16 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
 const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
-const { commandsSection } = __m10;
+const { activityAct, activityCard } = __m11;
+const { commandsSection } = __m12;
 const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
-const { readmePanel } = __m11;
-const { roadmapAct, roadmapSection } = __m12;
-const { usageCard } = __m13;
+const { readmePanel } = __m13;
+const { roadmapAct, roadmapSection } = __m14;
+const { usageCard } = __m15;
 const TABS                                                                    = [
   { id: "quick_info", label: "Quick info" },
   { id: "features", label: "Features" },
@@ -3009,6 +3216,7 @@ async function overviewPage(host      , id        , desktop         )           
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
     ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
+    await activityCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),
     plan.tree,
     await usageCard(host, id),
@@ -3027,6 +3235,7 @@ async function settle(result                          )                         
 async function overviewAct(host      , id        , inputs                                    )                {
   if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
   if (id.startsWith("roadmap:")) return roadmapAct(host, id);
+  if (id.startsWith("activity:")) return activityAct(id, inputs);
   note = "";
   if (id.startsWith("waiting:")) {
     selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;
@@ -3063,7 +3272,7 @@ async function overviewAct(host      , id        , inputs                       
 return { overviewPage, overviewAct };
 })();
 
-const __m15 = (() => {
+const __m17 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, option, titled, unread } = __m8;
@@ -3226,7 +3435,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { accessSection, accessAct };
 })();
 
-const __m16 = (() => {
+const __m18 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, titled, unread } = __m8;
@@ -3378,7 +3587,7 @@ async function foldersAct(host      , project        , id        , inputs       
 return { foldersSection, foldersAct };
 })();
 
-const __m17 = (() => {
+const __m19 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -3465,10 +3674,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m18 = (() => {
+const __m20 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m17;
+const { words } = __m19;
 const { codeOf, declined, option, titled } = __m8;
 const MODES                                                                                             = [
   { value: "squash", label: "Squash", means: "Each accepted change set lands as one commit." },
@@ -3517,11 +3726,11 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m19 = (() => {
+const __m21 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { landingAct, landingSection } = __m18;
+const { landingAct, landingSection } = __m20;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -3586,7 +3795,7 @@ async function generalAct(host      , project        , id        , inputs       
 return { generalSection, generalAct };
 })();
 
-const __m20 = (() => {
+const __m22 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3637,7 +3846,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m21 = (() => {
+const __m23 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -3659,10 +3868,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m22 = (() => {
+const __m24 = (() => {
 const { overview, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m21;
+const { ELSEWHERE, UNWRITTEN, picks } = __m23;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -3733,7 +3942,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m23 = (() => {
+const __m25 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3798,14 +4007,14 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m24 = (() => {
+const __m26 = (() => {
 const { actionable, button, el, row, stack, text } = __m0;
-const { accessAct, accessSection } = __m15;
-const { foldersAct, foldersSection } = __m16;
-const { generalAct, generalSection } = __m19;
-const { poolSection, savePoolChoice } = __m20;
-const { refreshAct, refreshSection } = __m22;
-const { removeAct, removeSection } = __m23;
+const { accessAct, accessSection } = __m17;
+const { foldersAct, foldersSection } = __m18;
+const { generalAct, generalSection } = __m21;
+const { poolSection, savePoolChoice } = __m22;
+const { refreshAct, refreshSection } = __m24;
+const { removeAct, removeSection } = __m25;
 let poolNote = "";
 
 const SECTIONS                     = [
@@ -3849,10 +4058,10 @@ return { isSettings, settingsPage, settingsAct };
 
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
-const { overviewAct, overviewPage } = __m14;
-const { isSettings, settingsAct, settingsPage } = __m24;
+const { overviewAct, overviewPage } = __m16;
+const { isSettings, settingsAct, settingsPage } = __m26;
 
-const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
+const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 
 let page = "overview";
 
