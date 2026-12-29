@@ -728,7 +728,7 @@ const { last, queued } = __m3;
 const { run, status } = __m6;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { job, jobLines, refusalWords } = __m4;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);
@@ -738,6 +738,9 @@ const ALREADY_UNDER_WAY = "installer_queued";
 const CAUSES                              = new Map([
   ["install_uv_missing", " because uv isn't installed"],
   ["install_installer_missing", " because Node.js isn't installed"],
+  ["install_node_missing", " because Node.js isn't installed"],
+  ["install_tarball_mismatch", " because the download isn't the release CrazyAgent checked"],
+  ["install_program_mismatch", " because the download isn't the release CrazyAgent checked"],
 ]);
 
 const asked = new Map                ();

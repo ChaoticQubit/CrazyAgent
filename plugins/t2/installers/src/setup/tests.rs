@@ -2,7 +2,7 @@ use super::*;
 use crate::install::tests::{Memory, drain_one};
 use alloc::format;
 use alloc::vec;
-use sdk::generated::process::Installer;
+use sdk::generated::process::{InstallVerb, Installer};
 
 fn failed(code: &str) -> Refusal {
     Refusal::Failed {
@@ -31,6 +31,7 @@ fn the_status_names_what_is_found_and_what_the_app_can_install() {
             ("node", None, true),
             ("graphify", None, true),
             ("headroom", None, true),
+            ("context-mode", None, true),
             ("git", Some("/usr/bin/git"), false),
         ]
     );
@@ -80,6 +81,30 @@ fn a_python_tool_is_named_by_package_and_pinned_version_only() {
         let others = [&recipe.python, &recipe.lock, &recipe.target, &recipe.sha256];
         assert!(others.iter().all(|field| field.is_none()));
     }
+}
+
+#[test]
+fn the_npm_tool_is_named_by_package_and_pinned_version_only() {
+    let mut memory = pinned();
+    start(&mut memory, "context-mode").unwrap();
+    assert_eq!(drain_one(&mut memory).id, "context-mode");
+    let recipe = memory.started.pop().expect("one install ran");
+    assert_eq!(
+        (
+            recipe.installer,
+            recipe.name.as_str(),
+            recipe.verb,
+            recipe.version.as_deref()
+        ),
+        (
+            Installer::NpmGlobal,
+            "context-mode",
+            Some(InstallVerb::Install),
+            Some("context-mode-1")
+        )
+    );
+    let others = [&recipe.python, &recipe.lock, &recipe.target, &recipe.sha256];
+    assert!(others.iter().all(|field| field.is_none()));
 }
 
 #[test]

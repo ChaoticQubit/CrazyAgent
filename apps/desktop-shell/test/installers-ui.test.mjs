@@ -169,3 +169,21 @@ test("a Python tool is offered by name and says when uv has to come first", asyn
   assert.ok(seen.includes("Couldn't install graphify because uv isn't installed."), seen.join("\n"));
   assert.ok(!seen.some((line) => /agent/iu.test(line) && /graphify/iu.test(line)));
 });
+
+test("context-mode is offered by name and says in plain words why its install failed", async () => {
+  const tools = [tool("node"), tool("context-mode")];
+  const reasons = [
+    ["install_node_missing", "Couldn't install context-mode because Node.js isn't installed."],
+    ["install_tarball_mismatch", "Couldn't install context-mode because the download isn't the release CrazyAgent checked."],
+    ["install_program_mismatch", "Couldn't install context-mode because the download isn't the release CrazyAgent checked."],
+  ];
+  for (const [code, line] of reasons) {
+    const { state, draw, plugin } = await open(undefined, { "setup.status": ok(tools) });
+    await plugin.act("tool:all");
+    assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.run").map(([, input]) => input.id), ["node", "context-mode"]);
+    state.queue = [];
+    state.ends["context-mode"] = ended("context-mode", 5, { ok: false, code, output: "" });
+    const seen = texts(await draw());
+    assert.ok(seen.includes(line), seen.join("\n"));
+  }
+});

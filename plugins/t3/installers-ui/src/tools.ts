@@ -7,7 +7,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { job, jobLines, refusalWords } from "./jobs.ts";
 import type { Job } from "./jobs.ts";
 
-const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
+const NAMES: ReadonlyMap<string, string> = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["context-mode", "context-mode"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 export const toolName = (id: string): string => NAMES.get(id) ?? clean(id);
@@ -17,6 +17,9 @@ const ALREADY_UNDER_WAY = "installer_queued";
 const CAUSES: ReadonlyMap<string, string> = new Map([
   ["install_uv_missing", " because uv isn't installed"],
   ["install_installer_missing", " because Node.js isn't installed"],
+  ["install_node_missing", " because Node.js isn't installed"],
+  ["install_tarball_mismatch", " because the download isn't the release CrazyAgent checked"],
+  ["install_program_mismatch", " because the download isn't the release CrazyAgent checked"],
 ]);
 
 const asked = new Map<string, string>();
