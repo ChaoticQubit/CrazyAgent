@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use host_client::session::{Lost, Phase};
@@ -44,11 +45,26 @@ pub(super) fn change_of(capability: &str, input: &Value) -> Option<Change> {
     }
 }
 
-/// A call on the owner's sheet that would end an editor, and whether their yes to it is
-/// being carried out.
+/// A call on the owner's sheet that would end an editor, the name the sheet gives its project,
+/// and whether the owner's yes to it is being carried out.
 struct Note {
     change: Change,
+    name: Option<String>,
     approved: bool,
+}
+
+/// The project's name on the owner's sheet: the one the host gave, else that of the folder the
+/// call is about. Input: the sheet's rows, each a label and a value.
+fn named(rows: &Value) -> Option<String> {
+    let row = |wanted: &str| {
+        let mut rows = rows.as_array()?.iter();
+        rows.find(|row| row[0] == wanted)?[1].as_str()
+    };
+    let folder = || {
+        let path = row("Folder").or_else(|| row("From"))?;
+        Path::new(path).file_name()?.to_str()
+    };
+    row("Project").or_else(folder).map(str::to_owned)
 }
 
 /// The calls on the owner's sheet that would end an editor, by the sheet's ticket.
@@ -80,6 +96,7 @@ impl Held {
         held.retain(|ticket, _| open(*ticket));
         let note = Note {
             change,
+            name: named(&answer["ask"]["rows"]),
             approved: false,
         };
         held.insert(ticket, note);
@@ -87,13 +104,14 @@ impl Held {
 
     /// Carries the owner's answer to the call of a ticket on, and forgets the call once it has
     /// been answered. Inputs: the ticket, whether they approved, what says whether a change
-    /// that would end an editor may go on, and what gives the call its answer. Output: what the
-    /// call answered, none for a second yes while the first is still carried out.
+    /// that would end an editor of a project of that name may go on, and what gives the call
+    /// its answer. Output: what the call answered, none for a second yes while the first is
+    /// still carried out.
     pub(super) async fn settle<May, Settled>(
         &self,
         ticket: u64,
         approve: bool,
-        may: impl FnOnce(Change) -> May,
+        may: impl FnOnce(Change, Option<String>) -> May,
         settle: impl FnOnce(bool) -> Settled,
     ) -> Option<Settled::Output>
     where
@@ -104,12 +122,12 @@ impl Held {
             Some(note) if approve && note.approved => return None,
             Some(note) if approve => {
                 note.approved = true;
-                Some(note.change.clone())
+                Some((note.change.clone(), note.name.clone()))
             }
             _ => None,
         };
         let approve = match change {
-            Some(change) => may(change).await,
+            Some((change, name)) => may(change, name).await,
             None => approve,
         };
         let answer = settle(approve).await;
@@ -235,7 +253,7 @@ mod tests {
     /// about it, and whether the call was carried out.
     fn answer(held: &Held, ticket: u64, approve: bool, yes: bool) -> (Option<Change>, bool) {
         let mut asked = None;
-        let may = |change| {
+        let may = |change, _| {
             asked = Some(change);
             std::future::ready(yes)
         };
@@ -275,6 +293,39 @@ mod tests {
     }
 
     #[test]
+    fn the_owner_is_asked_by_the_name_their_sheet_gave_the_project() {
+        for (rows, name) in [
+            (
+                json!([["Project", "Shop"], ["New folder name", "x"]]),
+                Some("Shop"),
+            ),
+            (json!([["Folder", "/Users/a/My shop"]]), Some("My shop")),
+            (
+                json!([["From", "/Users/a/shop"], ["To", "/Users/a/P/other"]]),
+                Some("shop"),
+            ),
+            (json!([["To", "/Users/a/P/other"]]), None),
+            (json!([["Folder", "/"], [1, 2], "Project"]), None),
+            (Value::Null, None),
+        ] {
+            let held = Held::default();
+            let answer = json!({ "ask": { "ticket": 1, "rows": rows } });
+            held.note(
+                "projects.remove",
+                &json!({"project": "p1"}),
+                &answer,
+                |_| true,
+            );
+            let may = |_, seen: Option<String>| {
+                assert_eq!(seen.as_deref(), name, "{rows}");
+                std::future::ready(true)
+            };
+            let done = held.settle(1, true, may, std::future::ready);
+            assert_eq!(tauri::async_runtime::block_on(done), Some(true));
+        }
+    }
+
+    #[test]
     fn calls_that_ended_never_push_out_the_note_of_an_open_one() {
         let held = Held::default();
         let remove = json!({"project": "p1"});
@@ -304,13 +355,13 @@ mod tests {
                 std::future::ready(())
             };
             let again = || async {
-                let second = held.settle(1, true, |_| async { panic!("asked twice") }, send);
+                let second = held.settle(1, true, |_, _| async { panic!("asked twice") }, send);
                 assert_eq!(second.await, None);
             };
             let first = held.settle(
                 1,
                 true,
-                |_| async {
+                |_, _| async {
                     again().await;
                     yes
                 },
@@ -333,11 +384,18 @@ mod tests {
             &sheet(1),
             |_| true,
         );
-        let declined = || held.settle(1, false, |_| async { panic!("asked") }, std::future::ready);
+        let declined = || {
+            held.settle(
+                1,
+                false,
+                |_, _| async { panic!("asked") },
+                std::future::ready,
+            )
+        };
         let first = held.settle(
             1,
             true,
-            |_| async {
+            |_, _| async {
                 assert_eq!(declined().await, Some(false));
                 true
             },

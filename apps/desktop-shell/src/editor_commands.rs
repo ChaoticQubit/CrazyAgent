@@ -269,7 +269,7 @@ impl Editor {
     {
         #[cfg(target_os = "macos")]
         {
-            let may = |change| async move { self.may_change(&change).await };
+            let may = |change, name| async move { self.may_change(&change, name).await };
             let answer = self.held.settle(ticket, approve, may, settle).await;
             answer.unwrap_or_else(|| {
                 let refused = json!({ "kind": "failed", "code": "owner_ask_gone" });

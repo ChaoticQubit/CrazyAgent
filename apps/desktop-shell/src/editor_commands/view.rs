@@ -282,8 +282,9 @@ impl Editor {
         stopped.map_err(|lost| lost.code().to_owned())
     }
 
-    /// Whether a change that would end editors may go to the host.
-    pub(super) async fn may_change(&self, change: &ends::Change) -> bool {
+    /// Whether a change that would end editors may go to the host. Inputs: the change and the
+    /// name of its project when it is known.
+    pub(super) async fn may_change(&self, change: &ends::Change, name: Option<String>) -> bool {
         let loaded = loop {
             match self.keeper.loaded() {
                 Some(loaded) => break loaded,
@@ -295,7 +296,7 @@ impl Editor {
             let asking = Arc::clone(&self.asking);
             let question = move || {
                 let _one = asking.alone();
-                dialog::ends_unsaved(every)
+                dialog::ends_unsaved(every, name.as_deref())
             };
             tokio::task::spawn_blocking(question).await.unwrap_or(false)
         })
