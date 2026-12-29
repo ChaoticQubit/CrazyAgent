@@ -29,6 +29,8 @@ mod hooks;
 pub(crate) use hooks::{NoHookFolder, remove_hooks};
 mod search;
 
+#[cfg(all(test, unix))]
+mod pins;
 #[cfg(test)]
 mod tests;
 
