@@ -489,7 +489,7 @@ impl AgentCaps {
         record.account = picked.id;
         record.terminal = true;
         record.started_ms = now_ms();
-        if let Err(refusal) = self.launch(held, &record, &picked, Some(size)) {
+        if let Err(refusal) = self.launch(held, &mut record, &picked, Some(size)) {
             self.accounts.release(picked.id);
             return Err(refusal);
         }

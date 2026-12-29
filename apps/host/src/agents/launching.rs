@@ -25,9 +25,11 @@ use super::bundle;
 use super::channel::{self, Channel};
 use super::kept::{self, Restored};
 use super::records::Record;
+use super::writer::boot;
 use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
 use super::{codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
+use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{Leaves, run_key, torn_down};
 
 /// The endpoint a harness with its own sign-in or key and no address of its own reaches.
@@ -63,7 +65,7 @@ impl AgentCaps {
     pub(super) fn launch(
         &self,
         held: &mut Held,
-        record: &Record,
+        record: &mut Record,
         picked: &Picked,
         screen: Option<Size>,
     ) -> Result<(), Refusal> {
@@ -91,15 +93,23 @@ impl AgentCaps {
             .map(|word| word.into_string())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| failed("agents_program_path_not_text"))?;
+        let paths = self.projects.launch_paths(&record.project)?;
+        Self::readied(held, record, paths.policy().access)?;
         held.owners += 1;
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        let leaves = self.exec.reserve(&key, owner).map_err(failed)?;
+        let leaves = match self.exec.reserve(&key, owner) {
+            Ok(leaves) => leaves,
+            Err(code) => {
+                Self::written_by(held, record, |writer| writer.ended(true))?;
+                return Err(failed(code));
+            }
+        };
         let role = match held.records.workflow(&record.id) {
             true => Role::Workflow,
             false => Role::Agent,
         };
-        match self.spawn(record, picked, (start, role), &leaves, screen) {
+        match self.spawn(record, picked, (start, role), paths, &leaves, screen) {
             Ok(Spawned {
                 run,
                 driver,
@@ -135,10 +145,11 @@ impl AgentCaps {
                 let usage = match followed {
                     Ok(usage) => Some(usage),
                     Err(code) => {
-                        let _ = self.runs.stop(owner, run);
+                        let ended = self.end_run(owner, run);
                         drop(credential);
                         torn_down(&leaves.folder, &leaves.profile);
-                        return Err(failed(code));
+                        Self::written_by(held, record, |writer| writer.ended(ended.is_ok()))?;
+                        return ended.and(Err(failed(code)));
                     }
                 };
                 let note = typing::note_file(self.layout.state_root(), &record.id);
@@ -187,9 +198,17 @@ impl AgentCaps {
             }
             Err(refusal) => {
                 torn_down(&leaves.folder, &leaves.profile);
+                let ended = refusal != failed("agents_stop_unconfirmed");
+                Self::written_by(held, record, |writer| writer.ended(ended))?;
                 Err(refusal)
             }
         }
+    }
+
+    /// Saves that a run at a level can write an agent's copy, before there is one. Inputs:
+    /// what is held, the record and the level. Output: done, or the refusal.
+    fn readied(held: &mut Held, record: &mut Record, access: AgentAccess) -> Result<(), Refusal> {
+        Self::written_by(held, record, |writer| writer.begun(access, boot()))
     }
 
     fn spawn(
@@ -197,6 +216,7 @@ impl AgentCaps {
         record: &Record,
         picked: &Picked,
         (start, role): (Vec<String>, Role),
+        paths: LaunchPaths,
         leaves: &Leaves,
         screen: Option<Size>,
     ) -> Result<Spawned, Refusal> {
@@ -220,7 +240,6 @@ impl AgentCaps {
             None => (None, picked.account.clone()),
         };
         let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
-        let paths = self.projects.launch_paths(&record.project)?;
         let access = paths.policy().access;
         let holds = cfg!(target_os = "macos") && access != AgentAccess::Full;
         let trust = match screen {
@@ -454,10 +473,7 @@ impl AgentCaps {
                 memory,
                 continued: resume,
             }),
-            Err(code) => {
-                let _ = self.runs.stop(leaves.owner, run);
-                Err(failed(code))
-            }
+            Err(code) => self.end_run(leaves.owner, run).and(Err(failed(code))),
         }
     }
 

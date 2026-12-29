@@ -69,6 +69,7 @@ pub(crate) mod tests;
 mod typing;
 mod usage;
 pub(crate) mod watch;
+mod writer;
 
 use account_home::Credential;
 pub(crate) use account_home::{
@@ -81,6 +82,7 @@ use desk::Desk;
 use git::Git;
 use page::{at_work, paged};
 use records::{Record, Records, State};
+use writer::{Writer, boot};
 
 /// The most bytes of a task.
 pub const TASK_BYTES_MAX: usize = 32 * 1024;
@@ -522,6 +524,10 @@ impl AgentCaps {
         for id in running {
             ended = ended.and(self.halt_for(&mut held, &id, Some(Stop::Closed)));
         }
+        let finished: Vec<String> = held.live.keys().cloned().collect();
+        for id in finished {
+            ended = ended.and(self.halt_for(&mut held, &id, None));
+        }
         held.closing = ended.is_ok();
         ended
     }
@@ -546,7 +552,9 @@ impl AgentCaps {
     fn halt_for(&self, held: &mut Held, id: &str, stop: Option<Stop>) -> Result<(), Refusal> {
         let reaped = self.reap(held);
         let mut ended = Ok(());
-        if let Some(live) = held.live.remove(id) {
+        let live = held.live.remove(id);
+        let ran = live.is_some();
+        if let Some(live) = live {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
@@ -567,6 +575,9 @@ impl AgentCaps {
             }
         }
         let mut record = Self::record(held, id)?;
+        if ran {
+            Self::written_by(held, &mut record, |writer| writer.ended(ended.is_ok()))?;
+        }
         if record.state == State::Running {
             record.state = State::Stopped;
             Self::put_stopping(held, record, stop)?;
@@ -576,6 +587,26 @@ impl AgentCaps {
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
         Self::put_stopping(held, record, None)
+    }
+
+    /// Saves what can write an agent's copy from now on, on disk before it answers, and
+    /// nothing else of the record given. Inputs: what is held, the agent's record and what
+    /// gives the new answer from the last one.
+    fn written_by(
+        held: &mut Held,
+        record: &mut Record,
+        next: impl FnOnce(&Writer) -> Writer,
+    ) -> Result<(), Refusal> {
+        let mut stored = Self::record(held, &record.id)?;
+        record.writer = next(&stored.writer);
+        if stored.writer != record.writer {
+            stored.writer = record.writer.clone();
+            held.records
+                .put(stored)
+                .and_then(|()| std::fs::File::open(held.records.folder())?.sync_all())
+                .map_err(|_| failed("agents_record_write_failed"))?;
+        }
+        Ok(())
     }
 
     /// Saves a record, then tells the project's activity what changed.
@@ -600,13 +631,18 @@ impl AgentCaps {
         }
     }
 
-    /// Saves as stopped every agent an ended host left running, and tells of it once.
+    /// Saves as stopped every agent an ended host left running, and tells of it once. What
+    /// a record that does not say what wrote its copy left running counts as confined.
     fn settle_cut_off(&self) {
         let mut held = self.held();
         for id in held.records.take_cut_off() {
-            if let Some(record) = held.records.get(&id).cloned()
-                && held.records.put(record.clone()).is_ok()
-            {
+            let Some(mut record) = held.records.get(&id).cloned() else {
+                continue;
+            };
+            if record.writer == Writer::default() {
+                record.writer = Writer::default().begun(AgentAccess::default(), boot());
+            }
+            if held.records.put(record.clone()).is_ok() {
                 Self::log_activity(&held, &record, Event::Stopped(Stop::Crashed));
             }
         }
@@ -1102,7 +1138,7 @@ impl AgentCaps {
         record.account = picked.id;
         record.terminal = false;
         record.started_ms = now_ms();
-        if let Err(refusal) = self.launch(held, &record, &picked, None) {
+        if let Err(refusal) = self.launch(held, &mut record, &picked, None) {
             self.accounts.release(picked.id);
             return Err(refusal);
         }
@@ -1163,6 +1199,7 @@ impl AgentCaps {
             landed_on: None,
             started_from: Some(base),
             own_branch: access != AgentAccess::Sandboxed,
+            writer: Writer::of_new(access),
         };
         Self::put(held, record.clone())?;
         if role == Role::Workflow {
@@ -1184,7 +1221,7 @@ impl AgentCaps {
                     )
                     .map_err(failed)?;
                 }
-                self.launch(held, &record, picked, screen)
+                self.launch(held, &mut record, picked, screen)
             });
         if let Err(refusal) = launched {
             self.abandon(held, &record);
@@ -1209,7 +1246,12 @@ impl Drop for AgentCaps {
                 usage.collect();
             }
             drop(live.channel);
-            let _ = self.runs.stop(live.leaves.owner, live.run);
+            let ended = self.end_run(live.leaves.owner, live.run).is_ok();
+            if let Ok(mut record) = Self::record(&held, &id)
+                && Self::written_by(&mut held, &mut record, |writer| writer.ended(ended)).is_err()
+            {
+                eprintln!("agent_record_unwritten id={id}");
+            }
             if let Some(usage) = live.usage {
                 usage.collect();
                 usage.finish();

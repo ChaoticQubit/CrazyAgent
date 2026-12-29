@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::terminal::SESSION_TASK;
+use super::writer::Writer;
 
 /// The most record files read at start.
 const RECORDS_MAX: usize = 4096;
@@ -93,6 +94,9 @@ pub(crate) struct Record {
     /// The commit the agent first started from, which an update leaves as it is.
     #[serde(default)]
     pub(crate) started_from: Option<String>,
+    /// What could last write the agent's copy.
+    #[serde(default)]
+    pub(crate) writer: Writer,
 }
 
 /// The records of one host, one file each, in a folder only the host's user can read.
