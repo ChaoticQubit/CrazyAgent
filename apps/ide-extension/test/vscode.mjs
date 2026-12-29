@@ -1,0 +1,162 @@
+import { readdirSync, lstatSync, statSync } from "node:fs";
+import Module, { createRequire } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(import.meta.url);
+const OUT = fileURLToPath(new URL("../out/", import.meta.url));
+
+function emitter() {
+  const heard = new Set();
+  const event = (listener) => {
+    heard.add(listener);
+    return { dispose: () => heard.delete(listener) };
+  };
+  return { event, fire: (value) => [...heard].forEach((listener) => listener(value)), dispose: () => heard.clear() };
+}
+
+function kind(path) {
+  const linked = lstatSync(path).isSymbolicLink();
+  const type = statSync(path).isDirectory() ? 2 : 1;
+  return linked ? type | 64 : type;
+}
+
+function view() {
+  const loaded = emitter();
+  const shown = emitter();
+  return {
+    visible: false,
+    message: undefined,
+    onDidChangeVisibility: shown.event,
+    show(visible) {
+      this.visible = visible;
+      shown.fire({ visible });
+    },
+    next: () => new Promise((done) => {
+      const heard = loaded.event(() => {
+        heard.dispose();
+        done();
+      });
+    }),
+    loaded,
+    rows(node) {
+      return this.provider.getChildren(node).map((child) => ({ node: child, item: this.provider.getTreeItem(child) }));
+    },
+    dispose() {},
+  };
+}
+
+/**
+ * A stand-in `vscode` module with what the extension uses. Inputs: the workspace folders as
+ * names and paths, the owner's settings and the answer to the input box. Output: the module
+ * and what the extension did with it.
+ */
+export function editor({ folders = [], settings = {}, typed } = {}) {
+  const views = new Map();
+  const commands = new Map();
+  const said = [];
+  const ran = [];
+  const asked = [];
+  const written = [];
+  const configured = emitter();
+  const moved = emitter();
+  const watched = emitter();
+  const user = new Map(Object.entries(settings));
+  const workspaceFolders = folders.map(([name, path]) => ({ name, uri: uri(path) }));
+  function uri(path) {
+    return { scheme: "file", path, fsPath: path };
+  }
+  const say = (level) => async (text) => void said.push([level, text]);
+  const vscode = {
+    FileType: { File: 1, Directory: 2, SymbolicLink: 64 },
+    ConfigurationTarget: { Global: 1 },
+    TreeItemCollapsibleState: { None: 0, Expanded: 2 },
+    TreeItem: class {
+      constructor(label, collapsibleState) {
+        Object.assign(this, { label, collapsibleState });
+      }
+    },
+    ThemeIcon: class {
+      static File = { id: "file" };
+      constructor(id) {
+        this.id = id;
+      }
+    },
+    RelativePattern: class {
+      constructor(base, pattern) {
+        Object.assign(this, { base, pattern });
+      }
+    },
+    EventEmitter: function () {
+      return emitter();
+    },
+    Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
+    window: {
+      createTreeView(id, { treeDataProvider }) {
+        const made = view();
+        made.provider = treeDataProvider;
+        treeDataProvider.onDidChangeTreeData(() => made.loaded.fire());
+        views.set(id, made);
+        return made;
+      },
+      showInputBox: async (options) => {
+        asked.push(options);
+        return typed;
+      },
+      showInformationMessage: say("info"),
+      showWarningMessage: say("warning"),
+      showErrorMessage: say("error"),
+    },
+    commands: {
+      registerCommand(name, run) {
+        commands.set(name, run);
+        return { dispose: () => commands.delete(name) };
+      },
+      executeCommand: async (...call) => void ran.push(call),
+    },
+    workspace: {
+      workspaceFolders,
+      getWorkspaceFolder: (of) => workspaceFolders.find((folder) => folder.uri.fsPath === of.fsPath),
+      onDidChangeWorkspaceFolders: moved.event,
+      onDidChangeConfiguration: configured.event,
+      createFileSystemWatcher: () => ({
+        onDidCreate: watched.event,
+        onDidDelete: watched.event,
+        dispose() {},
+      }),
+      getConfiguration: () => ({
+        get: (key) => user.get(key),
+        inspect: (key) => ({ globalValue: user.get(key) }),
+        update: async (key, value, target) => {
+          written.push([key, value, target]);
+          user.set(key, value);
+        },
+      }),
+      fs: {
+        stat: async (of) => ({ type: kind(of.fsPath) }),
+        readDirectory: async (of) => readdirSync(of.fsPath).map((name) => [name, kind(join(of.fsPath, name))]),
+      },
+    },
+  };
+  const change = (key, value) => {
+    user.set(key, value);
+    configured.fire({ affectsConfiguration: (asked) => asked === key });
+  };
+  return { vscode, views, commands, said, ran, asked, written, change, watched };
+}
+
+/** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */
+export function load(stand) {
+  const before = Module._load;
+  Module._load = function (request, ...rest) {
+    return request === "vscode" ? stand.vscode : before.call(this, request, ...rest);
+  };
+  for (const name of Object.keys(require.cache)) {
+    if (name.startsWith(OUT)) delete require.cache[name];
+  }
+  try {
+    return require(join(OUT, "extension.js"));
+  } finally {
+    Module._load = before;
+  }
+}

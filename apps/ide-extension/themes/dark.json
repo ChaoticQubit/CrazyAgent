@@ -1,0 +1,95 @@
+{
+  "name": "CrazyAgent Dark",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#161513",
+    "editor.foreground": "#eeeae2",
+    "sideBar.background": "#1e1c19",
+    "sideBar.foreground": "#eeeae2",
+    "sideBar.border": "#34312b",
+    "sideBarSectionHeader.background": "#27241f",
+    "sideBarSectionHeader.foreground": "#eeeae2",
+    "activityBar.background": "#27241f",
+    "activityBar.foreground": "#eeeae2",
+    "activityBar.inactiveForeground": "#a39d91",
+    "activityBar.border": "#34312b",
+    "statusBar.background": "#27241f",
+    "statusBar.foreground": "#c2bcb0",
+    "statusBar.border": "#34312b",
+    "titleBar.activeBackground": "#27241f",
+    "titleBar.activeForeground": "#eeeae2",
+    "tab.activeBackground": "#161513",
+    "tab.activeForeground": "#eeeae2",
+    "tab.inactiveBackground": "#27241f",
+    "tab.inactiveForeground": "#c2bcb0",
+    "tab.border": "#34312b",
+    "editorGroupHeader.tabsBackground": "#27241f",
+    "panel.background": "#1e1c19",
+    "panel.border": "#34312b",
+    "list.activeSelectionBackground": "#403b32",
+    "list.activeSelectionForeground": "#eeeae2",
+    "list.inactiveSelectionBackground": "#302d27",
+    "list.inactiveSelectionForeground": "#eeeae2",
+    "list.hoverBackground": "#302d27",
+    "input.background": "#1e1c19",
+    "input.foreground": "#eeeae2",
+    "input.border": "#857f73",
+    "dropdown.background": "#1e1c19",
+    "dropdown.foreground": "#eeeae2",
+    "dropdown.border": "#857f73",
+    "button.background": "#ff6a45",
+    "button.foreground": "#161513",
+    "badge.background": "#ff6a45",
+    "badge.foreground": "#161513",
+    "focusBorder": "#ff8a6b",
+    "textLink.foreground": "#6fb6d6",
+    "errorForeground": "#f2867e",
+    "gitDecoration.addedResourceForeground": "#6cc08e",
+    "gitDecoration.modifiedResourceForeground": "#e3b45e",
+    "gitDecoration.deletedResourceForeground": "#f2867e"
+  },
+  "tokenColors": [
+    {
+      "scope": [
+        "comment"
+      ],
+      "settings": {
+        "foreground": "#a39d91"
+      }
+    },
+    {
+      "scope": [
+        "string"
+      ],
+      "settings": {
+        "foreground": "#6cc08e"
+      }
+    },
+    {
+      "scope": [
+        "keyword",
+        "storage"
+      ],
+      "settings": {
+        "foreground": "#ff6a45"
+      }
+    },
+    {
+      "scope": [
+        "constant"
+      ],
+      "settings": {
+        "foreground": "#e3b45e"
+      }
+    },
+    {
+      "scope": [
+        "entity.name",
+        "support"
+      ],
+      "settings": {
+        "foreground": "#6fb6d6"
+      }
+    }
+  ]
+}
