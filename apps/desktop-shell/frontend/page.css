@@ -338,6 +338,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-heading:first-child,
 .frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-row:first-child > .ui-heading:first-child,
 .frame-main .frame-page:first-child > .frame-view > .ui-column > .btn:first-child + .ui-heading,
+.frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-row:first-child:has(> .btn:only-child) + .ui-heading,
 .frame-main .frame-page:first-child > .frame-view > .ui-column > .ui-column:first-child > .ui-heading:first-child:has(+ .ui-tone-muted:last-child) { font-size: var(--font-title); line-height: var(--leading-title); font-weight: var(--weight-title); letter-spacing: -0.01em; }
 .markdown-plugin-link { color: var(--text); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; cursor: pointer; }
 .markdown-plugin-link:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; border-radius: 2px; }
