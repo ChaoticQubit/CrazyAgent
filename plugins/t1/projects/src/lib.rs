@@ -28,7 +28,7 @@ pub use crate::overview::overview_propose;
 pub use crate::overview::{
     overview, overview_accept, overview_reject, overview_save, save_refresh,
 };
-pub use crate::page::{HEADS_MAX, folder_name, head_key, page};
+pub use crate::page::{HEADS_MAX, folder_name, head_id, head_key, page};
 pub use crate::plan::{
     overview_refresh, refresh_started, refreshes_wanted, report, report_save,
     research_wish_dropped, roadmap, roadmap_accept, roadmap_propose, roadmap_reject,

@@ -133,6 +133,12 @@ pub fn head_key(id: &str) -> Option<String> {
     is_id(id).then(|| format!("{HEAD}{id}"))
 }
 
+/// The project a key of the projects plugin's namespace is the head record of. Input: the
+/// key. Output: the id, or none for any other record's key.
+pub fn head_id(key: &str) -> Option<&str> {
+    key.strip_prefix(HEAD).filter(|id| is_id(id))
+}
+
 /// The name of the folder a project's head record holds. Inputs: the id its key names and
 /// the record's bytes. Output: the name, or `projects_record_invalid`.
 pub fn folder_name(id: &str, record: &[u8]) -> Result<String, Refusal> {
