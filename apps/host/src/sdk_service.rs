@@ -158,3 +158,26 @@ impl service::Provide for ServiceCaps<'_> {
         Err(failed("cap_provider_absent"))
     }
 }
+
+#[cfg(all(test, unix))]
+mod folder_tests {
+    #[test]
+    fn a_log_folder_is_made_private_with_its_parents_and_a_shared_one_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let temp = tempfile::tempdir().expect("a folder");
+        let folder = temp.path().join("a/b");
+        super::private_folder(&folder).expect("made");
+        super::private_folder(&folder).expect("there");
+        for made in [temp.path().join("a"), folder.clone()] {
+            let mode = std::fs::metadata(made).expect("there").permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o750)).expect("shared");
+        let refused = super::private_folder(&folder).expect_err("shared");
+        assert!(
+            refused.0.ends_with(": not a private folder"),
+            "{}",
+            refused.0
+        );
+    }
+}

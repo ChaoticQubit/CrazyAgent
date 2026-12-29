@@ -356,3 +356,47 @@ fn files_are_listed_read_in_parts_and_dropped() {
     assert!(caps.drop("packs", "..".to_owned()).is_err());
     let _ = Tree::read(&case.picked()).expect("the picked folder is untouched");
 }
+
+#[test]
+fn a_private_folder_is_made_alone_and_never_over_one_that_is_there() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let case = Case::new();
+    let folder = case.base().join("made");
+    super::make_folder(&folder).expect("made");
+    let mode = fs::metadata(&folder).expect("there").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    let again = super::make_folder(&folder).expect_err("there already");
+    assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
+    let deep = super::make_folder(&case.base().join("no/such")).expect_err("no parent");
+    assert_eq!(deep.kind(), io::ErrorKind::NotFound);
+}
+
+#[test]
+fn a_tree_is_read_from_a_plain_path_with_its_names_in_order() {
+    let case = Case::new();
+    for name in ["b", "C", "a", ".hidden", "..x"] {
+        case.put(name, "");
+    }
+    let tree = Tree::read(&case.picked()).expect("read");
+    let paths: Vec<_> = tree
+        .entries()
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "..x",
+            ".hidden",
+            "C",
+            "SKILL.md",
+            "a",
+            "b",
+            "scripts",
+            "scripts/run.sh"
+        ]
+    );
+    let climbing = case.picked().join("scripts/..");
+    assert_eq!(Tree::read(&climbing).err(), Some("folders_link"));
+    assert_eq!(Tree::read(Path::new("")).err(), Some("folders_link"));
+}
