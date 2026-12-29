@@ -5,7 +5,7 @@ use sdk::net::Method;
 
 use super::*;
 use crate::create;
-use crate::fake::{COMMIT, Fake, Fault, HEAD, NOW_MS, PROJECT, Repo};
+use crate::fake::{COMMIT, Fake, Fault, HEAD, NOW_MS, PROJECT, Repo, SEEN};
 
 impl Fake {
     pub(crate) fn start_publish(&mut self) {
@@ -430,6 +430,53 @@ fn a_project_that_changed_since_the_approval_asks_again_and_makes_nothing() {
     assert!(!fake.shown().ready);
 }
 
+#[test]
+fn an_approval_holds_for_what_the_look_saw_also_when_it_goes_on_later() {
+    let mut fake = Fake::without_history().started();
+    fake.commit_refusals.push("github_publish_index_locked");
+    let locked = (Step::Checking, stop("github_publish_index_locked"));
+    assert_eq!(fake.approved(), locked);
+    assert_eq!(fake.seen, [stop(SEEN)]);
+    fake.prepare_refusals.push(HEAD_MOVED);
+    assert_eq!(fake.continued(), (Step::Lines, stop(HEAD_MOVED)));
+    assert_eq!(fake.seen[1], stop(&format!("{SEEN}+")));
+    assert!(fake.shown().ready && fake.committed.is_empty() && fake.asked.is_empty());
+
+    let old = fake.approval();
+    fake.local.digest = stop("another look at the same number of files");
+    recheck(&mut fake, PROJECT).unwrap();
+    fake.drain();
+    let code = refused(approve(&mut fake, PROJECT, old));
+    assert_eq!(code, "github_publish_approval_differs");
+}
+
+#[test]
+fn files_that_could_not_be_shown_are_looked_at_again_before_they_are_sent() {
+    let mut fake = Fake::without_history();
+    fake.local.digest = None;
+    fake.local.file_count = None;
+    let mut fake = fake.started();
+    let sends = fake.shown().sends;
+    assert!(sends.contains("so you are asked again before anything is sent"));
+    fake.local.digest = stop(SEEN);
+    assert_eq!(fake.approved(), (Step::Lines, stop(NOT_SEEN)));
+    assert!(fake.committed.is_empty() && fake.asked.is_empty());
+    assert_eq!(fake.approved(), (Step::Done, None));
+}
+
+#[test]
+fn a_file_an_earlier_publish_wrote_is_not_sent_by_a_later_one() {
+    let mut fake = Fake::new().started();
+    fake.writes = vec![".gitignore", "SECURITY.md"];
+    fake.commit_refusals.push("github_publish_index_locked");
+    fake.approved();
+    discard(&mut fake, PROJECT).unwrap();
+    fake.writes = vec![".gitignore"];
+    let mut fake = fake.started();
+    assert_eq!(fake.approved(), (Step::Done, None));
+    assert_eq!(fake.committed[0].0, [".gitignore"]);
+}
+
 fn secret(path: &str) -> Vec<Found> {
     vec![Found {
         path: path.into(),
@@ -461,7 +508,8 @@ fn a_file_with_a_secret_is_left_out_by_a_line_the_owner_approves() {
     assert_eq!(
         fake.shown().sends,
         "Every file the ignore lines do not leave out, as one commit on the branch main: \
-         1 file before the lines below. Then 24 of the 25 standard rules are turned on for the \
+         1 file before the lines below. The mark of the files and their contents as shown is \
+         5ee05ee05ee0. Then 24 of the 25 standard rules are turned on for the \
          repository, where GitHub allows them"
     );
     fake.commit_refusals.push(SECRET_FOUND);

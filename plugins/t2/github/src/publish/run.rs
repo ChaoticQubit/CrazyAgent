@@ -121,8 +121,14 @@ fn look(kernel: &mut dyn Publisher, project: &str, row: &Row) -> Learned {
         ),
     };
     let digest = local.digest.unwrap_or_default();
+    let seen = match digest.get(..12) {
+        Some(mark) => format!("The mark of the files and their contents as shown is {mark}"),
+        None => "Not every file could be read yet, so you are asked again before anything is \
+                 sent"
+            .into(),
+    };
     let sends = format!(
-        "{sends}. Then {} of the {} standard rules are turned on for the repository, \
+        "{sends}. {seen}. Then {} of the {} standard rules are turned on for the repository, \
          where GitHub allows them",
         row.rules.len(),
         Rule::ALL.len()
