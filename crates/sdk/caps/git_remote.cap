@@ -4,7 +4,7 @@ capability git_remote.clone(owner: text, name: text, token: secrets.Secret) -> C
   needs: git_remote.write
   access: write
   words: "Clone a GitHub repository into your projects folder"
-capability git_remote.push(project: text, owner: text, name: text, commit: text, branch: text, token: secrets.Secret) -> unit
+capability git_remote.push(owner: text, name: text, commit: text, branch: text, token: secrets.Secret) -> unit
   tier: kernel
   needs: git_remote.write
   access: write

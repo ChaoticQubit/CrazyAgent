@@ -323,6 +323,7 @@ impl Rig {
             git: Box::new(move || Some(git.clone())),
             home: Some(self.home.clone()),
             records: self.root.join("records"),
+            pushes: self.root.join("pushes"),
             limits: self.limits,
             cli: Cli::none(),
             on: true,

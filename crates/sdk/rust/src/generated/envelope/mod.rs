@@ -763,10 +763,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "git_remote.push" => {
-            let (p0, p1, p2, p3, p4, p5) =
+            let (p0, p1, p2, p3, p4) =
                 crate::wire::call_input::<git_remote::PushInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_remote_push(p0, p1, p2, p3, p4, p5)
+                host.git_remote_push(p0, p1, p2, p3, p4)
                     .map(git_remote::PushOutput::from),
             )
         }

@@ -625,7 +625,6 @@ pub trait Host {
     /// Calls git_remote.push (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_push(
         &self,
-        project: alloc::string::String,
         owner: alloc::string::String,
         name: alloc::string::String,
         commit: alloc::string::String,

@@ -115,7 +115,6 @@ fn each_none_provider_answers_provider_absent() {
             String::new(),
             String::new(),
             String::new(),
-            String::new(),
             sdk::generated::secrets::Secret::from_kernel(1),
         )
         .map(drop),

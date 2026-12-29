@@ -484,7 +484,6 @@ impl git_remote::Provide for Unprovided {
     fn push(
         &self,
         _caller: &'static str,
-        _project: alloc::string::String,
         _owner: alloc::string::String,
         _name: alloc::string::String,
         _commit: alloc::string::String,

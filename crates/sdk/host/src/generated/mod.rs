@@ -4259,7 +4259,6 @@ impl sdk::Host for Bound<'_, '_> {
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_push(
         &self,
-        project: alloc::string::String,
         owner: alloc::string::String,
         name: alloc::string::String,
         commit: alloc::string::String,
@@ -4268,14 +4267,13 @@ impl sdk::Host for Bound<'_, '_> {
     ) -> Result<(), Refusal> {
         self.caller.call(
             &git_remote::PUSH,
-            (project, owner, name, commit, branch, token),
-            |(project, owner, name, commit, branch, token)| {
-                git_remote::check_push_input(project, owner, name, commit, branch, token)
+            (owner, name, commit, branch, token),
+            |(owner, name, commit, branch, token)| {
+                git_remote::check_push_input(owner, name, commit, branch, token)
             },
-            |(project, owner, name, commit, branch, token)| {
+            |(owner, name, commit, branch, token)| {
                 self.providers.git_remote.push(
                     self.caller.plugin(),
-                    project,
                     owner,
                     name,
                     commit,

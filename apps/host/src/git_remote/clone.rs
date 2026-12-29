@@ -38,7 +38,7 @@ const TIMED_OUT: &str = "github_clone_timed_out";
 const TOO_LARGE: &str = "github_clone_too_large";
 
 /// Whether a word is an owner or a repository name that is also a safe folder name.
-fn plain(word: &str) -> bool {
+pub(crate) fn plain(word: &str) -> bool {
     !word.is_empty()
         && word.len() <= NAME_BYTES_MAX
         && !word.starts_with(['.', '-'])
@@ -86,16 +86,7 @@ pub(super) fn clone(
     if taken(&destination) {
         return Err(TAKEN);
     }
-    let address = setup
-        .web
-        .join(&format!("{owner}/{name}.git"))
-        .map_err(|_| NAME_INVALID)?;
-    assert!(address.username().is_empty() && address.password().is_none());
-    let host = address.host_str().ok_or(FAILED)?;
-    let host = match address.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_owned(),
-    };
+    let (address, host) = remote.address(owner, name).ok_or(NAME_INVALID)?;
     let git = (setup.git)().ok_or(NO_GIT)?;
     let _running = remote.installs.begin().ok_or(STOPPED)?;
     if (remote.stopping)() {
@@ -284,7 +275,7 @@ fn place(from: &Path, to: &Path) -> Result<(), &'static str> {
 }
 
 /// Creates a folder only this user can open.
-fn private_folder(path: &Path) -> std::io::Result<()> {
+pub(super) fn private_folder(path: &Path) -> std::io::Result<()> {
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]

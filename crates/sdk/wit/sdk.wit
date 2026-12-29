@@ -960,7 +960,6 @@ interface git-remote {
   clone: func(owner: string, name: string, token: secret) -> result<cloned, refusal>;
 
   push: func(
-    project: string,
     owner: string,
     name: string,
     commit: string,

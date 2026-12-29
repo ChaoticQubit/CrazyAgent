@@ -15,6 +15,9 @@ use super::{Cli, GitRemote, Limits, Setup, drain, host_git};
 use crate::layout::{HostLayout, LayoutScope};
 use crate::sdk_install::Installs;
 
+#[path = "git_remote_tests/push_tests.rs"]
+mod push;
+
 /// A secret store that holds what was last put and builds no git helper.
 #[derive(Default)]
 struct Items(Mutex<Vec<(SecretRef, Vec<u8>)>>);
@@ -91,6 +94,7 @@ impl Rig {
             git: Box::new(|| panic!("git was reached")),
             home: Some(self.root.join("projects")),
             records: self.root.join("records"),
+            pushes: self.root.join("pushes"),
             limits: Limits::default(),
             cli,
             on: true,
