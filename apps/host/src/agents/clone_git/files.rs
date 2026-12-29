@@ -1,13 +1,13 @@
 //! Folders and files of a copy an agent could write, reached from the unconfined host one
 //! open folder at a time, so no step follows a link.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::path::Arg;
 
@@ -29,6 +29,14 @@ const NEW: OFlags = OFlags::WRONLY
 
 /// The most bytes of a file whose text is looked at.
 const TEXT_BYTES_MAX: u64 = 64 << 20;
+
+/// What an entry of a folder is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Folder,
+    File,
+    Other,
+}
 
 pub(in crate::agents) fn folder(path: &Path) -> Result<OwnedFd, &'static str> {
     rustix::fs::open(path, FOLDER, Mode::empty()).map_err(|_| UNSAFE)
@@ -65,6 +73,38 @@ pub(in crate::agents) fn made(
 ) -> Result<OwnedFd, &'static str> {
     rustix::fs::mkdirat(at, name, Mode::from_raw_mode(0o755)).map_err(|_| UNSAFE)?;
     inside(at, name)?.ok_or(UNSAFE)
+}
+
+pub(super) fn exists(at: BorrowedFd<'_>, name: impl Arg) -> bool {
+    !matches!(
+        rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
+/// Every entry of a folder but itself and its parent, with what each is.
+pub(super) fn entries(at: BorrowedFd<'_>) -> Result<Vec<(CString, Kind)>, &'static str> {
+    let mut found = Vec::new();
+    for entry in Dir::read_from(at).map_err(|_| UNSAFE)? {
+        let entry = entry.map_err(|_| UNSAFE)?;
+        let name = entry.file_name();
+        if name == c"." || name == c".." {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW)
+                .map(|stat| FileType::from_raw_mode(stat.st_mode))
+                .map_err(|_| UNSAFE)?,
+            kind => kind,
+        };
+        let kind = match kind {
+            FileType::Directory => Kind::Folder,
+            FileType::RegularFile => Kind::File,
+            _ => Kind::Other,
+        };
+        found.push((name.to_owned(), kind));
+    }
+    Ok(found)
 }
 
 /// The plain file `name` in `at`, open to read, or none when nothing is there. Anything else
@@ -117,4 +157,24 @@ pub(in crate::agents) fn write(
     let mut file = new(at, name)?;
     file.write_all(bytes).map_err(|_| UNSAFE)?;
     settled(&file)
+}
+
+/// Copies the bytes of a plain file, when there is one, into a new one of the same name.
+pub(super) fn copy(
+    from: BorrowedFd<'_>,
+    to: BorrowedFd<'_>,
+    name: &CStr,
+) -> Result<(), &'static str> {
+    let Some(mut file) = plain(from, name)? else {
+        return Ok(());
+    };
+    let mut made = new(to, name)?;
+    std::io::copy(&mut file, &mut made).map_err(|_| UNSAFE)?;
+    settled(&made)
+}
+
+/// Whether two open folders are one.
+pub(super) fn same(one: BorrowedFd<'_>, other: BorrowedFd<'_>) -> bool {
+    let id = |at| rustix::fs::fstat(at).map(|stat| (stat.st_dev, stat.st_ino));
+    matches!((id(one), id(other)), (Ok(one), Ok(other)) if one == other)
 }

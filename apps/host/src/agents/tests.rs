@@ -45,6 +45,8 @@ mod installed;
 mod keyed;
 mod message;
 pub(in crate::agents) mod policy;
+#[cfg(target_os = "macos")]
+mod raise;
 mod repository;
 mod sign_in;
 mod terminal;

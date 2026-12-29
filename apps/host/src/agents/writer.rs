@@ -27,6 +27,12 @@ impl Writer {
         }
     }
 
+    /// Whether a run at a level has more reach than what last could write the copy, so that
+    /// what it left must not act by itself.
+    pub(crate) fn confined_before(&self, access: AgentAccess) -> bool {
+        access == AgentAccess::Full && self.level != AgentAccess::Full
+    }
+
     /// Whether something a confined run started may still run. Input: this boot, none when it
     /// cannot be told.
     pub(crate) fn may_remain(&self, boot: Option<&str>) -> bool {
@@ -93,6 +99,20 @@ mod tests {
 
     const FULL: AgentAccess = AgentAccess::Full;
     const OWN: AgentAccess = AgentAccess::OwnBranch;
+
+    #[test]
+    fn only_full_access_after_a_confined_or_unknown_run_is_a_raise() {
+        let unsaid: Writer = serde_json::from_str("{\"level\":\"sandboxed\"}").expect("reads");
+        assert_eq!(unsaid, Writer::default());
+        assert!(unsaid.confined_before(FULL));
+        assert!(!unsaid.confined_before(OWN));
+        let own = unsaid.begun(OWN, Some("a")).ended(true);
+        assert!(own.confined_before(FULL));
+        let full = own.begun(FULL, Some("a"));
+        assert!(!full.confined_before(FULL));
+        assert!(!full.ended(true).confined_before(FULL));
+        assert!(full.begun(OWN, Some("a")).confined_before(FULL));
+    }
 
     #[test]
     fn a_run_not_known_ended_may_remain_until_the_computer_starts_again() {

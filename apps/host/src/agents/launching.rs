@@ -27,7 +27,7 @@ use super::kept::{self, Restored};
 use super::records::Record;
 use super::writer::boot;
 use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
-use super::{codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
+use super::{clone_git, codex, codex_folder, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{Leaves, run_key, torn_down};
@@ -205,9 +205,26 @@ impl AgentCaps {
         }
     }
 
-    /// Saves that a run at a level can write an agent's copy, before there is one. Inputs:
-    /// what is held, the record and the level. Output: done, or the refusal.
+    /// Makes an agent's copy ready for a run at a level and saves that such a run can write
+    /// it. Before Full access, a copy a confined run could write gets a git folder made anew
+    /// or, with none of its own, is looked through. Inputs: what is held, the record and the
+    /// level. Output: done, or the refusal, on which the copy counts as confined still.
     fn readied(held: &mut Held, record: &mut Record, access: AgentAccess) -> Result<(), Refusal> {
+        if record.writer.confined_before(access) {
+            if record.writer.may_remain(boot()) {
+                return Err(failed("agents_copy_still_written"));
+            }
+            let copy = clone_git::Copy {
+                root: &record.root,
+                id: &record.id,
+                base: &record.base,
+            };
+            match record.own_branch {
+                true => copy.renewed(),
+                false => copy.judged(),
+            }
+            .map_err(failed)?;
+        }
         Self::written_by(held, record, |writer| writer.begun(access, boot()))
     }
 
