@@ -56,23 +56,55 @@ pub(super) fn check(profile: &Profile) -> Result<(), &'static str> {
 /// selector or joiner passes beside the pictures it shapes.
 fn shows(text: &str, breaks: bool) -> bool {
     let chars: Vec<char> = text.chars().collect();
-    let picture = |at: Option<&char>| {
-        at.is_some_and(|&c| {
-            matches!(c, '\u{2000}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}') && !hidden(c)
-        })
-    };
-    chars.iter().enumerate().all(|(at, &c)| {
-        let before = at.checked_sub(1).and_then(|at| chars.get(at));
-        match c {
-            '\n' => breaks,
-            '\u{fe0f}' => picture(before),
-            '\u{200d}' => {
-                let shaped = picture(before) || before == Some(&'\u{fe0f}');
-                shaped && picture(chars.get(at + 1))
-            }
-            other => !hidden(other),
-        }
+    chars.iter().enumerate().all(|(at, &c)| match c {
+        '\n' => breaks,
+        other => !hidden(other) || shapes(&chars, at),
     })
+}
+
+/// Whether the character at a place is an emoji's selector or joiner doing its work.
+fn shapes(chars: &[char], at: usize) -> bool {
+    let back = |by: usize| at.checked_sub(by).and_then(|at| chars.get(at).copied());
+    let after = chars.get(at + 1).copied();
+    match chars[at] {
+        '\u{fe0e}' | '\u{fe0f}' => {
+            back(1).is_some_and(picture)
+                && !after.is_some_and(|c| matches!(c, '\u{fe00}'..='\u{fe0f}'))
+        }
+        '\u{200d}' => {
+            let base = match back(1) {
+                Some('\u{fe0f}') => back(2),
+                other => other,
+            };
+            base.is_some_and(picture) && after.is_some_and(picture)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a character is one an emoji is drawn from.
+fn picture(c: char) -> bool {
+    matches!(
+        c,
+        '\u{a9}'
+            | '\u{ae}'
+            | '\u{203c}'
+            | '\u{2049}'
+            | '\u{2122}'
+            | '\u{2139}'
+            | '\u{2194}'..='\u{21aa}'
+            | '\u{231a}'..='\u{23ff}'
+            | '\u{24c2}'
+            | '\u{25aa}'..='\u{27bf}'
+            | '\u{2934}'
+            | '\u{2935}'
+            | '\u{2b05}'..='\u{2b55}'
+            | '\u{3030}'
+            | '\u{303d}'
+            | '\u{3297}'
+            | '\u{3299}'
+            | '\u{1f000}'..='\u{1faff}'
+    )
 }
 
 /// Whether a character draws as nothing or reorders what is drawn around it.

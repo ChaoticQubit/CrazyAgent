@@ -111,7 +111,15 @@ fn a_switched_off_plugin_is_refused_on_its_next_call_until_switched_on() {
 fn an_essential_plugin_an_unknown_one_and_stopping_runs_are_refused() {
     let root = tempfile::tempdir().unwrap();
     let dispatch = over(root.path(), bundled_grants());
-    for id in ["projects", "app-settings", "settings-ui"] {
+    let stay_on = [
+        "projects",
+        "app-settings",
+        "settings-ui",
+        "keys-help",
+        "packs",
+        "terminals-ui",
+    ];
+    for id in stay_on {
         let refused = switch(&dispatch, id, false, false);
         assert_eq!(refused["refusal"]["code"], "app_plugin_essential", "{id}");
     }

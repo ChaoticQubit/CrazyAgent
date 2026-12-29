@@ -110,3 +110,16 @@ fn an_emoji_with_its_selector_and_joiner_stays() {
     profile.name = "Ada \u{1f469}\u{200d}\u{1f4bb} \u{2764}\u{fe0f}".to_owned();
     call(&mut db, |host| settings::save_profile(host, profile)).unwrap();
 }
+
+#[test]
+fn a_joiner_or_selector_outside_an_emoji_is_refused() {
+    for name in [
+        "a\u{2014}\u{200d}\u{2014}b",
+        "\u{2500}\u{fe0f}",
+        "\u{2764}\u{fe0f}\u{fe0f}",
+    ] {
+        let mut profile = ada();
+        profile.name = name.to_owned();
+        assert_eq!(refusal_of(profile), "owner_profile_name", "{name:?}");
+    }
+}

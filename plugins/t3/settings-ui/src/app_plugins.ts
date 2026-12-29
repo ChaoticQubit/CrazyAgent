@@ -50,7 +50,7 @@ export async function draw(host: Host): Promise<Tree> {
     ...noted(note),
     ...card("Yours to switch", "Off, its page or work stops until you turn it on again.",
       all.filter((one) => !one.essential).map(switchable)),
-    ...card("Always on", "CrazyAgent needs these.", all.filter((one) => one.essential).map(needed)),
+    ...card("Always on", "These stay on.", all.filter((one) => one.essential).map(needed)),
   );
 }
 

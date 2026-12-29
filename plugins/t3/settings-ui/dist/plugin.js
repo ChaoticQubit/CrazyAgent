@@ -624,7 +624,7 @@ async function draw(host      )                {
     ...noted(note),
     ...card("Yours to switch", "Off, its page or work stops until you turn it on again.",
       all.filter((one) => !one.essential).map(switchable)),
-    ...card("Always on", "CrazyAgent needs these.", all.filter((one) => one.essential).map(needed)),
+    ...card("Always on", "These stay on.", all.filter((one) => one.essential).map(needed)),
   );
 }
 
@@ -1250,7 +1250,7 @@ async function draw(host      )                {
     card("How you like to work",
       choice("detail", "Replies", DETAILS, now.detail),
       choice("initiative", "Before acting", INITIATIVES, now.initiative)),
-    text("Agents don't read this yet. Keep passwords and keys out of it.", "muted"),
+    text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
     ...noted(note),
     button("Save changes", "profile:save", FIELDS, { look: "primary" }),
   );

@@ -14,8 +14,9 @@ use sdk::generated::settings::{
 };
 use std::path::Path;
 
-/// The pages that switch plugins. Off, nothing could switch it on again.
-const SWITCHBOARD: &str = "settings-ui";
+/// Plugins whose switch stays on: off, nothing could switch `settings-ui` back, and nothing
+/// the host runs would change for the other three.
+const STAY_ON: [&str; 4] = ["settings-ui", "keys-help", "packs", "terminals-ui"];
 
 /// A key store for a switch, which saves no key: every use of it fails.
 const NO_KEYS: Keys = Keys {
@@ -29,7 +30,7 @@ const NO_KEYS: Keys = Keys {
 };
 
 fn essential(grant: &BundledGrant) -> bool {
-    grant.essential || grant.plugin == SWITCHBOARD
+    grant.essential || STAY_ON.contains(&grant.plugin)
 }
 
 /// What the owner calls a bundled plugin.

@@ -58,7 +58,7 @@ export async function draw(host: Host): Promise<Tree> {
     card("How you like to work",
       choice("detail", "Replies", DETAILS, now.detail),
       choice("initiative", "Before acting", INITIATIVES, now.initiative)),
-    text("Agents don't read this yet. Keep passwords and keys out of it.", "muted"),
+    text("Agents don't read this. Keep passwords and keys out of it.", "muted"),
     ...noted(note),
     button("Save changes", "profile:save", FIELDS, { look: "primary" }),
   );
