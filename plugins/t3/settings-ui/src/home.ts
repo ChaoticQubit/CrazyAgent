@@ -1,6 +1,6 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import { button, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, failed, noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -52,16 +52,15 @@ export async function draw(host: Host): Promise<Tree> {
       head,
       ...noted(note),
       text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
-      button("Finish moving", "home:finish"),
-      button("Undo the move", "home:undo"),
+      row(button("Finish moving", "home:finish", [], { look: "primary" }), button("Undo the move", "home:undo")),
     );
   }
   return stack(
     head,
     ...noted(note),
-    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+    list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
-    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
   );
 }
 

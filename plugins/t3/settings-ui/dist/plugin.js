@@ -635,7 +635,7 @@ return { codeOf, failed, top, noted, unread };
 
 const __m4 = (() => {
 const { home } = __m2;
-const { button, stack, text } = __m0;
+const { button, list, listRow, row, stack, text } = __m0;
 const { codeOf, failed, noted, top, unread } = __m3;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -680,16 +680,15 @@ async function draw(host      )                {
       head,
       ...noted(note),
       text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
-      button("Finish moving", "home:finish"),
-      button("Undo the move", "home:undo"),
+      row(button("Finish moving", "home:finish", [], { look: "primary" }), button("Undo the move", "home:undo")),
     );
   }
   return stack(
     head,
     ...noted(note),
-    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+    list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
-    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
   );
 }
 
@@ -1087,7 +1086,7 @@ return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate
 const __m7 = (() => {
 const { notify } = __m5;
 const { saveNotify } = __m6;
-const { el, stack, text } = __m0;
+const { el, list, listRow, stack, text } = __m0;
 const { noted, top, unread } = __m3;
 const CHOICES = [
   { value: "on", label: "On" },
@@ -1108,8 +1107,10 @@ async function draw(host      )                {
   if (!read.ok) return stack(title, unread("Couldn't load the notification settings."));
   return stack(
     title,
-    choice("questions", "A question is waiting", read.value.questions),
-    choice("finished", "An agent finished", read.value.finished),
+    list(
+      listRow(null, choice("questions", "A question is waiting", read.value.questions)),
+      listRow(null, choice("finished", "An agent finished", read.value.finished)),
+    ),
     text("A notification names the project and nothing else.", "muted"),
     ...noted(note),
   );
@@ -1133,7 +1134,7 @@ return { draw, save, forget };
 const __m8 = (() => {
 const { saveQuit } = __m6;
 const { quit } = __m5;
-const { button, el, stack, text } = __m0;
+const { button, el, list, listRow, stack, text } = __m0;
 const { failed, noted, top, unread } = __m3;
 const HOURS_MIN = 1;
 const HOURS_MAX = 168;
@@ -1162,20 +1163,20 @@ async function draw(host      )                {
   const { on_quit, left_running, hours } = read.value;
   return stack(
     title,
-    el({ kind: "segmented", id: "on_quit", label: "When CrazyAgent quits",
+    list(listRow(null, el({ kind: "segmented", id: "on_quit", label: "When CrazyAgent quits",
       choices: ON_QUIT.map(([value, label]) => ({ value, label })),
       selected: Math.max(0, ON_QUIT.findIndex(([value]) => value === on_quit)) }),
-    ...ON_QUIT.map(([, label, help]) => text(`${label}: ${help}`, "muted")),
-    el({ kind: "segmented", id: "left_running", label: "End agents left running",
+    el({ kind: "kv", rows: ON_QUIT.map(([, key, value]) => ({ key, value, tone: "normal"          })) })),
+    listRow(null, el({ kind: "segmented", id: "left_running", label: "End agents left running",
       choices: [
         { value: "after_hours", label: after(hours) },
         { value: "never", label: "No limit, until CrazyAgent opens again" },
       ],
       selected: left_running === "never" ? 1 : 0 }),
-    text(LEFT_NOTE, "muted"),
-    el({ kind: "field", id: "hours", label: "Hours after CrazyAgent quits", value: String(hours), multiline: false }),
+    text(LEFT_NOTE, "muted")),
+    listRow(null, el({ kind: "field", id: "hours", label: "Hours after CrazyAgent quits", value: String(hours), multiline: false }))),
     ...noted(note),
-    button("Save changes", "quit:save", ["on_quit", "left_running", "hours"]),
+    button("Save changes", "quit:save", ["on_quit", "left_running", "hours"], { look: "primary" }),
   );
 }
 
@@ -1263,7 +1264,7 @@ return { encodeStoredSandboxSettings, decodeStoredSandboxSettings, SAVE_SETTINGS
 
 const __m10 = (() => {
 const { saveSettings, settings: readSandbox } = __m9;
-const { button, el, stack, text } = __m0;
+const { button, el, list, listRow, stack, text } = __m0;
 const { failed, noted, top, unread } = __m3;
 const SOCKETS                        = [
   ["tcp_only", "TCP only, names looked up over TCP (recommended)",
@@ -1289,13 +1290,13 @@ const STRICT                       = [
 let shown                               = null;
 let note       = null;
 
-function choice                      (id        , label        , help        , options                , now       )         {
-  return [
+function choice                      (id        , label        , help        , options                , now       )       {
+  return listRow(null,
     el({ kind: "segmented", id, label, choices: options.map(([value, title]) => ({ value, label: title })),
       selected: Math.max(0, options.findIndex(([value]) => value === now)) }),
     text(help, "muted"),
-    ...options.map(([, title, detail]) => text(`${title}: ${detail}`, "muted")),
-  ];
+    el({ kind: "kv", rows: options.map(([, key, value]) => ({ key, value, tone: "normal"          })) }),
+  );
 }
 
 const picked =                       (options                , value                    )                    =>
@@ -1309,14 +1310,14 @@ async function draw(host      )                {
   const now = read.value.settings;
   return stack(
     title,
-    ...choice("linux_sockets", "Linux limited-network sockets",
+    list(choice("linux_sockets", "Linux limited-network sockets",
       "How an agent limited to its model reaches the network when CrazyAgent runs on Linux. Landlock limits TCP by port only.", SOCKETS, now.linux_sockets),
-    ...choice("linux_supervisor", "Linux call supervisor",
+    choice("linux_supervisor", "Linux call supervisor",
       "Whether CrazyAgent checks the calls Landlock can't limit by itself when agents make them, when CrazyAgent runs on Linux.", SUPERVISOR, now.linux_supervisor),
-    ...choice("linux_strict", "Refuse agents without the full Linux sandbox",
-      "Whether CrazyAgent starts an agent on Linux when this computer cannot hold everything its sandbox can, when CrazyAgent runs on Linux.", STRICT, now.linux_strict),
+    choice("linux_strict", "Refuse agents without the full Linux sandbox",
+      "Whether CrazyAgent starts an agent on Linux when this computer cannot hold everything its sandbox can, when CrazyAgent runs on Linux.", STRICT, now.linux_strict)),
     ...noted(note),
-    button("Save changes", "sandbox:save", ["linux_sockets", "linux_supervisor", "linux_strict"]),
+    button("Save changes", "sandbox:save", ["linux_sockets", "linux_supervisor", "linux_strict"], { look: "primary" }),
   );
 }
 
@@ -1405,13 +1406,12 @@ async function draw(host      )                {
   const { installed, running, current } = read.value;
   return stack(
     title,
-    el({ kind: "kv", rows: [
+    el({ kind: "card" }, el({ kind: "kv", rows: [
       { key: "Set up", value: yes(installed), tone: "normal" },
       { key: "Running", value: yes(running), tone: "normal" },
       { key: "Up to date", value: yes(current), tone: "normal" },
-    ] }),
+    ] }), button("Repair service", "service:repair", [], { icon: "wrench" })),
     ...noted(note),
-    button("Repair service", "service:repair"),
   );
 }
 
@@ -1539,7 +1539,7 @@ return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, 
 const __m14 = (() => {
 const { checkUpdate, setChannel } = __m6;
 const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m13;
-const { button, clean, el, heading, stack, text } = __m0;
+const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { codeOf, failed, noted, top, unread } = __m3;
 const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
 const SENTENCES                                   = {
@@ -1602,9 +1602,11 @@ function found(installs         )         {
     ...(notes === null ? [] : [text(clean(notes), "muted")]),
     ...(installs ? [
       text("CrazyAgent keeps running while it installs. Finish what is running before you restart, since a restart can stop it.", "muted"),
-      button("Download and install", "updates:install"),
     ] : []),
-    button("Check again", "updates:check"),
+    row(
+      ...(installs ? [button("Download and install", "updates:install", [], { look: "primary" })] : []),
+      button("Check again", "updates:check"),
+    ),
   ];
 }
 
@@ -1652,13 +1654,14 @@ async function draw(host      )                {
     ];
   return stack(
     title,
-    text(clean(`CrazyAgent ${current_version}`)),
-    ...switcher,
-    ...status(progress),
+    el({ kind: "card" }, heading(clean(`CrazyAgent ${current_version}`)), ...status(progress)),
     ...noted(note),
+    list(listRow(null, ...switcher)),
     heading("Command line tool"),
-    text("Use crazyagent in Terminal to open this app's terminal screens.", "muted"),
-    button("Install command line tool", "updates:cli"),
+    list(listRow("terminal", row(
+      text("Use crazyagent in Terminal to open this app's terminal screens."),
+      button("Install command line tool", "updates:cli"),
+    ))),
     ...noted(terminal),
   );
 }

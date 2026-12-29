@@ -2322,7 +2322,7 @@ return { codeOf, failed, top, noted, unread };
 
 const __m9 = (() => {
 const { home } = __m2;
-const { button, stack, text } = __m3;
+const { button, list, listRow, row, stack, text } = __m3;
 const { codeOf, failed, noted, top, unread } = __m8;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -2367,16 +2367,15 @@ async function draw(host      )                {
       head,
       ...noted(note),
       text("A move of your projects folder stopped part way, so projects may be in both folders.", "warning"),
-      button("Finish moving", "home:finish"),
-      button("Undo the move", "home:undo"),
+      row(button("Finish moving", "home:finish", [], { look: "primary" }), button("Undo the move", "home:undo")),
     );
   }
   return stack(
     head,
     ...noted(note),
-    text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
+    list(listRow("folder", row(text(!set ? "No projects folder yet. Choose one to start." : readable ? "Your projects folder is set up."
       : "Your projects folder can't be read. Check its permissions.", set && !readable ? "warning" : "normal"),
-    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set"),
+    set ? button("Move projects folder", "home:move") : button("Choose folder", "home:set")))),
   );
 }
 

@@ -140,3 +140,8 @@ test("a list and a table are one panel whose rows are parted by lines", () => {
   assert.match(rule(".frame-main .ui-table td"), /border-top: 1px solid var\(--border\);/u);
   assert.match(rule(".frame-main .ui-table .num"), /text-align: right;/u);
 });
+
+test("the words of a list row keep at least two fifths of it beside a wide control", () => {
+  assert.match(rule(".frame-main .ui-list-row"), /grid-template-columns: minmax\(40%, 1fr\) minmax\(0, max-content\);/u);
+  assert.match(rule(".frame-main .ui-list-row.ui-has-icon"), /minmax\(40%, 1fr\)/u);
+});

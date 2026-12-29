@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { notify } from "../../../../crates/sdk/ts/src/generated/settings.ts";
 import { saveNotify } from "../../../../crates/sdk/ts/src/generated/app_settings.ts";
-import { el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { el, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { noted, top, unread } from "./common.ts";
 import type { Note } from "./common.ts";
@@ -26,8 +26,10 @@ export async function draw(host: Host): Promise<Tree> {
   if (!read.ok) return stack(title, unread("Couldn't load the notification settings."));
   return stack(
     title,
-    choice("questions", "A question is waiting", read.value.questions),
-    choice("finished", "An agent finished", read.value.finished),
+    list(
+      listRow(null, choice("questions", "A question is waiting", read.value.questions)),
+      listRow(null, choice("finished", "An agent finished", read.value.finished)),
+    ),
     text("A notification names the project and nothing else.", "muted"),
     ...noted(note),
   );
