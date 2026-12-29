@@ -47,7 +47,9 @@ test("an unwritten tab says so, and says off when tabs are off", async () => {
   await plugin.act("tab:features");
   assert.ok(texts((await plugin.render(AT)).page).includes("Not written yet."));
   const off = await open({ "projects.overview": overviewOf({}, "off") });
-  assert.ok(texts((await off.render(AT)).page).includes("Overview tabs are off in Project settings."));
+  const { page } = await off.render(AT);
+  assert.ok(texts(page).includes("Overview tabs are off for this project."));
+  assert.ok(actions(page).includes("go:project:settings-overview:p1"));
 });
 
 test("a refused read shows the failure and offers another try", async () => {

@@ -739,8 +739,8 @@ const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
-  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
-  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
@@ -1859,7 +1859,7 @@ async function missing(host      , project        , codes                     ) 
   if (!made.ok) return null;
   return blocked("No pool. Pick a pool to start.", made.value.pools.length === 0 || !actionable(project)
     ? button("Open Pools", "go:settings:pools")
-    : button("Open project settings", `go:project:settings:${project}`));
+    : button("Open project settings", `go:project:settings-pool:${project}`));
 }
 
 async function blocker(host      , project        , agents                  )                       {
@@ -2030,7 +2030,7 @@ async function agentsPage(host      , project        )                {
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless || page.blocked ? [] : [row(button("Open pools", "go:settings:pools"),
-      ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
+      ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(git.length > 0 ? git : [shown === undefined && block !== null ? block
       : el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: shown?.id ?? "session" }), startForm()]),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),

@@ -48,7 +48,7 @@ async function missing(host: Host, project: string, codes: ReadonlySet<string>):
   if (!made.ok) return null;
   return blocked("No pool. Pick a pool to start.", made.value.pools.length === 0 || !actionable(project)
     ? button("Open Pools", "go:settings:pools")
-    : button("Open project settings", `go:project:settings:${project}`));
+    : button("Open project settings", `go:project:settings-pool:${project}`));
 }
 
 /** What stops the project's terminal from starting: a session that already runs stops nothing,

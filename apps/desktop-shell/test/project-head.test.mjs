@@ -55,6 +55,17 @@ test("the head names the project, its counts, description, access and pool, with
   assert.deepEqual(components(desktop.page, "menu").map((menu) => menu.label), ["Project actions"]);
 });
 
+test("the access and the pool in the head open their own sections of Settings", async () => {
+  const { desktop, tui } = await (await open()).renderBoth(AT);
+  for (const page of [desktop.page, tui.page]) {
+    const leads = components(page, "button").filter((each) => each.action.id.startsWith("go:project:settings-"));
+    assert.deepEqual(leads.map((each) => [each.label, each.action.id, each.look]), [
+      ["Sandboxed · Rust", "go:project:settings-access:p1", "quiet"],
+      ["Work, 2 accounts", "go:project:settings-pool:p1", "quiet"],
+    ]);
+  }
+});
+
 test("the head asks to be drawn again for every change it shows", async () => {
   const { kinds } = await (await open()).render(AT);
   assert.deepEqual([...kinds].sort(), [
@@ -68,7 +79,7 @@ test("nothing running, nothing waiting, no description and no pool are left out"
   const page = await head(plugin);
   assert.deepEqual(chips(page), []);
   assert.deepEqual(texts(page).filter((line) => /unavailable|^0|0 agents|0 questions/iu.test(line)), []);
-  assert.deepEqual(components(page, "icon").map((icon) => icon.name), ["shield-check"]);
+  assert.deepEqual(components(page, "button").filter((each) => each.look === "quiet").map((each) => each.icon), ["shield-check"]);
   assert.ok(!actions(page).includes("head:stop-ask"));
   assert.ok(actions(page).includes("go:project:settings:p1"));
 });

@@ -2346,7 +2346,7 @@ const { pools } = __m3;
 const { choices } = __m4;
 const { setup } = __m5;
 const { counts: asked } = __m6;
-const { actionable, button, clean, el, heading, stack, text } = __m0;
+const { actionable, button, clean, el, heading, text } = __m0;
 const { TICK } = __m7;
 const { codeOf, projectName, prose } = __m8;
 const HEAD_KINDS = [
@@ -2449,26 +2449,28 @@ async function description(host      , id        )                  {
   )];
 }
 
-function fact(icon        , value        )       {
-  const shown = [...value].length <= FACT_SHOWN
-    ? text(value, "muted")
-    : el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted"));
-  return line(1, el({ kind: "icon", name: icon }), shown);
+function fact(icon        , value        , section        , id        )       {
+  if ([...value].length > FACT_SHOWN) {
+    return line(1, el({ kind: "icon", name: icon }), el({ kind: "fold", title: short(value, FACT_SHOWN), open: false }, text(value, "muted")));
+  }
+  return actionable(id)
+    ? button(value, `go:project:${section}:${id}`, [], { look: "quiet", icon })
+    : line(1, el({ kind: "icon", name: icon }), text(value, "muted"));
 }
 
 async function accessFact(host      , id        )                {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable");
+  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
-  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`);
+  return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);
 }
 
 async function poolFact(host      , id        )                  {
   const read = await pools(host);
-  if (!read.ok) return [fact("users", "Pool unavailable")];
+  if (!read.ok) return [fact("users", "Pool unavailable", "settings-pool", id)];
   const held = read.value.pools.find((pool) => pool.projects.includes(id));
-  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`)];
+  return held === undefined ? [] : [fact("users", `${clean(held.name)}, ${many(held.members.length, "account")}`, "settings-pool", id)];
 }
 
 function menu(id        , running                )       {
@@ -2815,7 +2817,7 @@ return { usageCard };
 
 const __m14 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { commandsSection } = __m10;
 const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
 const { readmePanel } = __m11;
@@ -2886,6 +2888,14 @@ function proposed(tab             , proposal            )       {
   );
 }
 
+function unwritten(off         )         {
+  if (!off) return [text("Not written yet.", "muted")];
+  const leads = project !== null && actionable(project)
+    ? [row(button("Open Overview settings", `go:project:settings-overview:${project}`))]
+    : [];
+  return [text("Overview tabs are off for this project.", "muted"), ...leads];
+}
+
 function panel(read          , about        )       {
   const tab = read.tabs.find((each) => each.tab === selected) ?? null;
   shown = tab;
@@ -2897,7 +2907,7 @@ function panel(read          , about        )       {
   const own = selected === "quick_info" && about.trim() !== "" ? [heading("About"), body(about)] : [];
   const written = tab.text.length > 0
     ? [body(fromUtf8(tab.text))]
-    : [text(read.refresh.overview === "off" ? "Overview tabs are off in Project settings." : "Not written yet.", "muted")];
+    : unwritten(read.refresh.overview === "off");
   return stack(
     ...own,
     ...(tab.proposal === null ? [] : [proposed(tab, tab.proposal)]),
@@ -3224,8 +3234,8 @@ const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
-  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
-  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
