@@ -153,3 +153,11 @@ test("a command cannot pass for the page's own words or hide characters", async 
   const rows = kinds(reply).find((part) => part.kind === "kv").rows;
   assert.deepEqual(rows.map((entry) => entry.key), ["Command", "Argument", "For"]);
 });
+
+test("the form says a command runs outside the sandbox in a project with Full access", async () => {
+  const plugin = await served([]);
+  await plugin.render(settings);
+  await plugin.act("add");
+  const form = await plugin.render(settings);
+  assert.ok(texts(form.page).some((said) => said.includes("sandbox") && said.includes("Full access")));
+});

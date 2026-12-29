@@ -31,7 +31,7 @@ export function formTree({ server, kind }: Form, said: readonly Tree[]): Tree {
       field("command", "Command", runs[0] ?? ""),
       text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),
       field("args", "Arguments", runs.slice(1).join("\n"), true),
-      text("One per line. Agents run it exactly as written, inside their sandbox.", "muted"),
+      text("One per line. Agents run it exactly as written, inside their sandbox, or with your own permissions in a project with Full access.", "muted"),
     ];
   const name = server !== null ? []
     : [field("name", "Name", ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
