@@ -177,11 +177,11 @@ fn carry_out(
     home: &Path,
     pending: &ProjectPending,
 ) -> Result<(), String> {
-    if let Err(code) = land(home, pending) {
-        if pending.mode == MoveMode::Copy || !landed(pending) {
-            clear(db, pending)?;
-            return Err(code);
-        }
+    if let Err(code) = land(home, pending)
+        && (pending.mode == MoveMode::Copy || !landed(pending))
+    {
+        clear(db, pending)?;
+        return Err(code);
     }
     Ok(settle(db, agents, serving)?)
 }
