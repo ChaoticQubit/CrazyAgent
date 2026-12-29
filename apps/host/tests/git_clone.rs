@@ -161,32 +161,38 @@ fn piped(command: &mut Command) -> std::process::Output {
     .unwrap()
 }
 
-/// The command and environment `ps` shows for every process this test started, and for no
-/// other.
+/// The command and environment `ps` shows for every process this test started. The
+/// environment of any other process is never asked for.
 fn descendants() -> String {
-    let listed = piped(Command::new("/bin/ps").args(["-axww", "-E", "-o", "pid=,ppid=,command="]));
-    let rows: Vec<(u32, u32, String)> = String::from_utf8_lossy(&listed.stdout)
+    let listed = piped(Command::new("/bin/ps").args(["-ax", "-o", "pid=,ppid="]));
+    let rows: Vec<(u32, u32)> = String::from_utf8_lossy(&listed.stdout)
         .lines()
         .filter_map(|line| {
-            let (pid, rest) = line.trim_start().split_once(' ')?;
-            let (parent, command) = rest.trim_start().split_once(' ')?;
-            Some((pid.parse().ok()?, parent.parse().ok()?, command.to_owned()))
+            let (pid, parent) = line.trim().split_once(' ')?;
+            Some((pid.parse().ok()?, parent.trim().parse().ok()?))
         })
         .collect();
     let mut ours = vec![std::process::id()];
-    let mut shown = String::new();
     let mut at = 0;
     while at < ours.len() {
-        for (pid, parent, command) in &rows {
-            if *parent == ours[at] {
-                ours.push(*pid);
-                shown.push_str(command);
-                shown.push('\n');
-            }
-        }
+        let started = rows.iter().filter(|(_, parent)| *parent == ours[at]);
+        let started: Vec<u32> = started.map(|(pid, _)| *pid).collect();
+        ours.extend(started);
         at += 1;
     }
-    shown
+    if ours.len() == 1 {
+        return String::new();
+    }
+    let named: Vec<String> = ours[1..].iter().map(u32::to_string).collect();
+    let shown = piped(Command::new("/bin/ps").args([
+        "-ww",
+        "-E",
+        "-o",
+        "command=",
+        "-p",
+        &named.join(","),
+    ]));
+    String::from_utf8_lossy(&shown.stdout).into_owned()
 }
 
 fn setup_git(home: &Path, folder: &Path, args: &[&str]) -> String {
