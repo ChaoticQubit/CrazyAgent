@@ -198,7 +198,7 @@ fn listed(tx: &Transaction<'_>) -> Option<Vec<PathBuf>> {
             folders.push(moving.target.join(&name));
         }
     }
-    if let Some(moving) = home::project_pending(tx).ok()? {
+    for moving in home::project_pendings(tx).ok()? {
         folders.extend([moving.origin, moving.target]);
     }
     Some(folders)

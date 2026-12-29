@@ -174,13 +174,12 @@ impl fs::Provide for FsCaps<'_> {
             return Err(move_refusal(true, "fs_scope"));
         }
         let target = home.join(&name);
-        let pending = match home::project_pending(self.state) {
+        let pending = match home::project_pending_of(self.state, &project) {
             Ok(Some(pending)) => pending,
             Ok(None) => return Err(move_refusal(true, "fs_scope")),
             Err(_) => return Err(move_refusal(false, "fs_move_failed")),
         };
-        if pending.project != project
-            || pending.target != target
+        if pending.target != target
             || pending.mode != MoveMode::Move
             || !self.tickets.held(&project, &target)
         {

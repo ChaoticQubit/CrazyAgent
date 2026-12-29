@@ -1,7 +1,7 @@
 //! What tells the folder a project move put down from any other folder of its name, and how
 //! the last move that went on by itself ended.
 
-use super::home::{ProjectPending, sqlite_exchange};
+use super::home::{MoveMode, ProjectPending, sqlite_exchange};
 use super::refused;
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -59,9 +59,8 @@ pub struct MoveEnd {
 
 pub(super) fn initialize(db: &Connection) -> Result<(), StorageError> {
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS fs_home_project_landing (
-             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-             exchange INTEGER NOT NULL CHECK (exchange > 0),
+        "CREATE TABLE IF NOT EXISTS fs_home_project_move_marks (
+             exchange INTEGER PRIMARY KEY CHECK (exchange > 0),
              device INTEGER NOT NULL,
              inode INTEGER NOT NULL,
              made_ns INTEGER
@@ -90,9 +89,9 @@ pub fn record(db: &Connection, exchange: u64, mark: &FolderMark) -> Result<(), S
     let exchange =
         sqlite_exchange(exchange).ok_or_else(|| refused("home_move_exchange_invalid"))?;
     db.execute(
-        "INSERT INTO fs_home_project_landing (singleton, exchange, device, inode, made_ns)
-         VALUES (1, ?1, ?2, ?3, ?4)
-         ON CONFLICT (singleton) DO UPDATE SET exchange = excluded.exchange,
+        "INSERT INTO fs_home_project_move_marks (exchange, device, inode, made_ns)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (exchange) DO UPDATE SET
              device = excluded.device, inode = excluded.inode, made_ns = excluded.made_ns",
         params![
             exchange,
@@ -116,7 +115,7 @@ pub fn recorded(db: &Connection, exchange: u64) -> Result<Option<FolderMark>, St
         return Ok(None);
     };
     db.query_row(
-        "SELECT device, inode, made_ns FROM fs_home_project_landing WHERE exchange = ?1",
+        "SELECT device, inode, made_ns FROM fs_home_project_move_marks WHERE exchange = ?1",
         [exchange],
         |row| {
             Ok(FolderMark {
@@ -144,9 +143,26 @@ pub fn landed(db: &Connection, pending: &ProjectPending) -> Result<bool, Storage
         .is_some_and(|(ours, there)| ours.same(&there)))
 }
 
+/// Whether the folder of a rename on record is at neither of its places, as when its disk
+/// is not connected: nothing says yet whether it was renamed. Inputs: the store and the move.
+///
+/// # Errors
+///
+/// `home_landing_unreadable`.
+pub fn unseen(db: &Connection, pending: &ProjectPending) -> Result<bool, StorageError> {
+    if pending.mode != MoveMode::Move {
+        return Ok(false);
+    }
+    let Some(ours) = recorded(db, pending.exchange)? else {
+        return Ok(false);
+    };
+    let holds = |path| FolderMark::of(path).is_some_and(|found| ours.same(&found));
+    Ok(!holds(&pending.target) && !holds(&pending.origin))
+}
+
 pub(super) fn clear(db: &Connection, exchange: i64) -> Result<(), StorageError> {
     db.execute(
-        "DELETE FROM fs_home_project_landing WHERE exchange = ?1",
+        "DELETE FROM fs_home_project_move_marks WHERE exchange = ?1",
         [exchange],
     )
     .map(drop)

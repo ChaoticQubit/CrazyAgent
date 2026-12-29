@@ -130,7 +130,8 @@ fn queue(db: &Connection, pool: &str, now: Now<'_>) -> rusqlite::Result<()> {
     let recent: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM model_reset_spends WHERE pool=?1 AND requested_ms>?2)
          OR EXISTS(SELECT 1 FROM model_reset_spends s JOIN model_pool_members m
-            ON m.account=s.account WHERE m.pool=?1 AND s.state<>'settled')",
+            ON m.account=s.account WHERE m.pool=?1 AND (s.state<>'settled'
+            OR (s.outcome='usage_spend_signed_out_unknown' AND s.sent_ms>?2)))",
         params![pool, now_ms - HOUR_MS],
         |row| row.get(0),
     )?;
@@ -140,7 +141,8 @@ fn queue(db: &Connection, pool: &str, now: Now<'_>) -> rusqlite::Result<()> {
     for (account, window_ms) in members {
         let used: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM model_reset_spends
-             WHERE account=?1 AND pool IS NOT NULL AND ABS(window_ms-?2)<=?3)",
+             WHERE account=?1 AND pool IS NOT NULL AND ABS(window_ms-?2)<=?3
+                AND (sent_ms IS NOT NULL OR state<>'settled'))",
             params![account, window_ms, SAME_WINDOW_MS],
             |row| row.get(0),
         )?;

@@ -149,6 +149,45 @@ impl Rig {
         serde_json::from_slice::<Value>(&held).unwrap()["hidden_paths"].clone()
     }
 
+    /// Adds a second project, `p2`, kept outside the projects folder.
+    fn second(&self) -> PathBuf {
+        let kept = self._base.path().canonicalize().unwrap().join("other");
+        fs::create_dir(&kept).unwrap();
+        fs::write(kept.join("a.txt"), "a").unwrap();
+        let mut db = self.db();
+        let source = add::Source {
+            path: kept.clone(),
+            name: "other".into(),
+        };
+        add::keep(&db, &source).unwrap();
+        let mut head = vec![1, 2];
+        head.extend_from_slice(b"p2");
+        head.extend_from_slice(&5u16.to_le_bytes());
+        head.extend_from_slice(b"other");
+        head.extend_from_slice(&1u16.to_le_bytes());
+        put(&mut db, "projects", "p/p2", head);
+        kept
+    }
+
+    fn move_second(&self) -> Value {
+        let plan = self.pick(Picking::PlanProjectMove, "p2");
+        if plan.get("refused").is_some() {
+            return plan;
+        }
+        let value = json!(["p2", plan["source"], plan["target"], "move"]);
+        self.pick(Picking::MoveProject, &value.to_string())
+    }
+
+    /// Puts a move on record and lands its folder, as a host that ends right after.
+    fn land(&self) -> PathBuf {
+        let target = self.home.join("project");
+        let mut db = self.db();
+        let kept = self.kept.clone();
+        let pending = record(&mut db, "p1", kept, target.clone(), MoveMode::Move).unwrap();
+        super::land(&db, &self.home, &pending).unwrap();
+        target
+    }
+
     fn pending(&self) -> bool {
         home::project_pending(&self.db()).unwrap().is_some()
     }
@@ -573,4 +612,65 @@ fn a_submodule_is_told_from_a_worktree() {
             "{link}"
         );
     }
+}
+
+#[test]
+fn a_landed_move_on_a_disk_that_is_away_is_kept_until_it_is_back() {
+    let rig = rig();
+    let before = files(&rig.kept);
+    let target = rig.land();
+    let away = rig.home.with_file_name("away");
+    fs::rename(&rig.home, &away).unwrap();
+    rig.restart();
+    assert!(rig.pending());
+    assert_eq!(rig.state(), "projects_move_disk_away");
+    let look = rig.dispatch.project_mover();
+    look().unwrap();
+    assert!(rig.pending());
+    assert_eq!(rig.told(), 0);
+    fs::rename(&away, &rig.home).unwrap();
+    look().unwrap();
+    assert_eq!(rig.told(), 1);
+    assert_eq!(rig.folder(), Ok(target.clone()));
+    assert_eq!(files(&target), before);
+    assert_eq!(rig.hidden(), json!([target.join("secret")]));
+    assert!(!rig.pending());
+    assert_eq!(rig.state(), "projects_move_finished");
+}
+
+#[test]
+fn a_move_whose_folder_is_nowhere_is_kept_and_does_not_hold_up_another_project() {
+    let rig = rig();
+    let target = rig.land();
+    let elsewhere = rig.home.with_file_name("elsewhere");
+    fs::rename(&target, &elsewhere).unwrap();
+    rig.second();
+    assert_eq!(rig.move_second(), json!({ "done": true }));
+    assert!(rig.pending());
+    assert_eq!(rig.state(), "projects_move_lost");
+    assert_eq!(rig.plan()["refused"], "projects_move_lost");
+    fs::rename(&elsewhere, &target).unwrap();
+    rig.restart();
+    assert_eq!(rig.folder(), Ok(target));
+    assert!(!rig.pending());
+}
+
+#[test]
+fn a_move_that_cannot_be_finished_does_not_hold_up_another_project() {
+    let rig = rig();
+    put(&mut rig.db(), "host_policy", "p1", b"not a policy".to_vec());
+    assert_eq!(rig.move_it("move")["refused"], "projects_move_unfinished");
+    let other = rig.second();
+    assert_eq!(rig.move_second(), json!({ "done": true }));
+    assert!(!other.exists() && rig.home.join("other").join("a.txt").is_file());
+    assert_eq!(rig.state(), "projects_move_unfinished");
+}
+
+#[test]
+fn a_copy_on_record_that_nothing_is_running_is_not_said_to_be_copying() {
+    let rig = rig();
+    let target = rig.home.join("project");
+    let kept = rig.kept.clone();
+    record(&mut rig.db(), "p1", kept, target, MoveMode::Copy).unwrap();
+    assert_eq!(rig.state(), "projects_move_interrupted");
 }

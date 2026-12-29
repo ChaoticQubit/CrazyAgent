@@ -2,6 +2,7 @@ use super::{
     MoveMode, PendingHome, ProjectPending, clear_pending, clear_project_pending, initialize,
     project_pending, record_pending, record_project_pending,
 };
+use crate::fs_home::landing::{self, FolderMark};
 use rusqlite::Connection;
 use std::path::PathBuf;
 
@@ -79,17 +80,26 @@ fn a_project_move_pending_reads_back_as_recorded() {
 }
 
 #[test]
-fn a_second_project_move_pending_is_refused_and_the_first_stays() {
+fn a_second_move_of_one_project_is_refused_and_another_project_has_its_own() {
     let mut db = store();
     record(&mut db, &asked()).unwrap();
     let mut second = asked();
     second.request = "req-2".to_owned();
     second.exchange = 8;
-    second.project = "proj-2".to_owned();
     assert_eq!(
         record(&mut db, &second),
         Err("move_project_in_progress".to_owned()),
-        "a second project move is refused while one is pending"
+        "a second move of one project is refused while one is pending"
+    );
+    second.project = "proj-2".to_owned();
+    assert_eq!(
+        record(&mut db, &second),
+        Ok(()),
+        "another project is not held up"
+    );
+    assert!(
+        clear(&mut db, 8),
+        "each pending is cleared by its own exchange"
     );
     let kept = read(&db).unwrap().expect("the first pending stays");
     assert_eq!(
@@ -210,9 +220,9 @@ fn a_stored_project_move_pending_out_of_bounds_reads_as_invalid() {
     for (origin, project, code) in stored {
         let db = store();
         db.execute(
-            "INSERT INTO fs_home_project_pending
-             (singleton, request, exchange, project, origin, target, mode)
-             VALUES (1, 'req-1', 7, ?1, ?2, ?3, 'move')",
+            "INSERT INTO fs_home_project_moves
+             (request, exchange, project, origin, target, mode)
+             VALUES ('req-1', 7, ?1, ?2, ?3, 'move')",
             [project, origin, spot("home/proj-1").to_str().unwrap()],
         )
         .unwrap();
@@ -268,4 +278,39 @@ fn a_pending_move_naming_a_folder_out_of_the_home_is_not_recorded() {
     );
     tx.commit().unwrap();
     assert!(super::pending(&db).unwrap().is_none());
+}
+
+#[test]
+fn a_store_that_held_one_move_at_a_time_takes_one_for_each_project() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE fs_home_project_pending (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             request TEXT NOT NULL, exchange INTEGER NOT NULL, project TEXT NOT NULL,
+             origin TEXT NOT NULL, target TEXT NOT NULL, mode TEXT NOT NULL
+         );
+         CREATE TABLE fs_home_project_landing (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             exchange INTEGER NOT NULL, device INTEGER NOT NULL, inode INTEGER NOT NULL,
+             made_ns INTEGER
+         );",
+    )
+    .unwrap();
+    initialize(&db).unwrap();
+    let mut second = asked();
+    second.exchange = 8;
+    second.project = "proj-2".to_owned();
+    for pending in [asked(), second] {
+        assert_eq!(record(&mut db, &pending), Ok(()));
+        let mark = FolderMark {
+            device: 1,
+            inode: pending.exchange,
+            made_ns: None,
+        };
+        landing::record(&db, pending.exchange, &mark).unwrap();
+        assert_eq!(
+            landing::recorded(&db, pending.exchange).unwrap(),
+            Some(mark)
+        );
+    }
 }

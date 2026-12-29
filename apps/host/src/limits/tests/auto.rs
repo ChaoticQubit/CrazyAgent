@@ -164,6 +164,36 @@ fn a_limited_pool_uses_one_reset_and_no_more_within_the_hour_or_the_window() {
 }
 
 #[test]
+fn an_auto_attempt_that_never_left_does_not_use_up_the_window() {
+    let pool = Pool::new("auto_spend");
+    pool.auto();
+    spend::recover(&pool.host.db(), now_ms()).unwrap();
+    pool.run(&format!(
+        "UPDATE model_reset_spends SET requested_ms=requested_ms-{HOUR_MS}"
+    ));
+    pool.auto();
+    let accounts: Vec<i64> = pool.attempts().iter().map(|row| row.0).collect();
+    assert_eq!(accounts, [pool.first, pool.first]);
+}
+
+#[test]
+fn signing_out_and_in_while_a_manual_reset_is_out_starts_no_second_one() {
+    let mut pool = Pool::new("auto_spend");
+    let mut db = pool.host.db();
+    spend::request(&db, pool.first, "confirmed", now_ms()).unwrap();
+    let id = spend::queued(&db).unwrap().unwrap();
+    let fresh = pool.poller.source.fresh(Instant::now());
+    spend::claim(&mut db, id, now_ms(), &fresh)
+        .unwrap()
+        .unwrap();
+    spend::sign_in_over(&db, pool.first).unwrap();
+    drop(db);
+    pool.read();
+    pool.auto();
+    assert_eq!(pool.attempts().len(), 1);
+}
+
+#[test]
 fn nothing_is_used_on_its_own_without_a_whole_pool_at_its_limit_and_a_fresh_count() {
     let pool = Pool::new("auto_spend");
     pool.run("DELETE FROM model_limit_polls WHERE account=(SELECT MAX(seq) FROM model_accounts)");
