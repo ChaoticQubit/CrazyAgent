@@ -56,19 +56,27 @@ try {
     await app.page(`[...document.querySelectorAll(".frame-main select")].find((each) => [...each.options].some((one) => one.text === ${JSON.stringify(label)})).focus(); return null`);
     await app.send("key", label);
   };
+  const shot = async (name, down = 0) => {
+    for (const theme of ["light", "dark"]) {
+      await app.page(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return null`);
+      await settled(app);
+      await app.page(`for (const moving of document.getAnimations()) if (moving.effect.getComputedTiming().endTime !== Infinity) moving.finish(); document.querySelector(".frame-main").scrollTop = ${down}; return null`);
+      await app.snapshot(`${name}-${theme}`);
+    }
+  };
   await go("#/home");
-  await press("Choose folder", ".frame-main", "asks you to choose a folder");
-  await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Choose folder", ".frame-main", "Install graphify");
   await press("Skip for now", ".frame-main", "Add an account");
   signIn();
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Test");
-  await press("Create project", ".frame-main", "asks you to confirm");
+  await press("Create project", ".frame-main", "Make a new project folder");
+  await shot("sheet-new-folder");
   await press("Confirm", ".ask-panel", "Created Test");
   await press("Make the first commit", ".frame-main", "Confirm");
   await settled(app);
+  await shot("sheet-first-commit");
   await app.tap("Confirm", ".ask-panel");
   await until("the first commit", async () => !(await sees("Make the first commit")));
   await press("Open project", ".frame-main", "Quick info");
@@ -80,14 +88,6 @@ try {
     await app.send("key", "say hi");
   };
   const boxes = () => app.page(`return document.querySelectorAll(".frame-main section.terminal-box").length`);
-  const shot = async (name, down = 0) => {
-    for (const theme of ["light", "dark"]) {
-      await app.page(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return null`);
-      await settled(app);
-      await app.page(`for (const moving of document.getAnimations()) if (moving.effect.getComputedTiming().endTime !== Infinity) moving.finish(); document.querySelector(".frame-main").scrollTop = ${down}; return null`);
-      await app.snapshot(`${name}-${theme}`);
-    }
-  };
   await go(`#/project/${project}/agents`);
   await until("what is missing, on the first draw", () => sees(PICK_A_POOL));
   assert.equal(await boxes(), 0, "no terminal box");

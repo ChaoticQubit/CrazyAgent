@@ -73,9 +73,6 @@ try {
   await shot("home-empty");
   await step("choosing the projects folder", async () => {
     await press("Choose folder", ".frame-main");
-    await shot("owner-sheet");
-    await press("Choose folder", ".ask-panel");
-    await press("Confirm", ".ask-panel");
   });
   await step("leaving the first run", () => press("Skip for now", ".frame-main"));
   await shot("home-after-skip");
