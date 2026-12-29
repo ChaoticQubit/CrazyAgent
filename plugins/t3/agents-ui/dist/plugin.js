@@ -3674,6 +3674,8 @@ async function agentsPage(host      , project        )                       {
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
     ...work.map((agent) => agentRow(agent, drawn, now)),
   ];
+  const ready = form?.component.kind === "form";
+  const begin = [...(form === null ? [] : [form]), ...finder(ready ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen))];
   const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
@@ -3684,14 +3686,15 @@ async function agentsPage(host      , project        )                       {
     ...await waitingQuestion(host, project),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
-    ...(form !== null ? [form] : inPlace ? [] : [block ]),
-    ...finder(form?.component.kind === "form" ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen)),
+    ...(form !== null || inPlace ? [] : [block ]),
+    ...(page.desktop && ready ? [] : begin),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
     ...(full ? await elsewhere(host, project, running, now) : []),
     ...await folds(closed, left, drawn, session, now),
     ...await usageCard(host, project, now),
+    ...(page.desktop && ready ? [stack(...begin)] : []),
   );
   const growing = shown?.state === "running" && !shown.terminal;
   const waits = git.length === 0 && block !== null;

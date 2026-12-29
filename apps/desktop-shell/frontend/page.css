@@ -686,8 +686,20 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 [data-plugin="agents-ui"] .ui-list-row.ui-has-icon > .icon { display: none; }
 [data-plugin="agents-ui"] .ui-list-row.ui-has-icon > :not(.icon) { grid-column: 1; }
 [data-plugin="agents-ui"] .ui-list-row.ui-has-icon > .ui-text { font-weight: 600; }
-[data-plugin="agents-ui"] .ui-split-rest > .ui-stack > .ui-form { gap: var(--space-2); }
-[data-plugin="agents-ui"] .ui-split-rest > .ui-stack > .ui-form .textarea { height: 58px; }
+[data-plugin="agents-ui"] .ui-split-rest > .ui-stack > .ui-stack:has(> .ui-form) { gap: var(--space-2); padding-top: var(--space-3); border-top: 1px solid var(--border); background: var(--bg); }
+[data-plugin="agents-ui"] .ui-split-rest > .ui-stack:not(:has(> .ui-card)) > .ui-stack:has(> .ui-form):not(:has(> .ui-fold[open])) { position: sticky; bottom: 0; }
+[data-plugin="agents-ui"] .ui-split-rest:has(.ui-stack > .ui-stack > .ui-form):not(:has(> .ui-stack > .ui-card)) { scroll-padding-bottom: 240px; }
+[data-plugin="agents-ui"] .ui-split-rest .ui-form { gap: var(--space-2); }
+[data-plugin="agents-ui"] .ui-split-rest .ui-form .textarea { height: 58px; }
+[data-plugin="agents-ui"] .ui-split-rest .field:has(> .select) { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-2); }
+@media (min-width: 1101px) {
+  [data-plugin="agents-ui"] .ui-split-rest .ui-card > .ui-row:first-child { flex-wrap: nowrap; justify-content: space-between; }
+  [data-plugin="agents-ui"] .ui-split-rest .ui-card > .ui-row:first-child > .ui-heading { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  [data-plugin="agents-ui"] .ui-split-rest .ui-card > .ui-row:first-child > .badge { flex: none; }
+}
+[data-plugin="agents-ui"] .terminal-tools > .btn { border-color: transparent; background: transparent; color: var(--text-2); }
+[data-plugin="agents-ui"] .terminal-tools > .btn:first-child { margin-left: -10px; }
+[data-plugin="agents-ui"] .terminal-tools > .btn:hover { background: var(--surface-2); color: var(--text); }
 .frame-main > :is([data-plugin="first-run-ui"], [data-plugin="dashboard-ui"]):has(> .frame-view > .ui-column:empty):has(> .frame-error:empty) { display: none; }
 .frame-main [data-plugin="projects-ui"] .ui-grid { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)) !important; }
 @media (min-width: 1101px) {
