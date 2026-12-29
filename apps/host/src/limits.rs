@@ -493,11 +493,33 @@ impl Schedule {
     }
 }
 
-/// Every account's window readings, for telling whether one changed.
-type Seen = Vec<(i64, [Option<f64>; 10])>;
+/// Every account's window readings and the sums of all recorded usage, for telling whether
+/// one changed.
+type Seen = (Readings, [f64; 6]);
+
+/// Every account's window readings.
+type Readings = Vec<(i64, [Option<f64>; 10])>;
+
+/// Reads what the pages show of accounts and usage. Input: a reading connection. Output: it.
+fn shown(db: &Connection) -> rusqlite::Result<Seen> {
+    let usage = db.query_row(
+        "SELECT CAST(COUNT(*) AS REAL), total(input), total(output), total(cache_read),
+                total(cache_write), total(cost_nanos)
+         FROM model_usage",
+        [],
+        |row| {
+            let mut sums = [0.0; 6];
+            for (at, sum) in sums.iter_mut().enumerate() {
+                *sum = row.get(at)?;
+            }
+            Ok(sums)
+        },
+    )?;
+    Ok((readings(db)?, usage))
+}
 
 /// Reads every account's window readings. Input: a reading connection. Output: them.
-fn readings(db: &Connection) -> rusqlite::Result<Seen> {
+fn readings(db: &Connection) -> rusqlite::Result<Readings> {
     let mut statement = db.prepare(
         "SELECT a.seq, a.five_used, a.five_resets, a.week_used, a.week_resets,
                 p.five_used, p.five_resets, p.week_used, p.week_resets,
@@ -535,7 +557,7 @@ fn accounts(db: &Connection) -> rusqlite::Result<BTreeMap<i64, Provider>> {
 }
 
 /// The host's look at its accounts: it asks the ones due and tells open pages of a changed
-/// reading, whether an ask or a running agent stored it.
+/// reading or usage, whether an ask or a running agent stored it.
 struct Poller {
     source: Arc<Source>,
     reader: Connection,
@@ -550,13 +572,13 @@ struct Poller {
 type Answer = (i64, Option<&'static str>);
 
 impl Poller {
-    /// A poller over the host's store, which takes the readings it holds now as told.
+    /// A poller over the host's store, which takes what it holds now as told.
     /// Input: what an ask needs. Output: it, or a fixed code.
     fn open(source: Source) -> Result<Self, &'static str> {
         const CLOSED: &str = "host_limits_store";
         let writer = store::open(&source.state_root).map_err(|_| CLOSED)?;
         let reader = store::reader(&source.state_root).map_err(|_| CLOSED)?;
-        let seen = readings(&reader).map_err(|_| CLOSED)?;
+        let seen = shown(&reader).map_err(|_| CLOSED)?;
         Ok(Self {
             switches: HostSwitches::load(&writer),
             source: Arc::new(source),
@@ -568,9 +590,10 @@ impl Poller {
         })
     }
 
-    /// Emits `ModelChanged` when a reading differs from the last one told.
+    /// Emits `ModelChanged` when a reading or the recorded usage differs from the last one
+    /// told.
     fn tell(&mut self) {
-        let Ok(now) = readings(&self.reader) else {
+        let Ok(now) = shown(&self.reader) else {
             return;
         };
         if now == self.seen {
@@ -590,7 +613,7 @@ impl Poller {
         }
     }
 
-    /// One look: takes in the asks that ended, tells of a changed reading and starts at most
+    /// One look: takes in the asks that ended, tells of a change and starts at most
     /// one due ask on a thread of its own. Input: the time since the poller started. Output:
     /// that thread.
     fn step(&mut self, now: Duration) -> Option<JoinHandle<()>> {

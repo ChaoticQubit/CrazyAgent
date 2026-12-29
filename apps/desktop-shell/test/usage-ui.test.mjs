@@ -25,6 +25,9 @@ const fixtures = (changed = {}) => ({
   ...changed,
 });
 const chartOf = (page) => page.nodes.map((node) => node.component).find((part) => part.kind === "chart");
+const segmented = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "segmented");
+const segment = (page, id) => segmented(page).find((part) => part.id === id);
+const pickedIn = (page, id) => segment(page, id)?.choices[segment(page, id).selected].value;
 const calls = (plugin, name) => plugin.calls.filter(([called]) => called === name).map(([, input]) => input);
 
 test("the Metrics page shows each account and model with its spend and limit state", async () => {
@@ -46,13 +49,13 @@ test("token counts past a bar's range are scaled and keep their words", async ()
   assert.deepEqual(bar.texts, ["9B", "2K"]);
 });
 
-test("a range press reads from that day's start and All reads everything", async () => {
+test("a picked range reads from that day's start and All reads everything", async () => {
   const plugin = await loadPlugin("usage-ui", fixtures());
-  await plugin.act("range:today");
+  await plugin.act("range:pick", { range: "today" });
   await plugin.render({ page: "metrics" });
   const today = Number(calls(plugin, "model.usage_table").at(-1).since_ms);
   assert.equal(today, new Date().setHours(0, 0, 0, 0));
-  await plugin.act("range:all");
+  await plugin.act("range:pick", { range: "all" });
   await plugin.render({ page: "metrics" });
   assert.equal(String(calls(plugin, "model.usage_table").at(-1).since_ms), "0");
 });
@@ -85,11 +88,15 @@ test("no usage shows the empty state and a refused read the load error", async (
 test("the free resets page saves only the pressed setting and says when a save is refused", async () => {
   const plugin = await loadPlugin("usage-ui", fixtures({ "model.set_money": refused() }));
   const page = (await plugin.render({ page: "spend" })).page;
-  assert.ok(texts(page).includes("Free resets") && actions(page).includes("money:spend_confirm:off"));
-  assert.ok(!actions(page).includes("money:spend_confirm:confirm_each"));
-  await plugin.act("money:spend_confirm:off");
+  assert.ok(texts(page).includes("Free resets"));
+  assert.deepEqual(segmented(page).map((part) => [part.id, part.change]), ["spend_confirm", "all_limited", "resets_source"]
+    .map((id) => [id, { id: `money:${id}`, inputs: [id] }]));
+  assert.equal(pickedIn(page, "spend_confirm"), "confirm_each");
+  await plugin.act("money:spend_confirm", { spend_confirm: "off" });
   assert.deepEqual(calls(plugin, "model.set_money"), [{ field: "spend_confirm", value: "off" }]);
-  assert.ok(texts((await plugin.render({ page: "spend" })).page).includes("Couldn't save that choice."));
+  const after = (await plugin.render({ page: "spend" })).page;
+  assert.ok(texts(after).includes("Couldn't save that choice."));
+  assert.equal(pickedIn(after, "spend_confirm"), "confirm_each");
   const down = await loadPlugin("usage-ui", { "model.money": refused() });
   assert.ok(texts((await down.render({ page: "spend" })).page).includes("Couldn't load your free resets settings."));
 });
@@ -106,13 +113,14 @@ test("prices off drops the cost column and the main number choice", async () => 
   const columns = (page) => page.nodes.map((node) => node.component).find((part) => part.kind === "table")
     .columns.map((column) => column.label);
   const before = (await plugin.render({ page: "metrics" })).page;
-  assert.ok(columns(before).includes("Cost") && actions(before).includes("money:main_number:tokens"));
-  await plugin.act("money:prices:off");
+  assert.ok(columns(before).includes("Cost") && segment(before, "main_number") !== undefined);
+  await plugin.act("money:prices", { prices: "off" });
   assert.deepEqual(calls(plugin, "model.set_money"), [{ field: "prices", value: "off" }]);
   const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
   for (const drawn of [desktop, tui]) {
     assert.ok(!columns(drawn.page).includes("Cost"));
-    assert.ok(!actions(drawn.page).some((id) => id.startsWith("money:main_number:")));
+    assert.equal(segment(drawn.page, "main_number"), undefined);
+    assert.equal(pickedIn(drawn.page, "prices"), "off");
     assert.ok(!texts(drawn.page).includes("Couldn't save that choice."));
   }
 });
@@ -160,7 +168,7 @@ test("picking a project reads its usage alone and hides the account limits until
       assert.ok(seen.includes(words), words);
     }
     assert.ok(!seen.includes("Account limits") && !actions(drawn.page).includes("edit:1:weekly"));
-    assert.ok(actions(drawn.page).includes("money:project_limits:shown"));
+    assert.equal(pickedIn(drawn.page, "project_limits"), "hidden");
   }
   assert.equal(selectOf(desktop.page).selected, 1);
   shown = "shown";
@@ -331,4 +339,56 @@ test("a model with no price shows no cost and says how many tokens are left out"
   const unpriced = (await none.render()).page;
   assert.ok(texts(unpriced).includes("150 tokens"));
   assert.ok(!JSON.stringify(unpriced).includes("$0.00"));
+});
+
+const rowOf = (page, id) => {
+  const at = page.nodes.findIndex((node) => node.component.kind === "segmented" && node.component.id === id);
+  const parent = page.nodes.find((node) => node.children?.includes(at));
+  assert.equal(parent.component.direction, "row");
+  return parent.children.map((child) => page.nodes[child].component.id);
+};
+
+test("the range, the prices and the main number sit in one row and apply when picked", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures());
+  const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
+  for (const { page } of [desktop, tui]) {
+    assert.deepEqual(rowOf(page, "range"), ["range", "prices", "main_number"]);
+    assert.deepEqual(segment(page, "range").change, { id: "range:pick", inputs: ["range"] });
+    assert.deepEqual(segment(page, "range").choices.map((choice) => choice.label), ["Today", "7 days", "30 days", "All"]);
+    assert.equal(pickedIn(page, "range"), "7d");
+    assert.equal(pickedIn(page, "main_number"), "dollars");
+    assert.ok(!actions(page).some((id) => /^(range|money):/u.test(id)));
+  }
+  await plugin.act("money:main_number", { main_number: "tokens" });
+  assert.deepEqual(calls(plugin, "model.set_money"), [{ field: "main_number", value: "tokens" }]);
+});
+
+test("a pick that no choice offers changes nothing", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures());
+  await plugin.act("range:pick", { range: "year" });
+  await plugin.act("money:prices", { prices: "free" });
+  await plugin.act("money:prices");
+  assert.equal(pickedIn((await plugin.render({ page: "metrics" })).page, "range"), "7d");
+  assert.deepEqual(calls(plugin, "model.set_money"), []);
+});
+
+test("drawing again keeps the picked range, the project and an open reset editor", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures({ "model.money": ok(settings({ project_limits: "shown" })) }));
+  await plugin.act("range:pick", { range: "30d" });
+  await plugin.act("project:pick", { project: "p1" });
+  await plugin.act("edit:1:weekly");
+  const first = await plugin.render({ page: "metrics" });
+  const again = await plugin.render({ page: "metrics" });
+  assert.deepEqual(again.page, first.page);
+  assert.equal(pickedIn(again.page, "range"), "30d");
+  assert.equal(again.keep, "p1");
+  assert.ok(actions(again.page).includes("save:1:weekly"));
+  const [before, last] = calls(plugin, "model.project_usage").slice(-2);
+  assert.equal(last.since_ms, before.since_ms);
+});
+
+test("a refused read still offers the range", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures({ "model.money": refused() }));
+  const { page } = await plugin.render({ page: "metrics" });
+  assert.deepEqual(rowOf(page, "range"), ["range"]);
 });
