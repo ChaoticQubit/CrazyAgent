@@ -2,14 +2,15 @@ use crate::StorageError;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The most folder names one watch reads.
 pub const FOLDERS_MAX: usize = 512;
 
-/// The longest wait `wait_changed` takes, in milliseconds.
-pub const WAIT_MS_MAX: u32 = 30_000;
+/// The age past which a saved list is read from the disk again before it is given out: the OS
+/// can report a folder minutes late, or never, while other programs change many files.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
 /// The longest folder name the home lists, in bytes.
 pub const NAME_BYTES_MAX: usize = 255;
@@ -32,20 +33,22 @@ struct Snapshot {
     folders: BTreeSet<String>,
     generation: u64,
     readable: bool,
+    looked: Instant,
 }
 
 /// The state the OS watch callback and the readers share.
 struct Shared {
     home: PathBuf,
     state: Mutex<Snapshot>,
-    changed: Condvar,
 }
 
 impl Shared {
     /// Rescans the top level of the home and publishes the result. It runs at start and
     /// after every folder event, dropped or merged events included, so a missed event never
-    /// leaves a stale list. Output: none; waiters wake when the list or readability changed.
+    /// leaves a stale list. Output: none; the generation rises when the list or readability
+    /// changed.
     fn rescan(&self) {
+        let looked = Instant::now();
         let scanned = scan(&self.home);
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let readable = scanned.is_ok();
@@ -54,15 +57,16 @@ impl Shared {
             state.folders = folders;
             state.readable = readable;
             state.generation = state.generation.saturating_add(1);
-            self.changed.notify_all();
         }
+        state.looked = looked;
         assert!(state.folders.len() <= FOLDERS_MAX);
     }
 }
 
 /// A live watch of the projects home's top-level folders. The OS folder watch (FSEvents on
 /// macOS, inotify on Linux, ReadDirectoryChangesW on Windows) wakes it; every wake rescans
-/// the top level, so the list is right even when the OS drops or merges events.
+/// the top level, and a reader of an older list looks again itself, so the list is right even
+/// when the OS drops, merges or never sends an event.
 pub struct HomeWatch {
     shared: Arc<Shared>,
     _watcher: RecommendedWatcher,
@@ -79,8 +83,8 @@ impl HomeWatch {
                 folders: BTreeSet::new(),
                 generation: 0,
                 readable: false,
+                looked: Instant::now(),
             }),
-            changed: Condvar::new(),
         });
         let events = shared.clone();
         let failed = || StorageError("fs_watch_failed".to_owned());
@@ -103,48 +107,32 @@ impl HomeWatch {
         &self.shared.home
     }
 
-    /// True while the home folder can be read; false once it is gone.
+    /// True while the home folder can be read; false once it is gone, seen at most two seconds
+    /// late.
     pub fn watching(&self) -> bool {
-        self.lock().readable
+        self.current().readable
     }
 
     /// Rescans the home now, so a read right after a folder was made, added or removed
-    /// shows it before the OS event arrives. Output: none; waiters wake when the list
-    /// changed.
+    /// shows it before the OS event arrives. Output: none.
     pub fn refresh(&self) {
         self.shared.rescan();
     }
 
-    /// The current top-level folder names, sorted, with the change count. Output: the
-    /// generation, raised on every change, and at most `FOLDERS_MAX` names.
+    /// The current top-level folder names, sorted, with the change count, at most two
+    /// seconds old. Output: the generation, raised on every change, and at most `FOLDERS_MAX`
+    /// names.
     pub fn folders(&self) -> (u64, Vec<String>) {
-        let state = self.lock();
+        let state = self.current();
         (state.generation, state.folders.iter().cloned().collect())
     }
 
-    /// Waits on the calling thread until the folder list changes after `after` or the wait
-    /// ends. Input: the generation already seen and the longest wait in milliseconds, at
-    /// most `WAIT_MS_MAX`. Output: the generation now, equal to `after` when nothing changed
-    /// in time, or `fs_watch_invalid` for a longer wait, refused before any wait.
-    pub fn wait_changed(&self, after: u64, wait_ms: u32) -> Result<u64, StorageError> {
-        if wait_ms > WAIT_MS_MAX {
-            return Err(StorageError("fs_watch_invalid".to_owned()));
+    /// The snapshot, read from the disk again first when it is older than [`LOOK_AGAIN`].
+    fn current(&self) -> MutexGuard<'_, Snapshot> {
+        if self.lock().looked.elapsed() > LOOK_AGAIN {
+            self.shared.rescan();
         }
-        let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
-        let mut state = self.lock();
-        while state.generation == after {
-            let now = Instant::now();
-            if now >= deadline {
-                break;
-            }
-            state = self
-                .shared
-                .changed
-                .wait_timeout(state, deadline - now)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
-        Ok(state.generation)
+        self.lock()
     }
 
     /// The shared snapshot, taken even after a reader panicked while holding it.
