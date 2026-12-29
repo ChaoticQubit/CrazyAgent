@@ -10,6 +10,7 @@ use std::time::Duration;
 use bus_gateway::{Gateway, Grants, Switches};
 use crazyagent_plugin_github::{GITHUB, PASTE_SETTLED_JOB};
 use kernel_storage::StorageError;
+use kernel_storage::fs_home::home;
 use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::github::{self, Ended, Serve as _, SignInState, Status, Work};
@@ -19,7 +20,9 @@ use sdk_host::{Bound, Providers};
 use crate::agents::{Browser, system_browser};
 use crate::daemon::dispatch::{self, Security};
 use crate::gateway::{bundled_grants, host_refusals};
+use crate::git_remote::{self, GitRemote, Setup};
 use crate::sdk_emit::HostEmits;
+use crate::sdk_install::Installs;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::store;
@@ -59,6 +62,7 @@ pub(crate) struct Worker {
     serving: Arc<Serving>,
     security: Arc<Security>,
     browser: Browser,
+    installs: Arc<Installs>,
 }
 
 impl Worker {
@@ -80,7 +84,20 @@ impl Worker {
             serving: Arc::clone(serving),
             security,
             browser: system_browser(),
+            installs: Arc::default(),
         }
+    }
+
+    /// Counts this worker's clones in `installs`, which a stopping host asks about. Input:
+    /// the count. Output: the worker.
+    fn counting(mut self, installs: Arc<Installs>) -> Self {
+        self.installs = installs;
+        self
+    }
+
+    /// The projects folder as saved now, when one is.
+    fn projects_home(&self) -> Result<Option<PathBuf>, StorageError> {
+        home::home(&store::reader(&self.state_root)?)
     }
 
     fn parts(&self) -> Parts<'_> {
@@ -167,13 +184,22 @@ impl Worker {
 
     /// Runs a job's secret store and network calls on a read connection.
     fn run(&self, work: Work) -> Result<Ended, StorageError> {
+        let home = self.projects_home()?;
+        let stopping = || !self.serving.is_on();
         self.reading(|log| {
             let storage = StorageCaps::new(log, Clock::System.now_ms());
             dispatch::lend(&self.security, |secrets, net| {
+                let remote = GitRemote::new(
+                    &secrets.0,
+                    Setup::github(&self.state_root, home),
+                    &self.installs,
+                    &stopping,
+                );
                 let providers = Providers {
                     storage: &storage,
                     secrets,
                     net,
+                    git_remote: &remote,
                     ..Providers::NONE
                 };
                 Gateway::new(self.grants, host_refusals(), &self.switches)
@@ -210,13 +236,15 @@ fn githubs_own(address: &str) -> bool {
 
 /// Runs the worker on a thread of its own until the host stops. The host does not wait for
 /// it: a job stuck in the secret store or the network must not hold a stop up, and what it
-/// leaves is what a crash leaves, which the next host finishes. A paste a stopped host left
+/// leaves is what a crash leaves, which the next host finishes. What an unfinished clone
+/// left is removed before the first job. A paste a stopped host left
 /// behind is settled before the first job; while the store refuses that, pastes are held and
 /// the thread tries again. Input: the worker. Output: the thread's handle.
 pub(crate) fn spawn(worker: Worker) -> std::thread::JoinHandle<()> {
     let settled = !worker.switches.is_on(PLUGIN) || settle_paste(&worker.parts(), true).is_ok();
     worker.serving.hold_pastes(!settled);
     std::thread::spawn(move || {
+        git_remote::sweep_at_start(&worker.state_root);
         if !settled {
             if !settle_paste_until_stopped(&worker.parts(), true) {
                 return;
@@ -233,14 +261,19 @@ pub(crate) fn spawn(worker: Worker) -> std::thread::JoinHandle<()> {
 
 /// Starts the worker of the host over a write connection of its own. While the store will
 /// not open, pastes are held and a thread of its own tries again until the host stops, so
-/// this returns at once. Inputs: the state folder, the serving flag and the dispatcher's
-/// secret store, egress and capture rules. Output: nothing.
-pub(crate) fn start(state_root: &Path, serving: &Arc<Serving>, security: Arc<Security>) {
+/// this returns at once. Inputs: the state folder, the serving flag, the dispatcher's secret
+/// store, egress and capture rules and the count a stop asks about. Output: nothing.
+pub(crate) fn start(
+    state_root: &Path,
+    serving: &Arc<Serving>,
+    security: Arc<Security>,
+    installs: Arc<Installs>,
+) {
     let grants = bundled_grants();
     match store::open(state_root) {
-        Ok(writer) => drop(spawn(Worker::new(
-            state_root, writer, grants, serving, security,
-        ))),
+        Ok(writer) => drop(spawn(
+            Worker::new(state_root, writer, grants, serving, security).counting(installs),
+        )),
         Err(error) => {
             eprintln!("host_github_worker_unavailable {}", error.0);
             serving.hold_pastes(true);
@@ -249,13 +282,8 @@ pub(crate) fn start(state_root: &Path, serving: &Arc<Serving>, security: Arc<Sec
             std::thread::spawn(move || {
                 while serving.wait(RETRY) {
                     if let Ok(writer) = store::open(&state_root) {
-                        drop(spawn(Worker::new(
-                            &state_root,
-                            writer,
-                            grants,
-                            &serving,
-                            security,
-                        )));
+                        let worker = Worker::new(&state_root, writer, grants, &serving, security);
+                        drop(spawn(worker.counting(installs)));
                         return;
                     }
                 }

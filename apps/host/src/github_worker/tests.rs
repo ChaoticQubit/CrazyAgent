@@ -788,7 +788,7 @@ fn a_store_locked_as_the_host_starts_is_settled_once_it_is_free() {
     let held = other
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
-    start(rig.root.path(), &rig.serving, security);
+    start(rig.root.path(), &rig.serving, security, Arc::default());
     busy(&pasting(&rig.dispatch, NEWER));
     drop(held);
     rig.comes_to("signed_in");
