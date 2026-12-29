@@ -1210,6 +1210,16 @@ function list(host      , project        , after        )                       
   return call(host, LIST, { project, after }, (value) => value             );
 }
 
+const GIVEN             = {
+  name: "agent_desk.given",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function given(host      , id        )                             {
+  return call(host, GIVEN, { id }, (value) => value             );
+}
+
 const OUTPUT             = {
   name: "agent_desk.output",
   tier: "t2",
@@ -1473,7 +1483,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m5 = (() => {

@@ -93,8 +93,17 @@ const alive = (pid) => {
   }
 };
 
-const openFiles = (pid) => run("lsof", ["-n", "-P", "-p", String(pid), "-Fn"]).split("\n")
-  .filter((line) => line.startsWith("n/")).map((line) => line.slice(1));
+/** The files a process holds open. Input: its pid. Output: the paths, none for a process that
+ * ended while it was read. */
+const openFiles = (pid) => {
+  try {
+    return run("lsof", ["-n", "-P", "-p", String(pid), "-Fn"]).split("\n")
+      .filter((line) => line.startsWith("n/")).map((line) => line.slice(1));
+  } catch (error) {
+    if (alive(pid)) throw error;
+    return [];
+  }
+};
 
 const frontPid = () => Number(/"pid"=(\d+)/u.exec(run("lsappinfo", ["info", "-only", "pid", run("lsappinfo", ["front"]).trim()]))?.[1] ?? 0);
 

@@ -91,6 +91,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::ListOutput::from),
             )
         }
+        "agent_desk.given" => {
+            let (p0,) = crate::wire::call_input::<agent_desk::GivenInput>(input)?.into_parts();
+            crate::wire::call_output(host.agent_desk_given(p0).map(agent_desk::GivenOutput::from))
+        }
         "agent_desk.output" => {
             let (p0, p1) = crate::wire::call_input::<agent_desk::OutputInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -267,6 +271,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "agents.list" => {
             let (p0, p1) = crate::wire::call_input::<agents::ListInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_list(p0, p1).map(agents::ListOutput::from))
+        }
+        "agents.given" => {
+            let (p0,) = crate::wire::call_input::<agents::GivenInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_given(p0).map(agents::GivenOutput::from))
         }
         "agents.output" => {
             let (p0, p1) = crate::wire::call_input::<agents::OutputInput>(input)?.into_parts();
@@ -1475,6 +1483,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
     match capability {
         "agent_desk.start" => Some(&super::agent_desk::START),
         "agent_desk.list" => Some(&super::agent_desk::LIST),
+        "agent_desk.given" => Some(&super::agent_desk::GIVEN),
         "agent_desk.output" => Some(&super::agent_desk::OUTPUT),
         "agent_desk.send" => Some(&super::agent_desk::SEND),
         "agent_desk.stop" => Some(&super::agent_desk::STOP),
@@ -1501,6 +1510,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.remove_leftover" => Some(&super::agent_desk::REMOVE_LEFTOVER),
         "agents.start" => Some(&super::agents::START),
         "agents.list" => Some(&super::agents::LIST),
+        "agents.given" => Some(&super::agents::GIVEN),
         "agents.output" => Some(&super::agents::OUTPUT),
         "agents.send" => Some(&super::agents::SEND),
         "agents.stop" => Some(&super::agents::STOP),

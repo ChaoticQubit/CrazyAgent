@@ -14,12 +14,18 @@ type AgentOutput { data: bytes, next: u64, ended: bool, dropped: u64 }
 enum DiffStatus { added, deleted, modified, renamed, copied }
 type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStatus, old_mode: option<u32>, new_mode: option<u32>, similarity: option<u16>, binary: bool, hunks: u32 }
 type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes }
+type GivenText { chunks: list<text>, more: bool }
 capability agent_desk.start(project: text, harness: text, task: text) -> Agent
   tier: t2
   needs: agent_desk.write
   access: write
   words: "Start, steer and land your agents"
 capability agent_desk.list(project: text, after: u32) -> AgentList
+  tier: t2
+  needs: agent_desk.read
+  access: read
+  words: "See your agents and what they changed"
+capability agent_desk.given(id: text) -> GivenText
   tier: t2
   needs: agent_desk.read
   access: read
