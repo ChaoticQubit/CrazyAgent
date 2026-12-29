@@ -334,3 +334,23 @@ impl Pass<'_> {
         }))
     }
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{CHECK_BYTES_MAX, CHECKS_MAX, sendable};
+    use alloc::string::String;
+    use alloc::vec;
+
+    #[test]
+    fn checks_are_sent_only_when_each_and_their_count_are_within_bounds() {
+        let one = |name: &str| sendable(&[String::from(name)]);
+        assert!(sendable(&[]));
+        assert!(one("ci / test é"));
+        assert!(one(&"a".repeat(CHECK_BYTES_MAX)));
+        assert!(!one(&"a".repeat(CHECK_BYTES_MAX + 1)));
+        assert!(!one(""));
+        assert!(!one("a\n"));
+        assert!(sendable(&vec![String::from("a"); CHECKS_MAX]));
+        assert!(!sendable(&vec![String::from("a"); CHECKS_MAX + 1]));
+    }
+}

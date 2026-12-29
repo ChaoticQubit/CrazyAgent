@@ -311,3 +311,25 @@ pub fn chosen(harness: &Harness, path: &str, kept: &[&str]) -> Result<(), &'stat
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{VERSION_UNREADABLE, VERSION_WORDS_MAX, version};
+
+    #[test]
+    fn the_version_is_read_from_the_first_words_of_the_first_line_only() {
+        let read = |text: &str| version(text).map(drop);
+        assert_eq!(read("tool v1.2.3 (x)"), Ok(()));
+        assert_eq!(read("vv1.2.3"), Err(VERSION_UNREADABLE));
+        assert_eq!(read(""), Err(VERSION_UNREADABLE));
+        assert_eq!(read("tool\n1.2.3"), Err(VERSION_UNREADABLE));
+        assert_eq!(
+            read(&["w "; VERSION_WORDS_MAX].concat()),
+            Err(VERSION_UNREADABLE)
+        );
+        assert_eq!(
+            read(&(["w "; VERSION_WORDS_MAX].concat() + "1.2.3")),
+            Err(VERSION_UNREADABLE)
+        );
+    }
+}

@@ -122,3 +122,16 @@ pub fn tree(id: &str) -> Result<(), Refusal> {
         "agents_changes_moved",
     )
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::word;
+
+    #[test]
+    fn a_word_is_ascii_within_the_bytes_given() {
+        assert!(word("aZ9-_", 5));
+        for value in ["", "abcdef", "a.b", "a b", "é"] {
+            assert!(!word(value, 5), "{value:?}");
+        }
+    }
+}

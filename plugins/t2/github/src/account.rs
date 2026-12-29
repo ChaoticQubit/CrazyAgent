@@ -877,3 +877,18 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{SCOPE_BYTES_MAX, scope};
+
+    #[test]
+    fn a_scope_is_lowercase_colons_and_underscores() {
+        assert!(scope("read:org_x"));
+        assert!(scope(&"a".repeat(SCOPE_BYTES_MAX)));
+        assert!(!scope(&"a".repeat(SCOPE_BYTES_MAX + 1)));
+        for word in ["", "A", "a1", "a b", "a-b", "é"] {
+            assert!(!scope(word), "{word:?}");
+        }
+    }
+}

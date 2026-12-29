@@ -740,3 +740,36 @@ fn variables(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{
+        IDENTITY_BYTES_MAX, IDENTITY_INVALID, MODEL_BYTES_MAX, MODEL_INVALID, escaped, identity,
+        model_id,
+    };
+
+    #[test]
+    fn a_model_id_starts_plain_and_keeps_to_its_marks() {
+        assert_eq!(model_id("a-_.:/@+9"), Ok(()));
+        assert_eq!(model_id(&"a".repeat(MODEL_BYTES_MAX)), Ok(()));
+        let over = "a".repeat(MODEL_BYTES_MAX + 1);
+        for id in ["", "-a", ".a", "a b", "é", "aé", "a\n", over.as_str()] {
+            assert_eq!(model_id(id), Err(MODEL_INVALID), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn an_identity_is_not_blank_and_has_no_control_or_angle() {
+        assert_eq!(identity(" Ada é "), Ok(()));
+        assert_eq!(identity(&"a".repeat(IDENTITY_BYTES_MAX)), Ok(()));
+        let over = "a".repeat(IDENTITY_BYTES_MAX + 1);
+        for value in ["", " ", "a<b", "a>b", "a\tb", "a\u{85}", over.as_str()] {
+            assert_eq!(identity(value), Err(IDENTITY_INVALID), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_escaped_for_a_json_string() {
+        assert_eq!(escaped(r#"a\"b é"#), r#"a\\\"b é"#);
+    }
+}

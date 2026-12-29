@@ -598,3 +598,24 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
     listing.save(kernel)?;
     kernel.changed()
 }
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{NAME_BYTES_MAX, OWNER_BYTES_MAX, name_word, owner_word};
+
+    #[test]
+    fn an_owner_and_a_repository_name_keep_to_their_marks() {
+        assert!(owner_word("a-9"));
+        assert!(owner_word(&"a".repeat(OWNER_BYTES_MAX)));
+        assert!(!owner_word(&"a".repeat(OWNER_BYTES_MAX + 1)));
+        for word in ["", "-a", "a_b", "a.b", "é"] {
+            assert!(!owner_word(word), "{word:?}");
+        }
+        assert!(name_word("a_b-c.d"));
+        assert!(name_word(&"a".repeat(NAME_BYTES_MAX)));
+        assert!(!name_word(&"a".repeat(NAME_BYTES_MAX + 1)));
+        for word in ["", ".a", "-a", "a.", "a.git", "a b", "a/b", "é"] {
+            assert!(!name_word(word), "{word:?}");
+        }
+    }
+}
