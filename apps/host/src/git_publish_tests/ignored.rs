@@ -255,13 +255,48 @@ fn inspect_names_what_a_publish_would_send() {
     };
     let local = inspect(false);
     assert_eq!(local.files, [".gitignore", "app.txt"]);
-    assert_eq!((local.file_count, local.commits, local.head), (2, 0, None));
-    assert_eq!(inspect(true).file_count, 3);
+    assert_eq!(local.file_count, Some(2));
+    assert_eq!((local.commits, local.head), (0, None));
+    assert_eq!(inspect(true).file_count, Some(3));
     case.git(&["add", "app.txt"]);
     case.git(&["commit", "-q", "-m", "one"]);
     case.git(&["commit", "-q", "--allow-empty", "-m", "two"]);
     let local = inspect(false);
     assert_eq!(local.files, ["app.txt"]);
-    assert_eq!((local.file_count, local.commits), (1, 2));
+    assert_eq!((local.file_count, local.commits), (Some(1), 2));
     assert_eq!(local.head, case.head());
+}
+
+#[test]
+fn inspect_names_the_kinds_of_project_its_top_files_tell() {
+    let case = Case::new();
+    let kinds = || {
+        case.with(|publish| publish.inspect(CALLER, PROJECT.into(), false))
+            .expect("inspected")
+            .ecosystems
+    };
+    assert_eq!(kinds(), Vec::<String>::new());
+    case.write("deep/go.mod", "module x\n");
+    case.write("package.json", "{}\n");
+    case.write("Cargo.toml", "[workspace]\n");
+    assert_eq!(kinds(), ["cargo", "npm"]);
+}
+
+#[test]
+fn inspect_goes_on_when_there_are_too_many_files_to_list() {
+    let case = Case::repository();
+    let long = "d".repeat(200);
+    for folder in 0..90 {
+        let at = case
+            .project
+            .join(format!("node_modules/{long}/{long}/{long}/{folder}"));
+        fs::create_dir_all(&at).expect("folders");
+        for file in 0..270 {
+            fs::write(at.join(format!("{file:05}{}", "f".repeat(100))), b"").expect("a file");
+        }
+    }
+    let local = case
+        .with(|publish| publish.inspect(CALLER, PROJECT.into(), false))
+        .expect("inspected");
+    assert_eq!((local.file_count, local.files.len()), (None, 0));
 }

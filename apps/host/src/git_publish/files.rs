@@ -490,6 +490,17 @@ pub(super) fn workflows(top: BorrowedFd<'_>) -> bool {
     named().unwrap_or(false)
 }
 
+/// The package ecosystems a project's own top files name, as Dependabot calls them.
+pub(super) fn ecosystems(top: BorrowedFd<'_>) -> Vec<&'static str> {
+    let mut found: Vec<&str> = Vec::new();
+    for (marker, ecosystem) in ECOSYSTEMS {
+        if present(top, marker) && !found.contains(&ecosystem) {
+            found.push(ecosystem);
+        }
+    }
+    found
+}
+
 /// Whether anything is at a path of at most two parts inside the project.
 fn present(top: BorrowedFd<'_>, path: &str) -> bool {
     match path.split_once('/') {
@@ -555,12 +566,7 @@ pub(super) fn prepare(
     } else if choices.security && holds(top.as_fd(), SECURITY, SECURITY_POLICY) {
         written.push(SECURITY.to_owned());
     }
-    let mut ecosystems: Vec<&str> = Vec::new();
-    for (marker, ecosystem) in ECOSYSTEMS {
-        if present(top.as_fd(), marker) && !ecosystems.contains(&ecosystem) {
-            ecosystems.push(ecosystem);
-        }
-    }
+    let ecosystems = ecosystems(top.as_fd());
     let kept = [DEPENDABOT, ".github/dependabot.yaml"];
     if choices.dependabot && !ecosystems.is_empty() {
         let mut update = String::from("version: 2\nupdates:\n");

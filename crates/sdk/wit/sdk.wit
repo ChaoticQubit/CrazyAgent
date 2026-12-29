@@ -891,7 +891,8 @@ interface git-publish-types {
     head: option<string>,
     commits: u32,
     files: list<string>,
-    file-count: u32,
+    file-count: option<u32>,
+    ecosystems: list<string>,
   }
 
   record finding {

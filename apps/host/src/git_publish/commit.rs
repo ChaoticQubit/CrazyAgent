@@ -307,7 +307,8 @@ fn counted(work: &Work<'_>, commit: &str) -> Result<u32, &'static str> {
     text.trim_end().parse().map_err(|_| FAILED)
 }
 
-/// Reads how a project's git stands and which files a publish would send as they are now.
+/// Reads how a project's git stands and which files a publish would send as they are now,
+/// with no count of them when there are too many to list.
 /// Inputs: the provider, the project and whether the docs go too. Output: it.
 pub(super) fn inspect(
     publish: &GitPublish<'_>,
@@ -324,6 +325,7 @@ pub(super) fn inspect(
     )?
     .unwrap_or_default();
     let workflows = files::workflows(top);
+    let ecosystems: Vec<String> = files::ecosystems(top).into_iter().map(Into::into).collect();
     let Some(repository) = project.repository()? else {
         return Ok(Local {
             repository: false,
@@ -335,7 +337,8 @@ pub(super) fn inspect(
             head: None,
             commits: 0,
             files: Vec::new(),
-            file_count: 0,
+            file_count: None,
+            ecosystems,
         });
     };
     let work = Work::new(publish, &project.path)?;
@@ -352,11 +355,17 @@ pub(super) fn inspect(
     let sent = match &repository.head {
         Some(head) if commits > 0 => {
             let listing = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", head];
-            work.read(Call::new(THEIRS, &listing))?
+            work.read(Call::new(THEIRS, &listing))
         }
-        _ => listed(&work, &project, &repository)?,
+        _ => listed(&work, &project, &repository),
     };
-    let sent: Vec<&[u8]> = sent
+    let sent = match sent {
+        Err(code) if code != TOO_LARGE => return Err(code),
+        sent => sent.ok(),
+    };
+    let paths: Vec<&[u8]> = sent
+        .as_deref()
+        .unwrap_or_default()
         .split(|byte| *byte == 0)
         .filter(|path| !path.is_empty() && (commits > 0 || !ignores::private(path, docs)))
         .collect();
@@ -370,8 +379,11 @@ pub(super) fn inspect(
         workflows,
         head: repository.head,
         commits,
-        file_count: u32::try_from(sent.len()).unwrap_or(u32::MAX),
-        files: sent
+        file_count: sent
+            .is_some()
+            .then(|| u32::try_from(paths.len()).unwrap_or(u32::MAX)),
+        ecosystems,
+        files: paths
             .iter()
             .take(PATHS_SHOWN_MAX)
             .map(|path| secrets::shown(&String::from_utf8_lossy(path)))

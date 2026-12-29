@@ -1,4 +1,4 @@
-type Local { repository: bool, history: bool, branch: option<text>, remote: option<text>, gitignore: bytes, workflows: bool, head: option<text>, commits: u32, files: list<text>, file_count: u32 }
+type Local { repository: bool, history: bool, branch: option<text>, remote: option<text>, gitignore: bytes, workflows: bool, head: option<text>, commits: u32, files: list<text>, file_count: option<u32>, ecosystems: list<text> }
 type Finding { path: text, line: u32, kind: text }
 type Scan { findings: list<Finding>, more: bool, head: option<text>, older: list<text>, older_count: u32 }
 type Committed { branch: text, commit: text, workflows: bool }
