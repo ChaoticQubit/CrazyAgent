@@ -305,3 +305,15 @@ fn bytes_changed_after_the_download_are_never_installed() {
     assert_eq!(install(&update, &bytes), Err("update_signature_invalid"));
     assert_eq!(contents(fixture.folder.path()), before);
 }
+
+#[test]
+fn only_a_missing_feed_says_the_channel_has_no_release() {
+    let fixture = fixture();
+    let said = |source: &Source| tauri::async_runtime::block_on(unpublished(source));
+    let mut source = fixture.source();
+    assert_eq!(said(&source), "update_dev_not_published");
+    fixture.release("9.9.9");
+    assert_eq!(said(&source), "update_check_failed");
+    source.endpoint = "http://127.0.0.1:1/latest.json".to_owned();
+    assert_eq!(said(&source), "update_check_failed");
+}

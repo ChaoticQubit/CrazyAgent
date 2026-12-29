@@ -257,6 +257,9 @@ mod tests {
     #[test]
     fn a_message_has_words_and_a_bounded_length() {
         assert!(matches!(message("go".into()), Ok(Command::Send(_))));
+        let longest = "a".repeat(MESSAGE_BYTES_MAX);
+        let kept = message(format!(" {}", &longest[1..]));
+        assert!(matches!(kept, Ok(Command::Send(text)) if text.starts_with(' ')));
         for wrong in [
             String::new(),
             " \n".into(),

@@ -662,3 +662,18 @@ fn a_program_that_ends_before_enter_is_typed_nothing_more() {
         assert_eq!(texts(&typed), ["one"]);
     });
 }
+
+#[test]
+fn a_digest_is_64_lowercase_hex_digits() {
+    assert!(super::is_digest(&"0123456789abcdef".repeat(4)));
+    for wrong in [
+        "a".repeat(63),
+        "a".repeat(65),
+        "A".repeat(64),
+        "g".repeat(64),
+    ] {
+        assert!(!super::is_digest(&wrong), "{wrong}");
+    }
+    assert!(!super::is_digest(&"\u{e9}".repeat(32)));
+    assert!(!super::is_digest(""));
+}
