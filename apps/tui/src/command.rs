@@ -1,10 +1,14 @@
 //! The `crazyagent` command of a release: its words, and what each of them runs.
 
+pub mod update;
+
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
+use std::time::Duration;
 
-use kernel_processes::version;
+use kernel_processes::update::{Channel, MANIFEST_BYTES_MAX, download};
+use kernel_processes::{host_root, version};
 
 /// The terminal client that ships beside this command.
 const TUI: &str = "crazyagent-tui";
@@ -19,11 +23,17 @@ const HELP: &str = "usage: crazyagent <word>\n\
 crazyagent\n\
 crazyagent tui [SOCKET]\n\
 crazyagent service install|uninstall|start|stop|status|link-cli\n\
+crazyagent update [--check] [--channel stable|dev]\n\
 crazyagent --help\n\
 crazyagent --version\n\
 crazyagent --third-party-notices\n";
 
+const UPDATE_USAGE: &str = "usage: crazyagent update [--check] [--channel stable|dev]";
+
 const USAGE_CODE: u8 = 2;
+
+/// The longest a release feed is waited for.
+const FEED_WAIT: Duration = Duration::from_secs(8);
 
 /// Runs the command. No word opens the terminal client. `engine`, the word of the 2.4.4
 /// login service, succeeds and starts nothing. Input: the arguments after the program name.
@@ -35,12 +45,37 @@ pub fn run(args: &[OsString]) -> ExitCode {
         None | Some("tui") => beside(TUI, args),
         Some("service") => beside(HOST, args),
         Some("engine") => ExitCode::SUCCESS,
+        Some("update") => checked(args.get(1..).unwrap_or_default()),
         Some("--version") if alone => said(&format!("{}\n", version::line())),
         Some("--help" | "-h" | "help") if alone => said(HELP),
         Some("--third-party-notices") if alone => said(NOTICES),
         Some(_) => {
             eprint!("{HELP}");
             ExitCode::from(USAGE_CODE)
+        }
+    }
+}
+
+/// Runs `update` over this app's state folder and the released feed.
+fn checked(args: &[OsString]) -> ExitCode {
+    let Some(root) = host_root::host_data_root() else {
+        eprintln!("There is no folder for this app's data.");
+        return ExitCode::FAILURE;
+    };
+    let released = |channel: Channel| {
+        let mut bytes = Vec::new();
+        let url = channel.desktop_manifest_url();
+        download(url, &mut bytes, MANIFEST_BYTES_MAX, FEED_WAIT).map(|_| bytes)
+    };
+    match update::update(args, &root, version::VERSION, released) {
+        Ok(text) => said(&format!("{text}\n")),
+        Err(update::Failed::Usage) => {
+            eprintln!("{UPDATE_USAGE}");
+            ExitCode::from(USAGE_CODE)
+        }
+        Err(update::Failed::Said(why)) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
         }
     }
 }

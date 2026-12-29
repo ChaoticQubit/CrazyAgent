@@ -38,6 +38,7 @@ impl Installed {
         Command::new(program)
             .args(args)
             .env("HOME", self.temp.path().join("home"))
+            .env("XDG_DATA_HOME", self.temp.path().join("home/data"))
             .output()
             .expect("ran")
     }
@@ -102,6 +103,7 @@ fn help_and_notices_are_answered_by_the_command_itself() {
         for line in [
             "crazyagent tui [SOCKET]",
             "crazyagent service install|uninstall|start|stop|status|link-cli",
+            "crazyagent update [--check] [--channel stable|dev]",
         ] {
             assert!(out.contains(line), "{out}");
         }
@@ -134,4 +136,15 @@ fn a_service_word_without_the_host_program_fails() {
     let (_, err, code) = installed.said(&["service", "status"]);
     assert_eq!(code, Some(1));
     assert!(err.contains("Install CrazyAgent again"), "{err}");
+}
+
+#[test]
+fn a_bad_update_channel_prints_the_usage_and_saves_nothing() {
+    let installed = Installed::new();
+    let (out, err, code) = installed.said(&["update", "--channel", "nightly"]);
+    assert_eq!((out.as_str(), code), ("", Some(2)));
+    assert!(err.contains("usage: crazyagent update"), "{err}");
+    let made = installed.temp.path().join("home/Library");
+    assert!(!made.exists());
+    assert!(!installed.temp.path().join("home/.local").exists());
 }

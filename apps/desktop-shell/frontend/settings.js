@@ -28,7 +28,6 @@ const MISSING = Object.freeze([
   "Running agents and files in Go to anything.",
   "The Learn CrazyAgent guide and the demo run.",
   "Recounting usage history, and a usage card for each project.",
-  "The full crazyagent command. The terminal app starts with crazyagent-tui.",
   "Handing agents the setup pack: the code graph, context-mode and the bundled skills.",
   "The extension for your own editor.",
 ]);
