@@ -77,6 +77,50 @@ test("running agents are listed when the page answers, and one opens its project
   assert.equal(location.hash, "#/project/p1/agents");
 });
 
+const agentsWorker = (world) => world.workers.findLast((each) => each.name === "agents-ui" && each.posted[0].input.page === "agents");
+const textNode = [{ component: { kind: "text", text: "Agents", tone: "normal" } }];
+
+function pickFirst(world, typed, rows) {
+  world.press("k");
+  world.type(typed);
+  world.worker("goto").reply(drawn(typed, rows));
+  world.enter();
+  world.frame.go(world.location.hash);
+}
+
+test("a picked agent is shown on its project's Agents tab", () => {
+  const world = app();
+  pickFirst(world, "totals", agents);
+  agentsWorker(world).reply(shown(textNode));
+  assert.deepEqual(actsOf(agentsWorker(world)).map((act) => act.id), ["pick:ag-7"]);
+});
+
+test("a hand-over is dropped when the owner goes elsewhere before the page is drawn", () => {
+  const world = app();
+  pickFirst(world, "zz9", [["open:file:0", "src/zz9.rs"]]);
+  const left = agentsWorker(world);
+  world.location.hash = "#/home";
+  world.frame.go("#/home");
+  world.worker("nav").reply(sidebar);
+  world.location.hash = "#/project/p1/agents";
+  world.frame.go("#/project/p1/agents");
+  const page = agentsWorker(world);
+  page.reply(shown(textNode));
+  assert.equal(actsOf(page).length + (left === page ? 0 : actsOf(left).length), 0);
+});
+
+test("what was typed for the task goes along with a picked file", () => {
+  const world = app("#/project/p1/agents");
+  const page = agentsWorker(world);
+  page.reply(shown([{ component: { kind: "field", id: "task.turn0", label: "Task", value: "", multiline: true } }]));
+  where(world.root, (node) => node.tag === "textarea")[0].value = "Read";
+  world.press("k");
+  world.type("zz9");
+  world.worker("goto").reply(drawn("zz9", [["open:file:0", "src/zz9.rs"]]));
+  world.enter();
+  assert.deepEqual(actsOf(page).at(-1)?.inputs, { path: "src/zz9.rs", typed: "Read" });
+});
+
 test("what is typed is asked of the page, and only the files of what is typed now are listed", () => {
   const { press, type, rows, worker } = app();
   press("k");

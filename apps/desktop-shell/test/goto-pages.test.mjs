@@ -3,7 +3,7 @@ import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const running = {
-  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }, { project: "p2", running: 0 }], places: [], more: false }),
+  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }, { project: "p2", running: 0 }], places: [{ project: "p1", running: 2 }], more: false }),
   "agent_desk.list": ok({
     items: [
       { id: "ag-7", project: "p1", harness: "codex", task: "Fix the totals\nand more", state: "running", branch: "b", base: "b", target: "main", terminal: true, started_ms: "0" },

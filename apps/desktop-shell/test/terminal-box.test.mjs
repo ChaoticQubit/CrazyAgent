@@ -522,3 +522,16 @@ test("with no message box a tag is refused", async () => {
   assert.equal(page.terminals.tag("p1", "@a.rs"), false);
   assert.equal(fieldOf(page).value, "");
 });
+
+test("a tag still waiting is dropped once the owner leaves the Agents tab", async () => {
+  for (const elsewhere of ["#/home", "#/project/p1/terminals"]) {
+    const page = rig({ input: () => "box" });
+    page.terminals.tag("p1", "@a.rs");
+    page.go(elsewhere);
+    await page.pass(2);
+    page.go("#/project/p1/agents");
+    page.show("session");
+    await page.pass(3);
+    assert.equal(fieldOf(page).value, "", elsewhere);
+  }
+});

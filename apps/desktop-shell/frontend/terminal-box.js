@@ -261,6 +261,8 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
       terminals.appear(page === null ? null : { ...page, handle: box.getAttribute("data-run") ?? "", title: box.getAttribute("aria-label") });
     }
     fit();
+    const now = projectPage(window.location.hash);
+    if (held.tags !== null && (now?.project !== held.tags.project || now.tab !== "agents")) held.tags = null;
     deliver();
     terminals.moved();
   }

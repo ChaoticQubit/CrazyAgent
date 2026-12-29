@@ -5,7 +5,7 @@ import { fileTag } from "./tag.js";
 const TYPED_MAX = 100;
 
 function field(root, id) {
-  if (root.tagName?.toLowerCase() === "textarea" && root.getAttribute("id")?.includes(id)) return root;
+  if (typeof root.value === "string" && root.getAttribute?.("id")?.includes(id)) return root;
   for (const child of root.childNodes ?? []) {
     const found = field(child, id);
     if (found !== null) return found;
@@ -18,7 +18,8 @@ function field(root, id) {
  * Agents tab, a file tagged there. Inputs: the document, the placement table, the drawn
  * plugins, the route now, how a page is put up and taken down, Go to, the terminals, the
  * places Go to lists and how a hash is opened. Output: `sync` as Go to opens or closes, `typed`,
- * `choose` for a picked target and `drawn` after a plugin's page is drawn. */
+ * `choose` for a picked target, `drawn` after a plugin's page is drawn and `moved` after the
+ * route changes. */
 export function createGoToLive({ document, places, plugins, route, matches, entryFor, release, goTo, terminals, listed, go }) {
   let entry = null;
   let asked = "";
@@ -78,6 +79,12 @@ export function createGoToLive({ document, places, plugins, route, matches, entr
     return plugin.handle?.act("tag:given", { path: waiting.path, typed: task?.value ?? "" }) === true;
   }
 
+  /** Drops a chosen file or agent once the window shows anything but its Agents tab. */
+  function moved() {
+    const at = route();
+    if (at.name !== "project" || at.id !== waiting?.project || at.tab !== "agents") waiting = null;
+  }
+
   function drawn(plugin) {
     if (waiting === null || plugin.name !== "agents-ui" || plugin.page !== "agents") return;
     if (plugin.target.id !== waiting.project || plugin.last?.kind !== "drawn") return;
@@ -93,5 +100,5 @@ export function createGoToLive({ document, places, plugins, route, matches, entr
     return true;
   }
 
-  return { sync, typed, choose, drawn };
+  return { sync, typed, choose, drawn, moved };
 }

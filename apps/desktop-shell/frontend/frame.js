@@ -422,7 +422,7 @@ export function createFrame(env) {
     sections.drawMain(route, main);
     if (route.name !== "home") wantsNewProject = false;
     else startNewProject();
-    markOpen(navPages);
+    markOpen(navPages); live.moved();
     if (canonical !== before) main.scrollTop = 0;
     if (redrawn || (inside && !within(held, shell))) main.focus();
   }
