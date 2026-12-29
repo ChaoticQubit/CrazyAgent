@@ -19,7 +19,7 @@ use crate::sdk_exec::ExecCaps;
 pub(crate) const READING: &str = "agents_changes_reading";
 
 /// How long an asker waits for a read before it is told that the read goes on.
-pub(super) const ANSWER_WITHIN: Duration = Duration::from_secs(1);
+pub(super) const ANSWER_WITHIN: Duration = Duration::from_secs(2);
 
 /// The longest one git run of a read is waited for.
 const RUN_WAIT_MAX: Duration = Duration::from_secs(10 * 60);
@@ -73,7 +73,7 @@ struct Stage {
 #[derive(Default)]
 struct Reading {
     stage: Mutex<Stage>,
-    ended: Condvar,
+    moved: Condvar,
 }
 
 fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -94,13 +94,15 @@ impl Reading {
         (whole && (lasting || !anew)) || (Instant::now() < until && !stage.given[want as usize])
     }
 
-    /// Waits until the read ends. Inputs: what is wanted and how long. Output: what was read,
-    /// which past that time is the files alone for an asker of files, else [`READING`]; or
-    /// the failure of the read.
+    /// Waits for what is wanted: the files alone are given as soon as they are read. Inputs:
+    /// what, and how long. Output: what was read, [`READING`] past that time, or the failure
+    /// of the read.
     fn found(&self, want: Want, within: Duration) -> Result<Found, &'static str> {
         let (mut stage, _) = self
-            .ended
-            .wait_timeout_while(lock(&self.stage), within, |stage| stage.until.is_none())
+            .moved
+            .wait_timeout_while(lock(&self.stage), within, |stage| {
+                stage.until.is_none() && (want == Want::Lines || stage.files.is_none())
+            })
             .unwrap_or_else(PoisonError::into_inner);
         if stage.until.is_some() {
             stage.given[want as usize] = true;
@@ -126,7 +128,12 @@ impl Reading {
         stage.patch = Some(patch);
         let kept = if stage.told { TOLD_FOR } else { SHARED_FOR };
         stage.until = Some(Instant::now() + kept);
-        self.ended.notify_all();
+        self.moved.notify_all();
+    }
+
+    fn listed(&self, files: Result<Arc<Files>, &'static str>) {
+        lock(&self.stage).files = Some(files);
+        self.moved.notify_all();
     }
 
     /// What an ended read found, none when part of it failed.
@@ -312,7 +319,7 @@ impl Reader {
             wait_max: RUN_WAIT_MAX,
         };
         let files = self.files(&git);
-        lock(&ending.0.stage).files = Some(files.clone());
+        ending.0.listed(files.clone());
         let patch = files.and_then(|files| match &self.last.0 {
             Some((same, patch)) if Arc::ptr_eq(same, &files) => Ok(Arc::clone(patch)),
             _ => git.patch(&files.from, &files.to).map(Arc::new),

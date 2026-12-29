@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -7,7 +8,7 @@ use sdk::generated::agents::{Agent, ChangeList, Diff, Provide};
 
 use super::super::tests::{Case, PLUGIN};
 use super::super::{AgentCaps, SEQ};
-use super::{AT_ONCE_MAX, READING};
+use super::{AT_ONCE_MAX, Files, READING, Reading, Want};
 use crate::poll_support::poll_until;
 
 const SOON: Duration = Duration::from_millis(50);
@@ -73,6 +74,25 @@ fn a_long_read_says_so_holds_nothing_up_and_is_shared_by_all_who_wait() {
 }
 
 #[test]
+fn the_files_are_given_before_their_lines_are_read() {
+    let reading = Reading::default();
+    assert_eq!(reading.found(Want::Files, SOON).err(), Some(READING));
+    let ends = Files {
+        from: "a".into(),
+        to: "b".into(),
+        tree: "b".into(),
+        listed: Vec::new(),
+    };
+    reading.listed(Ok(Arc::new(ends)));
+    let files = reading.found(Want::Files, Duration::from_secs(60));
+    assert!(files.is_ok_and(|found| found.patch.is_none()));
+    assert_eq!(reading.found(Want::Lines, SOON).err(), Some(READING));
+    reading.end(Ok(Arc::new(b"lines".to_vec())));
+    let lines = reading.found(Want::Lines, SOON).expect("the lines").patch;
+    assert_eq!(lines, Some(Ok(Arc::new(b"lines".to_vec()))));
+}
+
+#[test]
 fn files_that_stayed_the_same_are_not_compared_again() {
     let (case, agent) = ready();
     let (all, first) = runs(|| diff(&case.caps, &agent, 0).expect("the first read"));
@@ -104,6 +124,7 @@ fn each_file_names_the_page_its_lines_start_at() {
     let (case, agent) = ready();
     let long: String = (0..2000).map(|at| format!("line {at}\n")).collect();
     fs::write(case.worktree(&agent).join("before.txt"), long).expect("a long file");
+    diff(&case.caps, &agent, 0).expect("the lines are read");
     let listed = changes(&case.caps, &agent).expect("the files").files;
     let found: Vec<_> = listed
         .iter()
@@ -119,6 +140,7 @@ fn each_file_names_the_page_its_lines_start_at() {
     assert!(found.iter().all(|(path, shown)| path == shown), "{found:?}");
     let huge = "text of a line\n".repeat(400_000);
     fs::write(case.worktree(&agent).join("huge.txt"), huge).expect("a huge file");
+    diff(&case.caps, &agent, 0).expect("the names are read");
     let listed = changes(&case.caps, &agent).expect("the files").files;
     assert!(listed.iter().all(|file| file.part.is_none()));
 }
