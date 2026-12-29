@@ -24,6 +24,8 @@ use serde::Deserialize;
 #[cfg(unix)]
 use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
+#[cfg(unix)]
+use crate::editor::serve::EditorHost;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::layout::installed_layout;
@@ -151,6 +153,8 @@ pub struct Dispatch {
     exec: Option<ExecCaps>,
     #[cfg(unix)]
     agents: Option<Arc<AgentCaps>>,
+    #[cfg(unix)]
+    editor: Arc<EditorHost>,
     moving: Mutex<Option<Moving>>,
     installs: Arc<Installs>,
 }
@@ -170,6 +174,8 @@ impl Dispatch {
             exec: None,
             #[cfg(unix)]
             agents: None,
+            #[cfg(unix)]
+            editor: Arc::new(EditorHost::new(&state_root)),
             moving: Mutex::new(None),
             installs: Arc::default(),
             security,
@@ -292,6 +298,10 @@ impl Dispatch {
                 agents.forget_activity(input);
             }
         }
+        #[cfg(unix)]
+        if capability.starts_with("project_policy.save") || capability == PROJECT_REMOVE {
+            self.editor.enforce();
+        }
         match turn.asked() {
             Some(asker) => asking(reply, asker, &paste::hosts_of(capability, input)),
             None => reply,
@@ -308,6 +318,23 @@ impl Dispatch {
         {
             let _ = action;
             refused("terminal_unserved")
+        }
+    }
+
+    /// The editor this host runs, for its start and its end.
+    #[cfg(unix)]
+    pub(crate) fn editor_host(&self) -> Arc<EditorHost> {
+        Arc::clone(&self.editor)
+    }
+
+    /// Serves one action of the owner's editor. Input: the action. Output: the reply.
+    pub(crate) fn editor(&self, action: serde_json::Value) -> Vec<u8> {
+        #[cfg(unix)]
+        return self.editor.serve(self.agents.as_deref(), action);
+        #[cfg(not(unix))]
+        {
+            let _ = action;
+            refused("editor_unserved")
         }
     }
 

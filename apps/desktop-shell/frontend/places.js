@@ -136,6 +136,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({
     route: "project/overview", slot: "main", plugin: "project-ui", page: "overview", label: "Overview", target: "id",
   }),
+  Object.freeze({ route: "project/overview", slot: "main", plugin: "github-ui", page: "publish", label: "GitHub", target: "id" }),
   Object.freeze({ route: "project/overview", slot: "main", plugin: "projects-ui", page: "runs", label: "Research and planning", target: "id" }),
   Object.freeze({
     route: "project/settings", slot: "tabs", plugin: "project-ui", page: "settings", label: "Settings", target: "id",
@@ -144,6 +145,7 @@ export const PLACES = Object.freeze(checkPlaces([
     route: "project/settings", slot: "main", plugin: "project-ui", page: "settings", label: "General", target: "id",
   }),
   Object.freeze({ route: "project/settings", slot: "main", plugin: "mcp-ui", page: "servers", label: "MCP servers", target: "id" }),
+  Object.freeze({ route: "project/settings", slot: "main", plugin: "github-ui", page: "rules", label: "GitHub", target: "id" }),
   Object.freeze({ route: "project/settings-overview", slot: "main", plugin: "project-ui", page: "settings-overview", label: "Overview", target: "id" }),
   Object.freeze({ route: "project/settings-pool", slot: "main", plugin: "project-ui", page: "settings-pool", label: "Pool", target: "id" }),
   Object.freeze({ route: "project/settings-access", slot: "main", plugin: "project-ui", page: "settings-access", label: "Agent access", target: "id" }),

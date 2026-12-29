@@ -664,3 +664,25 @@ fn a_running_workflow_is_running_work_a_stop_needs_the_owners_word_for() {
     assert_eq!(rig.ask(&stop(false))["refused"], "agents_running");
     assert_eq!(rig.ask(&stop(true)), json!({"stopping":true}));
 }
+
+#[cfg(unix)]
+#[test]
+fn an_editor_request_needs_a_session_and_is_no_capability() {
+    let rig = rig();
+    let action = json!({"do": "open", "project": "p1"});
+    let unknown = rig.ask(&json!({"op": "editor", "session": "00", "action": action}));
+    assert_eq!(unknown["refused"], "session_unknown");
+    let session = rig.session();
+    let asked =
+        |action: Value| rig.ask(&json!({"op": "editor", "session": session, "action": action}));
+    assert_eq!(asked(action)["refused"], "project_unknown");
+    assert_eq!(
+        asked(json!({"do": "open", "project": "p1", "path": "/"}))["refused"],
+        "editor_action_invalid"
+    );
+    assert!(
+        sdk::CAPABILITIES
+            .iter()
+            .all(|known| known.name == "editor.spawn" || !known.name.starts_with("editor."))
+    );
+}

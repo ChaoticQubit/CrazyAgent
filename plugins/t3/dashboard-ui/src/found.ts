@@ -1,3 +1,4 @@
+import { promptLoad } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { adopt, found, home, list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -64,6 +65,7 @@ export async function addFolder(host: Host, at: number): Promise<void> {
   const folder = folders.shown[at];
   if (folder === undefined) return;
   const added = await adopt(host, folder);
+  if (added.ok) await promptLoad(host, added.value.id);
   folders.note = added.ok ? clean(`${added.value.name} was added.`) : refusal(added.refusal);
 }
 

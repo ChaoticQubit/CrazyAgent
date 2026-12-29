@@ -474,8 +474,8 @@ pub(crate) fn starting(
     row.save(kernel, project)
 }
 
-/// Sets all the rules a publish was approved with and reads them back. Inputs: the kernel, the
-/// project and the repository. Output: the code of a pass that did not end, and what
+/// Sets all the rules a publish was approved with, as the owner changed them since for this
+/// repository, and reads them back. Inputs: the kernel, the project and the repository. Output: the code of a pass that did not end, and what
 /// [`applied`] keeps.
 pub(crate) fn apply(
     kernel: &mut dyn Kernel,
@@ -484,7 +484,7 @@ pub(crate) fn apply(
 ) -> Result<(Option<String>, Json), Refusal> {
     let row = Row::of(kernel, project, repository, &repository.rules)?;
     let every: Vec<Rule> = Rule::ALL.into_iter().map(|(rule, _)| rule).collect();
-    Ok(pass(kernel, &row, &every, repository.rules.clone(), false))
+    Ok(pass(kernel, &row, &every, row.on.clone(), false))
 }
 
 /// Records what [`apply`] learned. Inputs: the kernel, the project, the repository, its output,

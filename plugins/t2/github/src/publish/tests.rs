@@ -5,11 +5,20 @@ use sdk::net::Method;
 
 use super::*;
 use crate::create;
-use crate::fake::{COMMIT, Fake, Fault, HEAD, NOW_MS, PROJECT, Repo};
+use crate::fake::{COMMIT, Fake, Fault, HEAD, NOW_MS, PROJECT, Repo, SEEN};
+use crate::rules::Rule;
 
 impl Fake {
     pub(crate) fn start_publish(&mut self) {
-        start(self, PROJECT, plan()).unwrap();
+        self.start_named("shop");
+    }
+
+    pub(crate) fn start_named(&mut self, name: &str) {
+        let plan = Plan {
+            name: name.into(),
+            ..plan()
+        };
+        start(self, PROJECT, plan).unwrap();
     }
 
     pub(crate) fn shown(&self) -> Publish {
@@ -294,22 +303,44 @@ fn a_refused_create_leaves_no_doubt_and_a_lost_one_is_looked_for_before_the_next
 
 #[test]
 fn a_repository_found_after_a_lost_answer_is_ours_only_when_it_is_new_empty_and_as_asked() {
-    let changes: [fn(&mut Repo); 4] = [
-        |repo| repo.created_at = "2026-12-31T23:54:58Z".into(),
-        |repo| repo.is_private = false,
-        |repo| repo.description = "Theirs".into(),
-        |repo| repo.branches.push("main".into()),
+    type Change = fn(&mut Repo);
+    let maybe = (Step::Creating, stop("github_repo_maybe_ours"));
+    let older = (Step::Committed, stop(create::NAME_TAKEN));
+    let changes: [(Change, (Step, Option<String>)); 4] = [
+        (
+            |repo| repo.created_at = "2026-12-31T23:54:58Z".into(),
+            older,
+        ),
+        (|repo| repo.is_private = false, maybe.clone()),
+        (|repo| repo.description = "Theirs".into(), maybe.clone()),
+        (|repo| repo.branches.push("main".into()), maybe),
     ];
-    for (at, change) in changes.iter().enumerate() {
+    for (at, (change, expected)) in changes.into_iter().enumerate() {
         let mut fake = Fake::new().started();
         fake.fault(Method::Post, "user/repos", Fault::LostAfter);
         fake.approved();
         change(&mut fake.repos[0]);
         let before = fake.repos[0].branches.clone();
-        let expected = (Step::Committed, stop(create::NAME_TAKEN));
         assert_eq!(fake.continued(), expected, "{at}");
         assert_eq!(fake.repos[0].branches, before);
+        discard(&mut fake, PROJECT).unwrap();
+        let left = (expected.0 == Step::Creating).then(|| "octo/shop".into());
+        assert_eq!(fake.shown().left, left, "{at}");
     }
+}
+
+#[test]
+fn a_repository_github_does_not_show_yet_is_not_taken_for_another_ones() {
+    let mut fake = Fake::new().started();
+    fake.fault(Method::Post, "user/repos", Fault::LostAfter);
+    fake.approved();
+    for status in [404, 301] {
+        fake.fault(Method::Get, "octo/shop", Fault::Says(status, "{}"));
+        let maybe = (Step::Creating, stop("github_repo_maybe_ours"));
+        assert_eq!(fake.continued(), maybe, "{status}");
+    }
+    assert_eq!(fake.continued(), (Step::Done, None));
+    assert_eq!(fake.repos.len(), 1);
 }
 
 #[test]
@@ -430,6 +461,53 @@ fn a_project_that_changed_since_the_approval_asks_again_and_makes_nothing() {
     assert!(!fake.shown().ready);
 }
 
+#[test]
+fn an_approval_holds_for_what_the_look_saw_also_when_it_goes_on_later() {
+    let mut fake = Fake::without_history().started();
+    fake.commit_refusals.push("github_publish_index_locked");
+    let locked = (Step::Checking, stop("github_publish_index_locked"));
+    assert_eq!(fake.approved(), locked);
+    assert_eq!(fake.seen, [stop(SEEN)]);
+    fake.prepare_refusals.push(HEAD_MOVED);
+    assert_eq!(fake.continued(), (Step::Lines, stop(HEAD_MOVED)));
+    assert_eq!(fake.seen[1], stop(&format!("{SEEN}+")));
+    assert!(fake.shown().ready && fake.committed.is_empty() && fake.asked.is_empty());
+
+    let old = fake.approval();
+    fake.local.digest = stop("another look at the same number of files");
+    recheck(&mut fake, PROJECT).unwrap();
+    fake.drain();
+    let code = refused(approve(&mut fake, PROJECT, old));
+    assert_eq!(code, "github_publish_approval_differs");
+}
+
+#[test]
+fn files_that_could_not_be_shown_are_looked_at_again_before_they_are_sent() {
+    let mut fake = Fake::without_history();
+    fake.local.digest = None;
+    fake.local.file_count = None;
+    let mut fake = fake.started();
+    let sends = fake.shown().sends;
+    assert!(sends.contains("so you are asked again before anything is sent"));
+    fake.local.digest = stop(SEEN);
+    assert_eq!(fake.approved(), (Step::Lines, stop(NOT_SEEN)));
+    assert!(fake.committed.is_empty() && fake.asked.is_empty());
+    assert_eq!(fake.approved(), (Step::Done, None));
+}
+
+#[test]
+fn a_file_an_earlier_publish_wrote_is_not_sent_by_a_later_one() {
+    let mut fake = Fake::new().started();
+    fake.writes = vec![".gitignore", "SECURITY.md"];
+    fake.commit_refusals.push("github_publish_index_locked");
+    fake.approved();
+    discard(&mut fake, PROJECT).unwrap();
+    fake.writes = vec![".gitignore"];
+    let mut fake = fake.started();
+    assert_eq!(fake.approved(), (Step::Done, None));
+    assert_eq!(fake.committed[0].0, [".gitignore"]);
+}
+
 fn secret(path: &str) -> Vec<Found> {
     vec![Found {
         path: path.into(),
@@ -461,7 +539,8 @@ fn a_file_with_a_secret_is_left_out_by_a_line_the_owner_approves() {
     assert_eq!(
         fake.shown().sends,
         "Every file the ignore lines do not leave out, as one commit on the branch main: \
-         1 file before the lines below. Then 24 of the 25 standard rules are turned on for the \
+         1 file before the lines below. The mark of the files and their contents as shown is \
+         5ee05ee05ee0. Then 24 of the 25 standard rules are turned on for the \
          repository, where GitHub allows them"
     );
     fake.commit_refusals.push(SECRET_FOUND);
@@ -522,7 +601,7 @@ fn a_discarded_publish_names_what_it_left_and_a_pushed_one_stays() {
     discard(&mut fake, PROJECT).unwrap();
     let shown = fake.shown();
     assert_eq!(shown.left, stop("octo/shop"));
-    assert_eq!(shown.stopped, stop("github_publish_left_empty"));
+    assert_eq!(shown.stopped, stop("github_publish_left_maybe_pushed"));
     assert_eq!(fake.repos.len(), 1, "nothing is deleted");
     start(&mut fake, PROJECT, plan()).unwrap();
     assert_eq!(fake.shown().left, None);
@@ -531,6 +610,138 @@ fn a_discarded_publish_names_what_it_left_and_a_pushed_one_stays() {
     fake.approved();
     assert_eq!(refused(discard(&mut fake, PROJECT)), INVALID);
     assert_eq!(refused(go_on(&mut fake, PROJECT)), INVALID);
+}
+
+/// A publish whose commit is on GitHub while the project does not name the repository yet.
+fn pushed_only() -> Fake {
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Pushed {
+        assert!(fake.step());
+    }
+    fake
+}
+
+#[test]
+fn another_account_after_the_push_leaves_a_way_back_and_a_renamed_one_goes_on() {
+    let mut fake = pushed_only();
+    fake.sign_in("evil", 9, &[]);
+    let stopped = (Step::Pushed, stop("github_publish_other_account"));
+    assert_eq!(fake.drain(), stopped);
+    assert_eq!(fake.continued(), stopped);
+    let code = refused(start(&mut fake, PROJECT, plan()));
+    assert_eq!(code, "github_publish_in_progress");
+    discard(&mut fake, PROJECT).unwrap();
+    let shown = fake.shown();
+    assert_eq!(
+        (shown.step, shown.left),
+        (Step::NotStarted, stop("octo/shop"))
+    );
+    assert_eq!(shown.stopped, stop("github_publish_left_pushed"));
+    assert_eq!(shown.full_name, stop("octo/shop"));
+    assert!(fake.attached.is_empty());
+    start(&mut fake, PROJECT, plan()).unwrap();
+
+    let mut fake = pushed_only();
+    fake.sign_in("octo-renamed", 7, &["repo", "workflow"]);
+    assert_eq!(fake.drain(), (Step::Done, None));
+    let mut fake = Fake::new().started();
+    fake.sign_in("octo-renamed", 7, &["repo", "workflow"]);
+    assert_eq!(fake.approved(), (Step::Done, None));
+}
+
+#[test]
+fn a_repository_is_called_empty_only_while_no_push_can_have_reached_it() {
+    let maybe = "github_publish_left_maybe_pushed";
+    let empty = "github_publish_left_empty";
+    for (code, told) in [("github_push_failed", maybe), (NOT_KEPT, empty)] {
+        let mut fake = Fake::new().started();
+        fake.push_refusals.push(code);
+        fake.approved();
+        discard(&mut fake, PROJECT).unwrap();
+        assert_eq!(fake.shown().stopped, stop(told), "{code}");
+    }
+
+    let mut fake = Fake::new().started();
+    fake.push_refusals.push("github_push_failed");
+    fake.approved();
+    fake.push_refusals.push(NOT_KEPT);
+    assert_eq!(fake.continued(), (Step::Lines, stop(NOT_KEPT)));
+    discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(
+        fake.shown().stopped,
+        stop(maybe),
+        "the first push still counts"
+    );
+
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Created {
+        assert!(fake.step());
+    }
+    take(&mut fake, NOW_MS).unwrap().expect("the push");
+    assert_eq!(take(&mut fake, NOW_MS).unwrap(), None);
+    discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(fake.shown().stopped, stop(maybe), "a push cut short");
+
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Created {
+        assert!(fake.step());
+    }
+    fake.repos[0].is_private = false;
+    assert_eq!(fake.drain(), (Step::Created, stop("github_repo_changed")));
+    discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(fake.shown().stopped, stop(empty), "stopped before the push");
+}
+
+#[test]
+fn a_publish_given_up_has_the_copy_of_its_commit_removed_before_another_one_runs() {
+    let mut fake = Fake::new().started();
+    discard(&mut fake, PROJECT).unwrap();
+    assert!(!fake.step(), "nothing was kept");
+
+    let mut fake = Fake::new().started();
+    fake.push_refusals.push("github_push_failed");
+    fake.approved();
+    discard(&mut fake, PROJECT).unwrap();
+    start(&mut fake, PROJECT, plan()).unwrap();
+    assert!(fake.dropped.is_empty());
+    assert!(fake.step());
+    assert_eq!(fake.dropped, [COMMIT]);
+    assert_eq!(fake.shown().step, Step::Lines);
+    assert_eq!(fake.drain(), (Step::Lines, None));
+    assert_eq!(fake.dropped, [COMMIT], "once");
+}
+
+#[test]
+fn a_job_the_host_ended_itself_counts_the_push_and_never_runs_the_removal_twice() {
+    let ended = |job: String, project| Ended {
+        job,
+        project,
+        code: Some("github_publish_stopped".into()),
+        output: Default::default(),
+        ended_ms: NOW_MS,
+    };
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Created {
+        assert!(fake.step());
+    }
+    let work = take(&mut fake, NOW_MS).unwrap().expect("the push");
+    finish(&mut fake, ended(work.job, work.project)).unwrap();
+    assert_eq!(fake.shown().stopped, stop("github_publish_stopped"));
+    discard(&mut fake, PROJECT).unwrap();
+    let told = stop("github_publish_left_maybe_pushed");
+    assert_eq!(fake.shown().stopped, told);
+
+    let work = take(&mut fake, NOW_MS).unwrap().expect("the removal");
+    finish(&mut fake, ended(work.job, work.project)).unwrap();
+    assert_eq!(take(&mut fake, NOW_MS).unwrap(), None);
 }
 
 #[test]
@@ -607,4 +818,22 @@ fn only_so_many_projects_wait_at_once() {
     }
     let code = refused(start(&mut fake, PROJECT, plan()));
     assert_eq!(code, "github_publish_busy");
+}
+
+#[test]
+fn a_publish_shows_the_rules_it_will_set_whatever_the_defaults_say_later() {
+    let mut fake = Fake::new().started();
+    let shown = fake.shown().rules;
+    assert_eq!(shown.len(), Rule::defaults().len());
+    let off = sdk::generated::github::RuleChoice {
+        rule: shown[0].clone(),
+        on: false,
+    };
+    crate::defaults::save(&mut fake, &[off]).unwrap();
+    assert_eq!(fake.shown().rules, shown);
+    assert!(
+        fake.shown()
+            .sends
+            .contains(&format!("Then {} of", shown.len()))
+    );
 }

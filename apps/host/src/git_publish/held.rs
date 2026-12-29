@@ -1,4 +1,4 @@
-//! The record of a commit that holds a project's index, kept beside the private folders
+//! The record of a job that holds a project's index or config, kept beside the private folders
 //! while the lock is there, so a host that starts after one that died can finish what that
 //! one did or take its locks away.
 
@@ -37,16 +37,34 @@ impl Same {
     }
 }
 
+/// The file of a git folder a job locks.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Locked {
+    Index,
+    Config,
+}
+
+impl Locked {
+    /// The file's name.
+    pub(super) fn leaf(self) -> &'static str {
+        match self {
+            Self::Index => "index",
+            Self::Config => "config",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Record {
     project: PathBuf,
     branch: String,
-    index: Same,
+    locked: Locked,
+    lock: Same,
     /// The commit the branch goes to, once the index that goes with it is whole.
     commit: Option<String>,
 }
 
-/// The record of one commit, removed when dropped.
+/// The record of one held lock, removed when dropped.
 pub(super) struct Held {
     place: PathBuf,
     record: Record,
@@ -59,12 +77,13 @@ impl Drop for Held {
 }
 
 impl Held {
-    /// Records the index lock a commit took. Inputs: the folder records are in, the project,
-    /// the branch and the lock. Output: the record, or the refusal.
+    /// Records a lock a job took. Inputs: the folder records are in, the project, the branch,
+    /// the file that is locked and its lock. Output: the record, or the refusal.
     pub(super) fn new(
         folder: &Path,
         project: &Path,
         branch: &str,
+        locked: Locked,
         lock: &File,
     ) -> Result<Self, &'static str> {
         let held = Self {
@@ -72,7 +91,8 @@ impl Held {
             record: Record {
                 project: project.to_path_buf(),
                 branch: branch.to_owned(),
-                index: Same::of(&lock.metadata().map_err(|_| FAILED)?),
+                locked,
+                lock: Same::of(&lock.metadata().map_err(|_| FAILED)?),
                 commit: None,
             },
         };
@@ -82,6 +102,7 @@ impl Held {
 
     /// Records that the lock holds the whole index that goes with a commit.
     pub(super) fn ready(&mut self, commit: &str) -> Result<(), &'static str> {
+        assert!(self.record.locked == Locked::Index);
         self.record.commit = Some(commit.to_owned());
         self.write()
     }
@@ -96,7 +117,7 @@ impl Held {
     }
 }
 
-/// Settles every commit a stopped host left and removes its private folders. A record whose
+/// Settles every job a stopped host left and removes its private folders. A record whose
 /// project cannot be opened now stays for the next start. Input: the folder both are in.
 pub(super) fn settle(folder: &Path) {
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -148,15 +169,17 @@ fn finished(record: &Record, git: std::os::fd::BorrowedFd<'_>) -> Result<(), &'s
             files::remove(at.as_fd(), &lock);
         }
     }
-    let lock = files::open_plain(git, "index.lock")?;
+    let leaf = record.locked.leaf();
+    let name = format!("{leaf}.lock");
+    let lock = files::open_plain(git, &name)?;
     let ours = lock.is_some_and(|lock| {
         lock.metadata()
-            .is_ok_and(|found| Same::of(&found) == record.index)
+            .is_ok_and(|found| Same::of(&found) == record.lock)
     });
     match (ours, moved) {
-        (true, true) => files::rename(git, "index.lock", "index"),
+        (true, true) => files::rename(git, &name, leaf),
         (true, false) => {
-            files::remove(git, "index.lock");
+            files::remove(git, &name);
             Ok(())
         }
         (false, _) => Ok(()),

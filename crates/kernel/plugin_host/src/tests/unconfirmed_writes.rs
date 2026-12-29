@@ -4,7 +4,7 @@ use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
 /// owner's confirmation: each with exactly those verbs and why a screen may call them.
-const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 7] = [
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 8] = [
     (
         "agent_desk.write",
         &[
@@ -66,6 +66,24 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 7] = [
         "github.clone",
         &["github.repos_load"],
         "lists the signed-in account's repositories and changes nothing",
+    ),
+    (
+        "github.publish",
+        &[
+            "github.answer_prompt",
+            "github.owners_load",
+            "github.prompt_load",
+            "github.publish_continue",
+            "github.publish_discard",
+            "github.publish_exclude",
+            "github.publish_recheck",
+            "github.publish_start",
+            "github.rules_load",
+            "github.save_defaults",
+        ],
+        "these read, or keep the app's own records; nothing is written to the project or sent \
+         to GitHub beyond what the owner approved on the publish sheet, which the github \
+         plugin's own tests hold",
     ),
     (
         "projects.write",
@@ -146,7 +164,7 @@ fn a_ui_write_on_a_stem_with_confirmed_verbs_is_confirmed_or_listed_with_its_rea
 
 #[test]
 fn a_ui_manifest_gets_the_github_sign_in_and_nothing_else_that_writes() {
-    for word in ["github.publish", "github.write", "github.drain"] {
+    for word in ["github.write", "github.drain"] {
         assert_eq!(ui_held(word), Err("plugin_manifest_not_allowed"), "{word}");
     }
     let mut account: Vec<&str> = PERMISSIONS
@@ -164,6 +182,15 @@ fn a_ui_manifest_gets_the_github_sign_in_and_nothing_else_that_writes() {
             "github.sign_out",
         ]
     );
+}
+
+#[test]
+fn publishing_asks_the_owner_before_it_sends_and_before_it_changes_a_rule() {
+    for name in ["github.publish_approve", "github.set_rule"] {
+        let row = PERMISSIONS.iter().find(|row| row.name == name);
+        assert_eq!(row.map(|row| row.needs), Some("github.publish"), "{name}");
+        assert!(CONFIRMED.contains(&name), "{name} asks the owner");
+    }
 }
 
 #[test]
@@ -193,4 +220,14 @@ fn cloning_has_a_screen_word_of_its_own_held_by_the_github_page_and_home() {
         .map(|grant| grant.plugin)
         .collect();
     assert_eq!(holders, ["github-ui", "projects-ui"]);
+}
+
+#[test]
+fn publishing_is_held_by_the_github_page_new_project_and_found_folders() {
+    let holders: Vec<&str> = BUNDLED_GRANTS
+        .iter()
+        .filter(|grant| grant.permissions.contains(&"github.publish"))
+        .map(|grant| grant.plugin)
+        .collect();
+    assert_eq!(holders, ["dashboard-ui", "github-ui", "projects-ui"]);
 }

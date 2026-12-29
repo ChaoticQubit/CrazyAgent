@@ -45,6 +45,9 @@ const LINES_BYTES_MAX: usize = 8192;
 const LINES_MAX: usize = 200;
 const LINE_BYTES_MAX: usize = 256;
 
+/// The branch a new repository starts on.
+pub(super) const FIRST_BRANCH: &str = "main";
+
 pub(super) const GITIGNORE: &str = ".gitignore";
 pub(super) const SECURITY: &str = "SECURITY.md";
 pub(super) const DEPENDABOT: &str = ".github/dependabot.yml";
@@ -412,7 +415,8 @@ fn init(top: BorrowedFd<'_>) -> Result<(), &'static str> {
     let refs = made(git.as_fd(), "refs")?;
     made(refs.as_fd(), "heads")?;
     made(refs.as_fd(), "tags")?;
-    create(git.as_fd(), "HEAD", b"ref: refs/heads/main\n")?;
+    let head = format!("ref: refs/heads/{FIRST_BRANCH}\n");
+    create(git.as_fd(), "HEAD", head.as_bytes())?;
     let mut config = String::from(
         "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
     );
@@ -445,7 +449,13 @@ fn text(at: BorrowedFd<'_>, name: &str) -> Result<String, &'static str> {
     String::from_utf8(bytes).map_err(|_| GITIGNORE_INVALID)
 }
 
-fn approved(lines: &str) -> Result<Vec<&str>, &'static str> {
+/// The project's own ignore file, empty when there is none.
+pub(super) fn gitignore(top: BorrowedFd<'_>) -> Result<String, &'static str> {
+    text(top, GITIGNORE)
+}
+
+/// The lines the owner approved, or the refusal for one no ignore file takes.
+pub(super) fn approved(lines: &str) -> Result<Vec<&str>, &'static str> {
     let all: Vec<&str> = lines.split_terminator('\n').collect();
     let fine = lines.len() <= LINES_BYTES_MAX
         && all.len() <= LINES_MAX
@@ -526,21 +536,20 @@ fn holds(top: BorrowedFd<'_>, path: &str, text: &str) -> bool {
 }
 
 /// Makes the project ready: a repository, the ignore lines the owner approved and the
-/// files the choices add where none of their kind exists. Inputs: the project, the lines
-/// and the choices. Output: the paths that hold what was asked for, those an earlier call
-/// wrote included.
+/// files the choices add where none of their kind exists. Inputs: the project's open folder,
+/// its ignore file as it was read, the lines and the choices. Output: the paths that hold what
+/// was asked for, each with its text, those an earlier call wrote included.
 pub(super) fn prepare(
-    root: &Path,
+    top: BorrowedFd<'_>,
+    existing: &str,
     lines: &str,
     choices: &Choices,
-) -> Result<Vec<String>, &'static str> {
+) -> Result<Vec<(&'static str, Vec<u8>)>, &'static str> {
     let approved = approved(lines)?;
-    let top = folder(root)?;
-    if repository(top.as_fd())?.is_none() {
-        init(top.as_fd())?;
+    if repository(top)?.is_none() {
+        init(top)?;
     }
-    let repository = repository(top.as_fd())?.ok_or(FAILED)?;
-    let existing = text(top.as_fd(), GITIGNORE)?;
+    let repository = repository(top)?.ok_or(FAILED)?;
 
     let info = made(repository.git.as_fd(), "info")?;
     if let Some(all) = appended(&text(info.as_fd(), "exclude")?, &EXCLUDES) {
@@ -554,19 +563,20 @@ pub(super) fn prepare(
         .collect();
     let wanted: Vec<&str> = docs.iter().copied().chain(approved).collect();
     let all = appended(&kept, &wanted).unwrap_or(kept);
-    let mut written = vec![GITIGNORE.to_owned()];
     if all != existing {
-        replace(top.as_fd(), GITIGNORE, all.as_bytes())?;
+        replace(top, GITIGNORE, all.as_bytes())?;
     }
+    let mut written = vec![(GITIGNORE, all.into_bytes())];
 
     let policies = [SECURITY, ".github/SECURITY.md", "docs/SECURITY.md"];
-    if choices.security && !policies.iter().any(|path| present(top.as_fd(), path)) {
-        create(top.as_fd(), SECURITY, SECURITY_POLICY.as_bytes())?;
-        written.push(SECURITY.to_owned());
-    } else if choices.security && holds(top.as_fd(), SECURITY, SECURITY_POLICY) {
-        written.push(SECURITY.to_owned());
+    let policy = || (SECURITY, SECURITY_POLICY.as_bytes().to_vec());
+    if choices.security && !policies.iter().any(|path| present(top, path)) {
+        create(top, SECURITY, SECURITY_POLICY.as_bytes())?;
+        written.push(policy());
+    } else if choices.security && holds(top, SECURITY, SECURITY_POLICY) {
+        written.push(policy());
     }
-    let ecosystems = ecosystems(top.as_fd());
+    let ecosystems = ecosystems(top);
     let kept = [DEPENDABOT, ".github/dependabot.yaml"];
     if choices.dependabot && !ecosystems.is_empty() {
         let mut update = String::from("version: 2\nupdates:\n");
@@ -575,12 +585,12 @@ pub(super) fn prepare(
                 "  - package-ecosystem: \"{ecosystem}\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n"
             ));
         }
-        if !kept.iter().any(|path| present(top.as_fd(), path)) {
-            let github = made(top.as_fd(), ".github").map_err(|_| FILE_INVALID)?;
+        if !kept.iter().any(|path| present(top, path)) {
+            let github = made(top, ".github").map_err(|_| FILE_INVALID)?;
             create(github.as_fd(), "dependabot.yml", update.as_bytes())?;
-            written.push(DEPENDABOT.to_owned());
-        } else if holds(top.as_fd(), DEPENDABOT, &update) {
-            written.push(DEPENDABOT.to_owned());
+            written.push((DEPENDABOT, update.into_bytes()));
+        } else if holds(top, DEPENDABOT, &update) {
+            written.push((DEPENDABOT, update.into_bytes()));
         }
     }
     Ok(written)

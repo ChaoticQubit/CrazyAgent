@@ -12,6 +12,8 @@ use crate::repos::{self, NAME_INVALID, REPLY_INVALID};
 /// How far before the request GitHub's clock may say the repository was made.
 pub(crate) const MADE_SKEW_MS: u64 = 5 * 60 * 1000;
 pub(crate) const NAME_TAKEN: &str = "github_repo_name_taken";
+/// A repository of the name is there, and an earlier request of the publish may have made it.
+const MAYBE_OURS: &str = "github_repo_maybe_ours";
 const REFUSED: &str = "github_repo_create_refused";
 const VISIBILITY: &str = "github_repo_visibility_mismatch";
 pub(crate) const CHANGED: &str = "github_repo_changed";
@@ -109,37 +111,51 @@ pub(crate) fn time_ms(text: &str) -> Option<u64> {
     Some((minutes * 60 + second) * 1000)
 }
 
+fn maybe(code: &str) -> Unmade {
+    Unmade::Maybe(code.into())
+}
+
+/// Why a name that is in use stops the publish: another has it, or, after a request whose
+/// answer was lost, the publish itself may.
+fn in_use(tried: Option<u64>) -> Unmade {
+    match tried {
+        Some(_) => maybe(MAYBE_OURS),
+        None => surely(NAME_TAKEN),
+    }
+}
+
 /// The repository an earlier request of this publish made: the name, visibility and
 /// description asked for, no older than that request, and with no branch yet. Inputs: the
 /// kernel, what was asked, the repository found and when the first request went out. Output:
-/// it, none when the one found is not that, or a fixed code.
+/// it, or why not: surely another's when it is older, else maybe the publish's own, which the
+/// owner may have changed since.
 fn own(
     kernel: &mut dyn Kernel,
     wanted: &Wanted<'_>,
     found: &Json,
     sent_ms: u64,
-) -> Result<Option<Made>, String> {
-    let Ok(made) = wanted.made(found) else {
-        return Ok(None);
-    };
-    let created_ms = time_ms(&text_of(found, "created_at")).ok_or(REPLY_INVALID)?;
-    if created_ms < sent_ms.saturating_sub(MADE_SKEW_MS)
-        || text_of(found, "description") != wanted.description
-    {
-        return Ok(None);
+) -> Result<Made, Unmade> {
+    let created_ms = time_ms(&text_of(found, "created_at")).ok_or_else(|| maybe(REPLY_INVALID))?;
+    if created_ms < sent_ms.saturating_sub(MADE_SKEW_MS) {
+        return Err(surely(NAME_TAKEN));
     }
-    let branches = repos::read(
-        kernel,
-        &format!("repos/{}/branches?per_page=1", made.full_name),
-    )?;
+    let made = wanted.made(found).map_err(|code| match code {
+        VISIBILITY => maybe(MAYBE_OURS),
+        code => maybe(code),
+    })?;
+    if text_of(found, "description") != wanted.description {
+        return Err(maybe(MAYBE_OURS));
+    }
+    let path = format!("repos/{}/branches?per_page=1", made.full_name);
+    let branches = repos::read(kernel, &path).map_err(Unmade::Maybe)?;
     match branches.length() {
-        Some(0) => Ok(Some(made)),
-        Some(_) => Ok(None),
-        None => Err(REPLY_INVALID.into()),
+        Some(0) => Ok(made),
+        Some(_) => Err(maybe(MAYBE_OURS)),
+        None => Err(maybe(REPLY_INVALID)),
     }
 }
 
-/// Looks for the repository before it is made. A name that leads elsewhere is taken. Inputs:
+/// Looks for the repository before it is made. A name that leads elsewhere is in use. Inputs:
 /// the kernel, what to make and when an earlier request went out. Output: the publish's own
 /// repository, none while the name is free, or why not.
 fn found(
@@ -156,16 +172,12 @@ fn found(
     let found = match reply.status {
         200 => json::read(&reply.body).map_err(|_| unsure(REPLY_INVALID.into()))?,
         404 => return Ok(None),
-        301 => return Err(surely(NAME_TAKEN)),
+        301 => return Err(in_use(tried)),
         _ => return Err(unsure(repos::status_code(&reply).into())),
     };
-    let Some(sent_ms) = tried else {
-        return Err(surely(NAME_TAKEN));
-    };
-    match own(kernel, wanted, &found, sent_ms) {
-        Ok(Some(made)) => Ok(Some(made)),
-        Ok(None) => Err(surely(NAME_TAKEN)),
-        Err(code) => Err(Unmade::Maybe(code)),
+    match tried {
+        Some(sent_ms) => own(kernel, wanted, &found, sent_ms).map(Some),
+        None => Err(in_use(tried)),
     }
 }
 
@@ -217,7 +229,7 @@ pub(crate) fn repository(
                 .made(&body)
                 .map_err(|code| Unmade::Maybe(code.into()))
         }
-        422 if taken(&reply) => Err(surely(NAME_TAKEN)),
+        422 if taken(&reply) => Err(in_use(tried)),
         300..=399 | 400 | 403 | 404 | 422 if !repos::limited(&reply) => Err(surely(REFUSED)),
         401 | 403 | 429 => Err(surely(repos::status_code(&reply))),
         _ => Err(Unmade::Maybe(repos::status_code(&reply).into())),
