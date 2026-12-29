@@ -495,6 +495,16 @@ fn the_sheet_names_the_project_the_host_holds_and_never_the_id_alone() {
         );
         let ask = asked("agent_desk.discard", json!({ "id": "a9" })).await;
         assert_eq!(ask["rows"], json!([["Agent", "a9"]]));
+        let input = json!({ "id": "a1", "tree": "a".repeat(40), "message": "Add data" });
+        let ask = asked("agent_desk.accept_unshown", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Project", "Shop"],
+                ["Agent's task", "Fix the cart"],
+                ["Commit message", "Add data"]
+            ])
+        );
         let input = json!({ "id": "7", "version": "1", "picks": [1], "comment": null });
         let ask = asked("questions.answer", input).await;
         assert_eq!(

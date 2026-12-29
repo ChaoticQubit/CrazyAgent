@@ -241,6 +241,51 @@ fn the_owners_own_big_files_commit_and_a_merge_keeps_a_big_uncommitted_change() 
     assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
 }
 
+fn accept_unshown(case: &Case, agent: &Agent, tree: String) -> Result<String, Refusal> {
+    case.caps
+        .accept_unshown(PLUGIN, agent.id.clone(), tree, "agent: work".into())
+        .map(|accepted| accepted.commit)
+}
+
+#[test]
+fn a_change_too_large_to_show_is_accepted_on_its_own_and_lands_byte_for_byte() {
+    let case = Case::new();
+    let agent = ready(&case);
+    let copy = case.worktree(&agent);
+    fs::write(copy.join("huge.txt"), text(5 * 1024 * 1024)).expect("a huge file");
+    fs::write(copy.join("blob.bin"), [0u8, 159, 0, 255].repeat(1024)).expect("binary");
+    fs::write(copy.join("run.sh"), "#!/bin/sh\n").expect("a script");
+    fs::set_permissions(copy.join("run.sh"), fs::Permissions::from_mode(0o755)).expect("mode");
+    symlink("huge.txt", copy.join("link")).expect("a link");
+    fs::write(copy.join("crlf.txt"), "one\r\nno last newline").expect("a file");
+    let before = on_disk(&case.project);
+    let first = page(&case, &agent, 0);
+    assert!(first.cut);
+    fs::write(copy.join("late.txt"), "late\n").expect("a late file");
+    assert_eq!(
+        accept_unshown(&case, &agent, first.tree.clone()),
+        Err(failed("agents_changes_moved"))
+    );
+    assert_eq!(on_disk(&case.project), before);
+    let again = page(&case, &agent, 0).tree;
+    accept_unshown(&case, &agent, again).expect("accepted");
+    assert_eq!(on_disk(&case.project), on_disk(&copy));
+    assert_eq!(git(&case.project, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_change_that_can_be_shown_whole_is_not_accepted_without_being_shown() {
+    let case = Case::new();
+    let agent = ready(&case);
+    let before = on_disk(&case.project);
+    let tree = page(&case, &agent, 0).tree;
+    assert_eq!(
+        accept_unshown(&case, &agent, tree),
+        Err(failed("agents_changes_shown_whole"))
+    );
+    assert_eq!(on_disk(&case.project), before);
+}
+
 /// A project with a folder git cannot write into and an agent that changed a file before it,
 /// added one inside it, turned a file into a folder and added a link.
 fn half_writable() -> (Case, Agent) {

@@ -213,6 +213,19 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn accept_unshown(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _tree: alloc::string::String,
+        _message: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn discard(
         &self,
         _host: &dyn sdk::Host,
@@ -2531,6 +2544,36 @@ impl sdk::Host for Bound<'_, '_> {
                     .accept(&host, self.caller.plugin(), id, tree, message)
             },
             agent_desk::check_accept_output,
+        )
+    }
+
+    /// Calls agent_desk.accept_unshown (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_accept_unshown(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+        message: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
+        self.caller.serve(
+            &agent_desk::ACCEPT_UNSHOWN,
+            (id, tree, message),
+            |(id, tree, message)| agent_desk::check_accept_unshown_input(id, tree, message),
+            |provider, (id, tree, message)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.agent_desk.accept_unshown(
+                    &host,
+                    self.caller.plugin(),
+                    id,
+                    tree,
+                    message,
+                )
+            },
+            agent_desk::check_accept_unshown_output,
         )
     }
 

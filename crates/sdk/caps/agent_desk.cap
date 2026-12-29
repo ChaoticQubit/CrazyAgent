@@ -87,6 +87,12 @@ capability agent_desk.accept(id: text, tree: text, message: text) -> Accepted
   needs: agent_desk.write
   access: write
   words: "Start, steer and land your agents"
+capability agent_desk.accept_unshown(id: text, tree: text, message: text) -> Accepted
+  tier: t2
+  needs: agent_desk.confirm
+  access: write
+  confirm: owner
+  words: "Remove agent work and commit your own files"
 capability agent_desk.discard(id: text, tree: text) -> unit
   tier: t2
   needs: agent_desk.confirm

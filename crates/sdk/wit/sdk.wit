@@ -204,6 +204,8 @@ interface agent-desk {
 
   accept: func(id: string, tree: string, message: string) -> result<accepted, refusal>;
 
+  accept-unshown: func(id: string, tree: string, message: string) -> result<accepted, refusal>;
+
   discard: func(id: string, tree: string) -> result<_, refusal>;
 
   restore: func(id: string) -> result<_, refusal>;

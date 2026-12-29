@@ -385,6 +385,10 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
 fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
     match name {
         "agent_desk.discard" => agent_desk::discard(h, text("ag-1"), text(&"a".repeat(40))),
+        "agent_desk.accept_unshown" => {
+            agent_desk::accept_unshown(h, text("ag-1"), text(&"a".repeat(40)), text("wip"))
+                .map(drop)
+        }
         "agent_desk.remove" => agent_desk::remove(h, text("ag-1")),
         "agent_desk.remove_leftover" => agent_desk::remove_leftover(h, text("p1"), text("ag-2")),
         "agent_desk.create_repository" => {
@@ -411,6 +415,7 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
     let rows = [
         ("agent_desk.discard", "discard ag-1 aaaa"),
         ("agent_desk.remove", "remove ag-1"),
+        ("agent_desk.accept_unshown", "accept_unshown ag-1 wip"),
         ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
         ("agent_desk.create_repository", "create_repository p1 1 0 d"),
         ("agent_desk.commit_owner_files", "commit_owner_files p1 wip"),
