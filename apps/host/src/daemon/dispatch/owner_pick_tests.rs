@@ -148,6 +148,16 @@ fn a_folder_this_call_made_starts_with_one_empty_commit_and_an_older_one_gets_no
 }
 
 #[test]
+fn a_new_folder_below_a_repository_gets_none_of_its_own() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    std::fs::create_dir(rig.base.join(".git")).unwrap();
+    assert_eq!(rig.pick(Picking::NewFolder, "inner"), json!({"done": true}));
+    let inner = rig.base.join("home/inner");
+    assert!(inner.is_dir() && !inner.join(".git").exists());
+}
+
+#[test]
 fn a_planned_move_runs_only_confirmed_and_only_to_its_pick() {
     let rig = rig();
     rig.pick(Picking::SetHome, &rig.folder("home"));

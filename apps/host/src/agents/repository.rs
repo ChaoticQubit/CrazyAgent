@@ -313,6 +313,10 @@ impl AgentCaps {
     ///
     /// The code of what failed.
     pub(crate) fn start_repository(&self, root: &Path) -> Result<(), Refusal> {
+        let above = |up: &Path| fs::symlink_metadata(up.join(".git")).is_ok();
+        if root.ancestors().skip(1).any(above) {
+            return Ok(());
+        }
         let _held = self.held();
         let git = self.git(root);
         if !matches!(found(&git, root)?, Found::None) {
