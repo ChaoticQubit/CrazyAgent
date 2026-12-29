@@ -264,7 +264,7 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
     block_on(async {
         let stub = Stub::start(confirming).await;
         let session = stub.session();
-        let warning = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+        let warning = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
         let input = json!({
             "access_warning": warning, "project": "one", "policy": r#"{"access":"full"}"#,
             "read_paths": [], "hidden_paths": [], "version": "0",

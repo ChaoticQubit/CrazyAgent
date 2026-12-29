@@ -15,6 +15,7 @@ type DiffFile { old_path: option<text>, new_path: option<text>, status: DiffStat
 type Diff { files: list<DiffFile>, total: u32, cut: bool, tree: text, pages: u32, continued: bool, lines: bytes }
 enum SignInState { signed_out, starting, waiting, signed_in, failed }
 type SignIn { state: SignInState, url: text, code: text, wants_code: bool, error: text }
+type GivenText { chunks: list<text>, more: bool }
 capability agents.start(project: text, harness: text, task: text) -> Agent
   tier: kernel
   needs: agents.manage
@@ -25,6 +26,11 @@ capability agents.list(project: text, after: u32) -> AgentList
   needs: agents.read
   access: read
   words: "Read the list of agents on your projects"
+capability agents.given(id: text) -> GivenText
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "Read what your agents were given"
 capability agents.output(id: text, from: u64) -> AgentOutput
   tier: kernel
   needs: agents.read

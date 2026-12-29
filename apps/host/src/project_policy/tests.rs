@@ -20,11 +20,11 @@ use std::path::{Path, PathBuf};
 
 const PROJECT: &str = "process-1";
 
-struct Folders {
+pub(super) struct Folders {
     _temp: tempfile::TempDir,
     root: PathBuf,
     layout: HostLayout,
-    project: PathBuf,
+    pub(super) project: PathBuf,
 }
 
 fn git(project: &Path, args: &[&str]) {
@@ -40,7 +40,7 @@ fn git(project: &Path, args: &[&str]) {
     assert!(output.status.success(), "{output:?}");
 }
 
-fn folders() -> Folders {
+pub(super) fn folders() -> Folders {
     let temp = tempfile::tempdir().unwrap();
     let root = kernel_sandbox::paths::canonical(temp.path()).unwrap();
     let base: OsString = root.join("base").into_os_string();
@@ -127,7 +127,10 @@ fn with_policies<T>(
     )
 }
 
-fn build(folders: &Folders, paths: &LaunchPaths) -> Result<InstalledSandbox, SandboxError> {
+pub(super) fn build(
+    folders: &Folders,
+    paths: &LaunchPaths,
+) -> Result<InstalledSandbox, SandboxError> {
     let _scope = LayoutScope::enter(&folders.layout);
     let run = folders.layout.agents().join("run");
     let profile = folders.layout.profiles().join("agent.sb");
@@ -223,6 +226,7 @@ fn a_hidden_folder_is_closed_in_the_installed_profile_even_inside_a_read_folder(
         policy: Default::default(),
         reads: vec![text(&work), text(&docs), text(&legacy)],
         hidden: vec![text(&secret)],
+        asking: None,
     };
     let installed = build(&folders, &paths).unwrap();
     let profile = fs::read_to_string(installed.profile()).unwrap();
@@ -261,6 +265,7 @@ fn a_hidden_folder_outside_the_project_or_gone_refuses_the_launch() {
         policy: Default::default(),
         reads: Vec::new(),
         hidden: vec![text(path)],
+        asking: None,
     };
     assert_eq!(
         invalid_code(build(&folders, &hidden(&outside))),
@@ -282,6 +287,7 @@ fn a_hidden_folder_with_tracked_files_refuses_the_launch() {
         policy: Default::default(),
         reads: Vec::new(),
         hidden: vec![text(&folders.project.join("secret"))],
+        asking: None,
     };
     assert_eq!(invalid_code(build(&folders, &paths)), "hidden_path_tracked");
 }

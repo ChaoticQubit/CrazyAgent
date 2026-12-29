@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 #[cfg(unix)]
 use crate::agents::AgentCaps;
 #[cfg(unix)]
+use crate::agents::desk::HostDesk;
 use crate::agents::host::{HostAccounts, HostProjects};
 use crate::gateway;
 use crate::layout::{self, HostLayout};
@@ -204,7 +205,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .with_exec(exec_provider(layout));
         #[cfg(unix)]
-        let agents = agent_provider(layout)
+        let agents = agent_provider(layout, &running)
             .map(Arc::new)
             .inspect_err(|error| eprintln!("host_agents_unavailable {error}"))
             .ok();
@@ -337,11 +338,12 @@ fn exec_provider(layout: &HostLayout) -> ExecCaps {
 /// host's own store, programs found as `exec` finds them. Output: it, or the error reading
 /// its records.
 #[cfg(unix)]
-fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
+fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Result<AgentCaps> {
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     let state_root = layout.state_root().to_path_buf();
-    AgentCaps::new(
+    let desk = HostDesk::new(state_root.clone(), Arc::clone(serving));
+    let agents = AgentCaps::new(
         layout.clone(),
         places,
         Box::new(HostProjects(state_root.clone())),
@@ -349,7 +351,8 @@ fn agent_provider(layout: &HostLayout) -> std::io::Result<AgentCaps> {
             state_root.clone(),
             Box::new(dispatch::SavedKeys::new(&state_root)),
         )),
-    )
+    )?;
+    Ok(agents.with_desk(Arc::new(desk)))
 }
 
 /// The tick's job that installs what the installer queue holds, over a writer of its own.

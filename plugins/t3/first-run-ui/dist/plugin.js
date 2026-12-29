@@ -1813,15 +1813,26 @@ const subscriptionProvider = (provider        )          => Object.hasOwn(MAKERS
 const harnessOf = (provider        )         => MAKERS[provider]?.harness ?? "";
 
 const openPanel = (account        , provider        )        =>
-  ({ account, provider, started: false, codeSent: false, problem: "" });
+  ({ account, provider, started: false, codeSent: false, cancelled: false, problem: "" });
+
+let pending = false;
+
+const waitsOnSignIn = ()          => pending;
+
+const forgetWait = ()       => {
+  pending = false;
+};
 
 const cancelButton = (label        )       => button(label, "signin-cancel");
 
-function starts(provider        )       {
+function starts(provider        , inputs                    = [])       {
   if (provider === "chatgpt") {
-    return row(button("Get sign-in code", "signin-start"), button("Sign in in this browser instead", "signin-browser"));
+    return row(
+      button("Get sign-in code", "signin-start", inputs),
+      button("Sign in in this browser instead", "signin-browser", inputs),
+    );
   }
-  return row(button("Open Claude sign-in", "signin-start"));
+  return row(button("Open Claude sign-in", "signin-start", inputs));
 }
 
 const address = (url        )         => url.replace(UNDRAWABLE, " ").slice(0, LINK_CHARS_MAX);
@@ -1843,33 +1854,40 @@ function waiting(panel       , read        )                  {
   if (read.wants_code && !panel.codeSent) kids.push(codeForm());
   kids.push(
     text(panel.codeSent ? "Code sent. Waiting for Claude to finish signing in..." : "Waiting for you to finish signing in..."),
-    row(button("Check now", "signin-check"), cancelButton("Cancel sign-in")),
+    row(cancelButton("Cancel sign-in")),
   );
   return kids;
 }
 
 function body(panel       , read        )                  {
   if (read.state === "starting") {
-    return [text("Starting sign-in..."), row(button("Check now", "signin-check"), cancelButton("Cancel sign-in"))];
+    return [text("Starting sign-in..."), row(cancelButton("Cancel sign-in"))];
   }
   if (read.state === "waiting") return waiting(panel, read);
-  if (read.state === "signed_in") return [text("Signed in.", "success"), row(button("Done", "signin-done"))];
   if (read.state === "failed") {
     return [text("Sign-in didn't finish.", "danger"), starts(panel.provider)];
   }
   return [starts(panel.provider)];
 }
 
-async function signInPanel(host      , panel       , unfinished                  = [])                {
+async function readSignIn(host      , panel       )                                 {
+  return panel.started ? signInStatus(host, harnessOf(panel.provider), panel.account) : null;
+}
+
+function signInPanel(panel       , read                       , unfinished                  = [])       {
   const maker = MAKERS[panel.provider]?.maker ?? "";
   const head = [heading(`Sign in with ${maker}`), ...note(panel.problem, "danger")];
-  if (!panel.started) return stack(...head, starts(panel.provider), ...unfinished);
-  const read = await signInStatus(host, harnessOf(panel.provider), panel.account);
-  if (!read.ok) {
-    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
-    return stack(...head, refused, row(button("Check now", "signin-check")), ...unfinished);
+  if (read === null) {
+    const cancelled = panel.cancelled ? [text("Sign-in cancelled.", "danger")] : [];
+    return stack(...head, ...cancelled, starts(panel.provider), ...unfinished);
   }
-  return stack(...head, ...body(panel, read.value), ...(read.value.state === "signed_in" ? [] : unfinished));
+  if (!read.ok) {
+    pending = true;
+    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
+    return stack(...head, refused, row(cancelButton("Cancel sign-in")), ...unfinished);
+  }
+  pending = read.value.state === "starting" || read.value.state === "waiting";
+  return stack(...head, ...body(panel, read.value), ...unfinished);
 }
 
 async function signInAct(
@@ -1883,7 +1901,7 @@ async function signInAct(
     const device = panel.provider === "chatgpt" && id === "signin-start";
     const begun = await signIn(host, harness, panel.account, device);
     if (!begun.ok) return { ...panel, problem: why(begun.refusal) };
-    return { ...panel, started: true, codeSent: false, problem: "" };
+    return { ...panel, started: true, codeSent: false, cancelled: false, problem: "" };
   }
   if (id === "signin-send") {
     const code = (inputs["signin-code"] ?? "").trim();
@@ -1893,20 +1911,21 @@ async function signInAct(
   }
   if (id === "signin-cancel") {
     const stopped = await signInCancel(host, harness, panel.account);
-    return stopped.ok ? { ...panel, started: false, problem: "" } : { ...panel, problem: why(stopped.refusal) };
+    return stopped.ok ? { ...panel, started: false, cancelled: true, problem: "" } : { ...panel, problem: why(stopped.refusal) };
   }
   return { ...panel, problem: "" };
 }
-return { subscriptionProvider, harnessOf, openPanel, signInPanel, signInAct };
+return { subscriptionProvider, harnessOf, openPanel, waitsOnSignIn, forgetWait, starts, readSignIn, signInPanel, signInAct };
 })();
 
 const __m13 = (() => {
-const { add, catalog, check, localModels, remove } = __m10;
+const { add, catalog, check, localModels, pools, remove, savePool } = __m10;
 const { button, clean, el, heading, row, stack, text } = __m4;
 const { signInStatus } = __m1;
 const { allAccounts, failed, field, form, hint, note, picker, why } = __m11;
-const { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } = __m12;
+const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m12;
 const MODELS_MAX = 64;
+const MEMBERS_MAX = 15;
 
 const TILES                                                                                    = {
   chatgpt: { name: "ChatGPT", line: "Sign in with your ChatGPT subscription." },
@@ -1995,25 +2014,52 @@ async function entryForm(host      , offer       , at                           
   if (local) kids.push(row(button("Find models", "add-find", ["account-name", "account-url", "account-model"])));
   return stack(
     heading(clean(entry.label)),
-    form("add-account", "Add account", "add-save", inputs, ...kids),
+    ...(entry.method === "subscription"
+      ? [...kids, starts(provider.provider, inputs)]
+      : [form("add-account", "Add account", "add-save", inputs, ...kids)]),
     ...note(at.error, "danger"),
     row(button("Back", "add-open"), button("Cancel", "add-close")),
   );
 }
 
+const doneWith = (account        , name        , line        )       =>
+  ({ kind: "done", account, name, line, pool: { kind: "offer" } });
+
+async function pooled(host      , at                                 )                           {
+  if (at.pool.kind === "offer") return [row(button("Add to a pool", "add-pool-open"))];
+  if (at.pool.kind === "added") return [text(`Added to ${clean(at.pool.name)}.`, "success")];
+  const read = await pools(host);
+  if (!read.ok) return [el({ kind: "notice", text: "Couldn't load pools.", tone: "danger" })];
+  const open = read.value.pools
+    .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));
+  if (open.length === 0) return [hint("No pool can take this account."), row(button("New pool", "go:settings:pools"))];
+  const offered = open.map((pool, index) => ({ value: `p${index}`, label: clean(pool.name) }));
+  return [
+    picker("select", "add-pool-choice", "Pool", offered, "p0"),
+    row(button("Add to pool", "add-pool", ["add-pool-choice"])),
+    ...note(at.pool.error, "danger"),
+  ];
+}
+
 async function addPage(host      )                {
-  const at = step;
-  if (at.kind === "signin") {
-    return signInPanel(host, at.panel, [
-      hint("Leaving before it's signed in removes this account."),
-      row(button("Stop signing in", "add-close")),
-    ]);
+  if (step.kind === "signin") {
+    const read = await readSignIn(host, step.panel);
+    if (read?.ok === true && read.value.state === "signed_in") {
+      step = doneWith(step.panel.account, step.name, "Signed in.");
+    } else {
+      return signInPanel(step.panel, read, [
+        hint("Leaving before it's signed in removes this account."),
+        row(button("Stop signing in", "add-close")),
+      ]);
+    }
   }
+  const at = step;
   if (at.kind === "done") {
     return stack(
       heading("Account added"),
       text(clean(at.name)),
       text(at.line),
+      ...await pooled(host, at),
       row(button("Done", "add-close"), button("Add another account", "add-open")),
     );
   }
@@ -2054,7 +2100,12 @@ function typedModel(at                                 , inputs        )        
   return at.found.length > 0 ? at.found[Number(value.slice(1))] ?? "" : value;
 }
 
-async function save(host      , at                                 , inputs        )                {
+async function save(
+  host      ,
+  at                                 ,
+  inputs        ,
+  press        ,
+)                {
   const offer = (await offers(host))?.find((each) => each.provider.provider === at.provider);
   if (offer === undefined) return;
   const { entry, provider } = offer;
@@ -2084,10 +2135,11 @@ async function save(host      , at                                 , inputs     
   });
   if (!added.ok) return refuse(why(added.refusal));
   if (entry.method === "subscription") {
-    step = { kind: "signin", name, panel: openPanel(added.value, provider.provider) };
+    const panel = await signInAct(host, openPanel(added.value, provider.provider), press, inputs);
+    step = { kind: "signin", name, panel };
     return;
   }
-  step = { kind: "done", name, line: await addedLine(host, added.value, entry.method) };
+  step = doneWith(added.value, name, await addedLine(host, added.value, entry.method));
 }
 
 async function abandon(host      , panel       )                  {
@@ -2102,11 +2154,22 @@ async function abandon(host      , panel       )                  {
 }
 
 async function onSignIn(host      , at                                   , id        , inputs        )                {
-  if (id === "signin-done") step = { kind: "closed" };
-  else if (id === "signin-cancel") {
-    await abandon(host, at.panel);
-    step = { kind: "closed" };
-  } else step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
+  step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
+}
+
+async function toPool(host      , at                                 , inputs        )                {
+  const refuse = (error        )       => {
+    step = { ...at, pool: { kind: "picking", error } };
+  };
+  const read = await pools(host);
+  if (!read.ok) return refuse(why(read.refusal));
+  const open = read.value.pools
+    .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));
+  const picked = open[Number((inputs["add-pool-choice"] ?? "").slice(1))];
+  if (picked === undefined) return refuse("Choose a pool.");
+  const saved = await savePool(host, { ...picked, members: [...picked.members, at.account] });
+  if (!saved.ok) return refuse(why(saved.refusal));
+  step = { ...at, pool: { kind: "added", name: picked.name } };
 }
 
 async function addAct(host      , id        , inputs        )                {
@@ -2122,8 +2185,11 @@ async function addAct(host      , id        , inputs        )                {
   else if (id === "add-close") step = { kind: "closed" };
   else if (id.startsWith("add-pick:")) {
     step = { kind: "form", provider: id.slice("add-pick:".length), draft: null, found: [], error: "" };
+  } else if (at.kind === "done") {
+    if (id === "add-pool-open") step = { ...at, pool: { kind: "picking", error: "" } };
+    else if (id === "add-pool") await toPool(host, at, inputs);
   } else if (at.kind !== "form") return;
-  else if (id === "add-save") await save(host, at, inputs);
+  else if (["add-save", "signin-start", "signin-browser"].includes(id)) await save(host, at, inputs, id);
   else if (id === "add-find") {
     const url = (inputs["account-url"] ?? "").trim();
     const draft = {
@@ -2136,6 +2202,11 @@ return { adding, addPage, addAct };
 })();
 
 const __m14 = (() => {
+const TICK = "clock.Tick";
+return { TICK };
+})();
+
+const __m15 = (() => {
 const { install, installMany, queued, settings } = __m5;
 const { actionable, button, clean, el, heading, row, text } = __m4;
 const { job, jobLines, marker, refusalWords } = __m6;
@@ -2182,7 +2253,7 @@ async function installHarnesses(host      , id        , inputs                  
 return { harnessStep, installHarnesses };
 })();
 
-const __m15 = (() => {
+const __m16 = (() => {
 const { accounts } = __m10;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
@@ -2228,8 +2299,10 @@ const { button, clean, heading, reply, row, stack, text } = __m4;
 const { installTool, toolSection } = __m7;
 const { chooseFolder } = __m9;
 const { addAct, adding, addPage } = __m13;
-const { harnessStep, installHarnesses } = __m14;
-const { firstAccounts, firstRun } = __m15;
+const { forgetWait, waitsOnSignIn } = __m12;
+const { TICK } = __m14;
+const { harnessStep, installHarnesses } = __m15;
+const { firstAccounts, firstRun } = __m16;
 
 const KINDS = [
   "harness.HarnessPathChosen",
@@ -2281,6 +2354,7 @@ async function render(host      , _input             )                       {
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => step.id === at);
   if (current === undefined) return reply(stack(), KINDS);
+  forgetWait();
   const body         = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
@@ -2299,7 +2373,7 @@ async function render(host      , _input             )                       {
       ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
       button("Skip for now", `skip:${current.id}`),
     ),
-  ), KINDS);
+  ), waitsOnSignIn() ? [...KINDS, TICK] : KINDS);
 }
 
 async function act(host      , action                                                                                )                {
