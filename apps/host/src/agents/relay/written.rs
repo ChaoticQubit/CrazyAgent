@@ -5,6 +5,11 @@ pub(super) const WRITTEN_BYTES_MAX: usize = 18;
 /// The most digits of a character's number in HTML.
 const DIGITS_MAX: usize = 8;
 
+/// The most backslashes taken as one escape mark, which JSON inside JSON inside JSON needs.
+const BACKSLASHES_MAX: usize = 8;
+
+const _: () = assert!(BACKSLASHES_MAX + "u0000".len() <= WRITTEN_BYTES_MAX);
+
 /// The names HTML gives the characters of visible ASCII.
 const NAMES: [(u8, &[&str]); 30] = [
     (b'!', &["excl"]),
@@ -68,6 +73,23 @@ fn numbered(text: &[u8], of: u8) -> Option<usize> {
     None
 }
 
+/// The ways of writing one character behind a run of backslashes, which each level of JSON
+/// holding the text makes longer. Inputs: as [`ways`], the text beginning with a backslash.
+fn escaped(of: u8, text: &[u8], taken: &mut impl FnMut(usize)) {
+    let kept = text.iter().take(BACKSLASHES_MAX);
+    let run = kept.take_while(|byte| **byte == b'\\').count();
+    assert!(run > 0);
+    let after = &text[run..];
+    if of == b'\\' {
+        (2..=run).for_each(&mut *taken);
+    } else if b"\"/".contains(&of) && after.first() == Some(&of) {
+        taken(run + 1);
+    }
+    if after.starts_with(b"u00") && hex(&after[3..], 2, of) {
+        taken(run + 5);
+    }
+}
+
 /// Every way of writing one character of a key: as it is, as JSON escapes it,
 /// percent-encoded, and as HTML names or numbers it. Inputs: the character, the text and
 /// what takes the length of each way the text begins with.
@@ -76,8 +98,7 @@ fn ways(of: u8, text: &[u8], mut taken: impl FnMut(usize)) {
         taken(1);
     }
     match text {
-        [b'\\', b'u', rest @ ..] if rest.starts_with(b"00") && hex(&rest[2..], 2, of) => taken(6),
-        [b'\\', escaped, ..] if *escaped == of && b"\"\\/".contains(&of) => taken(2),
+        [b'\\', ..] => escaped(of, text, &mut taken),
         [b'%', rest @ ..] if hex(rest, 2, of) => taken(3),
         [b'&', b'#', rest @ ..] => {
             if let Some(length) = numbered(rest, of) {
