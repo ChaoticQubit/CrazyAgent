@@ -37,8 +37,12 @@ impl Step {
 /// Whether the folder of a move on record is at its target: a copy takes its name only once
 /// checked whole, and a moved folder is gone from where it was.
 pub(super) fn landed(pending: &ProjectPending) -> bool {
-    std::fs::symlink_metadata(&pending.target).is_ok_and(|found| found.is_dir())
-        && (pending.mode == MoveMode::Copy || std::fs::symlink_metadata(&pending.origin).is_err())
+    let folder = |path: &Path| std::fs::symlink_metadata(path).map(|found| found.is_dir());
+    let arrived = matches!(folder(&pending.target), Ok(true));
+    match pending.mode {
+        MoveMode::Copy => arrived,
+        MoveMode::Move => arrived && folder(&pending.origin).is_err(),
+    }
 }
 
 /// Puts a move on record, before the disk changes.

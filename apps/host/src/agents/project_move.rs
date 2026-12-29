@@ -53,19 +53,19 @@ impl AgentCaps {
     }
 }
 
-/// The real folders directly in `folder`, none when it is absent or a link.
-fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    if !fs::symlink_metadata(folder).is_ok_and(|found| found.is_dir()) {
-        return Ok(Vec::new());
+/// What lies directly in `parent` and is a folder itself. A link, to a folder or as
+/// `parent`, counts as nothing there.
+fn folders(parent: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::symlink_metadata(parent) {
+        Ok(found) if found.is_dir() => fs::read_dir(parent)?
+            .filter_map(|listed| {
+                listed
+                    .and_then(|one| Ok(one.file_type()?.is_dir().then(|| one.path())))
+                    .transpose()
+            })
+            .collect(),
+        _ => Ok(Vec::new()),
     }
-    let mut found = Vec::new();
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            found.push(entry.path());
-        }
-    }
-    Ok(found)
 }
 
 /// Whether every folder of `path` below `root` is a real folder, so a write under it stays
