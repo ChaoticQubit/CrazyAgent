@@ -257,7 +257,7 @@ impl AgentCaps {
         let given = self
             .desk
             .as_deref()
-            .map(|desk| Given::read(desk, &record.project, &record.root, access, asking))
+            .map(|desk| Given::read(desk, &record.project, &record.root, paths.policy(), asking))
             .transpose()?;
         let mut argv = built.argv;
         if let Some(channel) = &channel {
@@ -293,7 +293,7 @@ impl AgentCaps {
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");
-            failed("agents_sandbox_refused")
+            failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
         })?;
         let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
         let memory = screen.map(|_| {

@@ -6,7 +6,7 @@ use sdk::Refusal;
 use sdk::generated::workflow;
 use sdk_host::{Bound, Providers};
 
-use super::{Dispatch, STORE_FAILED};
+use super::{Dispatch, STORE_FAILED, Security};
 use crate::gateway::host_refusals;
 use crate::sdk_install::Installs;
 use crate::sdk_storage::{HostLog, StorageCaps};
@@ -26,6 +26,12 @@ impl Dispatch {
     /// The count of harness installs this dispatcher and the host's install drain run.
     pub(crate) fn installs(&self) -> Arc<Installs> {
         Arc::clone(&self.installs)
+    }
+
+    /// The secret store, egress and capture rules this dispatcher's calls reach, which the
+    /// host's GitHub worker shares.
+    pub(crate) fn security(&self) -> Arc<Security> {
+        Arc::clone(&self.security)
     }
 
     /// How much work a stop of the host would cut off: agents, project shells, sign-ins,

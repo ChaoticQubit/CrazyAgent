@@ -446,7 +446,7 @@ export function createMount(document, container, host) {
     const next = find(root, was.name);
     if (next === null) return;
     const { selectionStart, selectionEnd } = was.rec.element;
-    if (document.activeElement !== next) next.focus();
+    if (document.activeElement !== next) next.focus({ preventScroll: true });
     if (next !== was.rec.element && typeof selectionStart === "number") {
       next.setSelectionRange(selectionStart, selectionEnd);
     }

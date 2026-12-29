@@ -57,6 +57,7 @@ mod relay;
 mod repository;
 mod session;
 mod sign_in;
+pub(crate) use sign_in::{Browser, system_browser};
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;

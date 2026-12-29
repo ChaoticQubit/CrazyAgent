@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::StoreError;
 use crate::secret::{SECRET_BYTES_MAX, STORED_BYTES_MAX, SecretString};
@@ -173,8 +173,8 @@ impl Handles {
             .next
             .checked_add(1)
             .expect("handle ids never run out of u64");
-        assert!(share.by_id.insert(id, (entry, Vec::new())).is_none());
-        assert!(share.by_id.len() <= PLUGIN_HANDLES_MAX);
+        assert!(!share.by_id.contains_key(&id) && share.by_id.len() < PLUGIN_HANDLES_MAX);
+        share.by_id.insert(id, (entry, Vec::new()));
         self.total += 1;
         assert!(self.total <= HANDLES_MAX && self.shares.len() <= PLUGINS_MAX);
         Ok(id)
@@ -292,8 +292,8 @@ impl Handles {
         let Some(share) = self.shares.get_mut(caller) else {
             return;
         };
+        assert!(self.total >= share.by_id.len());
         if share.by_id.remove(&id).is_some() {
-            assert!(self.total > 0);
             self.total -= 1;
         }
     }
@@ -500,9 +500,7 @@ impl<'r> Secrets<'r> {
         match self.store.put(service, name, framed) {
             Ok(saved) => {
                 assert_eq!(&saved, found);
-                self.lock()
-                    .bind(caller, id, hosts)
-                    .expect("framed checked the host keys");
+                self.lock().bind(caller, id, hosts)?;
                 Ok(id)
             }
             Err(error) => {
@@ -510,9 +508,7 @@ impl<'r> Secrets<'r> {
                 if fresh {
                     handles.drop_id(caller, id);
                 } else {
-                    handles
-                        .bind(caller, id, &before)
-                        .expect("the keys were bound before");
+                    let _ = handles.bind(caller, id, &before);
                 }
                 Err(error)
             }
@@ -554,11 +550,10 @@ impl<'r> Secrets<'r> {
         Ok(())
     }
 
-    /// The handle table, locked. Output: the guard.
+    /// The handle table, locked. A holder that panicked leaves it in use: no entry is half
+    /// written, so one failed call does not fail every later one. Output: the guard.
     fn lock(&self) -> std::sync::MutexGuard<'_, Handles> {
-        self.handles
-            .lock()
-            .expect("the handle table lock is never poisoned")
+        self.handles.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

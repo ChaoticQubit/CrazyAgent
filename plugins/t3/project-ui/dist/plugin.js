@@ -1177,6 +1177,7 @@ function encodeModelUsage(value            )       {
     input_tokens: encodeU64(value.input_tokens),
     output_tokens: encodeU64(value.output_tokens),
     cents: encodeU64(value.cents),
+    unpriced_tokens: encodeU64(value.unpriced_tokens),
   };
 }
 
@@ -1191,6 +1192,7 @@ function decodeModelUsage(value      )             {
     input_tokens: decodeU64(record.input_tokens),
     output_tokens: decodeU64(record.output_tokens),
     cents: decodeU64(record.cents),
+    unpriced_tokens: decodeU64(record.unpriced_tokens),
   };
 }
 
@@ -1537,6 +1539,8 @@ const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFra
 const tokens = (row                        )         => (row === undefined ? 0n : row.input_tokens + row.output_tokens);
 const cents = (row                        )         => row?.cents ?? 0n;
 const dollars = (value        )         => `$${value / 100n}.${String(value % 100n).padStart(2, "0")}`;
+const unpriced = (row                        )         => row?.unpriced_tokens ?? 0n;
+const costText = (row                        )         => (cents(row) === 0n && unpriced(row) > 0n ? "no price" : dollars(cents(row)));
 const desc = (a        , b        )         => (a > b ? -1 : a < b ? 1 : 0);
 const key = (row            )         => `${row.account} ${row.model}`;
 
@@ -1568,7 +1572,7 @@ function table(today                       , week                       , all   
     .map((id) => ({ day: now.get(id), week: long.get(id), of: (long.get(id) ?? now.get(id))               }))
     .sort((a, b) => desc(tokens(a.week), tokens(b.week)) || desc(cents(a.week), cents(b.week)))
     .slice(0, ROWS_MAX);
-  const span = (row                        )           => [COMPACT.format(tokens(row)), ...(priced ? [dollars(cents(row))] : [])];
+  const span = (row                        )           => [COMPACT.format(tokens(row)), ...(priced ? [costText(row)] : [])];
   const columns = ["Account", "Model", "Tokens today", ...(priced ? ["Cost today"] : []), "Tokens, 7 days", ...(priced ? ["Cost, 7 days"] : [])];
   return el({
     kind: "table",
@@ -1597,8 +1601,11 @@ async function usageCard(host      , project        )                {
     return card(text("No agent used tokens in the last 7 days.", "muted"));
   }
   const cut = today.value.more || week.value.more;
+  const priced = choices.value.prices !== "off";
+  const left = priced ? week.value.rows.reduce((total, row) => total + row.unpriced_tokens, 0n) : 0n;
   return card(
-    table(today.value.rows, week.value.rows, all, choices.value.prices !== "off"),
+    table(today.value.rows, week.value.rows, all, priced),
+    ...(left > 0n ? [text(`${COMPACT.format(left)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
     ...(cut ? [text("There are more rows than this card shows, so it is partial.", "muted")] : []),
   );
 }
@@ -2513,6 +2520,12 @@ const WORDS                                      = {
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  shared_folders_missing: "A folder chosen for agents is no longer in the project folder under that name, so nothing started. Choose the shared folders again.",
+  shared_folders_link: "A folder chosen for agents is now a link, so nothing started. Make it a real folder or choose the shared folders again.",
+  shared_folders_unlisted: "Git couldn't list the project's local folders, so nothing started. Check the repository, or share all folders read-only.",
+  shared_folders_too_many: "This project has too many local files and folders to keep apart, so nothing started. Share all folders read-only, or tidy the project folder.",
+  shared_folders_refused: "The sandbox couldn't apply the shared folders choice, so nothing started.",
+  shared_folders_need_macos: "Only all folders, read-only, can start on this system. Change the shared folders choice.",
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",
   agents_head_detached: "Your project is not on a branch. Check one out and try again.",
@@ -2854,7 +2867,7 @@ const { el, reply } = __m0;
 const { overviewAct, overviewPage } = __m9;
 const { settingsAct, settingsPage } = __m17;
 
-const KINDS = ["projects.ProjectsChanged"];
+const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
 let page = "overview";
 
