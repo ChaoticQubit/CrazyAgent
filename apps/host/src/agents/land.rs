@@ -211,6 +211,7 @@ impl AgentCaps {
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
     /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says.
+    /// A copy that was written to since it was read is not removed.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
@@ -234,7 +235,7 @@ impl AgentCaps {
         let chosen = landing.branch.is_some();
         let target = landing.branch.unwrap_or_else(|| record.target.clone());
         let old = Self::tip(&git, &target, chosen).map_err(failed)?;
-        let agent_tree = tree.clone();
+        let (agent_tree, copied) = (tree.clone(), tree.clone());
         let tree = if old == record.base {
             tree
         } else {
@@ -274,7 +275,12 @@ impl AgentCaps {
         };
         let indexed = self.landed(held, &git, &to, record.clone())?;
         if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
-            match self.remove_copy(&record) {
+            let same = Self::agent_snapshot(&git, &record).is_ok_and(|(_, now)| now == copied);
+            let gone = match same {
+                true => self.remove_copy(&record),
+                false => Err("agents_copy_written_to_since"),
+            };
+            match gone {
                 Ok(()) => super::kept::forget(self.layout.state_root(), &record.id),
                 Err(why) => eprintln!("{why} id={id}"),
             }

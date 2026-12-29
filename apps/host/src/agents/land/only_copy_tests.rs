@@ -3,10 +3,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use sdk::generated::agents::{CleanupMode, CleanupSettings, Provide};
+
 use super::putback_tests::{accept, branch_held, commit, file, finished, kept, on_disk, put};
 use super::settle_tests::activity;
 use super::steps::acting;
-use crate::agents::tests::{Case, git};
+use crate::agents::tests::{Case, PLUGIN, git};
 
 /// Runs `act` the first time the landing passes `moment`, and says whether it did.
 pub(super) fn once(
@@ -135,6 +137,33 @@ fn a_change_git_was_told_not_to_look_for_is_never_lost() {
         held.extend(kept(&case.project).into_values());
         for text in ["only on my disk\n", "this one too\n"] {
             assert!(held.contains(&file(text)), "{flag} {text:?} {answer:?}");
+        }
+    }
+}
+
+#[test]
+fn a_file_saved_in_the_agents_copy_while_it_lands_keeps_the_copy() {
+    for late in [true, false] {
+        let case = Case::new();
+        let (agent, copy) = finished(&case);
+        put(&copy, "kept.txt", "the agent's\n");
+        let (mode, days) = (CleanupMode::OnceLanded, 1);
+        let saved = case
+            .caps
+            .save_cleanup(PLUGIN, CleanupSettings { mode, days });
+        saved.expect("saved");
+        let there = copy.clone();
+        let (write, wrote) = once("switched", move || {
+            if late {
+                put(&there, "mine.txt", "written meanwhile\n");
+            }
+        });
+        acting(write, || accept(&case, &agent)).expect("accepted");
+        assert!(wrote.get());
+        assert_eq!(copy.exists(), late);
+        if late {
+            let mine = fs::read_to_string(copy.join("mine.txt")).expect("still there");
+            assert_eq!(mine, "written meanwhile\n");
         }
     }
 }
