@@ -299,6 +299,9 @@ impl App {
             self.effects.push(Effect::Quit);
             return;
         }
+        if self.asking() {
+            return self.owner_key(key, now);
+        }
         if self.prompt().is_some() {
             return self.confirm_key(key, now);
         }

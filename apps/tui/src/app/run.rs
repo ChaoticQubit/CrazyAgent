@@ -10,7 +10,7 @@ use crossterm::terminal::supports_keyboard_enhancement;
 use host_client::feed::Feed;
 use host_client::session::Session;
 use ratatui::DefaultTerminal;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::task::LocalSet;
 
@@ -73,6 +73,10 @@ impl Driver {
         while let Ok(done) = self.answers.try_recv() {
             match done {
                 Done::Call { page, call, answer } => {
+                    if self.asked(page, call, &answer, now) {
+                        continue;
+                    }
+                    self.app.resume(page, now);
                     let uncertain = answer["uncertain"] == true;
                     self.app.reply(page, call, &answer["reply"], uncertain);
                 }
@@ -105,6 +109,21 @@ impl Driver {
         quit
     }
 
+    /// Puts the session's ask before the owner, and declines one the client cannot show.
+    /// Inputs: the call, its answer and the time. Output: whether the call now waits.
+    fn asked(&mut self, page: u64, call: u64, answer: &Value, now: Instant) -> bool {
+        let ask = &answer["ask"];
+        let Some(ticket) = ask["ticket"].as_u64() else {
+            return false;
+        };
+        let held = self.app.ask(page, call, ask, now);
+        if !held {
+            let session = self.session.clone();
+            tokio::task::spawn_local(async move { session.settle(ticket, false, None).await });
+        }
+        held
+    }
+
     fn start(&mut self, effect: Effect) -> bool {
         let session = self.session.clone();
         match effect {
@@ -135,6 +154,28 @@ impl Driver {
             }
             Effect::Close { plugin, release } => {
                 tokio::task::spawn_local(async move { session.close(&plugin, release).await });
+            }
+            Effect::Settle {
+                page,
+                call,
+                ticket,
+                approve,
+                folder,
+            } => {
+                let key = self.app.take_key(ticket);
+                let done = self.done.clone();
+                tokio::task::spawn_local(async move {
+                    let refused = folder.and_then(|path| {
+                        let typed = session.type_folder(ticket, &path);
+                        typed["failed"].as_str().map(str::to_owned)
+                    });
+                    let approve = approve && refused.is_none();
+                    let mut answer = session.settle(ticket, approve, key).await;
+                    if let Some(code) = refused {
+                        answer["reply"] = json!({ "refused": { "kind": "failed", "code": code } });
+                    }
+                    let _ = done.send(Done::Call { page, call, answer }).await;
+                });
             }
             Effect::Keep(chosen) => {
                 if let Some(file) = &self.kept_in {

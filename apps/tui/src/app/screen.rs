@@ -288,6 +288,11 @@ fn go_to(app: &App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Gly
 /// glyphs. The client keeps the scroll that shows its focus.
 pub fn draw(app: &mut App, buffer: &mut Buffer, area: Rect, theme: &Theme, glyphs: &Glyphs) {
     let width = area.width.max(PAGE_CELLS_MIN);
+    let size = (width, area.height);
+    if let Some(lines) = app.owner_lines(size, theme, glyphs.ascii, Instant::now()) {
+        draw_lines(buffer, area, &lines);
+        return;
+    }
     if let Some(prompt) = app.prompt() {
         confirmation(app, &prompt, buffer, area, theme);
         return;

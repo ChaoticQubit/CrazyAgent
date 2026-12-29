@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crazyagent_tui::app::confirm::CONFIRM_DWELL_MS;
+use crazyagent_tui::app::owner_entry::ASK_WAIT_MAX;
 use crazyagent_tui::app::places::Places;
 use crazyagent_tui::app::route::Route;
 use crazyagent_tui::app::{ACT_DWELL_MS, App, Effect, Item, screen};
@@ -384,4 +385,91 @@ fn an_option_row_is_picked_and_sent_from_the_keyboard() {
     let (_, _, capability, input) = confirmed(&mut app).expect("the call is confirmed");
     assert_eq!(capability, "questions.answer");
     assert_eq!(input["picks"], json!([0]), "{input}");
+}
+
+/// The client with one call of a home page waiting for the session's ask.
+fn waiting() -> (App, u64, u64) {
+    let mut app = App::new(Places::shipped(), arrows(), Instant::now());
+    app.pump(Instant::now());
+    let call = app.effects().into_iter().find_map(|effect| match effect {
+        Effect::Call { page, call, .. } => Some((page, call.id)),
+        _ => None,
+    });
+    let (page, call) = call.expect("a home page reads something");
+    (app, page, call)
+}
+
+fn sheet(kind: &str, review: bool) -> Value {
+    json!({ "ticket": 7, "kind": kind, "action": "Move your projects folder",
+        "words": "Your projects move there.", "rows": [], "review": review })
+}
+
+fn settled(app: &mut App) -> Vec<(bool, Option<String>)> {
+    let effects = app.effects().into_iter();
+    effects
+        .filter_map(|effect| match effect {
+            Effect::Settle {
+                approve, folder, ..
+            } => Some((approve, folder)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_key_is_handed_over_once_after_a_seen_enter_and_is_in_no_effect() {
+    let (mut app, page, call) = waiting();
+    assert!(app.ask(page, call, &sheet("secret", false), Instant::now()));
+    text(&mut app, 90);
+    app.key(&Key::paste("sk-CANARY-91".to_owned()), Instant::now());
+    app.key(&Key::Enter, Instant::now());
+    assert!(app.asking(), "an Enter typed before the prompt was seen");
+    app.key(&Key::paste("two\nlines".to_owned()), seen());
+    assert!(text(&mut app, 90).contains("one line"));
+    app.key(&Key::paste("x".repeat(2_000)), seen());
+    assert!(text(&mut app, 90).contains("longer than a key"));
+    app.key(&Key::Enter, seen());
+    let effects = app.effects();
+    assert!(!format!("{effects:?}").contains("CANARY"), "{effects:?}");
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Settle {
+            ticket: 7,
+            approve: true,
+            folder: None,
+            ..
+        }]
+    ));
+    assert_eq!(
+        app.take_key(7).as_deref().map(String::as_str),
+        Some("sk-CANARY-91")
+    );
+    assert_eq!(app.take_key(7), None);
+    assert!(!app.asking());
+}
+
+#[test]
+fn a_reviewed_folder_waits_for_a_second_yes() {
+    let (mut app, page, call) = waiting();
+    assert!(app.ask(page, call, &sheet("folder", true), Instant::now()));
+    text(&mut app, 90);
+    app.key(&Key::paste("/tmp/next".to_owned()), seen());
+    app.key(&Key::Enter, seen());
+    assert!(settled(&mut app).is_empty());
+    app.key(&Key::Char('y'), seen());
+    assert!(settled(&mut app).is_empty(), "the review was not drawn yet");
+    assert!(text(&mut app, 90).contains("Folder: /tmp/next"));
+    app.key(&Key::Char('y'), seen());
+    assert_eq!(settled(&mut app), [(true, Some("/tmp/next".to_owned()))]);
+}
+
+#[test]
+fn an_ask_left_too_long_is_declined_and_an_unknown_one_is_not_taken() {
+    let (mut app, page, call) = waiting();
+    assert!(!app.ask(page, call, &sheet("password", false), Instant::now()));
+    assert!(!app.ask(page + 99, call, &sheet("confirm", false), Instant::now()));
+    assert!(app.ask(page, call, &sheet("confirm", false), Instant::now()));
+    app.pump(Instant::now() + ASK_WAIT_MAX);
+    assert_eq!(settled(&mut app), [(false, None)]);
+    assert!(!app.asking());
 }
