@@ -348,3 +348,38 @@ fn a_saved_rule_that_changes_nothing_keeps_an_agent_with_an_outside_server_runni
         caps.stop(PLUGIN, agent.id).expect("stopped");
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_whose_program_agents_cannot_read_is_left_out_and_the_owner_is_told_why() {
+    let owner = Owner::new();
+    let tools = tempfile::tempdir().expect("a folder");
+    let links = tempfile::tempdir().expect("a folder");
+    let real = fs::canonicalize(tools.path()).expect("a path");
+    tool_in(&real);
+    let linked = fs::canonicalize(links.path()).expect("a path").join("bin");
+    std::os::unix::fs::symlink(&real, &linked).expect("linked");
+    approved_tool(&owner, &linked.join("tool"));
+    for &harness in HARNESSES {
+        let caps = &owner.case.caps;
+        let agent = caps
+            .start(PLUGIN, "p1".into(), harness.into(), "do".into())
+            .expect("started");
+        let told = caps
+            .given(PLUGIN, agent.id.clone())
+            .expect("kept")
+            .chunks
+            .concat();
+        assert!(
+            told.contains("- docs: left out, agents can't read its program's folder"),
+            "{harness}: {told}"
+        );
+        let record = AgentCaps::record(&caps.held(), &agent.id).expect("a record");
+        let seen = AgentCaps::worktree(&record).join("seen");
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(poll_until(until, || seen.exists()), "nothing given");
+        let given = fs::read_to_string(seen).expect("seen");
+        assert!(!given.contains("docs"), "{harness}: {given}");
+        caps.stop(PLUGIN, agent.id).expect("stopped");
+    }
+}

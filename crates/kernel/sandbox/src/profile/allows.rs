@@ -107,7 +107,7 @@ impl ProjectSandbox {
     /// Whether a system, granted or toolchain folder already makes a path readable. Only
     /// Seatbelt grants the toolchain folders, so elsewhere they never count. Input: an
     /// absolute path. Output: the answer.
-    fn reads(&self, path: &Path) -> bool {
+    pub fn reads(&self, path: &Path) -> bool {
         let tools: &[PathBuf] = if cfg!(target_os = "macos") {
             &self.tool_roots
         } else {

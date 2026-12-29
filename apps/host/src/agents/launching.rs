@@ -339,6 +339,9 @@ impl AgentCaps {
             eprintln!("agents_sandbox_refused {error}");
             failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
         })?;
+        let servers = servers.read_by(&added.servers, |folder| {
+            bundle::opens(&installed, [&record.root, &worktree], folder)
+        });
         let held_read_only = installed.sandbox().shared_held_read_only();
         let writable = !installed.sandbox().shared_writes().is_empty();
         let mut given = self

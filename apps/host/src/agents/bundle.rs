@@ -8,6 +8,7 @@ use std::path::Path;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::ports::{BRIDGE_PORT_MIN, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
+use kernel_sandbox::profile::installed::InstalledSandbox;
 use sdk::Refusal;
 use sdk::launch::{Bundle, Runs, Server, ToolOff};
 use serde_json::{Map, Value, json};
@@ -277,6 +278,28 @@ impl Servers {
         }
     }
 
+    /// Leaves out each command server whose program's folder the run's sandbox opens no
+    /// read of. Inputs: the bundle's servers and whether a folder can be read. Output: the
+    /// servers left.
+    pub(super) fn read_by(mut self, servers: &[Server], reads: impl Fn(&Path) -> bool) -> Self {
+        for server in servers {
+            let Runs::Command { program, .. } = &server.runs else {
+                continue;
+            };
+            let folder = Path::new(program).parent();
+            if folder.is_some_and(&reads) {
+                continue;
+            }
+            let held = self.given.len();
+            self.given.retain(|entry| entry.name != server.name);
+            if self.given.len() < held {
+                let why = "agents can't read its program's folder";
+                self.left_out.push((server.name.clone(), why));
+            }
+        }
+        self
+    }
+
     /// The programs of the plugins' command servers that are given. Input: the bundle's
     /// servers. Output: their programs.
     pub(super) fn programs<'a>(&'a self, servers: &'a [Server]) -> impl Iterator<Item = &'a Path> {
@@ -465,6 +488,19 @@ impl Servers {
             .collect();
         format!("mcp_servers={{ {} }}", tables.join(", "))
     }
+}
+
+/// Whether a run reads a folder: any folder without a sandbox, else one that resolves to a
+/// place under a system folder, a folder the sandbox was given or the project. Judged on
+/// macOS only; elsewhere every folder counts as read.
+pub(super) fn opens(installed: &InstalledSandbox, project: [&Path; 2], folder: &Path) -> bool {
+    if installed.is_unconfined() || !cfg!(target_os = "macos") {
+        return true;
+    }
+    let Ok(real) = kernel_sandbox::paths::canonical(folder) else {
+        return false;
+    };
+    project.iter().any(|root| real.starts_with(root)) || installed.sandbox().reads(&real)
 }
 
 /// Whether a sandboxed run reaches a server's address under a network choice.
