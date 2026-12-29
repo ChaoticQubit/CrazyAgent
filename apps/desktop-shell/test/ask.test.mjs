@@ -48,7 +48,45 @@ test("a plugin with no screen is called an outside one, and supplied text stays 
   ask.open({ ...ASK, plugin: "helper", rows: [["Commit message", "Cancel\nConfirm\u202e"]] }, "one");
   assert.ok(texts(root).includes('Asked by an outside plugin, "helper".'));
   const [value] = where(root, (node) => node.className === "ask-value");
-  assert.equal(value.textContent, "Cancel\\u{a}Confirm\\u{202e}");
+  assert.equal(value.textContent, "Cancel\nConfirm\\u{202e}");
+});
+
+test("the raw input is a closed fold, open when the shell says a field has no row", () => {
+  for (const open of [false, true]) {
+    const { root, ask } = sheetOver();
+    ask.open({ ...ASK, open }, "one");
+    const [fold] = where(root, (node) => node.tag === "details");
+    assert.equal(fold.attrs.has("open"), open);
+    assert.deepEqual(where(fold, (node) => node.tag === "summary").map((node) => node.textContent),
+      ["Everything that will be sent"]);
+    assert.ok(texts(fold).includes(ASK.detail));
+  }
+});
+
+test("everything to read is in one part that scrolls, with the buttons outside it", () => {
+  const { root, ask, button } = sheetOver();
+  ask.open({ ...ASK, rows: [["Answer", "x".repeat(4000)]] }, "one");
+  const [body] = where(root, (node) => node.className === "ask-body");
+  assert.equal(body.attrs.get("tabindex"), "0");
+  for (const part of [ASK.words, "x".repeat(4000), ASK.detail]) assert.ok(texts(body).includes(part));
+  for (const label of ["Cancel", "Confirm"]) {
+    assert.ok(button(label));
+    assert.equal(where(body, (node) => node === button(label)).length, 0);
+  }
+});
+
+test("Tab reaches the fold's own control, and a label is said once for its values", () => {
+  const { doc, root, ask, button, press } = sheetOver();
+  ask.open({ ...ASK, rows: [["Saved permissions", "Port 1"], ["Saved permissions", "Port 2"]] }, "one");
+  assert.equal(where(root, (node) => node.tag === "dt").length, 1);
+  assert.equal(where(root, (node) => node.tag === "dd").length, 2);
+  button("Cancel").focus();
+  press("Tab", { shiftKey: true });
+  assert.equal(doc.activeElement.tag, "summary");
+});
+
+test("characters that show as nothing are written out", () => {
+  assert.equal(shown("a\u2065b\u{e0001}c\u00adz"), "a\\u{2065}b\\u{e0001}c\\u{ad}z");
 });
 
 test("only a trusted press after the sheet has been up for a moment confirms", async () => {
@@ -69,7 +107,7 @@ test("Escape declines, Tab stays inside and a dropped asker is declined", async 
   const second = ask.open({ ...ASK, ticket: 2 }, "two");
   button("Confirm").focus();
   press("Tab");
-  assert.equal(doc.activeElement.tag, "pre");
+  assert.equal(doc.activeElement.className, "ask-body");
   press("Tab", { shiftKey: true });
   assert.equal(doc.activeElement, button("Confirm"));
   press("Escape");

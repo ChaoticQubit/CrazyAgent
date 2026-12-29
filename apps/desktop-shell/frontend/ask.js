@@ -1,7 +1,7 @@
 export const ARM_MS = 500;
 export const ASK_MS_MAX = 300_000;
 export const KEY_BYTES_MAX = 1024;
-const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const UNSAFE = /(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{2065}\u{e0000}-\u{e001f}]/gu;
 
 /** Text safe to show the owner: every control, format and direction character is written out
  * as its code, so nothing in a value reorders or hides what the sheet says. Input: any text.
@@ -106,14 +106,29 @@ export function createAsk({ document: doc, root, timers, changed }) {
     const words = el("p", "ask-words", shown(ask.words));
     words.setAttribute("id", "ask-words");
     const rows = el("dl", "ask-rows");
+    let said = null;
     for (const [label, value] of ask.rows) {
-      rows.append(el("dt", "ask-row", shown(label)), el("dd", "ask-value", line(value)));
+      if (label !== said) rows.append(el("dt", "ask-row", shown(label)));
+      rows.append(el("dd", "ask-value", shown(value)));
+      said = label;
     }
     const sent = from.picked ?? ask.detail;
     const detail = el("pre", "ask-detail", sent === "" ? (from.failed ?? "") : shown(sent));
-    detail.setAttribute("tabindex", "0");
     const caption = wantsFolder ? "Folder you picked" : "Everything that will be sent";
     detail.setAttribute("aria-label", caption);
+    const shows = sent !== "" || wantsFolder || from.failed !== undefined;
+    const body = el("div", "ask-body");
+    body.setAttribute("tabindex", "0");
+    body.append(words, rows);
+    let summary = null;
+    if (shows && wantsFolder) body.append(el("p", "ask-row", caption), detail);
+    else if (shows) {
+      const fold = el("details", "ask-fold");
+      if (ask.open === true) fold.setAttribute("open", "");
+      summary = el("summary", "ask-row", caption);
+      fold.append(summary, detail);
+      body.append(fold);
+    }
     const cancel = button("Cancel", "btn");
     const verb = wantsKey ? "Save key" : "Confirm";
     const approve = button(wantsFolder ? "Choose folder" : verb, "btn primary");
@@ -130,11 +145,10 @@ export function createAsk({ document: doc, root, timers, changed }) {
       field = el("input", "input ask-key");
       for (const [attr, value] of [["id", "ask-key"], ["type", "password"], ["autocomplete", "off"],
         ["spellcheck", "false"], ["maxlength", String(KEY_BYTES_MAX)]]) field.setAttribute(attr, value);
-      extra.push(el("p", "ask-hosts", to), label, field);
+      body.append(el("p", "ask-hosts", to));
+      extra.push(label, field);
     }
-    const shows = sent !== "" || wantsFolder || from.failed !== undefined;
-    const sentParts = shows ? [el("p", "ask-row", caption), detail] : [];
-    panel.append(title, asker, words, rows, ...sentParts, ...extra, bar);
+    panel.append(title, asker, body, ...extra, bar);
     backdrop.append(panel);
     let armed = false;
     let picked = from.picked !== undefined;
@@ -178,7 +192,7 @@ export function createAsk({ document: doc, root, timers, changed }) {
       armed = true;
       approve.removeAttribute("disabled");
     }, ARM_MS);
-    const stops = [shows ? detail : null, field, cancel, approve].filter((node) => node !== null);
+    const stops = [body, summary, field, cancel, approve].filter((node) => node !== null);
     sheet = { entry, backdrop, field, timer, stops, opener: doc.activeElement ?? null };
     root.append(backdrop);
     changed();
