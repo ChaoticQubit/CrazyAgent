@@ -24,8 +24,8 @@ export function chip(state: string): Tree {
  * picked id. Output: the list. */
 export function sets(agents: readonly Agent[], picked: string): Tree {
   return el({ kind: "list", selectable: true }, ...agents.map((agent) => el(
-    { kind: "list_row", action: actionable(agent.id) ? { id: `pick:${agent.id}` } : null },
-    text(`${agent.id === picked ? "▸ " : ""}${clean(agent.task)}`),
+    { kind: "list_row", action: actionable(agent.id) ? { id: `pick:${agent.id}` } : null, current: agent.id === picked },
+    text(clean(agent.task)),
     chip(agent.state),
   )));
 }
