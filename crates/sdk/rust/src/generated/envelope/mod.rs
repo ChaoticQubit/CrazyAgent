@@ -283,6 +283,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::RemoveLeftoverOutput::from),
             )
         }
+        "agent_desk.activity" => {
+            let (p0, p1) =
+                crate::wire::call_input::<agent_desk::ActivityInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_activity(p0, p1)
+                    .map(agent_desk::ActivityOutput::from),
+            )
+        }
         "agents.start" => {
             let (p0, p1, p2) = crate::wire::call_input::<agents::StartInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_start(p0, p1, p2).map(agents::StartOutput::from))
@@ -465,6 +473,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.agents_sign_out(p0, p1)
                     .map(agents::SignOutOutput::from),
+            )
+        }
+        "agents.activity" => {
+            let (p0, p1) = crate::wire::call_input::<agents::ActivityInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_activity(p0, p1)
+                    .map(agents::ActivityOutput::from),
             )
         }
         "app_settings.save_notify" => {
@@ -1932,6 +1947,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.save_cleanup" => Some(&super::agent_desk::SAVE_CLEANUP),
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),
         "agent_desk.remove_leftover" => Some(&super::agent_desk::REMOVE_LEFTOVER),
+        "agent_desk.activity" => Some(&super::agent_desk::ACTIVITY),
         "agents.start" => Some(&super::agents::START),
         "agents.open" => Some(&super::agents::OPEN),
         "agents.counts" => Some(&super::agents::COUNTS),
@@ -1966,6 +1982,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.sign_in_code" => Some(&super::agents::SIGN_IN_CODE),
         "agents.sign_in_cancel" => Some(&super::agents::SIGN_IN_CANCEL),
         "agents.sign_out" => Some(&super::agents::SIGN_OUT),
+        "agents.activity" => Some(&super::agents::ACTIVITY),
         "app_settings.save_notify" => Some(&super::app_settings::SAVE_NOTIFY),
         "app_settings.save_quit" => Some(&super::app_settings::SAVE_QUIT),
         "app_settings.check_update" => Some(&super::app_settings::CHECK_UPDATE),

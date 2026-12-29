@@ -1087,8 +1087,9 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 300] = [
+const SHIPPED_ACCESS: [(&str, Access); 302] = [
     ("agent_desk.accept", Access::Write),
+    ("agent_desk.activity", Access::Read),
     ("agent_desk.branches", Access::Read),
     ("agent_desk.changes", Access::Read),
     ("agent_desk.cleanup", Access::Read),
@@ -1118,6 +1119,7 @@ const SHIPPED_ACCESS: [(&str, Access); 300] = [
     ("agent_desk.undo", Access::Write),
     ("agent_desk.update", Access::Write),
     ("agents.accept", Access::Write),
+    ("agents.activity", Access::Read),
     ("agents.branches", Access::Read),
     ("agents.changes", Access::Read),
     ("agents.cleanup", Access::Read),

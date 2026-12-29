@@ -6,9 +6,9 @@ extern crate alloc;
 use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
-    Accepted, Agent, AgentCount, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
-    ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing,
-    LandingMode, LeftoverList, Repository, Serve,
+    Accepted, Activity, ActivityList, Agent, AgentCount, AgentCounts, AgentList, AgentOutput,
+    BranchList, ChangeList, ChangedFile, CleanupMode, CleanupSettings, Diff, DiffFile, DiffStatus,
+    GivenText, Landing, LandingMode, LeftoverList, Repository, Serve,
 };
 use sdk::generated::agents;
 
@@ -26,6 +26,16 @@ fn agent(from: agents::Agent) -> Agent {
         target: from.target,
         terminal: from.terminal,
         started_ms: from.started_ms,
+    }
+}
+
+fn row(from: agents::Activity) -> Activity {
+    Activity {
+        at_ms: from.at_ms,
+        agent: from.agent,
+        kind: from.kind,
+        goal: from.goal,
+        text: from.text,
     }
 }
 
@@ -339,6 +349,21 @@ impl Serve for AgentDesk {
     ) -> Result<AgentList, Refusal> {
         check::project(&project)?;
         agents::finished(host, project, after).map(list)
+    }
+
+    fn activity(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        after: u32,
+    ) -> Result<ActivityList, Refusal> {
+        check::project(&project)?;
+        let from = agents::activity(host, project, after)?;
+        Ok(ActivityList {
+            items: from.items.into_iter().map(row).collect(),
+            more: from.more,
+        })
     }
 
     fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {

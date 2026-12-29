@@ -184,6 +184,13 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls agent_desk.activity (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agent_desk::ActivityList, Refusal>;
+
     /// Calls agents.start (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_start(
         &self,
@@ -370,6 +377,13 @@ pub trait Host {
 
     /// Calls agents.sign_out (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_sign_out(&self, harness: alloc::string::String, account: u64) -> Result<(), Refusal>;
+
+    /// Calls agents.activity (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<agents::ActivityList, Refusal>;
 
     /// Calls app_settings.save_notify (app_settings.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn app_settings_save_notify(&self, settings: app_settings::NotifyChoice)

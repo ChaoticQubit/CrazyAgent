@@ -393,6 +393,18 @@ impl agent_desk::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn activity(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _after: u32,
+    ) -> Result<sdk::generated::agent_desk::ActivityList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl app_settings::Serve for Unserved {
@@ -2621,6 +2633,31 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.activity (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agent_desk::ActivityList, Refusal> {
+        self.caller.serve(
+            &agent_desk::ACTIVITY,
+            (project, after),
+            |(project, after)| agent_desk::check_activity_input(project, after),
+            |provider, (project, after)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .activity(&host, self.caller.plugin(), project, after)
+            },
+            agent_desk::check_activity_output,
+        )
+    }
+
     /// Calls agents.start (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_start(
@@ -3212,6 +3249,26 @@ impl sdk::Host for Bound<'_, '_> {
                     .sign_out(self.caller.plugin(), harness, account)
             },
             agents::check_sign_out_output,
+        )
+    }
+
+    /// Calls agents.activity (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_activity(
+        &self,
+        project: alloc::string::String,
+        after: u32,
+    ) -> Result<sdk::generated::agents::ActivityList, Refusal> {
+        self.caller.call(
+            &agents::ACTIVITY,
+            (project, after),
+            |(project, after)| agents::check_activity_input(project, after),
+            |(project, after)| {
+                self.providers
+                    .agents
+                    .activity(self.caller.plugin(), project, after)
+            },
+            agents::check_activity_output,
         )
     }
 

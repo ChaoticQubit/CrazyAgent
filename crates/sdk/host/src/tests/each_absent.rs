@@ -45,6 +45,10 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::questions::Provide::dismiss_many(questions, "plugin", Vec::new()).map(drop),
     );
     seen(
+        sdk::generated::agents::Provide::activity(none.agents, "plugin", String::new(), 0)
+            .map(drop),
+    );
+    seen(
         sdk::generated::agents::Provide::changes(none.agents, "plugin", String::new(), 0).map(drop),
     );
     agents_absent::calls(&none, &seen);
@@ -594,5 +598,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 142);
+    assert_eq!(kernel, 143);
 }
