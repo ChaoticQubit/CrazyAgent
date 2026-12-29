@@ -308,4 +308,6 @@ test("a typed in session of another project takes a place and is listed with Sto
 test("an agent whose task reads like the session is not taken for the project's terminal", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.list": only(agent("ag-1", "running", "Interactive session")) }));
   assert.deepEqual(handles(await page(plugin)), ["session"]);
+  await plugin.act("pick:ag-1");
+  assert.deepEqual(handles(await page(plugin)), ["ag-1"], "it is picked like any other agent");
 });
