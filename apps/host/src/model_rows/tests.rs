@@ -509,3 +509,25 @@ fn a_spend_with_a_sheet_needs_the_owners_confirm() {
     }
     assert_eq!(attempts(&store::open(root.path()).unwrap()), 0);
 }
+
+/// Choosing where Claude free resets are read from asks for every limit again.
+#[test]
+fn a_new_resets_source_asks_for_the_limits_again() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed_resets(&db);
+    acting(&db, &Names::default(), |call| {
+        call(
+            "model.set_money",
+            r#"{"field":"resets_source","value":"as_claude_code"}"#,
+        );
+    });
+    let asked: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM model_limit_reads WHERE asked=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(asked > 0);
+}

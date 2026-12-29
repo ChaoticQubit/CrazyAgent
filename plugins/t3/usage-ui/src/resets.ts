@@ -109,7 +109,7 @@ export function resetLines(account: Account, all: Resets, now: number): Tree[] {
   const held = all.held.find((one) => one.account === account.id);
   if (held === undefined) return [];
   if (account.provider !== "chatgpt") {
-    const unread = all.source === "off" && held.count === null;
+    const unread = all.source === "off";
     const count = unread ? "Free resets: not read. Settings, Pools turns reading on." : countLine(held, now);
     return [text(count, "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
   }

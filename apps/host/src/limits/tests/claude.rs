@@ -76,3 +76,33 @@ fn only_a_reply_that_says_none_reads_as_none() {
         assert_eq!(read(unclear, "as_claude_code").0, None, "{unclear}");
     }
 }
+
+#[test]
+fn an_old_claude_count_is_dropped_when_it_is_no_longer_read() {
+    for (source, detail) in [("off", "{}"), ("as_claude_code", "not json")] {
+        let host = Host::new();
+        let account = host.claude(FAR_MS);
+        host.db()
+            .execute_batch(&format!(
+                "INSERT INTO model_settings VALUES ('resets_source','{source}');
+                 INSERT INTO model_reset_counts VALUES ({account},3,NULL,1);"
+            ))
+            .unwrap();
+        let claude = server(move |request| {
+            let body = if request.starts_with(DETAIL) {
+                detail.to_owned()
+            } else {
+                claude_body(5)
+            };
+            reply("200 OK", &body)
+        });
+        ask_once(&mut host.poller(&claude.url, &claude.url), Duration::ZERO);
+        let left: i64 = host
+            .db()
+            .query_row("SELECT COUNT(*) FROM model_reset_counts", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0, "{source}");
+    }
+}

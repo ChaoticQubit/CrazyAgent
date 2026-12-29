@@ -15,8 +15,19 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 const SAME_WINDOW_MS: i64 = 10 * 60 * 1000;
 
 /// When the limit that stops an account now ends, by the provider's last read: the latest end
-/// of its full windows, none for an account with room or no known end.
+/// of its full windows, none for an account with room, no known end or a reset sent since it
+/// was last read.
 fn blocked_until(db: &Connection, account: i64, now_ms: i64) -> rusqlite::Result<Option<i64>> {
+    let stale: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM model_reset_spends s WHERE s.account=?1
+            AND s.sent_ms >= COALESCE((SELECT read_ms FROM model_reset_counts
+                WHERE account=?1), 0))",
+        [account],
+        |row| row.get(0),
+    )?;
+    if stale {
+        return Ok(None);
+    }
     let ends: Option<Option<i64>> = db
         .query_row(
             "SELECT MAX(COALESCE(CASE WHEN five_used>=100 AND five_resets>?2

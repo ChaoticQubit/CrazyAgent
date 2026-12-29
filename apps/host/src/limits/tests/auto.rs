@@ -210,3 +210,26 @@ fn an_auto_attempt_is_checked_again_when_it_leaves() {
     assert_eq!(pool.attempts()[0].3.as_deref(), Some("usage_pool_open"));
     assert_eq!(pool.posts(), 0);
 }
+
+#[test]
+fn a_member_not_read_since_its_last_use_does_not_count_as_full() {
+    let mut pool = Pool::new("auto_spend");
+    pool.auto();
+    pool.send();
+    pool.run(&format!(
+        "UPDATE model_reset_spends SET requested_ms=requested_ms-{HOUR_MS}"
+    ));
+    pool.auto();
+    assert_eq!(
+        pool.attempts().len(),
+        1,
+        "the first account was not read again"
+    );
+}
+
+#[test]
+fn the_pollers_own_step_uses_a_reset_for_a_limited_pool() {
+    let mut pool = Pool::new("auto_spend");
+    look(&mut pool.poller, Duration::ZERO);
+    assert_eq!(pool.attempts().len(), 1);
+}

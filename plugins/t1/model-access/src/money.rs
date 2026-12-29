@@ -78,10 +78,10 @@ pub fn set_money(host: &dyn Host, field: String, value: String) -> Result<(), Re
     }
     let reread = field == "resets_source";
     model_store::set_setting(host, field, Some(value))?;
-    match reread {
-        true => model_store::ask_limits(host),
-        false => Ok(()),
+    if reread {
+        let _read_later_if_not_now = model_store::ask_limits(host);
     }
+    Ok(())
 }
 
 /// The usage of each account and model since the start of the hour holding `since_ms`.
