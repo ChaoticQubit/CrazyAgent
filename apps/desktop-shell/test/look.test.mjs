@@ -163,3 +163,10 @@ test("a form that is one row keeps its button in that row and lets it wrap", () 
 test("a list above other content in a card keeps clear of it", () => {
   assert.match(css, /\.ui-card > :is\(\.ui-list, \.ui-table\):not\(:last-child\) \{ margin-bottom: 0;/u);
 });
+
+test("the shells and their tools share one row on Terminals, and the open shell is filled", () => {
+  assert.match(css, /\[data-plugin="terminals-ui"\] \.terminal-box \{ flex-flow: row wrap;/u);
+  assert.match(css, /\[data-plugin="terminals-ui"\] \.terminal-tabs \{ flex: 1 1 /u);
+  assert.match(css, /\[data-plugin="terminals-ui"\] \.terminal-box > :is\(\.terminal-status, \.terminal-fix, \.terminal-screen\) \{ flex: none; width: 100%; \}/u);
+  assert.match(css, /\.terminal-tabs \.btn\[aria-pressed="true"\] \{ border-color: var\(--accent-text\); background: var\(--accent-soft\); color: var\(--accent-text\); \}/u);
+});
