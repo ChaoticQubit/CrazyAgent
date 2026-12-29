@@ -105,6 +105,20 @@ impl SavedKeys {
     }
 }
 
+impl SavedKeys {
+    /// The saved value of one key of a command server. Inputs: the server and the name the
+    /// value is stored under. Output: the value, or none when it is not there or was stored
+    /// for another server.
+    pub(crate) fn server_key(&self, server: &str, kept: &str) -> Option<SecretString> {
+        const OWNER: &str = "mcp";
+        let secrets = self.0.secrets(None);
+        let id = secrets.find(OWNER, kept).ok()??;
+        let value = secrets.value(OWNER, id, &super::paste::server_host(server));
+        secrets.release(OWNER, id);
+        value.ok()
+    }
+}
+
 impl crate::agents::Keys for SavedKeys {
     fn key(&self, account: u64, host: &str) -> Result<SecretString, &'static str> {
         const MISSING: &str = "agents_account_key_missing";

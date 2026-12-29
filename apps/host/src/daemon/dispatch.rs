@@ -74,7 +74,7 @@ mod paste_tests;
 #[cfg(test)]
 mod policy_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod workflow_tests;
 
@@ -159,6 +159,12 @@ pub struct Dispatch {
 }
 
 impl Dispatch {
+    /// Keeps secrets in another store, so no test reaches the owner's.
+    #[cfg(test)]
+    pub(crate) fn use_store(&self, store: Arc<dyn kernel_security::store::Store>) {
+        self.security.use_store(store);
+    }
+
     /// The dispatcher. Inputs: the state root, the grants, the switches loaded at start,
     /// the store's write connection and the host's serving flag. Output: the dispatcher.
     pub fn new(

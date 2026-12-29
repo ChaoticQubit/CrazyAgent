@@ -425,7 +425,7 @@ fn a_saved_home_is_served_from_the_live_watch() {
 const VALUE: &str = "s3cr3t-value";
 
 #[derive(Default)]
-pub(super) struct MemoryStore(pub(super) Mutex<BTreeMap<SecretRef, Vec<u8>>>);
+pub(crate) struct MemoryStore(pub(crate) Mutex<BTreeMap<SecretRef, Vec<u8>>>);
 
 impl Store for MemoryStore {
     fn put(

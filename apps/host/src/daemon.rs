@@ -393,7 +393,8 @@ fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Resul
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     let state_root = layout.state_root().to_path_buf();
-    let desk = HostDesk::new(state_root.clone(), Arc::clone(serving));
+    let desk = HostDesk::new(state_root.clone(), Arc::clone(serving))
+        .with_keys(dispatch::SavedKeys::new(&state_root));
     let agents = AgentCaps::new(
         layout.clone(),
         places,
