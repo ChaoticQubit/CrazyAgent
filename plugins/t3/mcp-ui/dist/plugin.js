@@ -385,10 +385,12 @@ function status(server        , here               )       {
 }
 
 function toggle(server        , here               )                  {
-  if (here !== null && !server.on) return [text("Turned off for every project in Settings.", "muted")];
+  const own = here !== null && server.project === here;
+  if (here !== null && !own && !server.on) return [text("Turned off for every project in Settings.", "muted")];
+  const on = here === null ? server.on : server.on_here && (!own || server.on);
   const label = here !== null ? "On in this project" : server.project === null ? "On for every project" : "On";
   return [el({
-    kind: "switch", id: `on.${server.id}`, label, on: here === null ? server.on : server.on_here,
+    kind: "switch", id: `on.${server.id}`, label, on,
     change: { id: `toggle:${server.id}`, inputs: [`on.${server.id}`] },
   })];
 }

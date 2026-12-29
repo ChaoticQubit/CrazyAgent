@@ -161,3 +161,12 @@ test("the form says a command runs outside the sandbox in a project with Full ac
   const form = await plugin.render(settings);
   assert.ok(texts(form.page).some((said) => said.includes("sandbox") && said.includes("Full access")));
 });
+
+test("a project's own server that is off keeps its switch on that project's page", async () => {
+  const plugin = await served([command({ project: "p1", state: "approved", on: false })]);
+  const reply = await plugin.render(project);
+  assert.ok(reply.page.nodes.some(({ component }) => component.kind === "switch" && component.on === false));
+  assert.ok(!texts(reply.page).includes("Turned off for every project in Settings."));
+  await plugin.act("toggle:docs", { "on.docs": "true" });
+  assert.deepEqual(writes(plugin), [["mcp.set_on", { id: "docs", project: "p1", on: true }]]);
+});

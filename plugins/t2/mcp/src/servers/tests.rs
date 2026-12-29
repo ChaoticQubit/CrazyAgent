@@ -357,6 +357,30 @@ fn a_password_in_an_address_argument_or_a_key_setting_is_refused() {
 }
 
 #[test]
+fn a_projects_own_server_switched_off_on_its_page_reads_off_in_settings_and_comes_back() {
+    let mut store = Kept::default();
+    add(&mut store, "one", Some("p1".into()), command(&["/bin/one"])).expect("added");
+    approve_shown(&mut store, "one").expect("approved");
+    let shown = |store: &Kept| {
+        let server = list(store, None).expect("listed").remove(0);
+        (server.on, launched(store, "p1").len())
+    };
+    set_on(&mut store, "one", Some("p1"), false).expect("off on its page");
+    assert_eq!(shown(&store), (false, 0));
+    set_on(&mut store, "one", None, true).expect("on in Settings");
+    assert_eq!(shown(&store), (true, 1));
+    set_on(&mut store, "one", None, false).expect("off in Settings");
+    set_on(&mut store, "one", Some("p1"), true).expect("on on its page");
+    assert_eq!(shown(&store), (true, 1));
+    let mut kept = record(&store, "one").expect("kept");
+    kept.off_in.push("p1".into());
+    save(&mut store, "one", &kept).expect("stored the old way");
+    assert_eq!(shown(&store), (false, 0));
+    set_on(&mut store, "one", None, true).expect("on in Settings");
+    assert_eq!(shown(&store), (true, 1));
+}
+
+#[test]
 fn fifty_servers_are_the_most() {
     let mut store = Kept::default();
     for at in 0..50 {
