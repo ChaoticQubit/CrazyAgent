@@ -5,9 +5,10 @@ use std::collections::HashSet;
 use std::io::{self, Write};
 use std::path::Path;
 
+use kernel_sandbox::grants::reserved_port;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
-use kernel_sandbox::ports::{BRIDGE_PORT_MIN, PROXY_PORTS, RELAY_PORTS, REMOTES_MAX};
+use kernel_sandbox::ports::{BRIDGE_PORT_MIN, REMOTES_MAX};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use sdk::Refusal;
 use sdk::launch::{Bundle, Runs, Server, ToolOff};
@@ -526,8 +527,7 @@ fn carries(url: &str, choice: AgentNetwork) -> bool {
 }
 
 /// The port a sandbox is opened to for an address of this computer: one written as
-/// `localhost`, `127.0.0.1` or `::1`. Never a port the app's proxies or relays listen on,
-/// none on Windows, whose sandbox reaches nothing on this computer, and on Linux only a port
+/// `localhost`, `127.0.0.1` or `::1`. Never a port [`reserved_port`] keeps, none on Windows, whose sandbox reaches nothing on this computer, and on Linux only a port
 /// a bridge carries.
 fn local_port(url: &str) -> Option<u16> {
     let url = url::Url::parse(url).ok()?;
@@ -537,9 +537,9 @@ fn local_port(url: &str) -> Option<u16> {
         url::Host::Ipv6(address) => address.is_loopback(),
     };
     let port = url.port_or_known_default()?;
-    let kept = PROXY_PORTS.contains(&port) || RELAY_PORTS.contains(&port);
+    let kept = reserved_port(port);
     let carried = !cfg!(target_os = "linux") || port >= BRIDGE_PORT_MIN;
-    (named && !kept && carried && !cfg!(windows) && port != 0).then_some(port)
+    (named && !kept && carried && !cfg!(windows)).then_some(port)
 }
 
 /// A tool's name as Claude Code writes it in a rule: one `_` for each UTF-16 unit of any

@@ -395,3 +395,28 @@ fn fifty_servers_are_the_most() {
     let one_more = add(&mut store, "last", None, command(&["/bin/x"]));
     assert_eq!(code(one_more), "mcp_server_limit");
 }
+
+#[test]
+fn an_address_on_this_computer_at_a_port_the_app_keeps_is_refused() {
+    let mut store = Kept::default();
+    for bad in [
+        "http://127.0.0.1:2375/mcp",
+        "http://localhost:1455",
+        "http://[::1]:9229/",
+        "https://localhost:11434/mcp",
+    ] {
+        assert_eq!(
+            code(add(&mut store, "x", None, url(bad))),
+            "mcp_port_reserved",
+            "{bad}"
+        );
+    }
+    add(
+        &mut store,
+        "far",
+        None,
+        url("https://docs.example.com:2375/mcp"),
+    )
+    .expect("elsewhere");
+    add(&mut store, "near", None, url("http://127.0.0.1:2374/mcp")).expect("a free port");
+}

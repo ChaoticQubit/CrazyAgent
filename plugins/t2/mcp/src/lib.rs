@@ -30,6 +30,11 @@ pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal
     launch::given(&Live(host), asked)
 }
 
+/// Whether no agent is given a port of this computer, as an address is judged when saved.
+pub fn port_kept(port: u16) -> bool {
+    rules::port_kept(port)
+}
+
 struct Live<'a>(&'a dyn sdk::Host);
 
 impl Store for Live<'_> {

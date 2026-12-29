@@ -22,6 +22,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_command_invalid: "Enter the full path to the command, starting with /.",
   mcp_args_invalid: "Use up to 32 arguments of at most 1024 characters each, 4096 in all.",
   mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
+  mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
   mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
   plugin_off: "MCP servers are turned off under App plugins.",

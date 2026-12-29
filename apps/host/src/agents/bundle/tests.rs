@@ -1009,6 +1009,12 @@ fn a_sandbox_is_opened_to_a_servers_port_on_this_computer_and_never_to_the_apps_
         .collect();
     all.push(at("proxy", format!("http://127.0.0.1:{proxy}/mcp")));
     all.push(at("other", "http://127.0.0.2:3000/mcp".to_owned()));
+    for port in [1455, 2375, 9229, 11434] {
+        all.push(at(
+            &format!("kept{port}"),
+            format!("http://localhost:{port}/mcp"),
+        ));
+    }
     let mut reach = Reach {
         network: SandboxNetwork::Only(vec![SandboxRemote::Loopback(3000)]),
         proxy: None,
@@ -1035,7 +1041,14 @@ fn a_sandbox_is_opened_to_a_servers_port_on_this_computer_and_never_to_the_apps_
         listed.contains("- s8: left out, too many ports"),
         "{listed}"
     );
-    for name in ["proxy", "other"] {
+    for name in [
+        "proxy",
+        "other",
+        "kept1455",
+        "kept2375",
+        "kept9229",
+        "kept11434",
+    ] {
         assert!(listed.contains(&format!("- {name}: left out")), "{listed}");
     }
 }
@@ -1265,4 +1278,15 @@ fn what_a_harness_would_drop_or_rename_is_not_listed_as_given() {
     let mut argv = claude_launch();
     packs.apply(false, &home, &mut argv).expect("applied");
     assert!(!home.join("crazyagent-plugin/hooks").exists());
+}
+
+#[test]
+fn the_page_refuses_exactly_the_ports_no_port_grant_may_take() {
+    for port in 0..=u16::MAX {
+        assert_eq!(
+            crazyagent_plugin_mcp::port_kept(port),
+            kernel_sandbox::grants::reserved_port(port),
+            "{port}"
+        );
+    }
 }

@@ -18,6 +18,23 @@ const ARG_BYTES_MAX: usize = 1024;
 const LINE_BYTES_MAX: usize = 4096;
 const URL_BYTES_MAX: usize = 2048;
 
+/// Ports of this computer that no agent is given: a sign-in's, a local model's, a debugger's,
+/// Docker's and the app's own model proxies and key relays.
+const KEPT_PORTS: [u16; 9] = [1455, 2345, 2375, 2376, 5005, 5678, 9222, 9229, 11434];
+/// The first of the 256 ports the app's proxies and relays take.
+const APP_PORTS_FROM: u16 = if cfg!(target_os = "linux") {
+    29_300
+} else {
+    41_300
+};
+
+/// Whether no agent is given a port of this computer.
+pub(crate) fn port_kept(port: u16) -> bool {
+    port == 0
+        || KEPT_PORTS.contains(&port)
+        || (APP_PORTS_FROM..APP_PORTS_FROM + 256).contains(&port)
+}
+
 /// Key prefixes of well known services, each with the bytes a whole key has at least.
 const KEYS: [(&str, usize); 15] = [
     ("sk-", 20),
@@ -159,6 +176,13 @@ fn address(url: &str) -> Result<(), Refusal> {
     }
     if !secure && !this_computer(host) {
         return Err(invalid());
+    }
+    if this_computer(host)
+        && port
+            .and_then(|port| port.parse().ok())
+            .is_some_and(port_kept)
+    {
+        return Err(refused("mcp_port_reserved"));
     }
     Ok(())
 }
