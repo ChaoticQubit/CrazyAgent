@@ -20,6 +20,9 @@ const KINDS_REFUSED: &str = "session_kinds_refused";
 /// again, and the host is never asked for it.
 const TICK: (&str, &str) = ("clock", "Tick");
 
+/// A kind only the window raises, so the host is never asked for it.
+const FOCUSED: (&str, &str) = ("window", "Focused");
+
 /// How long between two ticks.
 const TICK_EVERY: Duration = Duration::from_secs(3);
 
@@ -62,6 +65,21 @@ fn is_word(word: &str) -> bool {
         && word
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
+impl Watch {
+    /// Drops one kind the host is not asked for. Input: its stem and word. Output: whether
+    /// the watch named it.
+    fn take(&mut self, (stem, word): (&str, &str)) -> bool {
+        let Some(words) = self.stems.get_mut(stem) else {
+            return false;
+        };
+        let named = words.remove(word);
+        if words.is_empty() {
+            self.stems.remove(stem);
+        }
+        named
+    }
 }
 
 /// Reads the page's watches, a list of `{plugin, kinds}` with each kind `<stem>.<Kind>`. A kind
@@ -199,12 +217,8 @@ impl Feed {
         let mut watches = watches_of(watches)?;
         let mut named = false;
         for watch in &mut watches {
-            if let Some(words) = watch.stems.get_mut(TICK.0) {
-                named |= words.remove(TICK.1);
-                if words.is_empty() {
-                    watch.stems.remove(TICK.0);
-                }
-            }
+            named |= watch.take(TICK);
+            watch.take(FOCUSED);
         }
         let mut found = Found::default();
         if let Ok(mut cursors) = self.cursors.try_lock() {

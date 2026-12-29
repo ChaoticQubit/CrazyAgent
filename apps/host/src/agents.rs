@@ -22,6 +22,7 @@ use sdk::generated::agents::{
     self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
     CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
 };
+use sdk::launch::Role;
 
 use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
@@ -32,12 +33,14 @@ mod account_home;
 mod began;
 mod brief;
 mod briefed;
+mod bundle;
 #[cfg(unix)]
 mod channel;
 #[cfg(not(unix))]
 #[path = "agents/channel_absent.rs"]
 mod channel;
 mod codex;
+mod codex_folder;
 pub(crate) mod desk;
 mod diff;
 mod finished;
@@ -401,6 +404,7 @@ impl AgentCaps {
             .filter(|(_, live)| live.account.is_some())
             .filter_map(|(id, live)| Some((id.clone(), self.ended(live)?)))
             .collect();
+        let mut kept = Ok(());
         for (id, state) in ended {
             let memory = held.live.get_mut(&id).and_then(|live| {
                 let kind = live.memory.take()?;
@@ -416,11 +420,13 @@ impl AgentCaps {
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);
             }
-            let mut record = Self::record(held, &id)?;
-            record.state = state;
-            Self::put(held, record)?;
+            let written = Self::record(held, &id).and_then(|mut record| {
+                record.state = state;
+                Self::put(held, record)
+            });
+            kept = kept.and(written);
         }
-        Ok(())
+        kept
     }
 
     /// How a run ended, read on from where the last look stopped, since one read holds only
@@ -447,8 +453,13 @@ impl AgentCaps {
     /// The ids of the agents whose run has not ended.
     fn unended(&self, held: &mut Held) -> Result<Vec<String>, Refusal> {
         self.reap(held)?;
+        Ok(Self::unfinished(held))
+    }
+
+    /// The ids of the agents no look has seen end.
+    fn unfinished(held: &Held) -> Vec<String> {
         let running = held.live.iter().filter(|(_, live)| live.account.is_some());
-        Ok(running.map(|(id, _)| id.clone()).collect())
+        running.map(|(id, _)| id.clone()).collect()
     }
 
     /// How many project shells have a process that has not ended.
@@ -484,7 +495,8 @@ impl AgentCaps {
     /// `agents_running`, with nothing changed, when work runs and the owner did not agree.
     pub(crate) fn close(&self, stop_running: bool) -> Result<(), Refusal> {
         let mut held = self.held();
-        let running = self.unended(&mut held)?;
+        let reaped = self.reap(&mut held);
+        let running = Self::unfinished(&held);
         let others = self.open_shells(&held) + held.sign_ins.open();
         let work = running.iter().filter(|id| !held.records.untouched(id));
         if !stop_running && work.count() + others > 0 {
@@ -492,7 +504,7 @@ impl AgentCaps {
         }
         held.closing = true;
         held.sign_ins = sign_in::SignIns::default();
-        let mut ended = Ok(());
+        let mut ended = reaped;
         for shell in std::mem::take(&mut held.shells).into_values() {
             ended = ended.and(self.end_run(shell.run.0, shell.run.1));
         }
@@ -515,7 +527,7 @@ impl AgentCaps {
 
     /// Ends an agent's harness, removes its run files and gives its account back.
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.reap(held)?;
+        let reaped = self.reap(held);
         let mut ended = Ok(());
         if let Some(live) = held.live.remove(id) {
             if let Some(usage) = &live.usage {
@@ -542,7 +554,7 @@ impl AgentCaps {
             record.state = State::Stopped;
             Self::put(held, record)?;
         }
-        ended
+        ended.and(reaped)
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
@@ -575,7 +587,11 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        let started = self.start_new(project, harness, task, None);
+        let role = match caller {
+            WORKFLOW_PLUGIN => Role::Workflow,
+            _ => Role::Agent,
+        };
+        let started = self.start_new(project, harness, task, None, role);
         match caller {
             WORKFLOW_PLUGIN => started,
             _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
@@ -589,7 +605,7 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        self.start_new(project, harness, task, Some(typing::SIZE))
+        self.start_new(project, harness, task, Some(typing::SIZE), Role::Agent)
             .inspect_err(|refusal| start_refused("agent", refusal))
     }
 
@@ -720,12 +736,19 @@ impl agents::Provide for AgentCaps {
         self.diffed(&self.held(), &id, after)
     }
 
-    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
-        self.accepted(&mut self.held(), &id, &tree)
+    fn accept(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        land::may_commit(&message)?;
+        self.accepted(&mut self.held(), &id, &tree, &message)
     }
 
-    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.discarded(&mut self.held(), &id)
+    fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        self.discarded(&mut self.held(), &id, &tree)
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -881,18 +904,22 @@ struct Asked {
     root: PathBuf,
     harness: String,
     task: String,
+    role: Role,
 }
 
 impl AgentCaps {
     /// Stops every running agent and project shell that started with a wider level or
-    /// network, or a toolchain, its project no longer allows, or whose project's saved access no longer launches. A process a
+    /// network, or a toolchain, its project no longer allows, or whose project's saved access
+    /// no longer launches, and every agent holding a shared folder or secret its project has
+    /// since taken away or made read-only, and both for a folder hidden or a read folder
+    /// removed since. A process a
     /// Full access agent started outside its terminal is not reached.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
-        let over = |project: &str, began: &Began| {
+        let over = |project: &str, began: &Began, reads: fn(&LaunchPaths, &Path) -> Began| {
             let now = self.projects.launch_paths(project);
             match (now, self.projects.root(project)) {
-                (Ok(paths), Some(root)) => began.wider_than(&Began::under(paths.policy(), &root)),
+                (Ok(paths), Some(root)) => began.wider_than(&reads(&paths, &root)),
                 _ => true,
             }
         };
@@ -900,7 +927,8 @@ impl AgentCaps {
             .live
             .iter()
             .filter(|(id, live)| {
-                Self::record(&held, id).is_ok_and(|record| over(&record.project, &live.began))
+                Self::record(&held, id)
+                    .is_ok_and(|record| over(&record.project, &live.began, Began::under))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -912,7 +940,7 @@ impl AgentCaps {
         let shells: Vec<String> = held
             .shells
             .iter()
-            .filter(|(_, shell)| over(&shell.project, &shell.began))
+            .filter(|(_, shell)| over(&shell.project, &shell.began, Began::shell))
             .map(|(id, _)| id.clone())
             .collect();
         for id in shells {
@@ -933,6 +961,7 @@ impl AgentCaps {
         harness: String,
         task: String,
         screen: Option<Size>,
+        role: Role,
     ) -> Result<Agent, Refusal> {
         if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
             return Err(rejected("agents_task_invalid"));
@@ -952,6 +981,7 @@ impl AgentCaps {
                 root,
                 harness,
                 task,
+                role,
             },
             &picked,
             screen,
@@ -1003,6 +1033,7 @@ impl AgentCaps {
             root,
             harness,
             task,
+            role,
         } = asked;
         let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
@@ -1044,6 +1075,11 @@ impl AgentCaps {
             own_branch: access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;
+        if role == Role::Workflow {
+            held.records
+                .note_workflow(&record.id)
+                .map_err(|_| failed("agents_record_write_failed"))?;
+        }
         let launched = self
             .checkout(&record, &Self::worktree(&record))
             .map_err(failed)

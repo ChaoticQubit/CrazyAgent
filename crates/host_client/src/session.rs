@@ -620,7 +620,7 @@ impl Session {
                     generation,
                     session: std::mem::take(&mut *lock(&used)),
                 };
-                self.ask_of(sent, capability, &text, value)
+                self.ask_of(sent, capability, &text, value).await
             }
             _ => None,
         };

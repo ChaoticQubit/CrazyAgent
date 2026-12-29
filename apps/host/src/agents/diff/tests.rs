@@ -52,7 +52,12 @@ fn the_diff_shows_uncommitted_files_and_accept_lands_what_it_showed() {
         })
     );
     case.caps
-        .accept(PLUGIN, agent.id.clone(), pages[0].tree.clone())
+        .accept(
+            PLUGIN,
+            agent.id.clone(),
+            pages[0].tree.clone(),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert_eq!(page(&case, &agent, 0).tree, "");
 }
@@ -63,7 +68,9 @@ fn accept_refuses_changes_made_after_the_diff_was_read() {
     let agent = ready(&case);
     let read = page(&case, &agent, 0).tree;
     fs::write(case.worktree(&agent).join("late.txt"), "late\n").expect("a late file");
-    let refused = case.caps.accept(PLUGIN, agent.id.clone(), read.clone());
+    let refused = case
+        .caps
+        .accept(PLUGIN, agent.id.clone(), read.clone(), "agent: work".into());
     assert_eq!(
         refused,
         Err(Refusal::Failed {
@@ -75,7 +82,7 @@ fn accept_refuses_changes_made_after_the_diff_was_read() {
     let again = page(&case, &agent, 0);
     assert_ne!(again.tree, read);
     case.caps
-        .accept(PLUGIN, agent.id.clone(), again.tree)
+        .accept(PLUGIN, agent.id.clone(), again.tree, "agent: work".into())
         .expect("accepted");
     assert!(case.project.join("late.txt").exists());
 }
@@ -129,7 +136,8 @@ fn binary_renamed_and_long_files_are_named_as_such_and_a_huge_diff_is_not_accept
         ]
     );
     assert_eq!(
-        case.caps.accept(PLUGIN, agent.id.clone(), first.tree),
+        case.caps
+            .accept(PLUGIN, agent.id.clone(), first.tree, "agent: work".into()),
         Err(Refusal::Failed {
             code: "agents_changes_too_large".into()
         })

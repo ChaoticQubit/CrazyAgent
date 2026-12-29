@@ -5,8 +5,8 @@ use kernel_storage::fs_home::ticket::Tickets;
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::projects::{
-    self, ApplyWhen, HomePick, OverviewTabId, ProjectPlatform, RefreshSettings, RefreshWhen,
-    SetupFields,
+    self, ApplyWhen, CommandProblem, HomePick, OverviewTabId, ProjectPlatform, RefreshSettings,
+    RefreshWhen, SetupFields,
 };
 use sdk_host::Providers;
 use std::fs as disk;
@@ -387,6 +387,32 @@ fn a_proposal_is_accepted_only_as_read_and_can_be_rejected() {
     propose(3, "other");
     assert_eq!(reject(), Ok(()));
     assert_eq!(reject(), Err(rejected("overview_no_proposal")));
+}
+
+#[test]
+fn commands_are_read_from_the_saved_install_and_use_tab_with_its_version() {
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let listed = || {
+        let id = id.clone();
+        case.call(READER, |host| projects::commands(host, id))
+            .unwrap()
+    };
+    assert_eq!((listed().version, listed().items.len()), (0, 0));
+    let text = b"```sh\nmake\na && b\n```\n".to_vec();
+    let saved = case.call(READER, |host| {
+        projects::overview_save(host, id.clone(), OverviewTabId::InstallAndUse, text, 0)
+    });
+    let read = listed();
+    assert_eq!(Ok(read.version), saved);
+    let lines = read
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.problem));
+    assert_eq!(
+        lines.collect::<Vec<_>>(),
+        [("make", None), ("a && b", Some(CommandProblem::Chaining))]
+    );
 }
 
 #[test]

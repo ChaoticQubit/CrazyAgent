@@ -244,15 +244,23 @@ impl Serve for AgentDesk {
         _: &'static str,
         id: String,
         tree: String,
+        message: String,
     ) -> Result<Accepted, Refusal> {
         check::agent(&id)?;
         check::tree(&tree)?;
-        agents::accept(host, id, tree).map(accepted)
+        agents::accept(host, id, tree, message).map(accepted)
     }
 
-    fn discard(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
+    fn discard(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        tree: String,
+    ) -> Result<(), Refusal> {
         check::agent(&id)?;
-        agents::discard(host, id)
+        check::tree(&tree)?;
+        agents::discard(host, id, tree)
     }
 
     fn restore(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {

@@ -1,3 +1,4 @@
+import { createAnswers } from "./answers.js";
 import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
 import { copyForAction, hashForAction } from "./go.js";
@@ -5,6 +6,7 @@ import { createGoTo, goToTargets, listedProjects } from "./goto.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
+import { createPresses } from "./press.js";
 import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { createSections } from "./sections.js";
@@ -43,6 +45,7 @@ export function createFrame(env) {
   const overlays = [];
   let route = parseRoute("");
   let wantsNewProject = false;
+  const now = () => env.timers.now?.() ?? performance.now();
 
   function el(tag, cls = "", text = null) {
     const node = doc.createElement(tag);
@@ -68,25 +71,8 @@ export function createFrame(env) {
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
   const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => refreshInert() });
-
-  /** The answer the plugin gets, after the owner answered every ask its call raised. An ask
-   * of a call that ended or has no prompt left is declined unshown. Inputs: the plugin, the
-   * shell's first answer and hold, which stops the call's clock while one prompt is open.
-   * Output: the last answer. */
-  async function answered(plugin, first, hold) {
-    let answer = await first;
-    while (answer.ask !== undefined) {
-      const { ticket } = answer.ask;
-      const resume = hold();
-      let choice = { approve: false };
-      if (resume !== null) {
-        choice = await ask.open(answer.ask, plugin, () => env.session.choose(ticket));
-        resume();
-      }
-      answer = await env.session.settle(ticket, choice.approve, choice.key);
-    }
-    return answer;
-  }
+  const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show });
+  const answers = createAnswers({ ask, session: env.session, places, at: () => formatRoute(route), now, changed: () => refreshInert() });
 
   function drawEntry(entry, state) {
     try {
@@ -131,6 +117,7 @@ export function createFrame(env) {
   function unconfirmed(plugin) {
     plugin.stale = true;
     plugin.pressed = null;
+    presses.drop(plugin);
     doubt(plugin, true);
   }
 
@@ -146,12 +133,36 @@ export function createFrame(env) {
     return [...plugins.values()].some((other) => other !== plugin && other.name === plugin.name);
   }
 
+  /** Holds a pick the plugin cannot take yet. A control picked again moves behind the
+   * others, so the newest inputs are sent last. Inputs: the plugin, action id and inputs. */
+  function holdPick(plugin, id, inputs) {
+    plugin.picks.delete(id);
+    plugin.picks.set(id, inputs);
+  }
+
+  /** Sends the oldest held pick once the plugin can take it. Input: the plugin. Output:
+   * whether one started. */
+  function sendPick(plugin) {
+    const [held] = plugin.picks;
+    if (held === undefined || !plugin.handle?.act(...held)) return false;
+    plugin.picks.delete(held[0]);
+    return true;
+  }
+
   function show(plugin, state) {
+    if (state.kind === "drawn" && sendPick(plugin)) {
+      plugin.dirty = true;
+      return;
+    }
+    if (state.kind === "drawn" && presses.wait(plugin, state)) return;
     plugin.last = state;
+    if (state.kind === "stopped") plugin.picks.clear();
+    if (state.kind === "stopped") presses.drop(plugin);
     if (state.kind === "stopped") ask.drop(plugin);
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
+    if (state.kind === "stopped" && plugin.users.size === 0) retire(plugin);
     if (state.kind !== "drawn") return;
     const from = plugin.acted ? plugin.pressed : null;
     if (plugin.acted) {
@@ -159,6 +170,7 @@ export function createFrame(env) {
       dwell(plugin);
     }
     memory.write(plugin.key, state.reply.keep);
+    presses.send(plugin);
     flush(plugin);
     startNewProject();
     if (from !== null) follow(state.reply.go, from);
@@ -194,6 +206,8 @@ export function createFrame(env) {
     plugin.dirty = false;
     plugin.acted = false;
     plugin.pressed = null;
+    plugin.picks = new Map();
+    plugin.press = null;
     plugin.quiet = false;
     plugin.frozen = false;
     plugin.handle = openPlugin({
@@ -208,10 +222,13 @@ export function createFrame(env) {
       show: (state) => show(plugin, state),
       settled: () => {
         plugin.acted = true;
+        plugin.press = null;
         plugin.dirty ||= !plugin.stale;
-        flush(plugin);
+        if (sendPick(plugin)) return;
+        if (plugin.users.size === 0) retire(plugin);
+        else flush(plugin);
       },
-      answer: env.session && ((phase, call, hold) => answered(plugin, env.session.answer(plugin.name, phase, call), hold)),
+      answer: env.session && ((phase, call, hold) => answers.answered(plugin, env.session.answer(plugin.name, phase, call), hold)),
       uncertain: () => unconfirmed(plugin),
     }, keys);
   }
@@ -252,10 +269,17 @@ export function createFrame(env) {
     warn(entry);
   }
 
+  /** Takes a page off its plugin. A plugin no page uses is retired, after its held picks
+   * are sent. Input: the page entry. */
   function release(entry) {
     const plugin = entry.plugin;
     plugin.users.delete(entry);
-    if (plugin.users.size > 0) return;
+    presses.drop(plugin);
+    if (plugin.users.size === 0 && plugin.picks.size === 0) retire(plugin);
+  }
+
+  function retire(plugin) {
+    if (plugins.get(plugin.key) !== plugin) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
     ask.drop(plugin);
@@ -283,8 +307,8 @@ export function createFrame(env) {
     const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null, warning: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
-      act: (id, inputs) => {
-        if (entry.plugin.quiet) return false;
+      act: (id, inputs, pick = false, offered = null) => {
+        if ((entry.plugin.quiet || presses.late()) && !pick) return false;
         const hash = hashForAction(id);
         if (hash !== null) {
           goHash(hash);
@@ -292,10 +316,14 @@ export function createFrame(env) {
         }
         copyForAction(id, doc, entry.note);
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
+        const from = formatRoute(route);
+        if (!pick && presses.hold(entry.plugin, { id, inputs, offered, from, at: now() })) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
-        if (started) entry.plugin.pressed = formatRoute(route);
-        else flush(entry.plugin);
-        return started;
+        if (started) presses.began(entry.plugin, from, now());
+        const holds = !started && pick && entry.plugin.last?.kind === "drawn";
+        if (holds) holdPick(entry.plugin, id, inputs);
+        else if (!started) flush(entry.plugin);
+        return started || holds;
       },
     });
     parent.append(wrap);
@@ -386,7 +414,7 @@ export function createFrame(env) {
 
   function refreshInert() {
     const asking = ask.active();
-    if (overlays.length > 0 || asking || goTo.active()) shell.setAttribute("inert", "");
+    if (overlays.length > 0 || asking || answers.picking() || goTo.active()) shell.setAttribute("inert", "");
     else shell.removeAttribute("inert");
     overlays.forEach((overlay, at) => {
       if (at === overlays.length - 1 && !asking) overlay.backdrop.removeAttribute("inert");
@@ -484,7 +512,7 @@ export function createFrame(env) {
   const LAYERED = new Set(["go-to", "keys-help", "close"]);
 
   function key(event) {
-    if (ask.active()) return false;
+    if (ask.active() || answers.picking()) return false;
     const covered = overlays.length > 0 || goTo.active()
       || doc.querySelector?.(".page-overlay") != null;
     return dispatch(table, event, (action, pressed) => (covered && !LAYERED.has(action) ? false : actions[action](pressed)));

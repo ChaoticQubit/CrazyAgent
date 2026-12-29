@@ -39,6 +39,12 @@ fn nothing_untracked(_root: &Path) -> Option<Vec<String>> {
     Some(Vec::new())
 }
 
+/// Stands in for the list of paths repositories lead into: none. Input: the root. Output:
+/// an empty list.
+fn nothing_led(_root: &Path) -> Option<Vec<PathBuf>> {
+    Some(Vec::new())
+}
+
 /// Stands in for the home entry removal: done. Inputs: the folder, name and code.
 /// Output: done.
 #[cfg(unix)]
@@ -144,6 +150,8 @@ pub(crate) static ACCESS: AccessHooks = AccessHooks {
     harness_folders: Vec::new,
     state_folder: stand_in_state,
     untracked: nothing_untracked,
+    tracked: nothing_untracked,
+    led_to: nothing_led,
 };
 
 static TOOLCHAIN: ToolchainHooks = ToolchainHooks {

@@ -551,15 +551,17 @@ test("segmented arrows move the pick and its focus, a select change to a value n
 test("a reused row sends the action it holds now, not the one it was built with", () => {
   const { sent, host } = recorder();
   const { container, mount } = setup(host);
-  const page = (id) => view(ui([
-    { component: { kind: "table", columns: [{ label: "c" }], rows: [{ cells: ["a"], action: { id, inputs: [] } }] } },
+  const page = (inputs) => view(ui([
+    { component: { kind: "stack", direction: "column", gap: 2 }, children: [1, 2] },
+    { component: { kind: "table", columns: [{ label: "c" }], rows: [{ cells: ["a"], action: { id: "row", inputs } }] } },
+    { component: { kind: "field", id: "name", label: "Name", value: "x", multiline: false } },
   ]));
-  mount.update(page("row:old"));
+  mount.update(page([]));
   const row = byTag(container, "tr").find((node) => node.listeners.size > 0);
-  mount.update(page("row:new"));
+  mount.update(page(["name"]));
   assert.equal(byTag(container, "tr").find((node) => node.listeners.size > 0), row);
   row.click();
-  assert.deepEqual(sent, [["row:new", {}]]);
+  assert.deepEqual(sent, [["row", { name: "x" }]]);
 });
 
 test("an untrusted retry click does nothing", () => {

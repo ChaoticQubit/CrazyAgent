@@ -3,6 +3,7 @@ import { overview, overviewAccept, overviewReject, overviewSave, setup } from ".
 import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { commandsSection } from "./commands.ts";
 import { PLATFORMS, codeOf, fromUtf8, prose, utf8 } from "./common.ts";
 import { readmePanel } from "./readme.ts";
 import { roadmapAct, roadmapSection } from "./roadmap.ts";
@@ -134,6 +135,7 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
+    ...(read.ok ? await commandsSection(host, id, selected) : []),
     plan.tree,
     await usageCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),

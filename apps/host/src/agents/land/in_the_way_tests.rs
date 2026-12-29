@@ -21,7 +21,9 @@ fn accept(case: &Case, agent: &Agent) -> Result<(), Refusal> {
         .diff(PLUGIN, agent.id.clone(), 0)
         .expect("a diff")
         .tree;
-    case.caps.accept(PLUGIN, agent.id.clone(), tree).map(|_| ())
+    case.caps
+        .accept(PLUGIN, agent.id.clone(), tree, "agent: work".into())
+        .map(|_| ())
 }
 
 fn head(case: &Case) -> String {

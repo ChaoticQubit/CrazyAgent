@@ -19,6 +19,11 @@ fn marker(id: &str) -> String {
     format!("{id}.untouched")
 }
 
+/// The name of the file that says a workflow run started an agent.
+fn started_by_workflow(id: &str) -> String {
+    format!("{id}.workflow")
+}
+
 /// The name of the file that says why an agent's conversation is not all there.
 fn conversation(id: &str) -> String {
     format!("{id}.conversation")
@@ -166,6 +171,23 @@ impl Records {
         Ok(())
     }
 
+    /// Keeps that a workflow run started an agent. Input: the id of an agent held. Output:
+    /// done, or the disk error.
+    pub(crate) fn note_workflow(&self, id: &str) -> io::Result<()> {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(self.folder.join(started_by_workflow(id)))
+            .map(drop)
+    }
+
+    /// Whether a workflow run started an agent. Input: the id of an agent held.
+    pub(crate) fn workflow(&self, id: &str) -> bool {
+        self.folder.join(started_by_workflow(id)).exists()
+    }
+
     /// Has an agent's record say why its conversation is not all there, or say nothing.
     /// Inputs: the id of an agent held and a fixed code. A failed write is only logged.
     pub(crate) fn note_conversation(&mut self, id: &str, code: Option<&str>) {
@@ -195,6 +217,11 @@ impl Records {
         if self.held.contains_key(id) {
             self.set_untouched(id, false)?;
             self.note_conversation(id, None);
+            if let Err(error) = fs::remove_file(self.folder.join(started_by_workflow(id)))
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
             fs::remove_file(self.folder.join(format!("{id}.json")))?;
             self.held.remove(id);
         }

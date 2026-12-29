@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::context::{
-    self, Bundle, Item, ItemPage, Order, ProcessText, Serve, Source, SourceSpec,
+    self, Bundle, Item, ItemPage, ItemText, Order, ProcessText, Serve, Source, SourceSpec,
 };
 use sdk::generated::context_rows;
 
@@ -127,6 +127,18 @@ impl Serve for Context {
         after: Option<String>,
     ) -> Result<ItemPage, Refusal> {
         crate::items(host, &project, after)
+    }
+
+    /// Reads one item of a project, as `item` does.
+    fn item(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        from: String,
+        id: String,
+    ) -> Result<ItemText, Refusal> {
+        crate::item(host, &project, &from, &id)
     }
 
     /// Adds an item under the plugin the gateway bound, as `add_item` does.

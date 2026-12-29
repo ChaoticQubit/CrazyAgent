@@ -5,6 +5,7 @@ import { button, clean, el, heading, stack, text } from "../../../../crates/sdk/
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { accessAct, accessSection, forgetAccess } from "./access.ts";
 import { forgetLanding, landingAct, landingSection } from "./landing.ts";
+import { ELSEWHERE, UNWRITTEN, picks } from "../../../../crates/sdk/ts/src/picks.ts";
 import { PLATFORMS, codeOf, prose } from "./common.ts";
 import { poolSection, savePoolChoice } from "./pool.ts";
 import { forgetRemove, removeAct, removeSection, removedPage } from "./remove.ts";
@@ -27,6 +28,8 @@ const FAILURES: { readonly [code: string]: string } = {
 
 let project: string | null = null;
 let note = "";
+let unsaved = "";
+const made = picks();
 
 const failed = (result: Result<unknown>): string => {
   if (result.ok) return "";
@@ -46,19 +49,23 @@ function general(id: string, fields: SetupFields): Tree {
   );
 }
 
-function refreshing(settings: RefreshSettings): Tree {
+function refreshing(id: string, settings: RefreshSettings): Tree {
+  made.drawn(`${id}:written`, settings.overview);
+  made.drawn(`${id}:applied`, settings.apply);
   return stack(
     heading("Overview"),
     text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
     el({
       kind: "segmented", id: "written", label: "Overview tabs", choices: WRITTEN,
       selected: WRITTEN.findIndex((each) => each.value === settings.overview),
+      change: { id: `overview:written:${settings.overview}`, inputs: ["written"] },
     }),
     el({
       kind: "segmented", id: "applied", label: "Refreshed tabs", choices: APPLIED,
       selected: APPLIED.findIndex((each) => each.value === settings.apply),
+      change: { id: `overview:applied:${settings.apply}`, inputs: ["applied"] },
     }),
-    button("Save", "save-refresh", ["written", "applied"]),
+    ...(unsaved === "" ? [] : [el({ kind: "notice", text: unsaved, tone: "warning" })]),
   );
 }
 
@@ -74,6 +81,7 @@ export async function settingsPage(host: Host, id: string, mac: boolean): Promis
   if (id !== project) {
     project = id;
     note = "";
+    unsaved = "";
     forgetAccess();
     forgetRemove();
     forgetLanding();
@@ -86,7 +94,7 @@ export async function settingsPage(host: Host, id: string, mac: boolean): Promis
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     fields.ok ? general(id, fields.value) : unread("project details", fields),
     await poolSection(host, id),
-    ...(read.ok ? [refreshing(read.value.refresh)] : []),
+    ...(read.ok ? [refreshing(id, read.value.refresh)] : []),
     await accessSection(host, id, mac),
     await landingSection(host, id),
     removeSection(),
@@ -109,16 +117,29 @@ async function saveGeneral(host: Host, id: string, inputs: { readonly [key: stri
   note = failed(saved);
 }
 
-async function saveOverviewSettings(host: Host, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
+/** Stores one picked Overview choice, keeping the others as stored. Inputs: the host, the
+ * project id, which choice, the value the pick was made on and the values. Output: why it was
+ * not saved, or "". */
+async function pickOverview(
+  host: Host,
+  id: string,
+  which: string | undefined,
+  seen: string | undefined,
+  inputs: { readonly [key: string]: string },
+): Promise<string> {
+  const offered = which === "written" ? WRITTEN : APPLIED;
+  const field = which === "written" ? "overview" : "apply";
+  const value = offered.find((each) => each.value === inputs[which ?? ""])?.value;
+  if (value === undefined) return "";
   const read = await overview(host, id);
-  const written = WRITTEN.find((each) => each.value === inputs.written)?.value;
-  const applied = APPLIED.find((each) => each.value === inputs.applied)?.value;
-  if (!read.ok) {
-    note = failed(read);
-    return;
-  }
-  if (written === undefined || applied === undefined) return;
-  note = failed(await saveRefresh(host, id, { ...read.value.refresh, overview: written, apply: applied }));
+  if (!read.ok) return UNWRITTEN;
+  const stored = read.value.refresh[field];
+  if (value === stored) return "";
+  if (made.older(`${id}:${which}`, seen, stored)) return ELSEWHERE;
+  const saved = await saveRefresh(host, id, { ...read.value.refresh, [field]: value });
+  if (!saved.ok) return UNWRITTEN;
+  made.wrote(`${id}:${which}`, value);
+  return "";
 }
 
 /** Carries out one Settings action for the project the page last drew. Inputs: the host, the
@@ -126,8 +147,12 @@ async function saveOverviewSettings(host: Host, id: string, inputs: { readonly [
 export async function settingsAct(host: Host, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
   if (project === null) return;
   note = "";
+  unsaved = "";
   if (id === "save-setup") await saveGeneral(host, project, inputs);
-  if (id === "save-refresh") await saveOverviewSettings(host, project, inputs);
+  if (id.startsWith("overview:")) {
+    const [, which, seen] = id.split(":");
+    unsaved = await pickOverview(host, project, which, seen, inputs);
+  }
   if (id === "save-pool") note = await savePoolChoice(host, project, inputs);
   await accessAct(host, project, id, inputs);
   await landingAct(host, project, id, inputs);

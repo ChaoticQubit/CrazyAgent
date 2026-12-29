@@ -285,6 +285,26 @@ function decodeRoadmap(value      )          {
   };
 }
 
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -487,6 +507,16 @@ function overview(host      , project        )                            {
   return call(host, OVERVIEW, { project }, decodeOverview);
 }
 
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -577,7 +607,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -1053,8 +1083,8 @@ return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate
 const __m7 = (() => {
 const { notify } = __m5;
 const { saveNotify } = __m6;
-const { button, el, stack, text } = __m0;
-const { failed, noted, top, unread } = __m3;
+const { el, stack, text } = __m0;
+const { noted, top, unread } = __m3;
 const CHOICES = [
   { value: "on", label: "On" },
   { value: "off", label: "Off" },
@@ -1063,7 +1093,10 @@ const CHOICES = [
 let note       = null;
 
 const choice = (id        , label        , on         )       =>
-  el({ kind: "segmented", id, label, choices: CHOICES, selected: on ? 0 : 1 });
+  el({
+    kind: "segmented", id, label, choices: CHOICES, selected: on ? 0 : 1,
+    change: { id: `notify:save:${id}`, inputs: ["questions", "finished"] },
+  });
 
 async function draw(host      )                {
   const title = top("Notifications", "System notifications the app sends while its window is in the background.");
@@ -1075,7 +1108,6 @@ async function draw(host      )                {
     choice("finished", "An agent finished", read.value.finished),
     text("A notification names the project and nothing else.", "muted"),
     ...noted(note),
-    button("Save changes", "notify:save", ["questions", "finished"]),
   );
 }
 
@@ -1085,7 +1117,7 @@ async function save(host      , inputs                                  )       
   const saved = await saveNotify(host, { questions: questions === "on", finished: finished === "on" });
   note = saved.ok
     ? { tone: "success", text: "Notification settings saved." }
-    : failed("Couldn't save the notification settings.", saved.refusal);
+    : { tone: "danger", text: "Couldn't save the notification settings because CrazyAgent couldn't write them." };
 }
 
 function forget()       {
@@ -1611,9 +1643,8 @@ async function draw(host      )                {
     : [
       el({ kind: "segmented", id: "channel", label: "Update channel",
         choices: CHANNELS.map(([value, label]) => ({ value, label })),
-        selected: channel === "dev" ? 1 : 0 }),
+        selected: channel === "dev" ? 1 : 0, change: { id: "updates:channel", inputs: ["channel"] } }),
       text("Stable gets tested releases. Dev gets every change as soon as it's merged.", "muted"),
-      button("Change channel", "updates:channel", ["channel"]),
     ];
   return stack(
     title,
@@ -1690,7 +1721,7 @@ async function render(host      , input             )                       {
 
 async function act(host      , action                                                                            )                {
   if (action.id === "quit:save") await saveQuitting(host, action.inputs);
-  if (action.id === "notify:save") await saveNotifications(host, action.inputs);
+  if (action.id.startsWith("notify:save:")) await saveNotifications(host, action.inputs);
   else if (action.id === "sandbox:save") await saveSandbox(host, action.inputs);
   else if (action.id === "updates:check") await checkUpdates(host);
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);

@@ -17,7 +17,7 @@ use crate::project_policy::new_project_policy;
 #[cfg(target_os = "macos")]
 use kernel_sandbox::policy::AgentPolicy;
 #[cfg(target_os = "macos")]
-use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
+use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
 
 const PLUGIN: &str = "agents";
 
@@ -30,7 +30,13 @@ done\n\
 while read -r line; do printf 'got %s\\n' \"$line\"; done\n";
 
 const CODEX: &str = "#!/bin/sh\n\
-echo BEGIN; /bin/cat \"$CODEX_HOME/config.toml\"; /bin/cat \"$CODEX_HOME/AGENTS.md\"; echo END\n\
+echo BEGIN\n\
+prev=\n\
+for word in \"$@\"; do\n\
+  [ \"$prev\" = -c ] && case $word in developer_instructions=*) printf '%s\\n' \"$word\" | /usr/bin/tee \"$CODEX_HOME/told\";; esac\n\
+  prev=$word\n\
+done\n\
+/bin/cat \"$CODEX_HOME/AGENTS.md\"; echo END\n\
 while read -r line; do :; done\n";
 
 #[derive(Clone)]
@@ -93,7 +99,15 @@ fn a_claude_launch_and_restart_get_the_set_then_the_owners_text() {
     let agent = case.start().expect("started");
     case.printed(&agent, "END");
     let given = kept(&case, &agent.id);
-    case.printed(&agent, &format!("BEGIN\n{given}END"));
+    let told = match given.split_once("\n## Given at launch\n") {
+        Some((told, listed)) => {
+            assert_eq!(listed, "\n- crazyagent-team: ask\n");
+            told
+        }
+        None => given.as_str(),
+    };
+    assert_eq!(given != told, cfg!(target_os = "macos"));
+    case.printed(&agent, &format!("BEGIN\n{told}END"));
     let landing = given.find("## How your work lands").expect("landing");
     assert!(landing < given.find("Use tabs.").expect("owner"));
 
@@ -145,12 +159,37 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
         .expect("started");
     case.printed(&agent, "END");
     let home = case.agent_homes().pop().expect("a home");
-    let config = fs::read_to_string(home.join("config.toml")).expect("config");
-    let table: toml::Table = toml::from_str(&config).expect("toml");
+    assert!(!home.join("config.toml").exists());
+    let told = fs::read_to_string(home.join("told")).expect("told in a word");
+    let table: toml::Table = toml::from_str(&told).expect("toml");
     let set = table["developer_instructions"].as_str().expect("set");
     let owner = fs::read_to_string(home.join("AGENTS.md")).expect("owner");
     assert_eq!(owner, "# Owner\n\nSay \"hi\" \u{7f}\\ once.\n");
-    assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}"));
+    let listed = match cfg!(target_os = "macos") {
+        true => "\n## Given at launch\n\n- crazyagent-team: ask\n",
+        false => "",
+    };
+    assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}{listed}"));
+}
+
+#[test]
+fn instructions_too_long_for_one_word_are_refused_and_never_cut() {
+    let home = tempfile::tempdir().expect("a folder");
+    let told = Given {
+        note: "",
+        set: "x".repeat(WORD_BYTES_MAX),
+        owner: "mine".to_owned(),
+        added: String::new(),
+        listed: String::new(),
+    };
+    let mut words = vec!["app-server".to_owned()];
+    let refused = told.hand_over(true, home.path(), &mut words);
+    assert_eq!(
+        refused.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::ArgumentListTooLong)
+    );
+    assert_eq!(words, ["app-server"]);
+    assert!(!home.path().join("AGENTS.md").exists());
 }
 
 #[cfg(target_os = "macos")]
@@ -203,4 +242,33 @@ fn an_agent_reaches_and_is_told_the_shared_folders_saved_when_it_starts() {
     let refused = case.start().expect_err("a folder spelled otherwise");
     let code = "shared_folders_missing".into();
     assert_eq!(refused, Refusal::Failed { code });
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agent_held_read_only_is_told_so_and_the_owner_reads_why() {
+    let (mut case, _) = under(AgentPolicy {
+        shared_folders: SharedFolders {
+            access: SharedAccess::ReadWrite,
+            ..SharedFolders::default()
+        },
+        ..new_project_policy()
+    });
+    let mut caps = case.restarted().with_desk(Arc::new(Words::of("mine")));
+    std::mem::swap(&mut caps.projects, &mut case.caps.projects);
+    case.caps = caps;
+    case.fake("claude", CLAUDE);
+    fs::create_dir_all(case.project.join("data")).expect("a folder");
+    fs::write(case.project.join("data/x"), "x").expect("a file");
+    fs::write(case.project.join(".git/config.worktree"), "[core\n").expect("junk");
+
+    let agent = case.start().expect("started");
+    case.printed(&agent, "END");
+
+    let given = kept(&case, &agent.id);
+    assert!(given.starts_with(HELD_READ_ONLY_LINE), "{given}");
+    assert!(given.contains("They are read-only to you."), "{given}");
+    let shown = case.caps.given(PLUGIN, agent.id).expect("given");
+    let first = shown.chunks.first().expect("a first part");
+    assert!(format!("{first:?}").contains("not Read-write"), "{first:?}");
 }

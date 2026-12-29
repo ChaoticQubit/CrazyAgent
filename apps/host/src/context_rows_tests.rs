@@ -273,3 +273,48 @@ fn an_added_item_is_listed_searched_and_deleted_and_a_bad_id_writes_nothing() {
         assert_eq!(listed().items.len(), 1);
     });
 }
+
+#[test]
+fn one_item_is_read_back_only_by_its_own_project() {
+    let (_temp, mut db) = store();
+    request(&mut db, |held| {
+        let add = |project: &str, id: &str, text: &str| {
+            held.call(OWNER_UI, |host| {
+                context::add_item(host, project.to_owned(), id.to_owned(), text.to_owned())
+            })
+            .unwrap();
+        };
+        let read = |project: &str, id: &str| {
+            held.call(OWNER_UI, |host| {
+                context::item(host, project.to_owned(), OWNER_UI.to_owned(), id.to_owned())
+            })
+        };
+        let missing = Err(Refusal::Rejected {
+            code: "context_item_missing".to_owned(),
+        });
+        add(PROJECT, "notes.md", "<b>tabs</b>\n");
+        let found = read(PROJECT, "notes.md").unwrap();
+        assert_eq!(found.chunks, ["<b>tabs</b>\n"]);
+        assert!(!found.cut);
+        assert_eq!(read("other", "notes.md"), missing);
+        assert_eq!(read(PROJECT, "never"), missing);
+        assert_eq!(
+            read(PROJECT, "a/b"),
+            Err(Refusal::Rejected {
+                code: "context_item_id".to_owned()
+            })
+        );
+
+        let long = "\u{20ac}".repeat(10_000);
+        held.call("context", |host| {
+            crazyagent_plugin_context::add_item(host, OWNER_UI, PROJECT, "long", &long)
+        })
+        .unwrap();
+        let found = read(PROJECT, "long").unwrap();
+        let joined = found.chunks.concat();
+        assert!(found.cut);
+        assert!(long.starts_with(&joined));
+        assert_eq!(joined.len(), 16_383);
+        assert!(found.chunks.iter().all(|chunk| chunk.len() <= 8_192));
+    });
+}

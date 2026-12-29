@@ -348,7 +348,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "go.js" {
             &["./route.js"]
         } else if name == "mount.js" {
-            &["./icons.js", "./view-inputs.js"]
+            &["./icons.js", "./match.js", "./view-inputs.js"]
         } else if name == "view-rich.js" {
             &["./icons.js", "./markdown.js", "./view-inputs.js"]
         } else if name == "markdown.js" {
@@ -366,14 +366,19 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "route.js"
             || name == "keys.js"
             || name == "goto.js"
+            || name == "match.js"
+            || name == "press.js"
             || name == "settings.js"
             || name == "theme.js"
             || name == "ask.js"
             || name == "terminals.js"
         {
             &[]
+        } else if name == "answers.js" {
+            &["./ask.js"]
         } else if name == "frame.js" {
             &[
+                "./answers.js",
                 "./ask.js",
                 "./go.js",
                 "./goto.js",
@@ -382,6 +387,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./mount.js",
                 "./plugin.js",
                 "./places.js",
+                "./press.js",
                 "./route.js",
                 "./sections.js",
                 "./settings.js",

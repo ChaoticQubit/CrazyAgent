@@ -237,3 +237,21 @@ fn a_tick_waits_its_time_and_starts_over_once_no_page_asks() {
         assert!(feed.clock.lock().unwrap().is_none());
     });
 }
+
+#[test]
+fn a_page_naming_the_windows_focus_is_neither_refused_nor_asked_of_the_host() {
+    block_on(async {
+        let head = Arc::new(AtomicU64::new(0));
+        let stub = Stub::start(log(&head)).await;
+        let session = stub.session();
+        let feed = Feed::default();
+        let pulled = feed
+            .pull(&session, &watch(&["window.Focused"]))
+            .await
+            .unwrap();
+        assert_eq!(kinds(&pulled), &json!([]));
+        assert_eq!(pulled["refused"], json!([]));
+        let asked = stub.seen.lock().unwrap();
+        assert!(asked.iter().all(|request| request["stem"] != "window"));
+    });
+}

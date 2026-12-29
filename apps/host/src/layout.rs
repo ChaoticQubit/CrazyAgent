@@ -588,6 +588,7 @@ pub(crate) fn agent_sandbox(
         None,
         paths,
         Checkout::Linked,
+        None,
     )
 }
 
@@ -646,8 +647,10 @@ pub(crate) fn project_shell(
 
 /// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
 /// folder of the program's real file, and the `node` beside a Node harness, are also
-/// readable. Inputs: those of [`agent_sandbox`] and the program. Output: the installed
-/// sandbox, or the refusal, which a folder holding a secret path gives.
+/// readable. With `unread`, paths with a part of that name are closed to the launch, save
+/// where its home, temp folder, program folder or socket sits in one. Inputs: those of
+/// [`agent_sandbox`], the program and the name. Output: the installed sandbox, or the
+/// refusal, which a folder holding a secret path gives.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox_running(
     layout: &HostLayout,
@@ -660,6 +663,7 @@ pub(crate) fn agent_sandbox_running(
     program: Option<&Path>,
     paths: &LaunchPaths,
     checkout: Checkout,
+    unread: Option<&'static str>,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -688,12 +692,14 @@ pub(crate) fn agent_sandbox_running(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    let mut installed_in = None;
     let sandbox = match program {
         Some(program) => {
             let real = kernel_sandbox::paths::canonical(program)?;
             let folder = real
                 .parent()
                 .ok_or_else(|| invalid("layout_program_unrooted"))?;
+            installed_in = Some(folder.to_path_buf());
             sandbox.allow_node_for(&real)?.allow_read(folder)?
         }
         None => sandbox,
@@ -707,6 +713,17 @@ pub(crate) fn agent_sandbox_running(
     )?;
     let sandbox = match paths.asking() {
         Some(socket) => sandbox.reach_unix_socket(socket)?,
+        None => sandbox,
+    };
+    let sandbox = match unread {
+        Some(name) => {
+            let kept: Vec<&Path> = [Some(agent_home), Some(agent_tmp), installed_in.as_deref()]
+                .into_iter()
+                .chain([paths.asking()])
+                .flatten()
+                .collect();
+            sandbox.leave_unread(name, &kept)?
+        }
         None => sandbox,
     };
     let settings = saved_settings(layout);
@@ -1067,6 +1084,8 @@ pub(crate) static HOST_ACCESS: AccessHooks = AccessHooks {
     harness_folders,
     state_folder,
     untracked: crate::project_policy::untracked,
+    tracked: crate::project_policy::tracked,
+    led_to: crate::project_policy::led_to,
 };
 
 /// The host's agent toolchain hooks.
