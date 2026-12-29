@@ -8,6 +8,8 @@ const served = (all) => ({
     const from = after === null ? 0 : all.findIndex((card) => card.id === after) + 1;
     return ok({ cards: all.slice(from, from + limit), more: from + limit < all.length });
   },
+  "agent_desk.counts": ok({ items: [], more: false }),
+  "questions.counts": ok({ counts: [], next: null }),
 });
 
 test("33 projects show 32 cards and More reads after the 32nd", async () => {
@@ -54,6 +56,40 @@ test("the sidebar pages through 64 projects within the host's page limit", async
   const { page } = await plugin.render({ page: "nav" });
   assert.equal(actions(page).length, 64);
   assert.ok(texts(page).includes("More projects are on Home"));
+});
+
+/** What each sidebar row holds, in order: its action and the kind, tone and text of each part. */
+const rows = (page) => page.nodes.filter((node) => node.component.kind === "list_row").map((node) => ({
+  icon: node.component.icon,
+  parts: node.children.map((at) => page.nodes[at].component).map(({ kind, tone, text }) => [kind, tone, text]),
+}));
+
+test("a project with running agents and waiting questions says both after its name", async () => {
+  const plugin = await loadPlugin("projects-ui", {
+    ...served(projects(2)),
+    "agent_desk.counts": ok({ items: [{ project: "p1", running: 2 }, { project: "p2", running: 0 }], more: false }),
+    "questions.counts": ({ after }) => ok(after === null
+      ? { counts: [{ project: "gone", pending: 4 }], next: "gone" }
+      : { counts: [{ project: "p2", pending: 1 }], next: null }),
+  });
+  const reply = await plugin.render({ page: "nav" });
+  assert.deepEqual(rows(reply.page), [
+    { icon: "folder", parts: [["text", "normal", "Project 1"], ["status_chip", "success", "2"], ["text", "muted", "agents working"]] },
+    { icon: "folder", parts: [["text", "normal", "Project 2"], ["status_chip", "warning", "1"], ["text", "muted", "question"]] },
+  ]);
+  assert.deepEqual(reply.kinds, [
+    "projects.ProjectsChanged", "agent_desk.AgentsChanged", "questions.QuestionAsked", "questions.QuestionSettled",
+  ]);
+});
+
+test("refused counts still list the projects, with names kept as text", async () => {
+  const plugin = await loadPlugin("projects-ui", {
+    ...served([{ id: "p1", name: "<b>x</b>" }]),
+    "agent_desk.counts": refused("offline"),
+    "questions.counts": refused("offline"),
+  });
+  const { page } = await plugin.render({ page: "nav" });
+  assert.deepEqual(rows(page), [{ icon: "folder", parts: [["text", "normal", "<b>x</b>"]] }]);
 });
 
 const creation = (more = {}) => ({

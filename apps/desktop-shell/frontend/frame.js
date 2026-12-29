@@ -57,12 +57,12 @@ export function createFrame(env) {
   const navPages = el("div", "frame-nav-pages");
   const body = el("div", "frame-body");
   const head = el("div", "frame-head");
-  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings });
+  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings, newProject: () => newProject() });
   const { links, tabs, areas } = sections;
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
-  nav.append(links, navPages);
+  nav.append(sections.brand, navPages, links, sections.foot);
   body.append(head, tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
@@ -331,8 +331,8 @@ export function createFrame(env) {
     invariant(region.childNodes.length === indexes.length, "a region holds exactly its placed pages");
   }
 
-  /** Marks the sidebar control that leads to the open project, whichever tab is shown, and
-   * unmarks the others. Input: the element to look under. */
+  /** Marks the sidebar control that leads to the open project, whichever tab is open, and
+   * gives each project row its name as hover text. Input: the node to walk. */
   function markOpen(node) {
     const id = node.getAttribute?.("data-go") ?? null;
     if (id !== null) {
@@ -340,6 +340,8 @@ export function createFrame(env) {
       const open = hash !== null && route.name === "project" && parseRoute(hash).id === route.id;
       if (open) node.setAttribute("aria-current", "true");
       else node.removeAttribute("aria-current");
+      const name = [...node.childNodes].find((kid) => typeof kid.className === "string" && kid.className.startsWith("ui-text"));
+      if (name !== undefined) node.setAttribute("title", name.textContent);
     }
     for (const kid of node.childNodes) markOpen(kid);
   }
@@ -529,6 +531,7 @@ export function createFrame(env) {
     const watches = [...watched].map(([plugin, kinds]) => ({ plugin, kinds: [...kinds] }));
     try {
       const pulled = await env.session.pull(watches);
+      sections.link(pulled.link.state);
       freeze(pulled.refused);
       feed(pulled.kinds);
       if (pulled.link.state === "connected") catchUp();
