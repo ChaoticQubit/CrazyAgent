@@ -379,8 +379,8 @@ fn of_nine_projects_opened_at_once_eight_run() {
                 let servers = &servers;
                 threads.spawn(move || {
                     let (_, slot) = servers.place(name)?;
-                    let taken = servers.take(name, &slot, slot.settled(false));
-                    taken
+                    let stage = slot.settled(false);
+                    servers.take(name, &slot, stage)
                 })
             })
             .collect();
