@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use crazyagent_tui::app::confirm::CONFIRM_DWELL_MS;
 use crazyagent_tui::app::places::Places;
 use crazyagent_tui::app::route::Route;
-use crazyagent_tui::app::{App, Effect, Item, screen};
+use crazyagent_tui::app::{ACT_DWELL_MS, App, Effect, Item, screen};
 use crazyagent_tui::glyphs::UNICODE;
 use crazyagent_tui::keys::Key;
 use crazyagent_tui::theme::{Appearance, Colors, Depth, Theme};
@@ -37,6 +37,9 @@ fn answer(capability: &str) -> Value {
         "projects.cards" => json!({ "ok": { "cards": [
             { "id": "p1", "name": "Ledger", "path": "/tmp/ledger", "added": "1000" }
         ], "more": false } }),
+        "projects.setup" => json!({ "ok": { "about": "", "tech_stack": [], "platforms": ["cli"],
+            "research": [], "pool": null } }),
+        "agent_desk.landing" => json!({ "ok": { "branch": null, "mode": "squash" } }),
         _ => json!({ "refused": { "kind": "failed", "code": "not_played" } }),
     }
 }
@@ -130,6 +133,59 @@ fn a_section_of_a_projects_settings_keeps_the_settings_tab_open() {
     settle(&mut app);
     app.key(&Key::ShiftRight, Instant::now());
     assert_eq!(app.route(), &after_section);
+}
+
+#[test]
+fn a_projects_settings_lead_from_one_section_to_the_next() {
+    let mut app = client();
+    let tab = |tab: &str| Route::Project {
+        id: "p1".into(),
+        tab: tab.into(),
+    };
+    app.go(tab("settings"), Instant::now());
+    settle(&mut app);
+    let shown = text(&mut app, 120);
+    for label in [
+        "Overview",
+        "Pool",
+        "Agent access",
+        "Sandbox",
+        "Remove project",
+    ] {
+        assert!(shown.contains(label), "{label}: {shown}");
+    }
+    focus_on(&mut app, "Remove project");
+    app.key(&Key::Enter, Instant::now());
+    settle(&mut app);
+    assert_eq!(app.route(), &tab("settings-remove"));
+    let shown = text(&mut app, 120);
+    assert!(shown.contains("Move folder to Trash"), "{shown}");
+}
+
+#[test]
+fn a_projects_settings_save_on_the_press() {
+    let mut app = client();
+    app.go(
+        Route::Project {
+            id: "p1".into(),
+            tab: "settings".into(),
+        },
+        Instant::now(),
+    );
+    settle(&mut app);
+    focus_on(&mut app, "Website");
+    app.key(&Key::Enter, Instant::now());
+    let made = settle(&mut app);
+    let saved = made
+        .iter()
+        .find(|(_, capability, _)| capability == "projects.save_setup");
+    let (_, _, sent) = saved.expect("a flipped platform is saved");
+    assert_eq!(sent["setup"]["platforms"], json!(["cli", "website"]));
+    focus_on(&mut app, "Merge commit");
+    let rested = Instant::now() + Duration::from_millis(ACT_DWELL_MS);
+    app.key(&Key::Enter, rested);
+    settle(&mut app);
+    assert!(app.prompt().is_some(), "the owner is asked first");
 }
 
 /// Types an answer into the question's note and presses its Answer button.

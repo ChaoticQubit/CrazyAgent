@@ -181,6 +181,16 @@ async function ready(shell, drive, shots) {
         return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + box.height / 2);`));
       await send("mouse", `${at} ${held}`);
     },
+    async card(label) {
+      const at = await until(`the "${label}" card`, () => page(`
+        const found = [...document.querySelectorAll(".frame-main button.ui-card")]
+          .find((each) => each.innerText.trim().split("\\n")[0] === ${JSON.stringify(label)});
+        if (!found) return null;
+        found.scrollIntoView({ block: "center" });
+        const box = found.getBoundingClientRect();
+        return Math.round(box.x + box.width / 2) + " " + Math.round(box.y + 12);`));
+      await send("mouse", `${at} 0`);
+    },
     async snapshot(name) {
       if (shots === null) return;
       const path = join(shots, `${name}.png`);

@@ -497,7 +497,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .with-sections > .settings-nav { gap: 2px; }
 .with-sections .frame-main .frame-view > .ui-column > .ui-row:first-child > .ui-heading { font-size: var(--font-title); line-height: var(--leading-title); font-weight: var(--weight-title); }
 .with-sections .ui-column > .ui-row > :is(.ui-heading, .btn) + .ui-text { align-self: center; }
-.with-sections button.ui-card > .ui-row { align-items: center; }
+.with-sections .frame-main .ui-card { max-width: 760px; }
+.with-sections .ui-card > .ui-row { align-items: center; }
 .with-sections button.ui-card > .ui-row > .ui-text { font-weight: var(--weight-ui); }
 .with-sections button.ui-card:has(> .ui-row > .badge) { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); }
 .settings-nav:empty { display: none; }
