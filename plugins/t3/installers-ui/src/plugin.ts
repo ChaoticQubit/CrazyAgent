@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { button, clean, heading, reply, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { harnessAct, harnessSection } from "./harnesses.ts";
 import { installTool, toolSection } from "./tools.ts";
@@ -20,8 +20,7 @@ let note = "";
  * Inputs: the bound host and the render input. Output: the reply. */
 export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
   return reply(stack(
-    heading("Harnesses"),
-    button("Check again", "check"),
+    row(heading("Harnesses"), button("Check again", "check", [], { icon: "refresh-cw" })),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     await harnessSection(host),
     await toolSection(host),

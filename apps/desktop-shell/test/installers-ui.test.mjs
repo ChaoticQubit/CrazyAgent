@@ -47,9 +47,11 @@ test("lists each harness and tool without inventing a latest version", async () 
   const { draw } = await open();
   const page = await draw();
   const seen = texts(page);
-  for (const line of ["Claude Code", "Version 1.2.0.", "Found at /bin/claude", "Latest version: not checked.", "Node.js", "git", "Install git yourself."]) {
+  for (const line of ["Claude Code", "Node.js", "git", "Install git yourself."]) {
     assert.ok(seen.includes(line), line);
   }
+  assert.deepEqual(page.nodes.map((node) => node.component).find((one) => one.kind === "kv").rows.map((one) => [one.key, one.value]),
+    [["Version", "1.2.0"], ["Latest", "Not checked"], ["Found at", "/bin/claude"]]);
   assert.ok(!seen.some((line) => /up to date/iu.test(line)));
   const ids = actions(page);
   for (const id of ["update:claude-code", "install:codex", "tool:all", "check"]) assert.ok(ids.includes(id), id);

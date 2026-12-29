@@ -598,19 +598,16 @@ async function card(host      , one            , waiting                   , rul
   }
   return el(
     { kind: "card", action: null },
-    row(heading(clean(one.name)), present ? chip("Installed", "success") : chip("Not installed", "muted")),
+    row(heading(clean(one.name)), present ? chip("Installed", "success") : chip("Not installed", "muted"), ...buttons),
     ...(present
-      ? [
-        text(installed === null ? "Version unknown." : clean(`Version ${installed}.`)),
-        text(clean(`Found at ${one.path}`), "muted"),
-        ...(version.ok && version.value.latest !== null
-          ? [text(clean(`Latest version ${version.value.latest}.`))]
-          : [text("Latest version: not checked.", "muted")]),
-      ]
+      ? [el({ kind: "kv", rows: [
+        { key: "Version", value: installed === null ? "Unknown" : clean(installed), tone: "normal" },
+        { key: "Latest", value: version.ok && version.value.latest !== null ? clean(version.value.latest) : "Not checked", tone: "normal" },
+        { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
+      ] })]
       : []),
     ...(one.chosen ? [text(present ? "You chose this file." : "The file you chose is gone.", "muted")] : []),
     ...jobLines(found),
-    ...(buttons.length === 0 ? [] : [row(...buttons)]),
     ...await pathLines(host, one),
   );
 }
@@ -826,10 +823,10 @@ async function card(host      , one      , waiting                          )   
       kind: "status_chip", text: present ? "Installed" : "Not installed", tone: present ? "success" : "muted",
     })),
     ...(present
-      ? [
-        text(one.version === null ? "Version unknown." : clean(`Version ${one.version}.`)),
-        text(clean(`Found at ${one.path}`), "muted"),
-      ]
+      ? [el({ kind: "kv", rows: [
+        { key: "Version", value: one.version === null ? "Unknown" : clean(one.version), tone: "normal" },
+        { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
+      ] })]
       : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
@@ -850,8 +847,7 @@ async function toolSection(host      , onward = "")                {
   if (busy.length > 0) keepDrawing();
   const offer = waiting.ok && busy.length === 0 && cards.some((one) => one.missing);
   return stack(
-    heading("Tools"),
-    ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : []),
+    row(heading("Tools"), ...(offer ? [button(cards.some((one) => one.failed) ? "Try again" : "Set up tools", "tool:all")] : [])),
     ...stallLines(busy, onward),
     ...cards.map((one) => one.tree),
   );
@@ -877,7 +873,7 @@ return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, f
 
 const __m8 = (() => {
 const { saveSettings, settings } = __m3;
-const { el, heading, stack, text } = __m0;
+const { el, heading, list, listRow, stack, text } = __m0;
 const UNSAVED = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
 
 const FIELDS                                                                                           = [
@@ -894,12 +890,12 @@ async function updateSection(host      )                {
   if (!read.ok) return stack(heading("Updates"), text("Couldn't read the update settings.", "danger"));
   return stack(
     heading("Updates"),
-    ...FIELDS.map(({ id, label, choices }) => el({
+    list(...FIELDS.map(({ id, label, choices }) => listRow(null, el({
       kind: "segmented", id, label,
       choices: choices.map(([value, words]) => ({ value, label: words })),
       selected: Math.max(0, choices.findIndex(([value]) => value === read.value[id])),
       change: { id: `save:${id}`, inputs: FIELDS.map((field) => field.id) },
-    })),
+    })))),
     ...(problem === "" ? [] : [text(problem, "warning")]),
   );
 }
@@ -916,7 +912,7 @@ async function save(host      , inputs                                     )    
 return { updateSection, save };
 })();
 
-const { button, clean, heading, reply, stack, text } = __m0;
+const { button, clean, heading, reply, row, stack, text } = __m0;
 const { harnessAct, harnessSection } = __m5;
 const { installTool, toolSection } = __m7;
 const { save, updateSection } = __m8;
@@ -934,8 +930,7 @@ let note = "";
 
 async function render(host      , _input             )                       {
   return reply(stack(
-    heading("Harnesses"),
-    button("Check again", "check"),
+    row(heading("Harnesses"), button("Check again", "check", [], { icon: "refresh-cw" })),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     await harnessSection(host),
     await toolSection(host),

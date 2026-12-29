@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { saveSettings, settings } from "../../../../crates/sdk/ts/src/generated/installer.ts";
 import type { UpdateSettings } from "../../../../crates/sdk/ts/src/generated/installer.ts";
-import { el, heading, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { el, heading, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 const UNSAVED = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
@@ -24,12 +24,12 @@ export async function updateSection(host: Host): Promise<Tree> {
   if (!read.ok) return stack(heading("Updates"), text("Couldn't read the update settings.", "danger"));
   return stack(
     heading("Updates"),
-    ...FIELDS.map(({ id, label, choices }) => el({
+    list(...FIELDS.map(({ id, label, choices }) => listRow(null, el({
       kind: "segmented", id, label,
       choices: choices.map(([value, words]) => ({ value, label: words })),
       selected: Math.max(0, choices.findIndex(([value]) => value === read.value[id])),
       change: { id: `save:${id}`, inputs: FIELDS.map((field) => field.id) },
-    })),
+    })))),
     ...(problem === "" ? [] : [text(problem, "warning")]),
   );
 }
