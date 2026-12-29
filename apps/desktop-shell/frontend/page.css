@@ -121,6 +121,7 @@
   --z-toast: 50;
   color-scheme: light;
 }
+:root[data-terminal="light"] { --terminal-bg: #ffffff; --terminal-fg: #1b1a17; --terminal-cursor: #c23a20; }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {

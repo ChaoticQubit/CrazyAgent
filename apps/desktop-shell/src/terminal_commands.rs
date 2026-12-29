@@ -4,34 +4,17 @@
 use std::sync::Arc;
 
 use native_terminal::host::{self, Command, NativeEvent, Open, WIRE_MAX};
-use native_terminal::style::{Style, Theme, font_for};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tokio::sync::mpsc;
 
+use crate::terminal_look::Look;
 use crate::terminals::{self, Listed, Target, Terminals};
 use host_client::session::Session;
 
 /// The largest page coordinate a rect or a viewport may carry, in CSS pixels.
 const PLACE_MAX: f64 = 100_000.0;
-
-/// The font a terminal is drawn with and its size in CSS pixels.
-const FONT: &str = "JetBrains Mono";
-const FONT_PX: f64 = 13.0;
-
-/// The renderer's own colours, which are the values of the page's `--terminal-*` tokens.
-fn style() -> Result<Style, &'static str> {
-    let (family, source) = font_for(FONT)?;
-    let theme = Theme::default();
-    Ok(Style {
-        family,
-        source,
-        font_px: FONT_PX,
-        blink: true,
-        theme,
-    })
-}
 
 /// A page box as x, y, width and height, with the page's viewport height.
 ///
@@ -94,6 +77,7 @@ pub async fn terminal_open(
     window: WebviewWindow,
     terminals: State<'_, Arc<Terminals>>,
     session: State<'_, Session>,
+    look: State<'_, Look>,
     target: Target,
     title: String,
     rect: [f64; 4],
@@ -112,7 +96,7 @@ pub async fn terminal_open(
         label: title.clone(),
         rect,
         viewport,
-        style: style()?,
+        style: look.style()?,
         covered: false,
         events,
         wire,
@@ -233,33 +217,6 @@ pub fn terminal_list(terminals: State<'_, Arc<Terminals>>) -> Vec<Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use native_terminal::style::css_color;
-
-    #[test]
-    fn the_style_is_one_the_renderer_takes() {
-        let style = style().expect("a style");
-        assert_eq!(style.family, font_for(FONT).expect("font").0);
-    }
-
-    #[test]
-    fn the_terminal_colours_are_the_page_tokens() {
-        let css = include_str!("../frontend/page.css");
-        let token = |name: &str| {
-            let from = css.find(&format!("--terminal-{name}:")).expect("the token");
-            let value = css[from..]
-                .split([':', ';'])
-                .nth(1)
-                .expect("a value")
-                .trim();
-            css_color(value).expect("a colour").0
-        };
-        let theme = style().expect("a style").theme;
-        assert_eq!(theme.background, token("bg"));
-        assert_eq!(theme.foreground, token("fg"));
-        assert_eq!(theme.cursor, token("cursor"));
-        assert_eq!(theme.background, css_color("#161513").expect("a colour").0);
-        assert_eq!(theme.cursor, css_color("#ff6a45").expect("a colour").0);
-    }
 
     #[test]
     fn leaving_only_closes_the_view() {
