@@ -1,4 +1,3 @@
-use std::io::Write as _;
 use std::process::Stdio;
 
 use super::*;

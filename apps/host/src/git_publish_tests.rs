@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::Command;
@@ -495,6 +496,25 @@ fn a_repository_the_publish_cannot_vouch_for_is_refused() {
 }
 
 #[test]
+fn the_hosts_own_provider_scans_and_commits() {
+    let case = Case::repository();
+    case.write("app.txt", "hello\n");
+    let _scope = LayoutScope::enter(&case.layout);
+    let installs = Installs::default();
+    let project = case.project.clone();
+    let root_of = move |id: &str| (id == PROJECT).then(|| project.clone());
+    let mut publish = GitPublish::host(&root_of, &installs, &|| false);
+    publish.owner = None;
+    let scan = publish.scan(CALLER, PROJECT.into(), Vec::new(), false);
+    assert!(scan.expect("scanned").findings.is_empty());
+    let done = publish.commit(CALLER, PROJECT.into(), Vec::new(), false, "octo".into(), 7);
+    assert_eq!(
+        done.expect("committed").commit,
+        case.git(&["rev-parse", "HEAD"])
+    );
+}
+
+#[test]
 fn prepare_makes_the_repository_and_writes_only_plain_files() {
     let case = Case::new();
     case.write("Cargo.toml", "[package]\n");
@@ -600,13 +620,12 @@ fn how_long_a_publish_takes() {
         }
         "big" | "line" => {
             let end = if shape == "big" { "\n" } else { " " };
-            let mut text = String::new();
-            while text.len() < 190 << 20 {
-                text.push_str(&word());
-                text.push_str(&word());
-                text.push_str(end);
+            let file = fs::File::create(case.project.join("big.txt")).expect("a file");
+            let mut file = std::io::BufWriter::new(file);
+            for _ in 0..(190 << 20) / 33 {
+                write!(file, "{}{}{end}", word(), word()).expect("written");
             }
-            case.write("big.txt", text);
+            file.flush().expect("written");
         }
         other => panic!("no project is named {other}"),
     }
