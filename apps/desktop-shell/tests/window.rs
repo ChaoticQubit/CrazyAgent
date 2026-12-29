@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 18] = [
+const PERMISSIONS_ALLOWED: [&str; 19] = [
     "allow-shell-status",
+    "allow-engine-start",
     "allow-host-call",
     "allow-session-close",
     "allow-session-feed",
@@ -458,6 +459,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
 fn only_the_session_script_calls_a_host_command() {
     for (name, text) in frontend_scripts() {
         for command in [
+            "engine_start",
             "host_call",
             "owner_answer",
             "owner_choose",

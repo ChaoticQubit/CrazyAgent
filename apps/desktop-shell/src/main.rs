@@ -30,8 +30,17 @@ struct Host(Arc<Mutex<Option<link::Sidecar>>>);
 
 /// Probes the host and reports the link to the page: `state`, `connected` and `failure`.
 #[tauri::command]
-async fn shell_status(session: tauri::State<'_, Session>) -> Result<Value, String> {
-    Ok(session.status().await)
+async fn shell_status(
+    session: tauri::State<'_, Session>,
+    updates: tauri::State<'_, Updates>,
+) -> Result<Value, String> {
+    Ok(updates.link(session.status().await))
+}
+
+/// Starts the engine when none runs. The page's link tells how that goes.
+#[tauri::command]
+async fn engine_start(updates: tauri::State<'_, Updates>) -> Result<(), String> {
+    updates.start_engine().map_err(str::to_owned)
 }
 
 /// Runs one host call of a plugin, the plugin and the phase named by the page's runner.
@@ -100,6 +109,7 @@ async fn session_feed(
     let (watches, asked) = Updates::watched(watches);
     let mut found = feed.pull(&session, &watches).await?;
     updates.redraw(&mut found, asked);
+    found["link"] = updates.link(found["link"].take());
     Ok(found)
 }
 
@@ -154,6 +164,7 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             shell_status,
+            engine_start,
             host_call,
             session_close,
             session_feed,

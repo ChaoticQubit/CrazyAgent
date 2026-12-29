@@ -43,7 +43,7 @@ async function main() {
   const stage = document.createElement("div");
   stage.id = "frame";
   root.append(top, stage);
-  const bar = createLinkBar(document, top, session.status);
+  const bar = createLinkBar(document, top, session.status, session.start);
   bar.update({ state: "starting", failure: null });
   const { invoke, Channel } = window.__TAURI__.core;
   const storage = window.localStorage;

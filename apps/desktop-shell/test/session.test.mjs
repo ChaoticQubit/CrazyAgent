@@ -49,15 +49,18 @@ function drawing() {
   return { doc: { createElement: element }, root };
 }
 
-test("each link state draws its line, and only a silent host offers Check again", () => {
+test("each link state draws its line, and a state with no engine offers to start one", () => {
   const { doc, root } = drawing();
-  const bar = createLinkBar(doc, root, async () => ({}));
+  const bar = createLinkBar(doc, root, async () => ({}), () => {});
   const rows = [
     ["starting", null, ["Connecting to the app's background service."]],
     ["connected", null, []],
-    ["host_failed", "why", ["The app's background service did not start.", "why"]],
-    ["host_stopped", null, ["The app's background service stopped. Quit CrazyAgent and open it again."]],
-    ["host_silent", null, ["The app's background service is not answering.", "Check again"]],
+    ["host_failed", "why", ["The engine is not running. It did not start.", "why", "Start the engine"]],
+    ["host_stopped", null, ["The engine is not running. It stopped.", "Start the engine"]],
+    ["host_silent", null, ["The engine is not answering. It may have stopped.", "Start the engine", "Check again"]],
+    ["host_restarting", null, ["The engine is restarting."]],
+    ["host_leaving", null, ["The old engine is still finishing. A new one starts as soon as it has ended."]],
+    ["host_starting", null, ["Starting the engine."]],
     ["refused", null, ["The background service did not let this window in. Quit CrazyAgent and open it again."]],
     ["wire_mismatch", null, ["This window and its background service are from different builds. Quit CrazyAgent and open it again."]],
   ];
@@ -76,7 +79,7 @@ test("Check again checks once per trusted click, one at a time, and never on an 
     return new Promise((resolve) => { release = resolve; });
   });
   bar.update({ state: "host_silent", failure: null });
-  const again = root.childNodes[1];
+  const again = root.childNodes.find((node) => node.id === "host-recheck");
   again.on({ isTrusted: false });
   assert.equal(checks, 0);
   again.on({ isTrusted: true });
@@ -85,6 +88,19 @@ test("Check again checks once per trusted click, one at a time, and never on an 
   release({ state: "connected", failure: null });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(root.childNodes, []);
+});
+
+test("Start the engine starts it on a trusted click alone and says so at once", () => {
+  const { doc, root } = drawing();
+  let starts = 0;
+  const bar = createLinkBar(doc, root, async () => ({}), () => { starts += 1; });
+  bar.update({ state: "host_stopped", failure: null });
+  const begin = root.childNodes.find((node) => node.id === "host-start");
+  begin.on({ isTrusted: false });
+  assert.equal(starts, 0);
+  begin.on({ isTrusted: true });
+  assert.equal(starts, 1);
+  assert.deepEqual(root.childNodes.map((node) => node.textContent), ["Starting the engine."]);
 });
 
 test("a release numbers the plugin's next page, and a cancel does not", async () => {
