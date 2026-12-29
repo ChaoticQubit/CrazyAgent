@@ -67,6 +67,7 @@ pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
 mod typing;
+mod unended;
 mod usage;
 pub(crate) mod watch;
 mod writer;
@@ -209,6 +210,7 @@ struct Held {
     owners: u64,
     sign_ins: sign_in::SignIns,
     shells: terminal::Shells,
+    unended: unended::Unended,
     closing: bool,
 }
 
@@ -238,6 +240,7 @@ impl AgentCaps {
     ) -> io::Result<Self> {
         let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
         kept::sweep(layout.state_root(), &records);
+        let unended = unended::Unended::read(records.folder(), boot());
         let caps = Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
@@ -252,6 +255,7 @@ impl AgentCaps {
                 owners: 0,
                 sign_ins: sign_in::SignIns::default(),
                 shells: terminal::Shells::new(),
+                unended,
                 closing: false,
             }),
         };
@@ -528,8 +532,9 @@ impl AgentCaps {
         held.closing = true;
         held.sign_ins = sign_in::SignIns::default();
         let mut ended = reaped;
-        for shell in std::mem::take(&mut held.shells).into_values() {
-            ended = ended.and(self.end_run(shell.run.0, shell.run.1));
+        let shells: Vec<String> = held.shells.keys().cloned().collect();
+        for id in shells {
+            ended = ended.and(self.end_shell(&mut held, &id));
         }
         for id in running {
             ended = ended.and(self.halt_for(&mut held, &id, Some(Stop::Closed)));
@@ -550,6 +555,16 @@ impl AgentCaps {
             Err(CLEANUP_UNCONFIRMED) => Err(failed("agents_stop_unconfirmed")),
             _ => Ok(()),
         }
+    }
+
+    /// Stops an open project shell and takes it off, keeping what it started as what may
+    /// still run unless all of that is confirmed ended. Inputs: what is held and the id of an
+    /// open shell. Output: as for [`Self::end_run`].
+    fn end_shell(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+        let shell = held.shells.remove(id).expect("an open shell");
+        let ended = self.end_run(shell.run.0, shell.run.1);
+        held.unended.ended(id, ended.is_ok());
+        ended
     }
 
     /// Stops an agent as the owner does.
@@ -1081,9 +1096,7 @@ impl AgentCaps {
             .map(|(id, _)| id.clone())
             .collect();
         for id in shells {
-            if let Some(shell) = held.shells.remove(&id)
-                && let Err(refusal) = self.end_run(shell.run.0, shell.run.1)
-            {
+            if let Err(refusal) = self.end_shell(&mut held, &id) {
                 eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
             }
         }
@@ -1247,8 +1260,9 @@ impl Drop for AgentCaps {
     fn drop(&mut self) {
         let mut held = self.held();
         held.sign_ins = sign_in::SignIns::default();
-        for shell in std::mem::take(&mut held.shells).into_values() {
-            let _ = self.runs.stop(shell.run.0, shell.run.1);
+        let shells: Vec<String> = held.shells.keys().cloned().collect();
+        for id in shells {
+            let _ = self.end_shell(&mut held, &id);
         }
         let live: Vec<(String, Live)> = held.live.drain().collect();
         for (id, live) in live {

@@ -37,6 +37,8 @@ const REFUSED = Object.freeze({
     "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.",
   agents_copy_terminal_open:
     "A terminal of this project still runs at the earlier access level, so the agent didn't start at Full access. Close the project's terminals, then try again.",
+  agents_copy_terminal_unended:
+    "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.",
   agents_copy_unsafe:
     "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.",
   exec_program_missing: "Install Claude Code or Codex to start agents.",

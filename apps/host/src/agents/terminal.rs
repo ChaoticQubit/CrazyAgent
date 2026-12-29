@@ -5,7 +5,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
-use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
+use kernel_processes::exec::{
+    CLEANUP_UNCONFIRMED, Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM,
+};
 use sdk::Refusal;
 use sdk::generated::projects::CommandMode;
 use sdk::launch::Role;
@@ -414,8 +416,8 @@ impl AgentCaps {
             }
             Action::Close { id } => {
                 let mut held = self.held();
-                if let Some(Shell { run, .. }) = held.shells.remove(&id) {
-                    self.end_run(run.0, run.1)?;
+                if held.shells.contains_key(&id) {
+                    self.end_shell(&mut held, &id)?;
                 } else {
                     self.opened(&held, &id)?;
                     self.halt(&mut held, &id)?;
@@ -638,11 +640,19 @@ impl AgentCaps {
         }
         let mut command = on_terminal(&command);
         let launcher = PathBuf::from(command.get_program());
+        let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
+        if began.confined() {
+            held.unended
+                .begun(&id, project)
+                .map_err(|_| failed("agents_record_write_failed"))?;
+        }
         let run = self
             .runs
             .start_terminal(owner, &mut command, &launcher, true, size)
-            .map_err(failed)?;
-        let id = format!("shell-{}", SEQ.fetch_add(1, super::Ordering::Relaxed));
+            .map_err(|code| {
+                held.unended.ended(&id, code != CLEANUP_UNCONFIRMED);
+                failed(code)
+            })?;
         let shell = Shell {
             project: project.to_owned(),
             began,

@@ -3,10 +3,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
+use kernel_processes::exec::Runs;
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::{Agent, Provide};
 
+use super::detached::unconfirming;
 use super::policy::under;
 use super::{Case, PLUGIN, git};
 use crate::agents::terminal::{Action, Answer};
@@ -461,14 +463,7 @@ fn a_sandboxed_agents_planted_rebase_keeps_its_copy_from_starting() {
 fn a_project_terminal_of_the_earlier_level_keeps_a_copy_from_starting_until_it_closes() {
     let (case, saved) = at(AgentAccess::OwnBranch);
     let agent = worked(&case, "true");
-    let shell = Action::Shell {
-        project: "p1".into(),
-        rows: 24,
-        cols: 80,
-    };
-    let Answer::Opened(id) = case.caps.terminal(shell).expect("a shell") else {
-        panic!("a shell opens");
-    };
+    let id = terminal(&case);
     raise(&case, &saved);
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_terminal_open");
@@ -476,4 +471,77 @@ fn a_project_terminal_of_the_earlier_level_keeps_a_copy_from_starting_until_it_c
     case.caps
         .restart(PLUGIN, agent.id.clone())
         .expect("started");
+}
+
+/// An open project terminal at the project's level.
+fn terminal(case: &Case) -> String {
+    super::terminal::opened(
+        case,
+        Action::Shell {
+            project: "p1".into(),
+            rows: 24,
+            cols: 80,
+        },
+    )
+}
+
+/// Checks that an agent does not start at Full access for a terminal whose end is not known,
+/// with this host or with one that starts again.
+fn kept_back(case: &Case, saved: &Arc<Mutex<AgentPolicy>>, agent: &Agent) {
+    raise(case, saved);
+    let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_copy_terminal_unended");
+    let caps = host_again(case, saved);
+    let refused = code(caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_copy_terminal_unended", "a host start");
+}
+
+#[test]
+fn a_terminal_closed_without_its_end_confirmed_keeps_a_copy_from_starting() {
+    let (mut case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    let id = terminal(&case);
+    let closed = case.caps.terminal(Action::Close { id });
+    assert_eq!(code(closed.map(drop)), "agents_stop_unconfirmed");
+    kept_back(&case, &saved, &agent);
+}
+
+#[test]
+fn a_terminal_stopped_by_a_narrower_choice_without_its_end_confirmed_keeps_a_copy_from_starting() {
+    let (mut case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    saved.lock().expect("policy").network = AgentNetwork::Open;
+    case.caps.runs = Arc::new(Runs::contained(unconfirming));
+    let id = terminal(&case);
+    saved.lock().expect("policy").network = AgentNetwork::None;
+    case.caps.enforce_access();
+    let gone = case.caps.terminal(Action::Read { id, from: 0 });
+    assert!(gone.is_err(), "the terminal was stopped");
+    kept_back(&case, &saved, &agent);
+}
+
+#[test]
+fn a_terminal_the_host_left_open_keeps_a_copy_from_starting() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    let id = terminal(&case);
+    raise(&case, &saved);
+    let caps = host_again(&case, &saved);
+    let refused = code(caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_copy_terminal_unended");
+    case.caps.terminal(Action::Close { id }).expect("closed");
+    let caps = host_again(&case, &saved);
+    caps.restart(PLUGIN, agent.id.clone()).expect("started");
+}
+
+#[test]
+fn terminals_closed_with_the_host_keep_no_copy_from_starting() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    let (_, _) = (terminal(&case), terminal(&case));
+    raise(&case, &saved);
+    case.caps.close(true).expect("closed");
+    let caps = host_again(&case, &saved);
+    caps.restart(PLUGIN, agent.id.clone()).expect("started");
 }

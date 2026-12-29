@@ -37,6 +37,7 @@ for (const [reason, sentence, fix] of [
   ["agents_copy_runs_programs", "This agent's copy is in the middle of a rebase or cherry-pick that could run programs at Full access, so the agent didn't start. Finish it at the project's earlier access level, or start a new agent.", null],
   ["agents_copy_still_written", "The app can't tell whether everything this agent started before has ended, so the agent didn't start at Full access. Restart this computer, or start a new agent.", null],
   ["agents_copy_terminal_open", "A terminal of this project still runs at the earlier access level, so the agent didn't start at Full access. Close the project's terminals, then try again.", null],
+  ["agents_copy_terminal_unended", "The app can't tell whether everything a closed terminal of this project started has ended, so the agent didn't start at Full access. Restart this computer, then try again.", null],
   ["agents_copy_unsafe", "This agent's copy has Git files the app can't make safe for Full access, so the agent didn't start. Set the project back to its earlier access level, or start a new agent.", null],
   ["agents_sandbox_refused", "The agent sandbox couldn't start, so the agent didn't.", null],
   ["workflow_agent_ended_without_a_result", "The agent stopped before it replied.", null],

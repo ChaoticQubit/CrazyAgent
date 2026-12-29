@@ -219,6 +219,9 @@ impl AgentCaps {
             if self.confined_shell(held, &record.project) {
                 return Err(failed("agents_copy_terminal_open"));
             }
+            if held.unended.may_remain(&record.project) {
+                return Err(failed("agents_copy_terminal_unended"));
+            }
             if record.writer.may_remain(boot()) {
                 return Err(failed("agents_copy_still_written"));
             }
