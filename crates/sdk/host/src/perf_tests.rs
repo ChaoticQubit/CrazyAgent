@@ -513,6 +513,7 @@ fn capability_calls() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &Noop,
+        folders: &crate::generated::Unprovided,
         fs: &Noop,
         net: &Noop,
         process: &Noop,

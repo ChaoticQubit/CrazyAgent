@@ -846,6 +846,46 @@ interface exec {
   stop: func(run: run) -> result<_, refusal>;
 }
 
+interface folders-types {
+  record folder-file {
+    path: string,
+    bytes: u64,
+    runs: bool,
+  }
+
+  record file-part {
+    data: list<u8>,
+    more: bool,
+  }
+
+  record found-folder {
+    name: string,
+    source: string,
+  }
+
+  record kept-folder {
+    name: string,
+    id: string,
+  }
+}
+
+interface folders {
+  use sdk-types.{refusal};
+  use folders-types.{file-part, folder-file, found-folder, kept-folder};
+
+  files: func(id: string) -> result<list<folder-file>, refusal>;
+
+  read: func(id: string, path: string, %from: u64) -> result<file-part, refusal>;
+
+  found: func() -> result<list<found-folder>, refusal>;
+
+  drop: func(id: string) -> result<bool, refusal>;
+
+  shipped: func(name: string) -> result<string, refusal>;
+
+  keep-found: func(names: list<string>) -> result<list<kept-folder>, refusal>;
+}
+
 interface fs-types {
   type pick = u64;
 
@@ -3054,6 +3094,7 @@ world plugin {
   import editor;
   import events;
   import exec;
+  import folders;
   import fs;
   import git-publish;
   import git-remote;

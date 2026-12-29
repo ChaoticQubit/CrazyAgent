@@ -239,6 +239,7 @@ fn a_granted_call_reaches_the_provider_once() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -283,6 +284,7 @@ fn an_ungranted_call_is_refused_logged_once_and_never_reaches_the_provider() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -333,6 +335,7 @@ fn an_unknown_plugin_is_refused() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -386,6 +389,7 @@ fn the_provider_rejection_comes_back_unchanged() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -429,6 +433,7 @@ fn the_settings_provider_gets_the_bound_plugin_as_caller() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -472,6 +477,7 @@ fn an_ungranted_secrets_call_never_reaches_the_provider() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -520,6 +526,7 @@ fn each_secrets_call_needs_its_own_grant() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -568,6 +575,7 @@ fn the_caller_passed_to_the_secrets_provider_is_the_bound_plugin() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -619,6 +627,7 @@ fn a_secrets_input_over_its_bound_never_reaches_the_provider() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &UNUSED_NET,
         process: &UNUSED_PROCESS,
@@ -795,6 +804,7 @@ fn an_ungranted_net_request_never_reaches_egress_allows() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
@@ -851,6 +861,7 @@ fn net_inputs_over_their_bounds_are_refused() {
         git_remote: &crate::generated::Unprovided,
         landing: &crate::generated::Unprovided,
         events: &UNUSED_EVENTS,
+        folders: &crate::generated::Unprovided,
         fs: &UNUSED_FS,
         net: &fetch,
         process: &UNUSED_PROCESS,
@@ -948,4 +959,34 @@ impl sdk::generated::events::Provide for UnusedEvents {
     ) -> Result<sdk::generated::events::EventPage, Refusal> {
         panic!("the events provider was reached by {caller}");
     }
+}
+
+#[test]
+fn a_plugin_without_folders_read_is_refused() {
+    let grants = Grants::new(&[
+        ("blind", Tier::T2, &["folders.write"]),
+        ("sighted", Tier::T2, &["folders.read"]),
+    ])
+    .expect("the table builds");
+    let refusals = RecordingRefusals::default();
+    let gateway = Gateway::new(&grants, &refusals, &AllOn);
+    let providers = Providers::NONE;
+    let files = |plugin: &'static str| {
+        sdk::generated::folders::files(&Bound::new(gateway.bind(plugin), &providers), "id".into())
+            .map(drop)
+    };
+
+    assert_eq!(
+        files("blind"),
+        Err(Refusal::NotGranted {
+            capability: "folders.files",
+            needs: "folders.read",
+        })
+    );
+    assert_eq!(
+        files("sighted"),
+        Err(Refusal::Failed {
+            code: "cap_provider_absent".to_owned(),
+        })
+    );
 }

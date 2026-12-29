@@ -82,6 +82,8 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["id" "Plugin", "sha256" "Fingerprint"];
     "app_settings.unlock_essential" "Change the lock on essential plugins"
         "Decides whether the plugins the app needs can be turned off." ["on" "Turning them off"];
+    "folders.keep_found" "Copy skills from your other coding tools"
+        "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "github.clone" "Clone a GitHub repository"
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
