@@ -312,6 +312,8 @@ export const CAPABILITIES: readonly Capability[] = [
   model_store.SET_RESET,
   model_store.LIMIT_READS,
   model_store.ASK_LIMITS,
+  model_store.RESETS,
+  model_store.REQUEST_RESET,
   net.REQUEST,
   process.INSTALL,
   programs.FIND,

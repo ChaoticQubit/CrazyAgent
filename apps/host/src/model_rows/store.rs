@@ -3,7 +3,7 @@ use rusqlite::{OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::model_store::{
     self, LimitReadRow, LimitReadRows, LocalReply, ModelSumRows, ModelSums, NewAccount, PlanRow,
-    PlanRows, PoolRow, PoolRows, Setting, Settings, StoredAccount,
+    PlanRows, PoolRow, PoolRows, ResetRows, Setting, Settings, StoredAccount,
 };
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
@@ -99,6 +99,7 @@ impl model_store::Provide for ModelRows<'_> {
         self.db
             .execute("DELETE FROM model_limit_reads WHERE account=?1", [account])
             .map_err(failed)?;
+        crate::limits::spend::forget(self.db, account).map_err(failed)?;
         self.db
             .execute("DELETE FROM model_signed_out WHERE account=?1", [account])
             .map_err(failed)?;
@@ -236,6 +237,24 @@ impl model_store::Provide for ModelRows<'_> {
             )
             .map(|_| ())
             .map_err(failed)
+    }
+
+    fn resets(&self, caller: &'static str) -> Result<ResetRows, Refusal> {
+        Self::admit(caller)?;
+        Ok(ResetRows {
+            items: crate::limits::spend::rows(self.db).map_err(failed)?,
+        })
+    }
+
+    fn request_reset(
+        &self,
+        caller: &'static str,
+        account: u64,
+        how: String,
+    ) -> Result<(), Refusal> {
+        Self::admit(caller)?;
+        crate::limits::spend::request(self.db, signed(account)?, &how, self.now_ms)
+            .map_err(rejected)
     }
 
     fn set_reset(

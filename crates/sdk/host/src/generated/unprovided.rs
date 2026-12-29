@@ -837,6 +837,22 @@ impl model_store::Provide for Unprovided {
     fn ask_limits(&self, _caller: &'static str) -> Result<(), Refusal> {
         Err(unprovided())
     }
+
+    fn resets(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model_store::ResetRows, Refusal> {
+        Err(unprovided())
+    }
+
+    fn request_reset(
+        &self,
+        _caller: &'static str,
+        _account: u64,
+        _how: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl net::Provide for Unprovided {

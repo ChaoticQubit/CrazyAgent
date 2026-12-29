@@ -76,6 +76,19 @@ CREATE TABLE IF NOT EXISTS model_limit_reads (
     account INTEGER PRIMARY KEY, read_ms INTEGER, tried_ms INTEGER,
     next_ms INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS model_reset_counts (
+    account INTEGER PRIMARY KEY, count INTEGER NOT NULL, expires_ms INTEGER,
+    read_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_reset_spends (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, account INTEGER NOT NULL, key TEXT NOT NULL,
+    origin TEXT NOT NULL CHECK(origin IN ('confirmed','one_click','auto')),
+    state TEXT NOT NULL CHECK(state IN ('queued','sent','unknown','settled')),
+    tries INTEGER NOT NULL DEFAULT 0, held INTEGER, outcome TEXT,
+    requested_ms INTEGER NOT NULL, sent_ms INTEGER, settled_ms INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS model_reset_spends_open
+    ON model_reset_spends(account) WHERE state<>'settled';
 CREATE TABLE IF NOT EXISTS model_key_steps (
     account INTEGER PRIMARY KEY, step TEXT NOT NULL CHECK(step IN ('save','forget'))
 );
@@ -228,6 +241,7 @@ pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> Result<
             [account],
         )
         .map_err(failed)?;
+        crate::limits::spend::forget_count(&tx, account).map_err(failed)?;
         tx.execute(
             "INSERT OR IGNORE INTO model_signed_out SELECT seq FROM model_accounts
              WHERE seq=?1 AND signed_in=1 AND method='subscription'",

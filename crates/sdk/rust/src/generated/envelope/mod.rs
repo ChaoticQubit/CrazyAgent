@@ -1513,6 +1513,21 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model_store::AskLimitsOutput::from),
             )
         }
+        "model_store.resets" => {
+            crate::wire::call_input::<model_store::ResetsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_resets()
+                    .map(model_store::ResetsOutput::from),
+            )
+        }
+        "model_store.request_reset" => {
+            let (p0, p1) =
+                crate::wire::call_input::<model_store::RequestResetInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_request_reset(p0, p1)
+                    .map(model_store::RequestResetOutput::from),
+            )
+        }
         "net.request" => {
             let (p0,) = crate::wire::call_input::<net::RequestInput>(input)?.into_parts();
             crate::wire::call_output(host.net_request(p0).map(net::RequestOutput::from))
@@ -2283,6 +2298,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.set_reset" => Some(&super::model_store::SET_RESET),
         "model_store.limit_reads" => Some(&super::model_store::LIMIT_READS),
         "model_store.ask_limits" => Some(&super::model_store::ASK_LIMITS),
+        "model_store.resets" => Some(&super::model_store::RESETS),
+        "model_store.request_reset" => Some(&super::model_store::REQUEST_RESET),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),

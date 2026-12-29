@@ -1290,6 +1290,16 @@ pub trait Host {
     /// Calls model_store.ask_limits (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_store_ask_limits(&self) -> Result<(), Refusal>;
 
+    /// Calls model_store.resets (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_resets(&self) -> Result<model_store::ResetRows, Refusal>;
+
+    /// Calls model_store.request_reset (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_request_reset(
+        &self,
+        account: u64,
+        how: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
 

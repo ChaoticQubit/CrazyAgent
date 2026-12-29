@@ -7248,6 +7248,38 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model_store.resets (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_resets(&self) -> Result<sdk::generated::model_store::ResetRows, Refusal> {
+        self.caller.call(
+            &model_store::RESETS,
+            (),
+            |_| model_store::check_resets_input(),
+            |_| self.providers.model_store.resets(self.caller.plugin()),
+            model_store::check_resets_output,
+        )
+    }
+
+    /// Calls model_store.request_reset (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_request_reset(
+        &self,
+        account: u64,
+        how: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &model_store::REQUEST_RESET,
+            (account, how),
+            |(account, how)| model_store::check_request_reset_input(account, how),
+            |(account, how)| {
+                self.providers
+                    .model_store
+                    .request_reset(self.caller.plugin(), account, how)
+            },
+            model_store::check_request_reset_output,
+        )
+    }
+
     /// Calls net.request (net.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(

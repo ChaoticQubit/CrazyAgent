@@ -14,6 +14,7 @@ use kernel_security::secret::sized;
 use kernel_storage::StorageError;
 use rusqlite::{Connection, TransactionBehavior, params};
 use sdk::generated::model::{self, ModelChanged};
+use sdk::generated::model_store::ResetRow;
 use serde_json::Value;
 
 use crate::agents::{STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in};
@@ -24,6 +25,7 @@ use crate::store;
 use crate::switches::HostSwitches;
 use crate::workflow_host;
 
+pub(crate) mod spend;
 #[cfg(test)]
 mod tests;
 
@@ -92,16 +94,21 @@ struct Window {
     resets_at_ms: Option<u64>,
 }
 
-/// The windows of one reply, at least one of them named.
+/// The windows of one reply, at least one of them named, and its free resets.
 #[derive(Debug, PartialEq)]
 struct Usage {
     five_hour: Option<Window>,
     weekly: Option<Window>,
+    resets: Option<spend::Resets>,
 }
 
 impl Usage {
     fn named(five_hour: Option<Window>, weekly: Option<Window>) -> Option<Self> {
-        (five_hour.is_some() || weekly.is_some()).then_some(Self { five_hour, weekly })
+        (five_hour.is_some() || weekly.is_some()).then_some(Self {
+            five_hour,
+            weekly,
+            resets: None,
+        })
     }
 }
 
@@ -241,7 +248,10 @@ fn parse_codex(body: &[u8], now_ms: u64) -> Option<Usage> {
             _ => return None,
         }
     }
-    Usage::named(five_hour, weekly)
+    Usage::named(five_hour, weekly).map(|usage| Usage {
+        resets: spend::codex_resets(&value),
+        ..usage
+    })
 }
 
 /// The curl command of one ask: no `.curlrc`, no redirect, one scheme, bounded time, an
@@ -331,8 +341,8 @@ fn now_ms() -> u64 {
 
 /// Stores what one ask got and when, for an account still signed in. A reading fills the polled
 /// windows and the windows the page shows, and takes the place of a manual reset time that
-/// has passed; a failure stores only its code and the time of the try. Inputs: a writing connection, the account,
-/// the outcome and the time.
+/// has passed; a failure stores only its code and the time of the try. Inputs: a writing
+/// connection, the account, the outcome, when it was asked and the time.
 ///
 /// # Errors
 ///
@@ -341,6 +351,7 @@ fn keep(
     db: &mut Connection,
     account: i64,
     outcome: &Result<Usage, &'static str>,
+    asked_ms: u64,
     now_ms: u64,
 ) -> Result<(), StorageError> {
     let failed = |_: rusqlite::Error| StorageError("host_limits_store".to_owned());
@@ -406,6 +417,7 @@ fn keep(
     if held == 0 {
         return Ok(());
     }
+    spend::keep(&tx, account, usage.resets, asked_ms).map_err(failed)?;
     let windows = [
         (Span::FiveHour, usage.five_hour, "five_reset_override"),
         (Span::Week, usage.weekly, "week_reset_override"),
@@ -446,17 +458,53 @@ impl Source {
         };
         let number = u64::try_from(account).unwrap_or_default();
         let home = sign_in_home(&self.state_root, harness, number);
+        let asked_ms = now_ms();
         let outcome = usage_sign_in(&home, codex, self.record)
-            .and_then(|sign_in| ask(&self.endpoints, provider, &sign_in, now_ms()));
+            .and_then(|sign_in| ask(&self.endpoints, provider, &sign_in, asked_ms));
         if self.serving.is_on() {
             let kept = store::open(&self.state_root)
                 .map_err(|_| ())
-                .and_then(|mut db| keep(&mut db, account, &outcome, now_ms()).map_err(|_| ()));
+                .and_then(|mut db| {
+                    keep(&mut db, account, &outcome, asked_ms, now_ms()).map_err(|_| ())
+                });
             if kept.is_err() {
                 eprintln!("host_limits_not_kept");
             }
         }
         outcome.err()
+    }
+
+    /// Sends one waiting reset attempt, holding no store connection while the request is out.
+    /// Input: the attempt.
+    fn spend(&self, id: i64) {
+        if self.send(id).is_none() {
+            eprintln!("host_spend_not_kept");
+        }
+    }
+
+    fn send(&self, id: i64) -> Option<()> {
+        let db = store::open(&self.state_root).ok()?;
+        let Some(account) = spend::waiting(&db, id).ok()? else {
+            return Some(());
+        };
+        drop(db);
+        let number = u64::try_from(account).ok()?;
+        let home = sign_in_home(&self.state_root, "codex", number);
+        let sign_in = usage_sign_in(&home, true, self.record);
+        if !self.serving.is_on() {
+            return Some(());
+        }
+        let mut db = store::open(&self.state_root).ok()?;
+        let Ok(sign_in) = sign_in else {
+            return spend::not_signed_in(&mut db, id, now_ms()).ok();
+        };
+        let Some(claimed) = spend::claim(&mut db, id, now_ms()).ok()? else {
+            return Some(());
+        };
+        drop(db);
+        let answer = spend::consume(&self.endpoints, &sign_in, &claimed);
+        let mut db = store::open(&self.state_root).ok()?;
+        spend::record(&mut db, account, id, &claimed, answer).ok()
     }
 }
 
@@ -522,9 +570,9 @@ impl Schedule {
     }
 }
 
-/// Every account's window readings, the sums of all recorded usage and each account's last
-/// try with its code, for telling whether one changed.
-type Seen = (Readings, [f64; 6], Tries);
+/// Every account's window readings, the sums of all recorded usage, each account's last
+/// try with its code and each account's resets, for telling whether one changed.
+type Seen = (Readings, [f64; 6], Tries, Vec<ResetRow>);
 
 /// Each account's last try and its failure's code.
 type Tries = Vec<(i64, Option<i64>, Option<String>)>;
@@ -547,7 +595,7 @@ fn shown(db: &Connection) -> rusqlite::Result<Seen> {
             Ok(sums)
         },
     )?;
-    Ok((readings(db)?, usage, tries(db)?))
+    Ok((readings(db)?, usage, tries(db)?, spend::rows(db)?))
 }
 
 /// Reads each account's last try. Input: a reading connection. Output: them.
@@ -649,6 +697,7 @@ struct Poller {
     schedule: Schedule,
     seen: Seen,
     done: (Sender<Answer>, Receiver<Answer>),
+    spending: Option<JoinHandle<()>>,
 }
 
 /// An ask that ended: the account and its failure's code.
@@ -661,6 +710,7 @@ impl Poller {
         const CLOSED: &str = "host_limits_store";
         let writer = store::open(&source.state_root).map_err(|_| CLOSED)?;
         let reader = store::reader(&source.state_root).map_err(|_| CLOSED)?;
+        spend::recover(&writer, now_ms()).map_err(|_| CLOSED)?;
         let seen = shown(&reader).map_err(|_| CLOSED)?;
         Ok(Self {
             switches: HostSwitches::load(&writer),
@@ -670,6 +720,7 @@ impl Poller {
             schedule: Schedule::default(),
             seen,
             done: channel(),
+            spending: None,
         })
     }
 
@@ -694,6 +745,24 @@ impl Poller {
             Ok(()) => self.seen = now,
             Err(refusal) => eprintln!("host_limits_not_told {refusal:?}"),
         }
+    }
+
+    /// Starts the oldest waiting reset attempt on a thread of its own, one at a time. Output:
+    /// that thread's handle when one started.
+    fn send_next(&mut self) -> Option<JoinHandle<()>> {
+        if self
+            .spending
+            .as_ref()
+            .is_some_and(|sent| !sent.is_finished())
+        {
+            return None;
+        }
+        let id = spend::queued(&self.reader).ok()??;
+        let source = Arc::clone(&self.source);
+        std::thread::Builder::new()
+            .name("host-reset-spend".to_owned())
+            .spawn(move || source.spend(id))
+            .ok()
     }
 
     /// One look: takes in the asks that ended, tells of a change and starts at most
@@ -749,6 +818,9 @@ fn run(mut poller: Poller, start: Duration, every: Duration) {
     let started = Instant::now();
     let mut wait = start;
     while serving.wait(wait) {
+        if let Some(sent) = poller.send_next() {
+            poller.spending = Some(sent);
+        }
         drop(poller.step(started.elapsed()));
         wait = every;
     }
