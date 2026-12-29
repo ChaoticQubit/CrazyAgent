@@ -477,3 +477,20 @@ test("a chosen file that is gone is read again until it is fixed", async () => {
   listed = ok([harness("claude-code")]);
   assert.ok(!texts(await draw(plugin)).some((text) => text.includes("you chose")));
 });
+
+test("a refused read of the untyped task is asked again until it answers", async () => {
+  const running = only({ ...agent("ag-1", "running"), terminal: true });
+  let given = refused("host_store_busy");
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.given": () => given, "agent_desk.list": running }));
+  await plugin.render({ page: "agents", target });
+  await plugin.act("pick:ag-1");
+  const drawn = () => plugin.render({ page: "agents", target });
+  const noted = (reply) => reply.page.nodes.some((node) => node.component.id === "untyped.ag-1");
+  const unread = await drawn();
+  assert.equal(noted(unread), false);
+  assert.ok(unread.kinds.includes("clock.Tick"), JSON.stringify(unread.kinds));
+  given = ok({ chunks: [], more: false, unsent: true });
+  const read = await drawn();
+  assert.equal(noted(read), true);
+  assert.ok(!read.kinds.includes("clock.Tick"), JSON.stringify(read.kinds));
+});

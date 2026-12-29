@@ -138,12 +138,13 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
     ...work.map((agent) => agentRow(agent, drawn, now)),
   ];
+  const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
-    ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
+    ...(note ?? []),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
     ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
@@ -160,7 +161,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 

@@ -168,3 +168,24 @@ test("after an uncertain act the page draws again from the next pull that reache
   await env.timers.fire(PULL_MS);
   assert.equal(rendersOf(alpha), 2);
 });
+
+test("news a sibling page reads while a page is first drawing draws that page again", () => {
+  const { workers, frame } = setup({
+    places: place({}, { slot: "nav", page: "two" }), hash: "#/home", timers: { set: () => 1, clear() {} },
+  });
+  const [first, second] = workers;
+  first.reply({ ...page("Known"), kinds: ["runs"] });
+  frame.feed(["runs"]);
+  assert.equal(rendersOf(second), 1);
+  second.reply({ ...page("Late"), kinds: ["runs"] });
+  assert.equal(rendersOf(second), 2);
+  second.reply({ ...page("Late"), kinds: ["runs"] });
+  assert.equal(rendersOf(second), 2);
+});
+
+test("news a page does not name costs it no further draw", () => {
+  const { workers, frame } = setup({ places: place({}), hash: "#/home", timers: { set: () => 1, clear() {} } });
+  frame.feed(["other"]);
+  workers[0].reply({ ...page("Late"), kinds: ["runs"] });
+  assert.equal(rendersOf(workers[0]), 1);
+});

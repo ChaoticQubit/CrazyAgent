@@ -1194,10 +1194,11 @@ async function placeOf(host      , place       , read                         , 
   return stack(top, box(handle, agent === undefined ? SESSION_TASK : named(agent.task)));
 }
 
-async function untyped(host      , agent                   )                  {
+async function untyped(host      , agent                   )                         {
   if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
   const read = await given(host, agent.id);
-  if (!read.ok || !read.value.unsent) return [];
+  if (!read.ok) return null;
+  if (!read.value.unsent) return [];
   return [stack(
     el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed: copy it into the terminal.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
@@ -2361,12 +2362,13 @@ async function agentsPage(host      , project        )                       {
     ...(session === undefined ? (page.desktop ? [sessionRow(own)] : []) : [agentRow(session, drawn, now)]),
     ...work.map((agent) => agentRow(agent, drawn, now)),
   ];
+  const note = shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown);
   const beside = stack(
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
-    ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
+    ...(note ?? []),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
     ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
@@ -2383,7 +2385,7 @@ async function agentsPage(host      , project        )                       {
   const body = page.desktop
     ? el({ kind: "split", direction: "row", ratio: TERMINAL_SHARE, fill: true }, ...place, beside)
     : stack(...place, beside);
-  return reply(stack(body, ...over), growing || waits ? [...KINDS, TICK] : KINDS,
+  return reply(stack(body, ...over), growing || waits || note === null ? [...KINDS, TICK] : KINDS,
     { keep: JSON.stringify([page.picked, ...page.typed]) });
 }
 
