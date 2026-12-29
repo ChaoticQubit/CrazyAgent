@@ -1,6 +1,8 @@
 use super::*;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use kernel_storage::fs_home::home;
 
@@ -11,8 +13,17 @@ use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
 use crate::switches::HostSwitches;
 
-/// A stand-in editor that listens on its `--port` and does nothing else.
-const STAND_IN: &str = "#!/usr/bin/perl\nuse IO::Socket::INET;\nmy %a; $a{$ARGV[$_]} = $ARGV[$_+1] for 0..$#ARGV-1;\nmy $s = IO::Socket::INET->new(LocalAddr=>'127.0.0.1', LocalPort=>$a{'--port'}, Listen=>8) or die;\nalarm 60;\n1 while $s->accept;\n";
+/// A stand-in editor that writes its access level into its data folder, waits while a file
+/// named `hold` is there and then listens on its `--port`.
+const STAND_IN: &str = r#"#!/usr/bin/perl
+use IO::Socket::INET;
+my %a; $a{$ARGV[$_]} = $ARGV[$_+1] for 0..$#ARGV-1;
+alarm 60;
+open(my $out, '>', 'level') or die; print $out $ENV{CRAZYAGENT_IDE_ACCESS}; close $out;
+select(undef, undef, undef, 0.02) while -e 'hold';
+my $s = IO::Socket::INET->new(LocalAddr=>'127.0.0.1', LocalPort=>$a{'--port'}, Listen=>8) or die;
+1 while $s->accept;
+"#;
 
 struct Rig {
     _state: tempfile::TempDir,
@@ -58,8 +69,9 @@ fn rig() -> Rig {
 }
 
 fn call(dispatch: &Dispatch, plugin: &'static str, capability: &str, input: &Value) -> Value {
-    let confirmed = capability
-        .starts_with("project_policy.save")
+    let owned = ["project_policy.save", "projects.remove"];
+    let confirmed = owned
+        .contains(&capability)
         .then(|| owner_confirmed(capability));
     let input = input.to_string();
     let reply = dispatch.call(plugin, Phase::Act, capability, input.as_bytes(), confirmed);
@@ -84,6 +96,17 @@ impl Rig {
             }),
         );
         assert!(saved["output"].is_string(), "{saved}");
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.state.join("ide/project").join(&self.project)
+    }
+
+    fn started_at(&self, level: &str) -> bool {
+        crate::poll_support::poll_until(Instant::now() + Duration::from_secs(20), || {
+            fs::read_to_string(self.folder().join("server-data/level"))
+                .is_ok_and(|found| found == level)
+        })
     }
 
     fn install(&self) {
@@ -115,7 +138,7 @@ fn the_owner_opens_touches_and_stops_a_projects_editor() {
     let opened = rig.ask("open");
     let port = opened["webview_port"].as_u64().unwrap();
     assert_eq!(opened["address"], format!("http://127.0.0.1:{port}"));
-    let folder = rig.state.join("ide/project").join(&rig.project);
+    let folder = rig.folder();
     assert_eq!(opened["token_file"], json!(folder.join("token")));
     assert_eq!(
         opened["workspace"],
@@ -135,16 +158,41 @@ fn saving_another_access_level_stops_the_running_editor() {
     rig.install();
     rig.save("sandboxed", "1");
     assert!(rig.ask("open")["address"].is_string());
-    let token = rig
-        .state
-        .join("ide/project")
-        .join(&rig.project)
-        .join("token");
+    let token = rig.folder().join("token");
     rig.save("sandboxed", "2");
     assert!(token.exists(), "an equal save leaves it running");
     rig.save("own_branch", "3");
     assert!(!token.exists());
     assert_eq!(rig.ask("state")["running"], json!(false));
+}
+
+#[test]
+fn a_save_during_a_start_answers_at_once_and_the_editor_comes_up_at_the_new_level() {
+    let rig = rig();
+    rig.install();
+    rig.save("sandboxed", "1");
+    let hold = rig.folder().join("server-data/hold");
+    fs::create_dir_all(hold.parent().unwrap()).unwrap();
+    fs::write(&hold, "").unwrap();
+    std::thread::scope(|threads| {
+        let opening = threads.spawn(|| rig.ask("open"));
+        let first = rig.started_at("sandboxed");
+        let (tell, told) = mpsc::channel();
+        let saving = &rig;
+        threads.spawn(move || {
+            saving.save("own_branch", "2");
+            let _ = tell.send(());
+        });
+        let answered = told.recv_timeout(Duration::from_secs(5));
+        let second = answered.is_ok() && rig.started_at("own_branch");
+        fs::remove_file(&hold).unwrap();
+        let opened = opening.join().unwrap();
+        assert!(first);
+        assert_eq!(answered, Ok(()), "the save waited for the start");
+        assert!(second, "the start went on at the old level");
+        assert!(opened["address"].is_string(), "{opened}");
+    });
+    assert_eq!(rig.ask("touch"), json!({"running": true}));
 }
 
 #[test]
@@ -162,16 +210,69 @@ fn only_the_accounts_default_state_root_is_fetched_for_unasked() {
     }
 }
 
-#[test]
-fn a_host_on_a_test_root_starts_no_download() {
-    let held = tempfile::tempdir().unwrap();
-    let pin = Pin {
+/// A pin whose download fails at once.
+fn missing() -> Pin {
+    Pin {
         version: "1.0.0".into(),
         url: "file:///nonexistent".into(),
         sha256: "0".repeat(64),
         bytes: 1,
-    };
-    let host = EditorHost::with(held.path(), Ok(pin.clone()), Timing::default());
+    }
+}
+
+#[test]
+fn a_host_on_a_test_root_starts_no_download() {
+    let held = tempfile::tempdir().unwrap();
+    let host = EditorHost::with(held.path(), Ok(missing()), Timing::default());
     assert!(!host.at_start());
-    assert_eq!(host.builds.state(&pin), State::Missing);
+    assert_eq!(host.builds.state(&missing()), State::Missing);
+}
+
+#[test]
+fn the_accounts_own_root_is_fetched_for_unasked_but_not_again_after_a_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home
+        .path()
+        .join("Library/Application Support/CrazyAgent/host");
+    fs::create_dir_all(&root).unwrap();
+    let host = EditorHost::with(&root, Ok(missing()), Timing::default());
+    assert!(!host.start_of(None));
+    assert!(host.start_of(Some(home.path())));
+    let failed = State::Failed {
+        code: "editor_build_download_failed".into(),
+    };
+    assert!(crate::poll_support::poll_until(
+        Instant::now() + Duration::from_secs(10),
+        || host.builds.state(&missing()) == failed
+    ));
+    assert!(!host.start_of(Some(home.path())));
+}
+
+#[test]
+fn nothing_is_fetched_where_no_editor_can_start() {
+    let held = tempfile::tempdir().unwrap();
+    let host = EditorHost::with(held.path(), pin_where(false), Timing::default());
+    let reply = host.serve(None, json!({"do": "fetch"}));
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(reply, json!({"refused": "editor_platform_unqualified"}));
+    assert_eq!(fs::read_dir(held.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn removing_a_project_stops_its_editor() {
+    let rig = rig();
+    rig.install();
+    rig.save("sandboxed", "1");
+    assert!(rig.ask("open")["address"].is_string());
+    let token = rig.folder().join("token");
+    assert!(token.exists());
+    let removed = call(
+        &rig.dispatch,
+        "project-ui",
+        "projects.remove",
+        &json!({"project": rig.project}),
+    );
+    assert!(removed["output"].is_boolean(), "{removed}");
+    assert!(!token.exists());
+    assert_eq!(rig.ask("open")["address"], Value::Null);
 }

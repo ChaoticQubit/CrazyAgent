@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Ipv4Addr;
@@ -6,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use kernel_sandbox::editor::{self, Grants};
@@ -42,6 +43,11 @@ pub const STOP_UNCONFIRMED: &str = "editor_stop_unconfirmed";
 
 const STATE: &str = "editor_state_unavailable";
 const START: &str = "editor_server_start_failed";
+const CLOSED: &str = "editor_closed";
+const STOPPED: &str = "editor_stopped";
+const CHANGED: &str = "editor_access_changed";
+/// How often one open follows a policy that keeps changing under it.
+const CHANGES_MAX: usize = 16;
 
 /// What a project's saved policy says about its editor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,26 +63,39 @@ pub struct Policy {
 }
 
 impl Policy {
-    /// Whether a server started under this policy still honours `saved`: the same level, the
-    /// same network where the level reads it, and below Full access the same switches.
-    fn holds(self, saved: Self) -> bool {
-        self.access == saved.access
-            && (saved.access != AgentAccess::OwnBranch || self.network == saved.network)
-            && (saved.access == AgentAccess::Full
-                || (self.hooks == saved.hooks && self.agent_files == saved.agent_files))
+    /// The parts of a policy a running server was built on: its network matters only on an
+    /// Own branch, and the two switches only while a sandbox holds it.
+    fn binding(
+        self,
+    ) -> (
+        AgentAccess,
+        Option<AgentNetwork>,
+        Option<(bool, IdeAgentFiles)>,
+    ) {
+        let branch = self.access == AgentAccess::OwnBranch;
+        let confined = self.access != AgentAccess::Full;
+        (
+            self.access,
+            branch.then_some(self.network),
+            confined.then_some((self.hooks, self.agent_files)),
+        )
     }
 }
+
+/// Reads a project's policy and canonical folder from the host's records as they are when it
+/// is called. Output: none for a project that is gone or cannot be read.
+pub type Saved<'a> = &'a dyn Fn() -> Option<(Policy, PathBuf)>;
 
 /// What one editor is started from, all of it the host's own records.
 #[derive(Debug, Clone)]
 pub struct Launch {
     /// The project's id.
     pub project: String,
-    /// The project's canonical folder.
+    /// The project's canonical folder, as [`Servers::open`] last read it.
     pub root: PathBuf,
     /// The installed build's folder.
     pub build: PathBuf,
-    /// The saved policy.
+    /// The saved policy, as [`Servers::open`] last read it.
     pub policy: Policy,
     /// The agents whose worktrees the workspace lists, newest first.
     pub agents: Vec<Section>,
@@ -136,7 +155,85 @@ struct Running {
     grace: Duration,
 }
 
-type Slot = Arc<Mutex<Option<Running>>>;
+/// Where one project's editor stands.
+#[derive(Default)]
+enum Stage {
+    /// None runs.
+    #[default]
+    Idle,
+    /// One open owns the editor, to start it or to check the running one, and looks here for
+    /// what others ask of it.
+    Opening(Asked),
+    /// One runs.
+    Running(Box<Running>),
+    /// One is being ended.
+    Ending,
+}
+
+/// What others ask of an open that is under way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Nothing,
+    /// Read the saved policy again.
+    Reread,
+    /// End it.
+    Stop,
+}
+
+/// One project's editor. The lock is held to look or to move on, never during a start or a
+/// stop, so nobody waits here for those unless it asks to.
+#[derive(Default)]
+struct Slot {
+    stage: Mutex<Stage>,
+    moved: Condvar,
+}
+
+impl Slot {
+    /// Waits until no open or stop is under way. Input: whether to ask an open to end.
+    fn settled(&self, stop: bool) -> MutexGuard<'_, Stage> {
+        let under_way = |stage: &mut Stage| match stage {
+            Stage::Opening(asked) => {
+                if stop {
+                    *asked = Asked::Stop;
+                }
+                true
+            }
+            Stage::Ending => true,
+            Stage::Idle | Stage::Running(_) => false,
+        };
+        self.moved
+            .wait_while(locked(&self.stage), under_way)
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What a stop could not end.
+#[derive(Debug)]
+struct Left {
+    /// Processes known by their own id.
+    processes: Vec<Pid>,
+    /// The server's group, when it still had a member.
+    group: Option<Pid>,
+    /// Whether the sandbox was not confirmed empty, which nothing can confirm later.
+    sandbox: bool,
+}
+
+impl Left {
+    /// Whether any of it may still be there.
+    fn remains(&self) -> bool {
+        self.sandbox
+            || self.processes.iter().any(|pid| there(*pid))
+            || self.group.is_some_and(group_there)
+    }
+}
+
+fn there(process: Pid) -> bool {
+    rustix::process::test_kill_process(process).is_ok()
+}
+
+fn group_there(group: Pid) -> bool {
+    rustix::process::test_kill_process_group(group).is_ok()
+}
 
 /// The editors of one host: at most one per project, each behind its own proxy, stopped
 /// when idle, when its policy changes and when the host ends.
@@ -144,19 +241,79 @@ pub struct Servers {
     state: PathBuf,
     hooks: &'static ProfileHooks,
     timing: Timing,
-    slots: Mutex<HashMap<String, Slot>>,
-    unconfirmed: Mutex<HashSet<String>>,
+    slots: Mutex<HashMap<String, Arc<Slot>>>,
+    /// The projects whose editor runs or is being started or ended.
+    seats: Mutex<BTreeSet<String>>,
+    left: Mutex<HashMap<String, Vec<Left>>>,
     watching: AtomicBool,
     closed: AtomicBool,
 }
 
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// One open's hold on its project's editor, which leaves the slot idle and the seat free
+/// unless the open ends with a running editor.
+struct Opening<'a> {
+    servers: &'a Servers,
+    project: &'a str,
+    slot: &'a Slot,
+    finished: Cell<bool>,
 }
 
-/// Whether a project's editor runs or is being started or stopped.
-fn busy(slot: &Slot) -> bool {
-    slot.try_lock().map_or(true, |held| held.is_some())
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        if !self.finished.get() {
+            let mut stage = locked(&self.slot.stage);
+            self.servers.vacate(self.project, self.slot, &mut stage);
+        }
+    }
+}
+
+impl Opening<'_> {
+    /// What was asked since the last call; a stop stays asked.
+    fn asked(&self) -> Asked {
+        match &mut *locked(&self.slot.stage) {
+            Stage::Opening(Asked::Reread) if self.servers.is_closed() => Asked::Stop,
+            Stage::Opening(asked @ Asked::Reread) => {
+                *asked = Asked::Nothing;
+                Asked::Reread
+            }
+            Stage::Opening(Asked::Nothing) if !self.servers.is_closed() => Asked::Nothing,
+            _ => Asked::Stop,
+        }
+    }
+
+    /// Why a start under way must not go on. Inputs: what it was started from and the
+    /// records.
+    fn against(&self, launch: &Launch, saved: Saved<'_>) -> Option<&'static str> {
+        match self.asked() {
+            Asked::Nothing => None,
+            Asked::Stop => Some(self.servers.stop_code()),
+            Asked::Reread => {
+                let same = saved().is_some_and(|(policy, root)| {
+                    root == launch.root && policy.binding() == launch.policy.binding()
+                });
+                (!same).then_some(CHANGED)
+            }
+        }
+    }
+
+    /// Leaves the slot with a running editor unless something was asked meanwhile. Output:
+    /// the editor back in that case.
+    fn finish(&self, mut running: Box<Running>) -> Result<Info, Box<Running>> {
+        let mut stage = locked(&self.slot.stage);
+        if !matches!(*stage, Stage::Opening(Asked::Nothing)) || self.servers.is_closed() {
+            return Err(running);
+        }
+        self.finished.set(true);
+        running.touched = Instant::now();
+        let info = running.info.clone();
+        *stage = Stage::Running(running);
+        self.slot.moved.notify_all();
+        Ok(info)
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Servers {
@@ -168,7 +325,8 @@ impl Servers {
             hooks,
             timing,
             slots: Mutex::default(),
-            unconfirmed: Mutex::default(),
+            seats: Mutex::default(),
+            left: Mutex::default(),
             watching: AtomicBool::new(false),
             closed: AtomicBool::new(false),
         }
@@ -187,65 +345,121 @@ impl Servers {
         Ok(state.join("ide").join("project").join(project))
     }
 
-    fn slot(&self, project: &str) -> Slot {
-        Arc::clone(locked(&self.slots).entry(project.to_owned()).or_default())
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
-    fn all(&self) -> Vec<(String, Slot)> {
-        locked(&self.slots)
+    fn all(&self) -> Vec<(String, Arc<Slot>)> {
+        let slots = locked(&self.slots);
+        slots
             .iter()
             .map(|(project, slot)| (project.clone(), Arc::clone(slot)))
             .collect()
     }
 
-    /// Opens a project's editor: the running one while it honours the launch's policy and
-    /// folder, else a new one. Returns once the server listens on loopback and no other
-    /// process holds its port.
+    /// Takes a project's editor for one open, once no other open or stop has it, and a seat
+    /// for it. Output: the hold, with the editor that runs.
+    fn take<'a>(
+        &'a self,
+        project: &'a str,
+        slot: &'a Slot,
+    ) -> Result<(Opening<'a>, Option<Box<Running>>), &'static str> {
+        let mut stage = slot.settled(false);
+        let mut seats = locked(&self.seats);
+        if !seats.contains(project) && seats.len() >= SERVERS_MAX {
+            return Err("editor_servers_full");
+        }
+        seats.insert(project.to_owned());
+        drop(seats);
+        let running = match std::mem::replace(&mut *stage, Stage::Opening(Asked::Nothing)) {
+            Stage::Running(running) => Some(running),
+            _ => None,
+        };
+        drop(stage);
+        let opening = Opening {
+            servers: self,
+            project,
+            slot,
+            finished: Cell::new(false),
+        };
+        Ok((opening, running))
+    }
+
+    /// Leaves a slot idle and its seat free. Inputs: the project, its slot and its held
+    /// stage.
+    fn vacate(&self, project: &str, slot: &Slot, stage: &mut Stage) {
+        *stage = Stage::Idle;
+        locked(&self.seats).remove(project);
+        slot.moved.notify_all();
+    }
+
+    /// Opens a project's editor: the running one while it honours the saved policy and
+    /// folder, else a new one. A policy or folder saved while it opens is followed before
+    /// this returns. Returns once the server listens on loopback and no other process holds
+    /// its port. Inputs: the launch, whose policy and folder are read again through `saved`
+    /// after every other open and stop of this project is done.
     ///
     /// # Errors
     ///
     /// A fixed `editor_*` code, on which nothing is left running.
-    pub fn open(self: &Arc<Self>, launch: &Launch) -> Result<Info, &'static str> {
+    pub fn open(self: &Arc<Self>, launch: &Launch, saved: Saved<'_>) -> Result<Info, &'static str> {
         let folder = self.folder(&launch.project)?;
         if !editor::qualified() {
             return Err("editor_platform_unqualified");
         }
-        let running = self
-            .all()
-            .iter()
-            .filter(|(project, slot)| *project != launch.project && busy(slot))
-            .count();
-        if running >= SERVERS_MAX {
-            return Err("editor_servers_full");
+        let slot = {
+            let mut slots = locked(&self.slots);
+            Arc::clone(slots.entry(launch.project.clone()).or_default())
+        };
+        let (opening, mut held) = self.take(&launch.project, &slot)?;
+        let mut launch = launch.clone();
+        for _ in 0..CHANGES_MAX {
+            let now = match opening.asked() {
+                Asked::Stop => Err(self.stop_code()),
+                Asked::Nothing | Asked::Reread => saved().ok_or("editor_project_unreadable"),
+            };
+            if let Ok((policy, root)) = &now {
+                (launch.policy, launch.root) = (*policy, root.clone());
+            }
+            let kept = held.take_if(|running| {
+                now.is_ok()
+                    && running.honours(launch.policy, &launch.root)
+                    && workspace::write(&folder, &launch.root, &launch.agents).is_ok()
+            });
+            if let Some(running) = held.take() {
+                self.ended(&launch.project, running.stop())?;
+            }
+            now?;
+            let running = match kept {
+                Some(running) => Ok(running),
+                None => self.start(&launch, &folder, &|| opening.against(&launch, saved)),
+            };
+            match running.map(|running| opening.finish(running)) {
+                Ok(Ok(info)) => {
+                    self.watch();
+                    return Ok(info);
+                }
+                Ok(Err(running)) => held = Some(running),
+                Err(CHANGED) => {}
+                Err(code) => return Err(code),
+            }
         }
-        let slot = self.slot(&launch.project);
-        let mut held = locked(&slot);
-        if self.closed.load(Ordering::SeqCst) {
-            return Err("editor_closed");
-        }
-        if let Some(running) = held.as_mut()
-            && running.holds(launch.policy, &launch.root)
-            && running.alive()
-        {
-            running.touched = Instant::now();
-            let sections = workspace::write(&running.folder, &running.root, &launch.agents)?;
-            assert_eq!(sections, running.info.workspace);
-            return Ok(running.info.clone());
-        }
-        if let Some(running) = held.take() {
+        if let Some(running) = held {
             self.ended(&launch.project, running.stop())?;
         }
-        *held = Some(self.start(launch, &folder)?);
-        let info = held.as_ref().map(|running| running.info.clone());
-        drop(held);
-        self.watch();
-        info.ok_or(START)
+        Err(CHANGED)
+    }
+
+    /// Why an open that was told to end ends.
+    fn stop_code(&self) -> &'static str {
+        if self.is_closed() { CLOSED } else { STOPPED }
     }
 
     /// Stops a project's editor when the saved policy or folder is no longer the one it
-    /// started with, or its server is gone, and when `used` keeps it from idling. Inputs:
+    /// started with, or its server is gone, and when `used` keeps it from idling. An editor
+    /// that is starting reads both again by itself, and this does not wait for it. Inputs:
     /// the project, its policy and folder, none for a project that is gone, and whether the
-    /// owner is using it. Output: whether it still runs.
+    /// owner is using it. Output: whether it still runs or starts.
     ///
     /// # Errors
     ///
@@ -256,35 +470,70 @@ impl Servers {
         saved: Option<(Policy, &Path)>,
         used: bool,
     ) -> Result<bool, &'static str> {
-        let slot = self.slot(project);
-        let mut held = locked(&slot);
-        let Some(running) = held.as_mut() else {
+        let Some(slot) = self.known(project) else {
             return Ok(false);
         };
-        if saved.is_some_and(|(policy, root)| running.holds(policy, root)) && running.alive() {
-            if used {
-                running.touched = Instant::now();
+        let mut stage = locked(&slot.stage);
+        match &mut *stage {
+            Stage::Idle | Stage::Ending => Ok(false),
+            Stage::Opening(asked) => {
+                if *asked == Asked::Nothing {
+                    *asked = Asked::Reread;
+                }
+                Ok(true)
             }
-            return Ok(true);
-        }
-        match held.take() {
-            Some(running) => self.ended(project, running.stop()).map(|()| false),
-            None => Ok(false),
+            Stage::Running(running) => {
+                if saved.is_some_and(|(policy, root)| running.honours(policy, root)) {
+                    if used {
+                        running.touched = Instant::now();
+                    }
+                    return Ok(true);
+                }
+                self.end(project, &slot, stage).map(|()| false)
+            }
         }
     }
 
-    /// Stops a project's editor with everything it started.
+    /// Stops a project's editor with everything it started, a starting one too.
     ///
     /// # Errors
     ///
     /// [`STOP_UNCONFIRMED`].
     pub fn stop(&self, project: &str) -> Result<(), &'static str> {
-        let slot = self.slot(project);
-        let taken = locked(&slot).take();
-        match taken {
-            Some(running) => self.ended(project, running.stop()),
-            None => Ok(()),
+        let Some(slot) = self.known(project) else {
+            return Ok(());
+        };
+        let opening = matches!(*locked(&slot.stage), Stage::Opening(_));
+        self.end(project, &slot, slot.settled(true))?;
+        if opening && self.unconfirmed(project) {
+            return Err(STOP_UNCONFIRMED);
         }
+        Ok(())
+    }
+
+    fn known(&self, project: &str) -> Option<Arc<Slot>> {
+        locked(&self.slots).get(project).cloned()
+    }
+
+    /// Ends the editor a held stage runs, if any, with the lock released meanwhile.
+    fn end(
+        &self,
+        project: &str,
+        slot: &Slot,
+        mut stage: MutexGuard<'_, Stage>,
+    ) -> Result<(), &'static str> {
+        let running = match std::mem::take(&mut *stage) {
+            Stage::Running(running) => running,
+            other => {
+                *stage = other;
+                return Ok(());
+            }
+        };
+        *stage = Stage::Ending;
+        drop(stage);
+        let stopped = self.ended(project, running.stop());
+        self.vacate(project, slot, &mut locked(&slot.stage));
+        stopped
     }
 
     /// Stops every editor and refuses any later start.
@@ -299,23 +548,30 @@ impl Servers {
 
     /// The projects with a running or starting editor. It never waits for a start.
     pub fn running(&self) -> Vec<String> {
-        self.all()
-            .into_iter()
-            .filter(|(_, slot)| busy(slot))
-            .map(|(project, _)| project)
-            .collect()
+        locked(&self.seats).iter().cloned().collect()
     }
 
-    /// Whether a stop of this project's editor left a process it could not end.
+    /// Whether a stop of this project's editor left a process that may still be there.
     pub fn unconfirmed(&self, project: &str) -> bool {
-        locked(&self.unconfirmed).contains(project)
+        let mut left = locked(&self.left);
+        let Some(stops) = left.get_mut(project) else {
+            return false;
+        };
+        stops.retain(Left::remains);
+        let any = !stops.is_empty();
+        if !any {
+            left.remove(project);
+        }
+        any
     }
 
-    fn ended(&self, project: &str, stopped: Result<(), &'static str>) -> Result<(), &'static str> {
-        if stopped.is_err() {
-            locked(&self.unconfirmed).insert(project.to_owned());
-        }
-        stopped
+    /// Records what a stop left. Output: the stop's own answer.
+    fn ended(&self, project: &str, stopped: Result<(), Left>) -> Result<(), &'static str> {
+        stopped.map_err(|left| {
+            let mut all = locked(&self.left);
+            all.entry(project.to_owned()).or_default().push(left);
+            STOP_UNCONFIRMED
+        })
     }
 
     /// Ends the Full access servers an earlier host recorded and left running; a confined
@@ -351,27 +607,30 @@ impl Servers {
         }
     }
 
+    /// Ends every editor that crashed, lost its port or was left alone too long.
     fn reap(&self) {
         for (project, slot) in self.all() {
-            let Ok(mut held) = slot.try_lock() else {
+            let mut stage = locked(&slot.stage);
+            let Stage::Running(running) = &mut *stage else {
                 continue;
             };
-            let idle = self.timing.idle;
-            let over = held.as_mut().is_some_and(|running| {
-                !running.alive()
-                    || running.taken.load(Ordering::SeqCst)
-                    || running.touched.elapsed() >= idle
-            });
-            if over
-                && let Some(running) = held.take()
-                && let Err(code) = self.ended(&project, running.stop())
-            {
+            if running.serving() && running.touched.elapsed() < self.timing.idle {
+                continue;
+            }
+            if let Err(code) = self.end(&project, &slot, stage) {
                 eprintln!("{code}");
             }
         }
     }
 
-    fn start(&self, launch: &Launch, folder: &Path) -> Result<Running, &'static str> {
+    /// Starts a project's server and its proxy. Inputs: the launch, the project's editor
+    /// folder and what says, when asked, why the start must not go on.
+    fn start(
+        &self,
+        launch: &Launch,
+        folder: &Path,
+        against: &dyn Fn() -> Option<&'static str>,
+    ) -> Result<Box<Running>, &'static str> {
         let build = checked(&launch.build)?;
         let state = fs::canonicalize(&self.state).map_err(|_| STATE)?;
         for path in [&state.join("ide"), &state.join("ide").join("project")] {
@@ -491,7 +750,7 @@ impl Servers {
             token_file,
             workspace,
         };
-        let mut running = Running {
+        let mut running = Box::new(Running {
             child,
             warden,
             lineage,
@@ -504,26 +763,27 @@ impl Servers {
             touched: Instant::now(),
             taken,
             grace: self.timing.grace,
-        };
+        });
         let ready = if confined && running.warden.is_none() {
             Err("editor_not_contained")
         } else {
             running
                 .record()
-                .and_then(|()| running.ready(upstream, self.timing.start, &self.closed))
+                .and_then(|()| running.ready(upstream, self.timing.start, against))
                 .and_then(|()| {
                     let site = running.site(&build, upstream, token)?;
                     running.proxy = Some(serve(listener, site)?);
                     Ok(())
                 })
         };
-        match ready {
-            Ok(()) => Ok(running),
-            Err(code) => {
-                let _ = self.ended(&launch.project, running.stop());
-                Err(code)
-            }
+        let Err(code) = ready else {
+            return Ok(running);
+        };
+        let stopped = self.ended(&launch.project, running.stop());
+        if code == CHANGED {
+            stopped?;
         }
+        Err(code)
     }
 }
 
@@ -542,8 +802,14 @@ impl Running {
         matches!(self.child.try_wait(), Ok(None))
     }
 
-    fn holds(&self, policy: Policy, root: &Path) -> bool {
-        self.policy.holds(policy) && self.root == root && !self.taken.load(Ordering::SeqCst)
+    /// Whether it still runs with its own port.
+    fn serving(&mut self) -> bool {
+        self.alive() && !self.taken.load(Ordering::SeqCst)
+    }
+
+    /// Whether it still serves what a saved policy and folder say.
+    fn honours(&mut self, policy: Policy, root: &Path) -> bool {
+        self.root == root && self.policy.binding() == policy.binding() && self.serving()
     }
 
     fn record(&self) -> Result<(), &'static str> {
@@ -554,17 +820,18 @@ impl Running {
         replace(&self.folder, &self.folder.join(PID_FILE), text.as_bytes()).map_err(|_| STATE)
     }
 
-    /// Waits until the server's own group, and no other process, listens on its port.
+    /// Waits until the server's own group, and no other process, listens on its port. Inputs:
+    /// the port, the longest wait and what says why the start must not go on.
     fn ready(
         &mut self,
         port: u16,
         limit: Duration,
-        closed: &AtomicBool,
+        against: &dyn Fn() -> Option<&'static str>,
     ) -> Result<(), &'static str> {
-        let deadline = Instant::now() + limit;
+        let began = Instant::now();
         loop {
-            if closed.load(Ordering::SeqCst) {
-                return Err("editor_closed");
+            if let Some(code) = against() {
+                return Err(code);
             }
             if !self.alive() {
                 return Err("editor_server_exited");
@@ -572,11 +839,12 @@ impl Running {
             match holder(port, self.group()) {
                 Holder::Ours => return Ok(()),
                 Holder::Another => return Err("editor_server_port_taken"),
-                Holder::Nobody if Instant::now() >= deadline => {
-                    return Err("editor_server_start_timeout");
-                }
-                Holder::Nobody => std::thread::sleep(POLL),
+                Holder::Nobody | Holder::Unread => {}
             }
+            if began.elapsed() >= limit {
+                return Err("editor_server_start_timeout");
+            }
+            std::thread::sleep(POLL);
         }
     }
 
@@ -596,11 +864,11 @@ impl Running {
             workspace: self.info.workspace.to_str().ok_or(STATE)?.to_owned(),
             defaults: serde_json::Value::Object(lock::page_defaults()),
             served: Box::new(move || {
-                let ours = matches!(holder(upstream, group), Holder::Ours);
-                if !ours {
+                let holds = holder(upstream, group);
+                if holds.lost() {
                     taken.store(true, Ordering::SeqCst);
                 }
-                ours
+                holds == Holder::Ours
             }),
         })
     }
@@ -608,7 +876,7 @@ impl Running {
     /// Ends the editor: its proxy first, then its server with a grace, then everything left
     /// in its sandbox, sessions of their own included. At Full access, which has no sandbox,
     /// a process that left the group is named, never signalled.
-    fn stop(mut self) -> Result<(), &'static str> {
+    fn stop(mut self) -> Result<(), Left> {
         if let Some(proxy) = self.proxy.take() {
             let _ = proxy.stop.send(());
             let _ = proxy.thread.join();
@@ -618,7 +886,7 @@ impl Running {
             .lineage
             .as_ref()
             .map(|lineage| started(self.child.id(), lineage.as_str()));
-        let present = || rustix::process::test_kill_process_group(group).is_ok();
+        let present = || group_there(group);
         if present() {
             let _ = rustix::process::kill_process_group(group, Signal::TERM);
         }
@@ -626,56 +894,76 @@ impl Running {
         while (self.alive() || present()) && Instant::now() < grace {
             std::thread::sleep(POLL);
         }
-        let contained = self
-            .warden
-            .take()
-            .map_or(Ok(()), |warden| warden.fire(FIRE_TIME));
+        let emptied = match self.warden.take() {
+            Some(warden) => warden.fire(FIRE_TIME).is_ok(),
+            None => true,
+        };
         let limit = Instant::now() + Duration::from_secs(2);
         while (self.alive() || present()) && Instant::now() < limit {
             let _ = rustix::process::kill_process_group(group, Signal::KILL);
             std::thread::sleep(POLL);
         }
-        let mut clean = contained.is_ok() && !self.alive() && !present();
-        for pid in outside.into_iter().flatten().filter_map(Pid::from_raw) {
-            if rustix::process::test_kill_process(pid).is_ok() {
-                eprintln!("editor_process_left pid={}", pid.as_raw_nonzero());
-                clean = false;
-            }
-        }
         let _ = token::remove(&self.folder);
         let _ = fs::remove_file(self.folder.join(PID_FILE));
-        if clean {
-            let _ = fs::remove_dir_all(&self.tmp);
-            Ok(())
-        } else {
-            Err(STOP_UNCONFIRMED)
+        let outside = outside.into_iter().flatten().filter_map(Pid::from_raw);
+        let left = Left {
+            processes: outside.filter(|pid| there(*pid)).collect(),
+            group: (self.alive() || present()).then_some(group),
+            sandbox: !emptied,
+        };
+        for pid in &left.processes {
+            eprintln!("editor_process_left pid={}", pid.as_raw_nonzero());
         }
+        if left.remains() {
+            return Err(left);
+        }
+        let _ = fs::remove_dir_all(&self.tmp);
+        Ok(())
     }
 }
 
 /// Who listens on a loopback port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 enum Holder {
     Ours,
     Another,
     Nobody,
+    /// The processes could not be listed, which says nothing about the port.
+    Unread,
+}
+
+impl Holder {
+    /// Whether the server is known to have lost the port.
+    fn lost(self) -> bool {
+        matches!(self, Self::Another | Self::Nobody)
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn holder(port: u16, group: Pid) -> Holder {
-    let Ok(listeners) = crazyagent_macos_fs::tcp_listeners(port) else {
-        return Holder::Another;
+    judged(crazyagent_macos_fs::tcp_listeners(port), group)
+}
+
+/// Judges a port by its listeners: the server's group must have it on loopback, and nobody
+/// else there. Inputs: each listener's process and address, and the server's group.
+#[cfg(target_os = "macos")]
+fn judged(listed: std::io::Result<Vec<(i32, std::net::IpAddr)>>, group: Pid) -> Holder {
+    let Ok(listeners) = listed else {
+        return Holder::Unread;
     };
-    let mut found = Holder::Nobody;
-    for (pid, address) in listeners {
-        let ours =
-            Pid::from_raw(pid).is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(group));
-        match (ours, address == Ipv4Addr::LOCALHOST) {
-            (true, true) => found = Holder::Ours,
-            (false, false) => {}
-            _ => return Holder::Another,
-        }
+    let ours = |pid: i32| {
+        Pid::from_raw(pid).is_some_and(|pid| rustix::process::getpgid(Some(pid)) == Ok(group))
+    };
+    let (mine, others): (Vec<_>, Vec<_>) = listeners.into_iter().partition(|(pid, _)| ours(*pid));
+    let on_loopback = |at: &(i32, std::net::IpAddr)| at.1 == Ipv4Addr::LOCALHOST;
+    if others.iter().any(on_loopback) || !mine.iter().all(on_loopback) {
+        Holder::Another
+    } else if mine.is_empty() {
+        Holder::Nobody
+    } else {
+        Holder::Ours
     }
-    found
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -683,25 +971,20 @@ fn holder(_port: u16, _group: Pid) -> Holder {
     Holder::Another
 }
 
-/// What a short system command printed, and whether it ended well.
-fn printed(command: &mut Command) -> Option<(bool, String)> {
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let ran = kernel_processes::spawn_gate::output(command).ok()?;
-    let text = String::from_utf8_lossy(&ran.stdout).into_owned();
-    Some((ran.status.success(), text))
+/// What a short system command wrote. Input: the command. Output: its text, or none when it
+/// did not start or ended badly.
+pub(super) fn said(command: &mut Command) -> Option<String> {
+    command.stdin(Stdio::null()).stderr(Stdio::null());
+    let ran = kernel_processes::spawn_gate::output(command.stdout(Stdio::piped()));
+    let ran = ran.ok().filter(|ran| ran.status.success())?;
+    Some(String::from_utf8_lossy(&ran.stdout).into_owned())
 }
 
 /// The processes a Full access server started that are running now: its descendants and any
 /// that carry its launch's token.
 fn started(leader: u32, lineage: &str) -> Vec<i32> {
-    let table = |arguments: &[&str]| {
-        printed(Command::new("/bin/ps").args(arguments))
-            .map(|(_, text)| text)
-            .unwrap_or_default()
-    };
+    let table =
+        |arguments: &[&str]| said(Command::new("/bin/ps").args(arguments)).unwrap_or_default();
     let parents: Vec<(i32, i32)> = table(&["-axo", "pid=,ppid="])
         .lines()
         .filter_map(|line| {
@@ -749,11 +1032,11 @@ fn sweep(folder: &Path) {
         return;
     };
     let arguments = ["-ww", "-o", "command=", "-p", &pid.to_string()];
-    let command = printed(Command::new("/bin/ps").args(arguments));
+    let command = said(Command::new("/bin/ps").args(arguments));
     let data = folder.join("server-data");
     let ours = command
         .zip(data.to_str())
-        .is_some_and(|((_, command), data)| command.contains(data));
+        .is_some_and(|(command, data)| command.contains(data));
     if ours && let Some(group) = Pid::from_raw(pid) {
         let _ = rustix::process::kill_process_group(group, Signal::KILL);
     }
@@ -765,9 +1048,8 @@ fn identity(project: &Path) -> Option<(String, String)> {
     let read = |key: &str| {
         let mut git = Command::new("/usr/bin/git");
         git.arg("-C").arg(project).args(["config", "--get", key]);
-        let (ran, text) = printed(&mut git)?;
-        let value = text.trim_end().to_owned();
-        (ran && !value.is_empty() && value.len() <= 256).then_some(value)
+        let value = said(&mut git)?.trim_end().to_owned();
+        (!value.is_empty() && value.len() <= 256).then_some(value)
     };
     Some((read("user.name")?, read("user.email")?))
 }
@@ -784,22 +1066,22 @@ fn checked(build: &Path) -> Result<PathBuf, &'static str> {
     Ok(real)
 }
 
-/// The proxy's listener: on the port this project used last while it is free, so the page
-/// keeps its stored layout, else on one the system picks.
+/// The proxy's listener: on the port this project's page is recorded at, so the page keeps
+/// its stored layout, else on one the system picks. The record is made once: while another
+/// process has the port, the page is served elsewhere and the record waits for it.
 fn bind_proxy(folder: &Path) -> Result<std::net::TcpListener, &'static str> {
-    let record = folder.join(PORT_FILE);
-    let last = fs::read_to_string(&record)
-        .ok()
-        .and_then(|text| text.trim_end().parse::<u16>().ok())
-        .filter(|port| *port != 0);
     let bind = |port: u16| {
         kernel_processes::spawn_gate::bind_tcp_std((Ipv4Addr::LOCALHOST, port))
             .map_err(|_| "editor_port_unavailable")
     };
-    let listener = match last.map(bind) {
-        Some(Ok(listener)) => listener,
-        _ => bind(0)?,
-    };
+    let record = folder.join(PORT_FILE);
+    let recorded: Option<std::num::NonZeroU16> = fs::read_to_string(&record)
+        .ok()
+        .and_then(|text| text.trim_end().parse().ok());
+    if let Some(port) = recorded {
+        return bind(port.get()).or_else(|_| bind(0));
+    }
+    let listener = bind(0)?;
     let port = listener.local_addr().map_err(|_| STATE)?.port();
     replace(folder, &record, format!("{port}\n").as_bytes()).map_err(|_| STATE)?;
     Ok(listener)

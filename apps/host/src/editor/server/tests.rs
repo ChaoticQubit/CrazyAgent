@@ -5,7 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 
 /// A stand-in editor server: it listens on its `--port`, starts one child in its group and
 /// one in a session of its own, writes their ids and what it could read of the host's state
-/// into its data folder, and prints its token.
+/// into its data folder, and prints its token. It listens only once no file named `hold` is in
+/// that folder, and gives its port up when asked for `/lose`.
 const STAND_IN: &str = r#"
 use strict; use warnings; use POSIX (); use IO::Socket::INET;
 my %arg; for my $i (0 .. $#ARGV) { $arg{$ARGV[$i]} = $ARGV[$i + 1] // "" if $ARGV[$i] =~ /^--/ }
@@ -20,14 +21,18 @@ for my $name (qw(grouped escaped)) {
     }
     put($name, $pid);
 }
+put("leader", $$); put("port", $arg{"--port"}); put("level", $ENV{CRAZYAGENT_IDE_ACCESS});
 my $read = open(my $in, "<", "$data/../../../../secret") ? "read" : "denied";
 put("secret", $read);
 open($in, "<", $arg{"--connection-token-file"}) or die; my $token = <$in>;
 print "Web UI available at http://127.0.0.1/?tkn=$token\n"; STDOUT->flush();
+select(undef, undef, undef, 0.02) while -e "$data/hold";
 my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $arg{"--port"}, Listen => 8, ReuseAddr => 1) or die;
 while (my $client = $server->accept) {
-    while (my $line = <$client>) { last if $line eq "\r\n" }
+    my $lose = 0;
+    while (my $line = <$client>) { $lose = 1 if $line =~ m{^GET /lose}; last if $line eq "\r\n" }
     print $client "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    if ($lose) { close $server; close $client; sleep 60; exit 0 }
     close $client;
 }
 "#;
@@ -83,22 +88,52 @@ fn place(access: AgentAccess) -> Place {
 
 impl Place {
     fn servers(&self, idle: Duration) -> Arc<Servers> {
+        self.starting_within(idle, Duration::from_secs(20))
+    }
+
+    fn starting_within(&self, idle: Duration, start: Duration) -> Arc<Servers> {
         let timing = Timing {
             idle,
-            start: Duration::from_secs(20),
+            start,
             grace: Duration::from_millis(500),
         };
         Arc::new(Servers::new(&self.state, &HOST_HOOKS, timing))
     }
 
+    fn open(&self, servers: &Arc<Servers>) -> Result<Info, &'static str> {
+        open(servers, &self.launch)
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.state.join("ide/project/p1")
+    }
+
+    /// Keeps the next server from listening until the returned file is gone.
+    fn hold(&self) -> PathBuf {
+        let hold = self.folder().join("server-data/hold");
+        fs::create_dir_all(hold.parent().unwrap()).unwrap();
+        fs::write(&hold, "").unwrap();
+        hold
+    }
+
+    /// Waits until a server at a level runs and is about to listen.
+    fn started_at(&self, level: &str) -> bool {
+        let file = self.folder().join("server-data/level");
+        soon(|| fs::read_to_string(&file).is_ok_and(|found| found == level))
+    }
+
     fn data(&self, name: &str) -> String {
-        let folder = self.state.join("ide/project/p1/server-data");
-        fs::read_to_string(folder.join(name)).unwrap()
+        fs::read_to_string(self.folder().join("server-data").join(name)).unwrap()
     }
 
     fn pid(&self, name: &str) -> Pid {
         Pid::from_raw(self.data(name).parse().unwrap()).unwrap()
     }
+}
+
+/// Opens an editor whose records say what its launch says.
+fn open(servers: &Arc<Servers>, launch: &Launch) -> Result<Info, &'static str> {
+    servers.open(launch, &|| Some((launch.policy, launch.root.clone())))
 }
 
 /// Ends a process a failed row would leave.
@@ -114,17 +149,21 @@ fn runs(pid: Pid) -> bool {
     rustix::process::test_kill_process(pid).is_ok()
 }
 
-fn gone(pid: Pid) -> bool {
-    crate::poll_support::poll_until(Instant::now() + Duration::from_secs(10), || !runs(pid))
+fn soon(check: impl FnMut() -> bool) -> bool {
+    crate::poll_support::poll_until(Instant::now() + Duration::from_secs(10), check)
 }
 
-fn ask(info: &Info) -> String {
+fn gone(pid: Pid) -> bool {
+    soon(|| !runs(pid))
+}
+
+fn ask(info: &Info, path: &str) -> String {
     let token = fs::read_to_string(&info.token_file).unwrap();
     let mut stream =
         kernel_processes::spawn_gate::connect_tcp_std((Ipv4Addr::LOCALHOST, info.port)).unwrap();
     write!(
         stream,
-        "GET /x?tkn={token} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
+        "GET {path}?tkn={token} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
         info.port
     )
     .unwrap();
@@ -137,7 +176,7 @@ fn ask(info: &Info) -> String {
 fn a_child_that_calls_setsid_is_gone_after_stop() {
     let place = place(AgentAccess::Sandboxed);
     let servers = place.servers(Duration::from_secs(60));
-    let info = servers.open(&place.launch).unwrap();
+    let info = place.open(&servers).unwrap();
     let (grouped, escaped) = (place.pid("grouped"), place.pid("escaped"));
     let _left = [Reaped(grouped), Reaped(escaped)];
     assert_eq!(
@@ -145,7 +184,7 @@ fn a_child_that_calls_setsid_is_gone_after_stop() {
         Ok(escaped),
         "the child left the server's group"
     );
-    assert!(ask(&info).ends_with("ok"));
+    assert!(ask(&info, "/x").ends_with("ok"));
     assert_eq!(place.data("secret"), "denied");
     assert_eq!(servers.running(), ["p1"]);
 
@@ -164,9 +203,9 @@ fn a_child_that_calls_setsid_is_gone_after_stop() {
 fn an_open_reuses_the_server_until_the_saved_policy_changes() {
     let mut place = place(AgentAccess::Sandboxed);
     let servers = place.servers(Duration::from_secs(60));
-    let first = servers.open(&place.launch).unwrap();
+    let first = place.open(&servers).unwrap();
     let server = place.pid("grouped");
-    assert_eq!(servers.open(&place.launch), Ok(first.clone()));
+    assert_eq!(place.open(&servers), Ok(first.clone()));
     assert_eq!(place.pid("grouped"), server);
     let root = place.launch.root.clone();
     let mut saved = place.launch.policy;
@@ -175,7 +214,7 @@ fn an_open_reuses_the_server_until_the_saved_policy_changes() {
     assert_eq!(servers.touch("p1", Some((saved, &root)), true), Ok(false));
     assert!(gone(server));
     place.launch.policy = saved;
-    let second = servers.open(&place.launch).unwrap();
+    let second = place.open(&servers).unwrap();
     assert_eq!(second.port, first.port, "the page keeps its origin");
     let server = place.pid("grouped");
     assert_eq!(servers.touch("p1", None, true), Ok(false));
@@ -186,55 +225,243 @@ fn an_open_reuses_the_server_until_the_saved_policy_changes() {
 fn an_untouched_editor_stops_and_a_closed_host_starts_none() {
     let place = place(AgentAccess::Sandboxed);
     let servers = place.servers(Duration::from_millis(300));
-    servers.open(&place.launch).unwrap();
+    place.open(&servers).unwrap();
     let (grouped, escaped) = (place.pid("grouped"), place.pid("escaped"));
     let _left = [Reaped(grouped), Reaped(escaped)];
     assert!(gone(grouped) && gone(escaped));
-    assert!(crate::poll_support::poll_until(
-        Instant::now() + Duration::from_secs(10),
-        || servers.running().is_empty()
-    ));
+    assert!(soon(|| servers.running().is_empty()));
     servers.close();
-    assert_eq!(servers.open(&place.launch), Err("editor_closed"));
+    assert_eq!(place.open(&servers), Err("editor_closed"));
 }
 
 #[test]
 fn dropping_the_host_leaves_no_editor_process() {
-    let place = place(AgentAccess::Sandboxed);
-    let servers = place.servers(Duration::from_secs(60));
-    let info = servers.open(&place.launch).unwrap();
-    let escaped = place.pid("escaped");
-    let _left = Reaped(escaped);
-    drop(servers);
-    assert!(gone(escaped));
-    assert!(!info.token_file.exists());
+    for access in [AgentAccess::Sandboxed, AgentAccess::Full] {
+        let place = place(access);
+        let servers = place.servers(Duration::from_secs(60));
+        let info = place.open(&servers).unwrap();
+        let (leader, grouped, escaped) = (
+            place.pid("leader"),
+            place.pid("grouped"),
+            place.pid("escaped"),
+        );
+        let _left = [Reaped(leader), Reaped(grouped), Reaped(escaped)];
+        drop(servers);
+        assert!(gone(leader) && gone(grouped), "{access:?}");
+        assert!(access == AgentAccess::Full || gone(escaped));
+        assert!(soon(|| !info.token_file.exists()));
+    }
 }
 
 #[test]
-fn at_full_access_a_process_that_left_the_group_is_reported() {
+fn at_full_access_a_process_that_left_the_group_is_reported_until_it_ends() {
     let place = place(AgentAccess::Full);
     let servers = place.servers(Duration::from_secs(60));
-    servers.open(&place.launch).unwrap();
+    place.open(&servers).unwrap();
     let (grouped, escaped) = (place.pid("grouped"), place.pid("escaped"));
-    let _left = [Reaped(grouped), Reaped(escaped)];
+    let left = [Reaped(grouped), Reaped(escaped)];
     assert_eq!(place.data("secret"), "read");
     assert_eq!(servers.stop("p1"), Err(STOP_UNCONFIRMED));
     assert!(servers.unconfirmed("p1"));
     assert!(gone(grouped));
     assert!(runs(escaped));
+    drop(left);
+    assert!(soon(|| !servers.unconfirmed("p1")));
 }
 
 #[test]
-fn a_build_that_never_listens_leaves_nothing_running() {
+fn a_server_that_never_listens_is_ended_with_its_children() {
     let place = place(AgentAccess::Sandboxed);
-    let silent = "#!/bin/sh\necho $$ > \"$PWD/launcher\"\nexit 3\n";
-    fs::write(place.launch.build.join(LAUNCHER), silent).unwrap();
+    place.hold();
+    let servers = place.starting_within(Duration::from_secs(60), Duration::from_secs(2));
+    assert_eq!(place.open(&servers), Err("editor_server_start_timeout"));
+    for name in ["leader", "grouped", "escaped"] {
+        let _left = Reaped(place.pid(name));
+        assert!(gone(place.pid(name)), "{name}");
+    }
+    assert!(!place.folder().join("token").exists());
+    assert!(servers.running().is_empty());
+}
+
+#[test]
+fn a_server_that_exits_or_a_project_name_that_climbs_opens_nothing() {
+    let place = place(AgentAccess::Sandboxed);
+    fs::write(place.launch.build.join(LAUNCHER), "#!/bin/sh\nexit 3\n").unwrap();
     let servers = place.servers(Duration::from_secs(60));
-    assert_eq!(servers.open(&place.launch), Err("editor_server_exited"));
+    assert_eq!(place.open(&servers), Err("editor_server_exited"));
     assert!(servers.running().is_empty());
     let mut other = place.launch.clone();
     other.project = "../up".into();
-    assert_eq!(servers.open(&other), Err("editor_project_invalid"));
+    assert_eq!(open(&servers, &other), Err("editor_project_invalid"));
+}
+
+#[test]
+fn an_open_starts_at_the_level_saved_once_it_holds_the_project() {
+    let mut place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let lowered = place.launch.policy;
+    let root = place.launch.root.clone();
+    place.launch.policy.access = AgentAccess::Full;
+    let held = Cell::new(false);
+    let opened = servers.open(&place.launch, &|| {
+        held.set(servers.running() == ["p1"]);
+        Some((lowered, root.clone()))
+    });
+    assert!(opened.is_ok());
+    assert_eq!(place.data("level"), "sandboxed");
+    assert!(held.get(), "the level was read before the project was held");
+    assert_eq!(
+        servers.open(&place.launch, &|| None),
+        Err("editor_project_unreadable")
+    );
+    assert!(servers.running().is_empty());
+}
+
+#[test]
+fn a_save_that_changes_nothing_leaves_a_start_alone_and_a_stop_ends_it() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let saved = Some((place.launch.policy, place.launch.root.as_path()));
+    let hold = place.hold();
+    std::thread::scope(|threads| {
+        let opening = threads.spawn(|| place.open(&servers));
+        assert!(place.started_at("sandboxed"));
+        let first = place.pid("leader");
+        assert_eq!(servers.touch("p1", saved, false), Ok(true));
+        fs::remove_file(&hold).unwrap();
+        assert!(opening.join().unwrap().is_ok());
+        assert_eq!(place.pid("leader"), first);
+    });
+    assert_eq!(servers.stop("p1"), Ok(()));
+    fs::remove_file(place.folder().join("server-data/level")).unwrap();
+    place.hold();
+    std::thread::scope(|threads| {
+        let opening = threads.spawn(|| place.open(&servers));
+        assert!(place.started_at("sandboxed"));
+        assert_eq!(servers.stop("p1"), Ok(()));
+        assert!(!runs(place.pid("leader")));
+        assert_eq!(opening.join().unwrap(), Err(STOPPED));
+    });
+}
+
+#[test]
+fn a_removed_project_or_another_folder_stops_the_editor() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let elsewhere = place.state.join("elsewhere");
+    for saved in [None, Some((place.launch.policy, elsewhere.as_path()))] {
+        place.open(&servers).unwrap();
+        let leader = place.pid("leader");
+        assert_eq!(servers.touch("p1", saved, false), Ok(false));
+        assert!(!runs(leader), "{saved:?}");
+        assert!(servers.running().is_empty());
+    }
+}
+
+#[test]
+fn of_nine_projects_opened_at_once_eight_run() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let launches: Vec<Launch> = (1..=9)
+        .map(|number| Launch {
+            project: format!("p{number}"),
+            ..place.launch.clone()
+        })
+        .collect();
+    let opened: Vec<_> = std::thread::scope(|threads| {
+        let opening: Vec<_> = launches
+            .iter()
+            .map(|launch| threads.spawn(|| open(&servers, launch)))
+            .collect();
+        opening.into_iter().map(|one| one.join().unwrap()).collect()
+    });
+    let refused: Vec<usize> = (0..9).filter(|at| opened[*at].is_err()).collect();
+    let &[ninth] = refused.as_slice() else {
+        panic!("{opened:?}");
+    };
+    assert_eq!(opened[ninth], Err("editor_servers_full"));
+    assert_eq!(servers.running().len(), 8);
+    let first = usize::from(ninth == 0);
+    assert_eq!(open(&servers, &launches[first]), opened[first]);
+    assert_eq!(servers.stop(&launches[first].project), Ok(()));
+    assert!(open(&servers, &launches[ninth]).is_ok());
+}
+
+#[test]
+fn a_taken_port_is_left_for_once_and_used_again_when_free() {
+    let place = place(AgentAccess::Sandboxed);
+    let other = kernel_processes::spawn_gate::bind_tcp_std((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = other.local_addr().unwrap().port();
+    let record = place.folder().join(PORT_FILE);
+    fs::create_dir_all(place.folder()).unwrap();
+    fs::write(&record, format!("{port}\n")).unwrap();
+    let servers = place.servers(Duration::from_secs(60));
+    assert_ne!(place.open(&servers).unwrap().port, port);
+    assert_eq!(fs::read_to_string(&record).unwrap(), format!("{port}\n"));
+    servers.stop("p1").unwrap();
+    drop(other);
+    assert_eq!(place.open(&servers).unwrap().port, port);
+}
+
+#[test]
+fn a_crashed_server_is_cleared_away_and_opens_again() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let info = place.open(&servers).unwrap();
+    let (leader, escaped) = (place.pid("leader"), place.pid("escaped"));
+    let _left = Reaped(escaped);
+    rustix::process::kill_process(leader, Signal::KILL).unwrap();
+    assert!(soon(|| servers.running().is_empty()));
+    assert!(gone(escaped));
+    assert!(!info.token_file.exists());
+    let again = place.open(&servers).unwrap();
+    assert!(ask(&again, "/x").ends_with("ok"));
+}
+
+#[test]
+fn another_process_on_the_servers_port_hears_nothing_and_the_editor_stops() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    let info = place.open(&servers).unwrap();
+    let port: u16 = place.data("port").parse().unwrap();
+    assert!(ask(&info, "/lose").ends_with("ok"));
+    let mut taken = None;
+    assert!(soon(|| {
+        let bound = kernel_processes::spawn_gate::bind_tcp_std((Ipv4Addr::LOCALHOST, port));
+        taken = bound.ok();
+        taken.is_some()
+    }));
+    let reply = ask(&info, "/x");
+    assert!(reply.starts_with("HTTP/1.1 502 "), "{reply}");
+    let (mut heard, _) = kernel_processes::spawn_gate::accept_tcp_std(&taken.unwrap()).unwrap();
+    let mut sent = Vec::new();
+    heard.read_to_end(&mut sent).unwrap();
+    assert_eq!(sent, b"");
+    assert!(soon(|| servers.running().is_empty()));
+}
+
+#[test]
+fn only_a_known_loss_counts_as_a_lost_port() {
+    let me = rustix::process::getpgrp();
+    let mine = i32::try_from(std::process::id()).unwrap();
+    let at = |address: [u8; 4]| std::net::IpAddr::from(address);
+    let loopback = at([127, 0, 0, 1]);
+    let other = Pid::from_raw(1).unwrap();
+    let rows = [
+        (Ok(vec![(mine, loopback)]), me, Holder::Ours),
+        (Ok(vec![(mine, loopback)]), other, Holder::Another),
+        (Ok(vec![(mine, at([0, 0, 0, 0]))]), me, Holder::Another),
+        (Ok(vec![(1, at([10, 0, 0, 1]))]), me, Holder::Nobody),
+        (Err(std::io::Error::other("no list")), me, Holder::Unread),
+    ];
+    for (listed, group, expected) in rows {
+        let holder = judged(listed, group);
+        assert_eq!(holder, expected);
+        assert_eq!(
+            holder.lost(),
+            matches!(expected, Holder::Another | Holder::Nobody)
+        );
+    }
 }
 
 #[test]
