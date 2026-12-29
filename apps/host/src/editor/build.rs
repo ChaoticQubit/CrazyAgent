@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use kernel_processes::install::{CURL, TAR};
 use kernel_processes::run::file_sha256;
+use rustix::process::{Pid, Signal, kill_process_group};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -445,8 +446,7 @@ struct Tool(Child);
 impl Drop for Tool {
     fn drop(&mut self) {
         if let Ok(None) = self.0.try_wait() {
-            let group = rustix::process::Pid::from_child(&self.0);
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            let _ = kill_process_group(Pid::from_child(&self.0), Signal::KILL);
             let _ = self.0.wait();
         }
     }

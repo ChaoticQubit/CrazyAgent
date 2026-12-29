@@ -975,9 +975,10 @@ fn holder(_port: u16, _group: Pid) -> Holder {
 /// did not start or ended badly.
 pub(super) fn said(command: &mut Command) -> Option<String> {
     command.stdin(Stdio::null()).stderr(Stdio::null());
-    let ran = kernel_processes::spawn_gate::output(command.stdout(Stdio::piped()));
-    let ran = ran.ok().filter(|ran| ran.status.success())?;
-    Some(String::from_utf8_lossy(&ran.stdout).into_owned())
+    match kernel_processes::spawn_gate::output(command.stdout(Stdio::piped())) {
+        Ok(ended) if ended.status.success() => Some(String::from_utf8_lossy(&ended.stdout).into()),
+        _ => None,
+    }
 }
 
 /// The processes a Full access server started that are running now: its descendants and any
