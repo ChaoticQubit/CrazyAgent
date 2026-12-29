@@ -113,3 +113,14 @@ test("nothing a page draws can cover the frame's overlays or the owner's sheet",
 test("a focused page dialog wears no ring, so only the owner's sheet has a vermilion edge", () => {
   assert.match(rule(".dialog:focus, .drawer:focus"), /outline: none;/u);
 });
+
+test("a state is a filled pill in every tone, its dot kept only while it is working", () => {
+  assert.match(rule(".badge"), /background: var\(--surface-2\);.*color: var\(--text-2\);/u);
+  assert.match(rule(".badge"), /padding: 0 8px; border-radius: var\(--radius-control\);/u);
+  for (const [tone, ink] of [["ok", "ok"], ["warn", "warn"], ["danger", "danger"], ["info", "running"]]) {
+    assert.match(rule(`.badge.tone-${tone}`), new RegExp(`background: var\\(--${ink}-soft\\);`, "u"));
+    assert.match(rule(`.tone-${tone}`), new RegExp(`color: var\\(--${ink}\\);`, "u"));
+  }
+  assert.equal(rule(".badge::before"), "");
+  assert.match(rule(".badge[data-working]::before"), /background: currentColor;/u);
+});
