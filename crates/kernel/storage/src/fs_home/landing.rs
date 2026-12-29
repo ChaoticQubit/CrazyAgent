@@ -1,7 +1,7 @@
 //! What tells the folder a project move put down from any other folder of its name, and how
 //! the last move that went on by itself ended.
 
-use super::home::sqlite_exchange;
+use super::home::{ProjectPending, sqlite_exchange};
 use super::refused;
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -31,6 +31,12 @@ impl FolderMark {
                 .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|since| u64::try_from(since.as_nanos()).ok()),
         })
+    }
+
+    /// None: project moves run on Unix only.
+    #[cfg(not(unix))]
+    pub fn of(_: &std::path::Path) -> Option<Self> {
+        None
     }
 
     /// Whether two marks are of one folder. A disk may get another device number when the
@@ -122,6 +128,20 @@ pub fn recorded(db: &Connection, exchange: u64) -> Result<Option<FolderMark>, St
     )
     .optional()
     .map_err(unread)
+}
+
+/// Whether the folder of a project move is at its target: the very folder on record for it,
+/// so one of the same name that somebody else made is not it. Inputs: the store and the move.
+///
+/// # Errors
+///
+/// `home_landing_unreadable`.
+pub fn landed(db: &Connection, pending: &ProjectPending) -> Result<bool, StorageError> {
+    let ours = recorded(db, pending.exchange)?;
+    let there = FolderMark::of(&pending.target);
+    Ok(ours
+        .zip(there)
+        .is_some_and(|(ours, there)| ours.same(&there)))
 }
 
 pub(super) fn clear(db: &Connection, exchange: i64) -> Result<(), StorageError> {
