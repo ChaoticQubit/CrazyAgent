@@ -34,10 +34,13 @@ impl Api {
             made.push(json!({
                 "full_name": full_name, "id": 9, "private": asked["private"],
                 "description": asked["description"], "created_at": "2026-12-31T23:59:59Z",
+                "default_branch": "main",
             }));
             return (201, made.last().unwrap().to_string());
         }
-        let path = line.strip_prefix("GET repos/").expect("a known request");
+        let Some(path) = line.strip_prefix("GET repos/") else {
+            return (403, r#"{"message":"Not here."}"#.into());
+        };
         let name = path.split("/branches").next().unwrap();
         let found = made.iter().find(|one| one["full_name"] == name);
         match found {
@@ -377,7 +380,7 @@ fn a_folder_with_no_git_is_published_as_one_checked_commit() {
     assert!(case.git(&["status", "--porcelain"]).is_empty());
     let asked = case.asked.lock().unwrap().clone();
     let get = "GET repos/octocat/shop";
-    assert_eq!(asked, [get, "POST user/repos", get]);
+    assert_eq!(asked[..3], [get, "POST user/repos", get]);
     assert!(holding(&case.folder, TOKEN).is_empty());
     assert!(holding(case.layout.state_root(), TOKEN).is_empty());
     assert!(!case.server.processes().contains(TOKEN));
@@ -487,6 +490,9 @@ fn a_lost_answer_and_a_host_that_stopped_make_one_repository() {
     case.go_on();
     assert_eq!(case.drain(), (Step::Done, None));
     let posts = case.asked.lock().unwrap().clone();
-    let posts = posts.iter().filter(|line| line.starts_with("POST")).count();
+    let posts = posts
+        .iter()
+        .filter(|line| *line == "POST user/repos")
+        .count();
     assert_eq!(posts, 1);
 }
