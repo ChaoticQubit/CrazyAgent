@@ -630,6 +630,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(context::DeleteItemOutput::from),
             )
         }
+        "context.item" => {
+            let (p0, p1, p2) = crate::wire::call_input::<context::ItemInput>(input)?.into_parts();
+            crate::wire::call_output(host.context_item(p0, p1, p2).map(context::ItemOutput::from))
+        }
         "context_rows.texts" => {
             let (p0, p1) = crate::wire::call_input::<context_rows::TextsInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1973,6 +1977,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "context.items" => Some(&super::context::ITEMS),
         "context.add_item" => Some(&super::context::ADD_ITEM),
         "context.delete_item" => Some(&super::context::DELETE_ITEM),
+        "context.item" => Some(&super::context::ITEM),
         "context_rows.texts" => Some(&super::context_rows::TEXTS),
         "context_rows.settings" => Some(&super::context_rows::SETTINGS),
         "context_rows.save_settings" => Some(&super::context_rows::SAVE_SETTINGS),

@@ -623,14 +623,20 @@ interface context-types {
     items: list<item-head>,
     more: bool,
   }
+
+  record item-text {
+    chunks: list<string>,
+    cut: bool,
+  }
 }
 
 interface context {
   use sdk-types.{refusal};
   use context-types.{
     bundle as context-bundle,
-    item,
+    item as context-item,
     item-page,
+    item-text,
     order,
     process-text as context-process-text,
     source,
@@ -648,7 +654,7 @@ interface context {
     query: string,
     sources: list<source>,
     budget: u32,
-  ) -> result<list<item>, refusal>;
+  ) -> result<list<context-item>, refusal>;
 
   process-text: func(
     project: option<string>,
@@ -669,6 +675,8 @@ interface context {
   add-item: func(project: string, id: string, text: string) -> result<_, refusal>;
 
   delete-item: func(project: string, %from: string, id: string) -> result<bool, refusal>;
+
+  item: func(project: string, %from: string, id: string) -> result<item-text, refusal>;
 }
 
 interface context-rows-types {

@@ -648,6 +648,19 @@ impl context::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn item(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _from: alloc::string::String,
+        _id: alloc::string::String,
+    ) -> Result<sdk::generated::context::ItemText, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl github::Serve for Unserved {
@@ -3716,6 +3729,32 @@ impl sdk::Host for Bound<'_, '_> {
                     .delete_item(&host, self.caller.plugin(), project, from, id)
             },
             context::check_delete_item_output,
+        )
+    }
+
+    /// Calls context.item (context.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<sdk::generated::context::ItemText, Refusal> {
+        self.caller.serve(
+            &context::ITEM,
+            (project, from, id),
+            |(project, from, id)| context::check_item_input(project, from, id),
+            |provider, (project, from, id)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .context
+                    .item(&host, self.caller.plugin(), project, from, id)
+            },
+            context::check_item_output,
         )
     }
 

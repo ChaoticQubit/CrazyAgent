@@ -8,6 +8,7 @@ const head = (id, from = "context-ui") => ({ from, id, bytes: 5 });
 const contextFixtures = (items) => ({
   "context.bundle": ok({ items: ["first line\n", "second line"], bytes: 22 }),
   "context.items": ok({ items, more: false }),
+  "context.item": ({ id }) => ok({ chunks: [`text of ${id}`], cut: false }),
 });
 const saved = (text, version = "3") => ok({ chunks: text === "" ? [] : [text], version });
 const nodes = (page, kind) => page.nodes.map((node) => node.component).filter((component) => component.kind === kind);
@@ -21,7 +22,7 @@ test("the Context tab lists both items of a fake bundle and both context items",
     const drawn = texts(page).join("");
     assert.ok(drawn.includes("first line\n") && drawn.includes("second line"));
     assert.ok(texts(page).includes("notes") && texts(page).includes("a b"));
-    assert.ok(actions(page).includes("delete:1") && actions(page).includes("go:project:process:p1"));
+    assert.ok(actions(page).includes("pick:1") && actions(page).includes("delete") && actions(page).includes("go:project:process:p1"));
   }
 });
 
@@ -38,13 +39,65 @@ test("an empty Context tab and refused reads say so", async () => {
 test("Delete asks first, then deletes that item", async () => {
   const plugin = await loadPlugin("context-ui", { ...contextFixtures([head("notes"), head("a b", "graph")]), "context.delete_item": ok(true) });
   await plugin.render(project);
-  await plugin.act("delete:1");
+  await plugin.act("pick:1");
+  await plugin.render(project);
+  await plugin.act("delete");
   assert.ok(!plugin.calls.some(([name]) => name === "context.delete_item"));
   const asked = (await plugin.render(project)).page;
   assert.equal(nodes(asked, "dialog")[0].title, "Delete a b?");
   assert.equal(nodes(asked, "dialog")[0].close, "keep");
   await plugin.act("confirm");
   assert.deepEqual(plugin.calls.at(-1), ["context.delete_item", { project: "p1", from: "graph", id: "a b" }]);
+});
+
+const reads = (plugin) => plugin.calls.filter(([name]) => name === "context.item").map(([, input]) => input);
+
+test("the first item is open, and a picked row opens that item", async () => {
+  const plugin = await loadPlugin("context-ui", contextFixtures([head("notes"), head("a b", "graph")]));
+  const first = await plugin.renderBoth(project);
+  for (const page of [first.desktop.page, first.tui.page]) {
+    assert.ok(texts(page).includes("text of notes") && !texts(page).includes("text of a b"));
+    assert.ok(texts(page).includes("▸ notes") && texts(page).includes("a b"));
+    assert.equal(nodes(page, "split").length, 1);
+  }
+  assert.deepEqual(reads(plugin)[0], { project: "p1", from: "context-ui", id: "notes" });
+  await plugin.act("pick:1");
+  const page = (await plugin.render(project)).page;
+  assert.ok(texts(page).includes("text of a b") && texts(page).includes("▸ a b"));
+  assert.deepEqual(reads(plugin).at(-1), { project: "p1", from: "graph", id: "a b" });
+});
+
+test("an item's markup stays text, a cut one says so, and a failed read keeps the list", async () => {
+  const body = "# h\n<b>x</b> [y](https://example.com)\u202e";
+  let answer = ok({ chunks: [body], cut: true });
+  const plugin = await loadPlugin("context-ui", { ...contextFixtures([head("notes")]), "context.item": () => answer });
+  const page = (await plugin.render(project)).page;
+  const drawn = page.nodes.map((node) => node.component).find((component) => component.text?.includes("<b>x</b>"));
+  assert.deepEqual([drawn.kind, drawn.text], ["text", "# h\n<b>x</b> [y](https://example.com) "]);
+  assert.equal(nodes(page, "markdown").length, 0);
+  assert.ok(texts(page).includes("This item is long. Only its first 16 KB are shown."));
+  answer = refused("context_item_missing");
+  const gone = (await plugin.render(project)).page;
+  assert.ok(texts(gone).includes("Couldn't open this item. It is no longer there."));
+  assert.ok(actions(gone).includes("pick:0"));
+});
+
+test("Add item sits in a fold, open only while the list is empty", async () => {
+  const listed = await loadPlugin("context-ui", contextFixtures([head("notes")]));
+  const closed = (await listed.render(project)).page;
+  assert.deepEqual(nodes(closed, "fold").map((fold) => [fold.title, fold.open]), [["Add item", false]]);
+  const empty = await loadPlugin("context-ui", contextFixtures([]));
+  const open = (await empty.render(project)).page;
+  assert.deepEqual(nodes(open, "fold").map((fold) => fold.open), [true]);
+  assert.equal(reads(empty).length, 0);
+});
+
+test("text typed in Add item survives picking another row", async () => {
+  const plugin = await loadPlugin("context-ui", contextFixtures([head("notes"), head("plan")]));
+  const inputs = (page) => fields(page).map((field) => ({ id: field.id, first: field.value }));
+  const before = inputs((await plugin.render(project)).page);
+  await plugin.act("pick:1");
+  assert.deepEqual(inputs((await plugin.render(project)).page), before);
 });
 
 test("Add saves a new item and refuses a name this screen already used", async () => {
