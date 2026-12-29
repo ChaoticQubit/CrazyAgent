@@ -353,7 +353,7 @@ impl AgentCaps {
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
-                began: Began::under(paths.policy(), &record.root),
+                began: Began::under(&paths, &record.root),
                 relay,
                 given,
                 channel,
@@ -369,7 +369,7 @@ impl AgentCaps {
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
-                began: Began::under(paths.policy(), &record.root),
+                began: Began::under(&paths, &record.root),
                 relay,
                 given,
                 channel,

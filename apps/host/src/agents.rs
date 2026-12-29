@@ -27,7 +27,6 @@ use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
-use kernel_sandbox::policy::AgentPolicy;
 
 mod account_home;
 mod began;
@@ -402,6 +401,7 @@ impl AgentCaps {
             .filter(|(_, live)| live.account.is_some())
             .filter_map(|(id, live)| Some((id.clone(), self.ended(live)?)))
             .collect();
+        let mut kept = Ok(());
         for (id, state) in ended {
             let memory = held.live.get_mut(&id).and_then(|live| {
                 let kind = live.memory.take()?;
@@ -417,11 +417,13 @@ impl AgentCaps {
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);
             }
-            let mut record = Self::record(held, &id)?;
-            record.state = state;
-            Self::put(held, record)?;
+            let written = Self::record(held, &id).and_then(|mut record| {
+                record.state = state;
+                Self::put(held, record)
+            });
+            kept = kept.and(written);
         }
-        Ok(())
+        kept
     }
 
     /// How a run ended, read on from where the last look stopped, since one read holds only
@@ -448,8 +450,13 @@ impl AgentCaps {
     /// The ids of the agents whose run has not ended.
     fn unended(&self, held: &mut Held) -> Result<Vec<String>, Refusal> {
         self.reap(held)?;
+        Ok(Self::unfinished(held))
+    }
+
+    /// The ids of the agents no look has seen end.
+    fn unfinished(held: &Held) -> Vec<String> {
         let running = held.live.iter().filter(|(_, live)| live.account.is_some());
-        Ok(running.map(|(id, _)| id.clone()).collect())
+        running.map(|(id, _)| id.clone()).collect()
     }
 
     /// How many project shells have a process that has not ended.
@@ -485,7 +492,8 @@ impl AgentCaps {
     /// `agents_running`, with nothing changed, when work runs and the owner did not agree.
     pub(crate) fn close(&self, stop_running: bool) -> Result<(), Refusal> {
         let mut held = self.held();
-        let running = self.unended(&mut held)?;
+        let reaped = self.reap(&mut held);
+        let running = Self::unfinished(&held);
         let others = self.open_shells(&held) + held.sign_ins.open();
         let work = running.iter().filter(|id| !held.records.untouched(id));
         if !stop_running && work.count() + others > 0 {
@@ -493,7 +501,7 @@ impl AgentCaps {
         }
         held.closing = true;
         held.sign_ins = sign_in::SignIns::default();
-        let mut ended = Ok(());
+        let mut ended = reaped;
         for shell in std::mem::take(&mut held.shells).into_values() {
             ended = ended.and(self.end_run(shell.run.0, shell.run.1));
         }
@@ -516,7 +524,7 @@ impl AgentCaps {
 
     /// Ends an agent's harness, removes its run files and gives its account back.
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
-        self.reap(held)?;
+        let reaped = self.reap(held);
         let mut ended = Ok(());
         if let Some(live) = held.live.remove(id) {
             if let Some(usage) = &live.usage {
@@ -543,7 +551,7 @@ impl AgentCaps {
             record.state = State::Stopped;
             Self::put(held, record)?;
         }
-        ended
+        ended.and(reaped)
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
@@ -884,14 +892,15 @@ impl AgentCaps {
     /// Stops every running agent and project shell that started with a wider level or
     /// network, or a toolchain, its project no longer allows, or whose project's saved access
     /// no longer launches, and every agent holding a shared folder or secret its project has
-    /// since taken away or made read-only. A process a
+    /// since taken away or made read-only, and both for a folder hidden or a read folder
+    /// removed since. A process a
     /// Full access agent started outside its terminal is not reached.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
-        let over = |project: &str, began: &Began, reads: fn(&AgentPolicy, &Path) -> Began| {
+        let over = |project: &str, began: &Began, reads: fn(&LaunchPaths, &Path) -> Began| {
             let now = self.projects.launch_paths(project);
             match (now, self.projects.root(project)) {
-                (Ok(paths), Some(root)) => began.wider_than(&reads(paths.policy(), &root)),
+                (Ok(paths), Some(root)) => began.wider_than(&reads(&paths, &root)),
                 _ => true,
             }
         };
