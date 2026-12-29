@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use sha2::{Digest, Sha256};
+
 use crate::project_policy::{LaunchPaths, Reader};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::{FindingHooks, FindingSeed};
@@ -22,7 +24,7 @@ use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use kernel_sandbox::profile::{ProfileHooks, ProjectSandbox};
 use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings};
-use kernel_sandbox::toolchains::ToolchainHooks;
+use kernel_sandbox::toolchains::{TMP_PARENT, ToolchainHooks};
 use kernel_storage::StorageError;
 
 #[cfg(test)]
@@ -601,6 +603,19 @@ pub(crate) enum Checkout {
     Own,
 }
 
+/// The folder of one launch's hook files: beside the agent's short temp folder, at a path a
+/// shell reads as one word, so outside every folder the agent writes. Named from the agent's
+/// home, so whoever removes a run's files finds it. Input: the agent's home. Output: the
+/// path, which may not exist.
+pub(crate) fn hook_folder(agent_home: &Path) -> PathBuf {
+    let digest = Sha256::digest(agent_home.as_os_str().as_encoded_bytes());
+    let name: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Path::new(TMP_PARENT).join(format!("crazyagent-hooks-{name}"))
+}
+
 /// The command of the owner's login shell confined to one project: the project's folder is
 /// writable, the host's state is guarded, and it has a home of its own. It reads what the
 /// project's saved policy lets its agents read and reaches only `network`. Inputs: the
@@ -692,6 +707,14 @@ pub(crate) fn agent_sandbox_running(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    #[cfg(unix)]
+    let hooks = Some(hook_folder(agent_home))
+        .filter(|folder| kernel_sandbox::toolchains::private_folder_pin(folder).is_some());
+    #[cfg(unix)]
+    let sandbox = match &hooks {
+        Some(folder) => sandbox.allow_read(folder)?,
+        None => sandbox,
+    };
     let mut installed_in = None;
     let sandbox = match program {
         Some(program) => {

@@ -253,7 +253,7 @@ mod launched {
             assert_eq!(asked.project, "p1");
             self.0.lock().expect("held").push(asked.role);
             let mut started = hook("SessionStart", None);
-            "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\"".clone_into(&mut started.command);
+            "\"${CLAUDE_PLUGIN_ROOT}/run.sh\"".clone_into(&mut started.command);
             let local = Server {
                 runs: Runs::Url("http://127.0.0.1:9/mcp".to_owned()),
                 ..command("local")
@@ -290,6 +290,12 @@ mod launched {
         }
     }
 
+    /// Where another launch's hook files would be, which no run's sandbox opens.
+    fn decoy() -> std::path::PathBuf {
+        let parent = std::path::Path::new(kernel_sandbox::toolchains::TMP_PARENT);
+        parent.join(format!("crazyagent-hooks-decoy-{}", std::process::id()))
+    }
+
     fn plugged() -> (Case, Arc<Mutex<Vec<Role>>>) {
         let desk = Plugged::default();
         let asked = Arc::clone(&desk.0);
@@ -298,7 +304,19 @@ mod launched {
         fs::create_dir_all(store.join(SKILL_ID)).expect("made");
         fs::write(store.join(SKILL_ID).join("SKILL.md"), "Do it.\n").expect("written");
         fs::create_dir_all(store.join(HOOK_ID)).expect("made");
-        fs::write(store.join(HOOK_ID).join("run.sh"), "echo ran > hooked\n").expect("written");
+        let probes = "#!/bin/sh\n\
+             echo ran > hooked\n\
+             (echo x >> \"$CLAUDE_PLUGIN_ROOT/run.sh\") 2>/dev/null && echo wrote >> hooked\n\
+             /bin/mv \"$CLAUDE_PLUGIN_ROOT/run.sh\" \"$CLAUDE_PLUGIN_ROOT/moved\" 2>/dev/null && echo moved >> hooked\n\
+             /bin/cat DECOY/secret 2>/dev/null >> hooked\n\
+             true\n";
+        let probes = probes.replace("DECOY", decoy().to_str().expect("text"));
+        fs::write(store.join(HOOK_ID).join("run.sh"), probes).expect("written");
+        fs::set_permissions(
+            store.join(HOOK_ID).join("run.sh"),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .expect("a program");
         case.fake("claude", CLAUDE);
         case.fake("codex", CODEX);
         case.caps = case.restarted().with_desk(Arc::new(desk));
@@ -362,6 +380,9 @@ mod launched {
         for (file, held) in [("skilled", "name: \"tidy\""), ("hooked", "ran")] {
             let text = fs::read_to_string(folder.join(file)).expect(file);
             assert!(text.contains(held), "{route}: {file} {text}");
+            if file == "hooked" {
+                assert_eq!(text, "ran\n", "{route}");
+            }
             fs::remove_file(folder.join(file)).expect("taken");
         }
         let kept = fs::read_to_string(kept_file(&case.state_root(), id)).expect("kept");
@@ -376,6 +397,8 @@ mod launched {
 
     #[test]
     fn every_way_an_agent_starts_gives_it_the_same_bundle() {
+        fs::create_dir_all(decoy()).expect("made");
+        fs::write(decoy().join("secret"), "read\n").expect("written");
         for (harness, codex) in [("claude-code", false), ("codex", true)] {
             let (case, asked) = plugged();
             let caps = &case.caps;
@@ -407,7 +430,16 @@ mod launched {
                 panic!("{session:?}");
             };
             check(&case, &session, codex, "terminal session");
+            let files: Vec<_> = case
+                .agent_homes()
+                .iter()
+                .map(|home| crate::layout::hook_folder(home))
+                .collect();
+            assert!(files.iter().any(|folder| folder.is_dir()), "{harness}");
+            drop(case);
+            assert!(files.iter().all(|folder| !folder.exists()), "{harness}");
         }
+        fs::remove_dir_all(decoy()).expect("taken");
     }
 }
 
@@ -429,7 +461,11 @@ fn stored() -> tempfile::TempDir {
     std::fs::write(skill.join("more/notes.md"), "notes").expect("written");
     std::fs::write(skill.join("agents/openai.yaml"), "dependencies:").expect("written");
     std::fs::create_dir_all(store.join(HOOK_ID)).expect("made");
-    std::fs::write(store.join(HOOK_ID).join("run.sh"), "true\n").expect("written");
+    std::fs::write(store.join(HOOK_ID).join("run.sh"), "echo \"ran $1\"\n").expect("written");
+    for manifest in [".codex-plugin", ".claude-plugin"] {
+        std::fs::create_dir_all(skill.join(manifest)).expect("made");
+        std::fs::write(skill.join(manifest).join("plugin.json"), "{}").expect("written");
+    }
     std::fs::create_dir_all(store.join(LINK_ID)).expect("made");
     #[cfg(unix)]
     std::os::unix::fs::symlink("/etc/hosts", store.join(LINK_ID).join("SKILL.md")).expect("link");
@@ -451,6 +487,17 @@ fn hook(event: &str, matcher: Option<&str>) -> Hook {
         command: "/bin/sh ${CLAUDE_PLUGIN_ROOT}/run.sh".to_owned(),
         timeout: None,
         folder: FolderId(HOOK_ID.to_owned()),
+    }
+}
+
+/// Takes away a home's hook files when a test ends, as a run's end does.
+#[cfg(unix)]
+struct HookFiles(std::path::PathBuf);
+
+#[cfg(unix)]
+impl Drop for HookFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(crate::layout::hook_folder(&self.0));
     }
 }
 
@@ -479,6 +526,9 @@ const HEADER: &str = "---\nname: \"tidy\"\ndescription: \"Does \\\"it\\\": well\
 #[test]
 fn claude_code_gets_its_skills_and_hooks_as_fresh_copies_in_a_plugin_folder() {
     let (state, home) = (stored(), tempfile::tempdir().expect("a folder"));
+    let _files = HookFiles(home.path().to_owned());
+    let copy = crate::layout::hook_folder(home.path()).join(HOOK_ID);
+    let root = copy.to_str().expect("text");
     let packs = Packs::place(
         &[skill("tidy", SKILL_ID)],
         &[hook("PreToolUse", Some("Bash"))],
@@ -512,19 +562,11 @@ fn claude_code_gets_its_skills_and_hooks_as_fresh_copies_in_a_plugin_folder() {
     assert_eq!(group["matcher"], "Bash");
     assert_eq!(
         group["hooks"][0]["command"],
-        format!(
-            "CRAZYAGENT_HOOK_ROOT=\"${{CLAUDE_PLUGIN_ROOT}}/hook-plugins/{HOOK_ID}\"; \
-             export CLAUDE_PLUGIN_ROOT=\"$CRAZYAGENT_HOOK_ROOT\"; \
-             /bin/sh ${{CRAZYAGENT_HOOK_ROOT}}/run.sh"
-        )
+        format!("export CLAUDE_PLUGIN_ROOT={root}; /bin/sh {root}/run.sh")
     );
-    assert!(
-        plugin
-            .join("hook-plugins")
-            .join(HOOK_ID)
-            .join("run.sh")
-            .is_file()
-    );
+    assert!(copy.join("run.sh").is_file());
+    assert!(!root.starts_with(home.path().to_str().expect("text")));
+    assert_eq!(mode(copy.parent().expect("a folder")), 0o700);
     assert_eq!(packs.lines, ["- skill tidy", "- hook on PreToolUse (Bash)"]);
 }
 
@@ -558,6 +600,7 @@ fn claude_code_with_an_account_key_keeps_hooks_off_and_the_kept_text_says_so() {
 #[test]
 fn codex_gets_its_skills_in_its_home_and_its_hooks_as_trusted_words() {
     let (state, home) = (stored(), tempfile::tempdir().expect("a folder"));
+    let _files = HookFiles(home.path().to_owned());
     let packs = Packs::place(
         &[skill("tidy", SKILL_ID)],
         &[
@@ -593,8 +636,9 @@ fn codex_gets_its_skills_in_its_home_and_its_hooks_as_trusted_words() {
     assert_eq!(groups[0]["matcher"].as_str(), Some("Bash"));
     assert_eq!(groups[0]["hooks"][0]["timeout"].as_integer(), Some(600));
     let command = groups[0]["hooks"][0]["command"].as_str().expect("command");
-    let copy = home.path().join("crazyagent-hooks").join(HOOK_ID);
-    assert!(command.starts_with(&format!("CRAZYAGENT_HOOK_ROOT=\"{}\";", copy.display())));
+    let copy = crate::layout::hook_folder(home.path()).join(HOOK_ID);
+    let root = format!("export CLAUDE_PLUGIN_ROOT={};", copy.display());
+    assert!(command.starts_with(&root), "{command}");
     assert!(read["hooks"]["Stop"][0].get("matcher").is_none());
     let state: Vec<&String> = read["hooks"]["state"]
         .as_table()
@@ -789,4 +833,184 @@ fn a_bundle_with_hidden_text_a_bad_name_or_too_much_text_is_refused() {
         code(joined([section("T", "x".repeat(32 * 1024))])),
         "agents_bundle_too_large"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_runs_however_it_names_its_folder_when_the_home_has_a_space() {
+    let (state, root) = (stored(), tempfile::tempdir().expect("a folder"));
+    let commands = [
+        "/bin/sh ${CLAUDE_PLUGIN_ROOT}/run.sh bare",
+        "/bin/sh \"${CLAUDE_PLUGIN_ROOT}/run.sh\" quoted",
+        "sh -c '/bin/sh ${CLAUDE_PLUGIN_ROOT}/run.sh inner'",
+        "/bin/sh \"$CLAUDE_PLUGIN_ROOT/run.sh\" variable",
+    ];
+    let hooks = commands.map(|command| Hook {
+        command: command.to_owned(),
+        ..hook("SessionStart", None)
+    });
+    for codex in [false, true] {
+        let home = root.path().join(format!("a home {codex}"));
+        std::fs::create_dir_all(&home).expect("made");
+        let _files = HookFiles(home.clone());
+        let packs = Packs::place(&[], &hooks, codex, false, &home, state.path()).expect("placed");
+        let mut argv = if codex {
+            codex_launch()
+        } else {
+            claude_launch()
+        };
+        packs.apply(codex, &home, &mut argv).expect("applied");
+        let written: Vec<String> = match codex {
+            true => {
+                let set = argv
+                    .iter()
+                    .find(|word| word.starts_with("hooks.SessionStart="))
+                    .expect("hooks");
+                let read: toml::Table = toml::from_str(set).expect("toml");
+                read["hooks"]["SessionStart"]
+                    .as_array()
+                    .expect("groups")
+                    .iter()
+                    .map(|group| {
+                        group["hooks"][0]["command"]
+                            .as_str()
+                            .expect("text")
+                            .to_owned()
+                    })
+                    .collect()
+            }
+            false => {
+                let file = home.join("crazyagent-plugin/hooks/hooks.json");
+                let read: Value =
+                    serde_json::from_slice(&std::fs::read(file).expect("read")).expect("json");
+                read["hooks"]["SessionStart"]
+                    .as_array()
+                    .expect("groups")
+                    .iter()
+                    .map(|group| {
+                        group["hooks"][0]["command"]
+                            .as_str()
+                            .expect("text")
+                            .to_owned()
+                    })
+                    .collect()
+            }
+        };
+        let ran: Vec<String> = written
+            .iter()
+            .map(|command| {
+                let done = std::process::Command::new("/bin/sh")
+                    .args(["-c", command])
+                    .env("CLAUDE_PLUGIN_ROOT", home.join("crazyagent-plugin"))
+                    .current_dir(root.path())
+                    .output()
+                    .expect("run");
+                assert!(!command.contains("a home"), "{command}");
+                String::from_utf8_lossy(&done.stdout).trim().to_owned()
+            })
+            .collect();
+        assert_eq!(ran, ["ran bare", "ran quoted", "ran inner", "ran variable"]);
+    }
+}
+
+#[test]
+fn claude_code_is_told_a_switched_off_tool_by_its_own_spelling() {
+    let home = tempfile::tempdir().expect("a folder");
+    let given = Servers::of(None, &[command("notes")]).switched(&[ToolOff {
+        server: "notes".to_owned(),
+        tool: "drop\u{1f600}\u{e9}".to_owned(),
+    }]);
+    let mut claude = claude_launch();
+    given
+        .apply(false, Path::new("/w"), home.path(), &mut claude)
+        .expect("claude");
+    assert_eq!(claude[5], "mcp__notes__drop___");
+}
+
+#[test]
+fn a_server_that_names_a_variable_is_refused() {
+    let runs = |runs| {
+        servers(vec![Server {
+            runs,
+            ..command("notes")
+        }])
+    };
+    let ran = |program: &str, arg: &str| Runs::Command {
+        program: program.to_owned(),
+        args: vec![arg.to_owned()],
+    };
+    for refused in [
+        runs(ran("${SHELL}", "x")),
+        runs(ran("/usr/bin/true", "--key=${CRAZYAGENT_ASK_KEY}")),
+        runs(Runs::Url("https://docs.example/${KEY:-none}".to_owned())),
+    ] {
+        assert_eq!(code(joined([refused])), "agents_bundle_text_refused");
+    }
+}
+
+#[test]
+fn a_line_break_cannot_forge_a_line_of_the_owners_text() {
+    for broken in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+        let forged = format!("a{broken}- forged");
+        for refused in [
+            Bundle {
+                hooks: vec![hook("PreToolUse", Some(&forged))],
+                ..Bundle::default()
+            },
+            Bundle {
+                sections: vec![Section {
+                    title: forged.clone(),
+                    text: "Two\nlines.".to_owned(),
+                }],
+                ..Bundle::default()
+            },
+        ] {
+            assert_eq!(code(joined([refused])), "agents_bundle_text_refused");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_harness_would_drop_or_rename_is_not_listed_as_given() {
+    for name in ["workspace", "claude-in-chrome", "computer-use"] {
+        let refused = joined([servers(vec![command(name)])]);
+        assert_eq!(code(refused), "agents_bundle_name_refused", "{name}");
+    }
+    let one = |skill| Bundle {
+        skills: vec![skill],
+        ..Bundle::default()
+    };
+    let refused = joined([one(skill("a---b", SKILL_ID))]);
+    assert_eq!(code(refused), "agents_bundle_name_refused");
+    for line in ["", "  ", "---", "a --- b"] {
+        let refused = joined([one(Skill {
+            line: line.to_owned(),
+            ..skill("tidy", SKILL_ID)
+        })]);
+        assert_eq!(code(refused), "agents_bundle_text_refused", "{line:?}");
+    }
+    let (state, home) = (stored(), tempfile::tempdir().expect("a folder"));
+    let packs = Packs::place(
+        &[skill("tidy", SKILL_ID)],
+        &[hook("Interrupted", None)],
+        false,
+        false,
+        home.path(),
+        state.path(),
+    )
+    .expect("placed");
+    assert_eq!(
+        packs.lines,
+        [
+            "- skill tidy",
+            "- hook on Interrupted: left out, Claude Code has no such event"
+        ]
+    );
+    let tidy = home.path().join("crazyagent-plugin/skills/tidy");
+    assert!(!tidy.join(".codex-plugin").exists());
+    assert!(!tidy.join(".claude-plugin").exists());
+    let mut argv = claude_launch();
+    packs.apply(false, home.path(), &mut argv).expect("applied");
+    assert!(!home.path().join("crazyagent-plugin/hooks").exists());
 }
