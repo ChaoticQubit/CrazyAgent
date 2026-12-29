@@ -10,7 +10,9 @@
  * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.responder` which view has the keys, `.views` the
  * windows and their native views, `.editortype` keys on the editor view when it has them, `.compose` a path for the page with
  * the editor view drawn on it,
- * `.stroke` one key with a key code, `.menus` the app menu's titles, `.close`. Each answers in `.out`. */
+ * `.stroke` one key with a key code, `.menus` the app menu's titles, `.capture` what the editor
+ * view says to a page that asks for the camera, `.quit`, `.close`. Each answers in `.out`. The
+ * owner's clipboard is never touched: the app gets a pasteboard of its own. */
 
 static void replace(Class type, SEL name, IMP with) {
     Method method = class_getInstanceMethod(type, name);
@@ -94,6 +96,7 @@ static void describe(NSView *view, NSMutableArray *into, NSView *root) {
     if ([view isKindOfClass:WKWebView.class]) {
         NSMutableDictionary *last = [into.lastObject mutableCopy];
         last[@"http"] = @([((WKWebView *)view).URL.scheme isEqualToString:@"http"]);
+        last[@"pid"] = [view valueForKey:@"_webProcessIdentifier"] ?: @0;
         into[into.count - 1] = last;
         return;
     }
@@ -255,6 +258,44 @@ static void compose(WKWebView *web, NSString *path, void (^done)(NSError *)) {
     }];
 }
 
+/** What the shown editor view answers when its page asks for the camera, the microphone and
+ * both: 0 has macOS ask the owner, 1 grants and 2 denies. Nothing is captured or asked. */
+static NSArray *capture(WKWebView *web) {
+    NSMutableArray *found = [NSMutableArray array];
+    static WKSecurityOrigin *origin;
+    static WKFrameInfo *frame;
+    origin = origin ?: [WKSecurityOrigin alloc];
+    frame = frame ?: [WKFrameInfo alloc];
+    for (NSView *each in web.window.contentView.subviews) {
+        if (![each isKindOfClass:WKWebView.class] || each == web || each.isHidden) continue;
+        WKWebView *editor = (WKWebView *)each;
+        for (NSNumber *type in @[@(WKMediaCaptureTypeCamera), @(WKMediaCaptureTypeMicrophone), @(WKMediaCaptureTypeCameraAndMicrophone)]) {
+            [editor.UIDelegate webView:editor requestMediaCapturePermissionForOrigin:origin
+                initiatedByFrame:frame type:type.integerValue
+                decisionHandler:^(WKPermissionDecision decision) { [found addObject:@(decision)]; }];
+        }
+    }
+    return found;
+}
+
+/** The pasteboard this app gets in place of the owner's clipboard, by any name. It holds one
+ * known text at first. */
+static NSPasteboard *private(void) {
+    static NSPasteboard *board;
+    if (!board) {
+        board = [NSPasteboard pasteboardWithUniqueName];
+        [board declareTypes:@[NSPasteboardTypeString] owner:nil];
+        [board setString:@"private clipboard" forType:NSPasteboardTypeString];
+    }
+    return board;
+}
+
+static NSPasteboard *(*namedBoard)(id, SEL, NSString *);
+static NSPasteboard *general(id self, SEL name) { return private(); }
+static NSPasteboard *named(id self, SEL name, NSString *board) {
+    return [board isEqualToString:NSPasteboardNameGeneral] ? private() : namedBoard(self, name, board);
+}
+
 static void run(NSString *folder, NSString *file, WKWebView *web) {
     NSString *path = [folder stringByAppendingPathComponent:file];
     NSString *stem = file.stringByDeletingPathExtension;
@@ -287,6 +328,11 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
         answer(folder, stem, nil, nil);
     } else if ([file.pathExtension isEqualToString:@"menus"]) {
         answer(folder, stem, menus(), nil);
+    } else if ([file.pathExtension isEqualToString:@"capture"]) {
+        answer(folder, stem, capture(web), nil);
+    } else if ([file.pathExtension isEqualToString:@"quit"]) {
+        answer(folder, stem, @"asked", nil);
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
     } else if ([file.pathExtension isEqualToString:@"picture"]) {
         answer(folder, stem, windowPicture(web, text), nil);
     } else if ([file.pathExtension isEqualToString:@"size"]) {
@@ -332,7 +378,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose", @"capture", @"quit"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });
@@ -349,6 +395,12 @@ __attribute__((constructor)) static void drive(void) {
     replace(NSWindow.class, @selector(makeKeyAndOrderFront:), (IMP)behind);
     replace(NSWindow.class, @selector(orderFront:), (IMP)behind);
     replace(NSWindow.class, @selector(orderFrontRegardless), (IMP)behindNow);
+    Class boards = object_getClass(NSPasteboard.class);
+    SEL byName = @selector(pasteboardWithName:);
+    private();
+    namedBoard = (void *)method_getImplementation(class_getInstanceMethod(boards, byName));
+    replace(boards, byName, (IMP)named);
+    replace(boards, @selector(generalPasteboard), (IMP)general);
     NSString *drop = @(folder);
     dispatch_async(dispatch_get_main_queue(), ^{ poll(drop); });
 }

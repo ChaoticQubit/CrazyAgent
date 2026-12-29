@@ -3,12 +3,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { installStandIn } from "./editor-stand-in.mjs";
-import { close, dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
+import { dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 import { waitUntil } from "./wait.mjs";
 
 /** Opens a project's IDE tab in the real app over a stand-in editor, so nothing is downloaded:
- * progress, then the editor in the window, typing, a sheet over it, leaving and returning, and
- * a failed start with its way on:
+ * progress, then the editor in the window, typing, a sheet over it, leaving and returning, a
+ * second project beside it, the questions before an end, its web process killed, and a failed
+ * start with its way on:
  * `node apps/desktop-shell/test/live/editor.mjs [folder for pictures]`. */
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
@@ -19,7 +20,15 @@ try {
   if (shots !== null) mkdirSync(shots, { recursive: true });
   mkdirSync(join(home, "Projects"));
   writeFileSync(join(home, "answer"), join(home, "Projects"));
-  app = await start(shots, { CRAZYAGENT_TEST_FOLDER_ANSWER: join(home, "answer") });
+  const [dialog, links] = [join(home, "dialog"), join(home, "links")];
+  const answer = (button) => writeFileSync(dialog, button);
+  const asked = () => (existsSync(`${dialog}.asked`) ? readFileSync(`${dialog}.asked`, "utf8").trim().split("\n") : []);
+  answer("Keep working");
+  app = await start(shots, {
+    CRAZYAGENT_TEST_FOLDER_ANSWER: join(home, "answer"),
+    CRAZYAGENT_TEST_DIALOG_ANSWER: dialog,
+    CRAZYAGENT_TEST_LINKS: links,
+  });
   const page = (body) => app.page(body);
   const text = () => page(`return document.querySelector(".frame-main")?.innerText ?? ""`);
   const sees = async (words) => (await page(`return document.body.innerText`)).includes(words);
@@ -39,14 +48,18 @@ try {
   await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
-  await press("New project", ".frame-main", "Create project");
-  await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
-  await app.send("key", "Test");
-  await keepOffGitHub(app);
-  await press("Create project", ".frame-main", "Make a new project folder");
-  await press("Confirm", ".ask-panel", "Quick info");
-  const project = await page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
-  assert.notEqual(project, null, "a project opened");
+  const create = async (name) => {
+    await press("New project", ".frame-main", "Create project");
+    await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
+    await app.send("key", name);
+    await keepOffGitHub(app);
+    await press("Create project", ".frame-main", "Make a new project folder");
+    await press("Confirm", ".ask-panel", "Quick info");
+    const id = await page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
+    assert.notEqual(id, null, "a project opened");
+    return id;
+  };
+  const project = await create("Test");
   const tab = `#/project/${project}/ide`;
 
   const editor = installStandIn(home, ROOT);
@@ -54,15 +67,13 @@ try {
     { project: ${JSON.stringify(project)}, action: "state" })).state`);
   assert.equal(found, "ready", "the stand-in is installed, so the tab asks for no download");
   const data = join(editor.ide, "project", project, "server-data");
-  const read = (name) => (existsSync(join(data, name)) ? readFileSync(join(data, name), "utf8") : null);
+  const kept = (folder, name) => (existsSync(join(folder, name)) ? readFileSync(join(folder, name), "utf8") : null);
+  const read = (name) => kept(data, name);
   const typed = (words) => until(`"${words}" in the editor`, () => read("typed") === words);
 
   const views = async () => (await app.send("views", "")).flatMap((window) => window.views);
-  const web = async (http) => (await views()).find((view) => view.class.includes("WebView") && view.http === http) ?? null;
-  const shownEditor = async () => {
-    const view = await web(true);
-    return view !== null && !view.hidden ? view : null;
-  };
+  const web = async (http) => (await views()).filter((view) => view.class.includes("WebView") && view.http === http);
+  const shownEditor = async () => (await web(true)).find((view) => !view.hidden) ?? null;
   const appears = (what, ms = 30_000) => waitUntil(what, shownEditor, (view) => view !== null, ms)
     .catch(async (error) => { console.error(await text()); throw error; });
   const hides = (what) => until(what, async () => (await shownEditor()) === null);
@@ -104,7 +115,7 @@ try {
   assert.equal(read("starts"), "slow\n", "leaving and returning made no second server");
 
   const matches = async () => {
-    const [own, main] = [await shownEditor(), await web(false)];
+    const [own, [main]] = [await shownEditor(), await web(false)];
     const box = await page(`const at = document.querySelector(".editor-screen").getBoundingClientRect();
       return [at.left, at.top, at.width, at.height, window.innerHeight]`);
     if (own === null) return null;
@@ -142,6 +153,71 @@ try {
   await typed("hello again!");
   assert.equal(read("loads"), loads, "the kept editor was not loaded again");
 
+  await go("#/home");
+  const other = await create("Other");
+  const second = join(editor.ide, "project", other, "server-data");
+  await go(`#/project/${other}/ide`);
+  await waitUntil("the second editor", () => kept(second, "typed") === "", Boolean, START_MS);
+  await appears("the second editor in the window");
+  assert.equal(await app.send("editortype", "other"), true);
+  await until("the text in the second editor", () => kept(second, "typed") === "other");
+  assert.equal((await web(true)).length, 2, "the first editor stays loaded");
+  await go(tab);
+  await appears("the first editor again");
+  assert.equal(await app.send("editortype", "?"), true);
+  await typed("hello again!?");
+  assert.equal(read("loads"), loads, "the first editor kept its unsaved text");
+  await page(`const { invoke } = window.__TAURI__.core;
+    const at = { project: ${JSON.stringify(project)}, rect: [10, 100, 300, 300], viewport: window.innerHeight, covered: false };
+    location.hash = "#/project/${project}/agents";
+    await new Promise((done) => setTimeout(done, 600));
+    await invoke("editor_place", at).catch(() => null); return null`);
+  assert.equal(await shownEditor(), null, "a place that lands late shows no editor over another tab");
+  await go(tab);
+  await appears("the first editor after a late place");
+  assert.deepEqual(await app.send("capture", ""), [2, 2, 2], "no camera and no microphone");
+
+  await app.send("quit", "");
+  await until("the question before a quit", () => asked().length === 1);
+  await app.send("close", "");
+  await until("the question before the window closes", () => asked().length === 2);
+  assert.match(asked()[0], /files that are not saved/u);
+  await settled(app);
+  assert.equal(app.shell.exitCode, null, "the app stays when the owner keeps working");
+  await app.tap("Close editor", ".frame-main");
+  await until("the question before one editor closes", () => asked().length === 3);
+  assert.equal(await app.send("editortype", "."), true);
+  await typed("hello again!?.");
+  await pictures("editor-bar");
+  answer("Close anyway");
+  await app.tap("Close editor", ".frame-main");
+  await until("the closed editor", () => sees("The editor is closed."));
+  assert.equal((await web(true)).length, 1, "only the closed editor's view is gone");
+  await pictures("editor-closed");
+  editor.probe(true);
+  await app.tap("Open the editor", ".frame-main");
+  await appears("the editor opened again", START_MS);
+  await until("the page's own tries", () => read("probed") !== null);
+  console.log(`links opened with no press: ${JSON.stringify(kept(home, "links"))}; clipboard: ${read("probed")}`);
+  assert.equal(kept(home, "links"), null, "a page opens no browser link by itself");
+  assert.equal(read("pasted"), null);
+  assert.doesNotMatch(read("probed"), /private clipboard/u, "a page reads no clipboard by itself");
+  editor.probe(false);
+
+  const [before, ownLoads] = [(await shownEditor()).pid, read("loads")];
+  assert.ok(before > 1, "the editor's web process is known");
+  process.kill(before, "SIGKILL");
+  await until("the editor loaded again", () => Number(read("loads")) === Number(ownLoads) + 1);
+  await until("word of it", () => sees("text that was not saved may be gone"));
+  await pictures("editor-lost");
+  await waitUntil("the new web process", async () => (await shownEditor())?.pid ?? 0, (pid) => pid > 1 && pid !== before, 30_000);
+  process.kill((await shownEditor()).pid, "SIGKILL");
+  await until("the sentence after a second end", () => sees("stopped working more than once"));
+  assert.equal(await shownEditor(), null, "no blank view stays");
+  await pictures("editor-crashed");
+  await app.tap("Try again", ".frame-main");
+  await appears("the editor after its page stopped", START_MS);
+
   editor.mode("fail");
   const server = Number(read("pid"));
   assert.ok(Number.isInteger(server) && server > 1, "the stand-in named its process");
@@ -176,7 +252,9 @@ try {
     assert.ok(!existsSync(join(editor.ide, name)), `nothing was fetched: ${name}`);
   }
   app.assertThrowaway();
-  await close(app);
+  await app.send("quit", "");
+  await until("the app to end", () => app.shell.exitCode !== null || app.shell.signalCode !== null);
+  assert.equal(app.shell.exitCode, 0, "a quit the owner agreed to ends the app");
   console.log("editor: pass");
 } finally {
   await dispose(app);
