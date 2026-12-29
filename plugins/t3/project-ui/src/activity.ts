@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { activity } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Activity, ActivityList } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
-import { actionable, button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, heading, list, listRow, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { ago } from "../../questions-ui/src/words.ts";
 import { codeOf } from "./common.ts";
@@ -43,7 +43,8 @@ function line(item: Activity, id: string, now: number, goal: string | null): Tre
     ? [button("Open Changes", `go:project:changes:${id}`)]
     : [];
   return listRow(ICONS[item.kind] ?? "clock", row(
-    stack(text(clean(item.text)), text(goal === null ? when : `${when} · ${goal}`, "muted")),
+    text(clean(item.text)),
+    text(goal === null ? when : `${when} · ${goal}`, "muted"),
     ...leads,
   ));
 }
@@ -87,7 +88,7 @@ export async function activityCard(host: Host, id: string): Promise<Tree> {
     ...(read.value.more ? [button("Older", "activity:older")] : []),
   ];
   const view = el({
-    kind: "segmented", id: "activity", label: "Activity as",
+    kind: "segmented", id: "activity", label: "Activity",
     choices: [{ value: "goals", label: "By goal" }, { value: "timeline", label: "Timeline" }],
     selected: timeline ? 1 : 0, change: { id: "activity:view", inputs: ["activity"] },
   });

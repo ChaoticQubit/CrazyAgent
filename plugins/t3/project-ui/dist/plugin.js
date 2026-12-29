@@ -2714,7 +2714,7 @@ return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, STALE_LINE, EMPTY_LINE, 
 
 const __m11 = (() => {
 const { activity } = __m2;
-const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, list, listRow, row, text } = __m0;
 const { ago } = __m10;
 const { codeOf } = __m8;
 const PAGE_ROWS = 64;
@@ -2750,7 +2750,8 @@ function line(item          , id        , now        , goal               )     
     ? [button("Open Changes", `go:project:changes:${id}`)]
     : [];
   return listRow(ICONS[item.kind] ?? "clock", row(
-    stack(text(clean(item.text)), text(goal === null ? when : `${when} · ${goal}`, "muted")),
+    text(clean(item.text)),
+    text(goal === null ? when : `${when} · ${goal}`, "muted"),
     ...leads,
   ));
 }
@@ -2792,7 +2793,7 @@ async function activityCard(host      , id        )                {
     ...(read.value.more ? [button("Older", "activity:older")] : []),
   ];
   const view = el({
-    kind: "segmented", id: "activity", label: "Activity as",
+    kind: "segmented", id: "activity", label: "Activity",
     choices: [{ value: "goals", label: "By goal" }, { value: "timeline", label: "Timeline" }],
     selected: timeline ? 1 : 0, change: { id: "activity:view", inputs: ["activity"] },
   });

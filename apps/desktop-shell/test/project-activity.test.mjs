@@ -42,6 +42,15 @@ test("activity is grouped by goal, the newest goal first, each row with its time
   assert.deepEqual(asked(plugin).at(-1), 0);
 });
 
+test("the choice of views is named once and a row's button follows its words", async () => {
+  const plugin = await open(listed([row("Fix login", "accepted", 1)]));
+  const { page } = (await plugin.renderBoth(AT)).desktop;
+  const choice = page.nodes.map((node) => node.component).find((component) => component.id === "activity");
+  assert.equal(choice.label, "Activity");
+  const at = page.nodes.findIndex((node) => node.component.action?.id.startsWith("go:project:changes"));
+  assert.equal(page.nodes[at - 1].component.kind, "text");
+});
+
 test("a project with nothing yet says so, and a failed read offers another try", async () => {
   const empty = await open(listed([]));
   assert.ok(drawn((await empty.renderBoth(AT)).desktop.page).includes("Nothing has happened here yet."));
