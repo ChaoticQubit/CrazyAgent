@@ -236,6 +236,18 @@ impl Case {
         self.project.join(".crazyagent/worktrees").join(&agent.id)
     }
 
+    /// Waits until the agent has moved a finished file into its worktree. Inputs: the agent and
+    /// the file name. Output: the file's text. A Codex run ends at a line outside its protocol,
+    /// so a fake Codex says it is ready with a file.
+    pub(super) fn made(&self, agent: &Agent, name: &str) -> String {
+        let file = self.worktree(agent).join(name);
+        assert!(
+            poll_until(Instant::now() + WAIT, || file.exists()),
+            "{name}"
+        );
+        fs::read_to_string(file).expect(name)
+    }
+
     /// Waits until the agent has printed `text`.
     pub(super) fn printed(&self, agent: &Agent, text: &str) {
         let deadline = Instant::now() + WAIT;
@@ -453,6 +465,48 @@ fn closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent() {
             code: "agents_host_stopping".into()
         }
     );
+}
+
+#[test]
+fn an_agent_says_when_it_started_and_is_counted_only_while_it_runs() {
+    let case = Case::new();
+    let counted = || {
+        let counts = case.caps.counts(PLUGIN).expect("counted");
+        assert!(!counts.more);
+        counts
+            .items
+            .into_iter()
+            .map(|count| (count.project, count.running))
+            .collect::<Vec<_>>()
+    };
+    assert!(counted().is_empty());
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    assert!(!agent.terminal);
+    assert!(
+        agent.id.starts_with(&format!("ag-{}-", agent.started_ms)),
+        "{} {}",
+        agent.id,
+        agent.started_ms
+    );
+    assert_eq!(counted(), [("p1".to_owned(), 1)]);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    assert!(counted().is_empty());
+}
+
+#[test]
+fn a_start_on_a_terminal_is_not_served_yet_and_starts_nothing() {
+    let case = Case::new();
+    assert_eq!(
+        case.caps
+            .open(PLUGIN, "p1".into(), "claude-code".into(), "t".into())
+            .expect_err("refused"),
+        Refusal::Rejected {
+            code: "agents_terminal_unserved".into()
+        }
+    );
+    assert!(case.accounts.0.lock().expect("log").is_empty());
+    assert_eq!(case.caps.running().expect("none"), 0);
 }
 
 #[test]

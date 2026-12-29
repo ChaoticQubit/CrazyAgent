@@ -310,7 +310,9 @@ fn an_opening_answers_its_id_or_the_hosts_code_and_is_sent_once() {
             project: "p".to_owned(),
         };
         let action = shell.action(24, 80).unwrap().unwrap();
-        assert_eq!(open_host(&session, &action).await.unwrap(), "shell-1");
+        let opening = open_host(&session, &action).await.unwrap();
+        assert_eq!(opening.terminal, "shell-1");
+        assert!(!opening.running);
         let agent = Target::Agent { id: "a".to_owned() };
         let action = agent.action(24, 80).unwrap().unwrap();
         assert_eq!(
@@ -320,6 +322,64 @@ fn an_opening_answers_its_id_or_the_hosts_code_and_is_sent_once() {
         close_host(&session, "shell-1").await;
         assert_eq!(actions(&stub, "shell").len(), 1);
         assert_eq!(actions(&stub, "close")[0]["id"], "shell-1");
+    });
+}
+
+#[test]
+fn a_session_and_an_attach_name_no_more_than_a_project_a_harness_or_an_agent() {
+    block_on(async {
+        let stub = Stub::start(|_| Reply::Say(r#"{"terminal":"ag-1","running":true}"#)).await;
+        let session = stub.session();
+        let target: Target =
+            serde_json::from_value(json!({ "kind": "project", "project": "p" })).unwrap();
+        let action = target.action(24, 80).unwrap().unwrap();
+        assert_eq!(
+            action,
+            json!({ "do": "project", "project": "p", "rows": 24, "cols": 80 })
+        );
+        assert!(open_host(&session, &action).await.unwrap().running);
+        let named = Target::Project {
+            project: "p".to_owned(),
+            harness: Some("codex".to_owned()),
+        };
+        assert_eq!(named.action(1, 2).unwrap().unwrap()["harness"], "codex");
+        let attach = Target::Attach {
+            id: "ag-1".to_owned(),
+        };
+        assert_eq!(
+            attach.action(3, 4).unwrap().unwrap(),
+            json!({ "do": "attach", "id": "ag-1", "rows": 3, "cols": 4 })
+        );
+        for more in ["folder", "command", "args"] {
+            let target = json!({ "kind": "project", "project": "p", more: "/bin/sh" });
+            assert!(serde_json::from_value::<Target>(target).is_err(), "{more}");
+        }
+    });
+}
+
+#[test]
+fn a_terminals_answer_to_a_query_goes_apart_from_what_the_owner_types() {
+    block_on(async {
+        let (heard, mut replied) = mpsc::unbounded_channel();
+        let stub = Stub::start(move |request| match did(request) {
+            "read" => Reply::Text(output(
+                "",
+                request["action"]["from"].as_u64().unwrap(),
+                false,
+                "null",
+            )),
+            _ => {
+                let _ = heard.send(());
+                Reply::Say(DONE)
+            }
+        })
+        .await;
+        let run = Run::start(&stub, false);
+        run.wire.send(Wire::Reply(b"ok".to_vec())).await.unwrap();
+        replied.recv().await.expect("the reply arrived");
+        run.finish().await;
+        assert_eq!(actions(&stub, "reply")[0]["data_hex"], "6f6b");
+        assert!(actions(&stub, "input").is_empty());
     });
 }
 
@@ -339,6 +399,13 @@ fn a_page_name_that_is_not_plain_opens_nothing() {
         Target::Open {
             terminal: "\u{1b}".to_owned(),
         },
+        Target::Project {
+            project: "p".to_owned(),
+            harness: Some(String::new()),
+        },
+        Target::Attach {
+            id: "a\n".to_owned(),
+        },
     ] {
         assert_eq!(
             target.action(24, 80),
@@ -357,6 +424,8 @@ fn the_shell_lists_what_it_opened_and_which_view_shows_it() {
     terminals.keep("t", "Shell".to_owned());
     assert_eq!(terminals.shown("t", 1), Ok(None));
     assert_eq!(terminals.shown("t", 2), Ok(Some(1)));
+    terminals.keep("t", "Shell".to_owned());
+    assert_eq!(terminals.list()[0].view, Some(2), "kept again, still shown");
     assert_eq!(terminals.shown("u", 3), Err("terminal_unknown"));
     terminals.view_gone(2);
     assert_eq!(terminals.list()[0].view, None);

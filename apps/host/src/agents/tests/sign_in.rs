@@ -1,4 +1,3 @@
-use std::fs;
 use std::time::{Duration, Instant};
 
 use bus_gateway::{Confirms, Grants};
@@ -252,15 +251,14 @@ fn a_lapsed_codex_sign_in_is_renewed_before_the_agent_gets_it() {
     signed_in(&case.state_root(), "codex", 1);
     let script = CODEX.replace(
         "read -r initialize\n",
-        "[ -e .git ] && cp \"$CODEX_HOME/auth.json\" seen.json && echo ready\nread -r initialize\n",
+        "[ -e .git ] && cp \"$CODEX_HOME/auth.json\" copied && mv copied seen.json\nread -r initialize\n",
     );
     case.fake("codex", &script);
     let agent = case
         .caps
         .start(PLUGIN, "p1".into(), "codex".into(), "t".into())
         .expect("started");
-    case.printed(&agent, "ready");
-    let seen = fs::read_to_string(case.worktree(&agent).join("seen.json")).expect("seen");
+    let seen = case.made(&agent, "seen.json");
     assert!(seen.contains("a.eyJleHAiOjk5OTk5OTk5OTl9.s"), "{seen}");
 }
 

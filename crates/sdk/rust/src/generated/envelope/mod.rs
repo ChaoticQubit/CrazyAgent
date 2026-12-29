@@ -90,6 +90,18 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::StartOutput::from),
             )
         }
+        "agent_desk.open" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agent_desk::OpenInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_open(p0, p1, p2)
+                    .map(agent_desk::OpenOutput::from),
+            )
+        }
+        "agent_desk.counts" => {
+            crate::wire::call_input::<agent_desk::CountsInput>(input)?.into_parts();
+            crate::wire::call_output(host.agent_desk_counts().map(agent_desk::CountsOutput::from))
+        }
         "agent_desk.list" => {
             let (p0, p1) = crate::wire::call_input::<agent_desk::ListInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -273,6 +285,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "agents.start" => {
             let (p0, p1, p2) = crate::wire::call_input::<agents::StartInput>(input)?.into_parts();
             crate::wire::call_output(host.agents_start(p0, p1, p2).map(agents::StartOutput::from))
+        }
+        "agents.open" => {
+            let (p0, p1, p2) = crate::wire::call_input::<agents::OpenInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_open(p0, p1, p2).map(agents::OpenOutput::from))
+        }
+        "agents.counts" => {
+            crate::wire::call_input::<agents::CountsInput>(input)?.into_parts();
+            crate::wire::call_output(host.agents_counts().map(agents::CountsOutput::from))
         }
         "agents.list" => {
             let (p0, p1) = crate::wire::call_input::<agents::ListInput>(input)?.into_parts();
@@ -1869,6 +1889,8 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
 pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
     match capability {
         "agent_desk.start" => Some(&super::agent_desk::START),
+        "agent_desk.open" => Some(&super::agent_desk::OPEN),
+        "agent_desk.counts" => Some(&super::agent_desk::COUNTS),
         "agent_desk.list" => Some(&super::agent_desk::LIST),
         "agent_desk.given" => Some(&super::agent_desk::GIVEN),
         "agent_desk.output" => Some(&super::agent_desk::OUTPUT),
@@ -1896,6 +1918,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.leftovers" => Some(&super::agent_desk::LEFTOVERS),
         "agent_desk.remove_leftover" => Some(&super::agent_desk::REMOVE_LEFTOVER),
         "agents.start" => Some(&super::agents::START),
+        "agents.open" => Some(&super::agents::OPEN),
+        "agents.counts" => Some(&super::agents::COUNTS),
         "agents.list" => Some(&super::agents::LIST),
         "agents.given" => Some(&super::agents::GIVEN),
         "agents.output" => Some(&super::agents::OUTPUT),

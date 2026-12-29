@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
 use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
@@ -8,7 +9,8 @@ use sdk::Refusal;
 use serde::Deserialize;
 
 use super::{
-    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected, start_refused,
+    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, now_ms, rejected,
+    start_refused,
 };
 use crate::layout::project_shell;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
@@ -50,6 +52,16 @@ const HEADLESS_CODEX: [&str; 3] = ["app-server", "--listen", "stdio://"];
 pub(crate) enum Action {
     /// Opens a harness session in the worktree of an agent that is not running.
     Agent { id: String, rows: u16, cols: u16 },
+    /// Opens the one session a project keeps, starting it when none runs.
+    Project {
+        project: String,
+        #[serde(default)]
+        harness: Option<String>,
+        rows: u16,
+        cols: u16,
+    },
+    /// Shows the terminal of an agent that already runs on one.
+    Attach { id: String, rows: u16, cols: u16 },
     /// Starts a new agent of a harness in a project as an interactive session.
     Session {
         project: String,
@@ -65,8 +77,10 @@ pub(crate) enum Action {
     },
     /// Reads the output from a position.
     Read { id: String, from: u64 },
-    /// Types bytes, given in hex.
+    /// Types bytes, given in hex, that the owner typed or pasted.
     Input { id: String, data_hex: String },
+    /// Types bytes, given in hex, by which the terminal itself answers the program.
+    Reply { id: String, data_hex: String },
     /// Sets the size.
     Resize { id: String, rows: u16, cols: u16 },
     /// Ends what runs in the terminal.
@@ -77,6 +91,8 @@ pub(crate) enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     Opened(String),
+    /// A terminal that already ran.
+    Running(String),
     Output {
         data: Vec<u8>,
         next: u64,
@@ -248,6 +264,7 @@ pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Ve
     };
     reply(&match agents.terminal(action) {
         Ok(Answer::Opened(id)) => serde_json::json!({ "terminal": id }),
+        Ok(Answer::Running(id)) => serde_json::json!({ "terminal": id, "running": true }),
         Ok(Answer::Output {
             data,
             next,
@@ -300,6 +317,15 @@ impl AgentCaps {
             Action::Agent { id, rows, cols } => self
                 .agent_terminal(id, size(rows, cols))
                 .inspect_err(|refusal| start_refused("agent_terminal", refusal)),
+            Action::Project {
+                project,
+                harness,
+                rows,
+                cols,
+            } => self
+                .project_session(project, harness, size(rows, cols))
+                .inspect_err(|refusal| start_refused("project_session", refusal)),
+            Action::Attach { id, rows, cols } => self.attach(id, size(rows, cols)),
             Action::Session {
                 project,
                 harness,
@@ -316,7 +342,13 @@ impl AgentCaps {
                 .shell(&project, size(rows, cols))
                 .inspect_err(|refusal| start_refused("shell", refusal)),
             Action::Read { id, from } => {
-                let (owner, run) = self.opened(&self.held(), &id)?;
+                let (owner, run) = {
+                    let mut held = self.held();
+                    if let Some(live) = held.live.get_mut(&id) {
+                        live.read_at = Instant::now();
+                    }
+                    self.opened(&held, &id)?
+                };
                 let read = self.runs.read(owner, run, from).map_err(failed)?;
                 Ok(Answer::Output {
                     data: read.data,
@@ -326,19 +358,8 @@ impl AgentCaps {
                     exit_code: read.exit_code,
                 })
             }
-            Action::Input { id, data_hex } => {
-                let data = bytes(&data_hex)?;
-                if data.is_empty() {
-                    return Err(rejected("terminal_input_invalid"));
-                }
-                let mut held = self.held();
-                if held.live.contains_key(&id) {
-                    self.renewed(&mut held, &id)?;
-                }
-                let (owner, run) = self.opened(&held, &id)?;
-                self.runs.write(owner, run, &data).map_err(failed)?;
-                Ok(Answer::Done)
-            }
+            Action::Input { id, data_hex } => self.type_in(&id, &data_hex, true),
+            Action::Reply { id, data_hex } => self.type_in(&id, &data_hex, false),
             Action::Resize { id, rows, cols } => {
                 let (owner, run) = self.opened(&self.held(), &id)?;
                 self.runs.resize(owner, run, rows, cols).map_err(rejected)?;
@@ -355,6 +376,27 @@ impl AgentCaps {
                 Ok(Answer::Done)
             }
         }
+    }
+
+    /// Types into a terminal. A session stops being untouched, for good, before the first
+    /// byte of the owner's reaches it.
+    fn type_in(&self, id: &str, data_hex: &str, by_owner: bool) -> Result<Answer, Refusal> {
+        let data = bytes(data_hex)?;
+        if data.is_empty() {
+            return Err(rejected("terminal_input_invalid"));
+        }
+        let mut held = self.held();
+        if by_owner {
+            held.records
+                .set_untouched(id, false)
+                .map_err(|_| failed("agents_record_write_failed"))?;
+        }
+        if held.live.contains_key(id) {
+            self.renewed(&mut held, id)?;
+        }
+        let (owner, run) = self.opened(&held, id)?;
+        self.runs.write(owner, run, &data).map_err(failed)?;
+        Ok(Answer::Done)
     }
 
     /// The run behind a terminal id. A headless agent's run is no terminal: its input is its
@@ -382,20 +424,29 @@ impl AgentCaps {
         if record.state == State::Running {
             return Err(rejected("agents_already_running"));
         }
-        self.halt(&mut held, &id)?;
+        self.reopen(&mut held, &id, size)?;
+        Ok(Answer::Opened(id))
+    }
+
+    /// Starts an agent's harness on a terminal again, in its worktree. Inputs: what is
+    /// held, the id of an agent that is not running, and the size.
+    pub(super) fn reopen(&self, held: &mut Held, id: &str, size: Size) -> Result<(), Refusal> {
+        self.halt(held, id)?;
+        let record = Self::record(held, id)?;
         let picked = self
             .accounts
             .pick(&record.harness, &record.project, &record.task)
             .map_err(failed)?;
-        let mut record = Self::record(&held, &id)?;
+        let mut record = Self::record(held, id)?;
         record.account = picked.id;
-        if let Err(refusal) = self.launch(&mut held, &record, &picked, Some(size)) {
+        record.terminal = true;
+        record.started_ms = now_ms();
+        if let Err(refusal) = self.launch(held, &record, &picked, Some(size)) {
             self.accounts.release(picked.id);
             return Err(refusal);
         }
         record.state = State::Running;
-        Self::put(&mut held, record)?;
-        Ok(Answer::Opened(id))
+        Self::put(held, record)
     }
 
     fn new_terminal(
