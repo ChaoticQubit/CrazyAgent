@@ -3,8 +3,7 @@ import { counts, list } from "../../../../crates/sdk/ts/src/generated/agent_desk
 import type { Agent, AgentCount } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { el, heading, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { HARNESSES, agentRow, listOf } from "./list.ts";
-import type { Drawn } from "./list.ts";
+import { HARNESSES, listOf, otherRow } from "./list.ts";
 
 /** The most agents the host runs at once, over all projects. */
 export const RUNNING_MAX = 8;
@@ -36,13 +35,13 @@ export const isFull = (running: readonly AgentCount[]): boolean =>
   running.reduce((total, { running: count }) => total + count, 0) >= RUNNING_MAX;
 
 /** The running agents of the other projects, each with Stop. Inputs: the bound host, this
- * project, the counts, how the list is drawn and now. Output: the rows under a heading. */
-export async function elsewhere(host: Host, project: string, running: readonly AgentCount[], drawn: Drawn, now: number): Promise<Tree[]> {
+ * project, the counts and now. Output: the rows under a heading. */
+export async function elsewhere(host: Host, project: string, running: readonly AgentCount[], now: number): Promise<Tree[]> {
   const rows: Tree[] = [];
   for (const other of running.filter((count) => count.project !== project)) {
     const read = await list(host, other.project, 0);
     if (!read.ok) continue;
-    rows.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agentRow(agent, drawn, now)));
+    rows.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => otherRow(agent, now)));
   }
   return rows.length === 0 ? [] : [heading("In other projects"), ...listOf(rows)];
 }

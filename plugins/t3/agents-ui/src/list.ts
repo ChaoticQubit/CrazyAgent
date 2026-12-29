@@ -94,6 +94,13 @@ export function agentRow(agent: Agent, drawn: Drawn, now: number): Tree {
   return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...choices(agent, drawn)));
 }
 
+/** A running agent of another project: its name and state, and Stop. Inputs: the agent and
+ * now. Output: the row. */
+export const otherRow = (agent: Agent, now: number): Tree => row(
+  face(null, false, text(named(agent.task)), row(chip(agent), text(ranWith(agent, now), "muted"))),
+  ...(actionable(agent.id) ? [button("Stop", `stop:${agent.id}`)] : []),
+);
+
 /** The row of a project's own terminal before the host has started one. Input: whether it is
  * shown. Output: the row. */
 export const sessionRow = (shown: boolean): Tree => row(face("pick:", shown, text(SESSION_TASK)));

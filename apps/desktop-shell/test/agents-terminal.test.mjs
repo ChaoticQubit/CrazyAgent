@@ -73,9 +73,11 @@ test("the terminal keeps its place in the page whatever is drawn over it and bes
 
 test("the styles keep the terminal out of every scrolling part and let only the list scroll", () => {
   const css = readFileSync(new URL("../frontend/page.css", import.meta.url), "utf8");
-  const rule = (selector) => css.split("\n").find((line) => line.startsWith(`${selector} {`)) ?? "";
+  const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("");
   const own = '[data-plugin="agents-ui"]';
   for (const [selector, words] of [
+    [".terminal-tabs", ["flex-wrap: nowrap", "overflow-x: auto"]],
+    [".terminal-tabs .btn", ["max-width: 220px"]],
     [`.frame-main:has(> ${own} .ui-fill)`, ["overflow: hidden"]],
     [`${own} .ui-split.ui-fill`, ["flex-wrap: nowrap", "min-height: 0"]],
     [`${own} .ui-fill > .ui-split-side:first-child`, ["overflow: hidden", "flex: 1 1 0 !important", "height: auto"]],
@@ -203,6 +205,8 @@ test("with every place taken the page says which agents to stop, each with Stop,
   const menus = new Set(drawn.nodes.filter((node) => node.component.kind === "menu").flatMap((node) => node.children));
   assert.ok(stops.every((node) => !menus.has(drawn.nodes.indexOf(node))), "in sight, not behind a menu");
   assert.ok(!texts(drawn).includes("Old"));
+  assert.ok(texts(drawn).includes("Port the parser"));
+  assert.deepEqual(actions(drawn).filter((id) => id.endsWith(":ag-20")), ["stop:ag-20"], "only what works from this project");
   assert.ok(kinds(drawn, "form").some((form) => form.id === "start"), "a typed task is not lost");
   await plugin.act("pick:ag-1");
   assert.equal(actions(await page(plugin)).filter((id) => id === "stop:ag-1").length, 1);

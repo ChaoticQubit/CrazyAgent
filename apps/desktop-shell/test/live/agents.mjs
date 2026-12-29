@@ -314,6 +314,7 @@ try {
     (await views()).find((view) => !view.hidden && view.height > 100 && view.text.trim() !== "" && !/claude code/iu.test(view.text)))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
   console.log(`shell by itself:\n${shell.text}`);
+  await inSight("a shell with every agent's tab over it");
   const tabs = JSON.parse(await app.page(`return JSON.stringify([...document.querySelectorAll(".terminal-tabs button")].map((each) => each.innerText))`));
   for (const name of ["Interactive session", "say hi", "Shell"]) assert.ok(tabs.includes(name), `${name} in ${tabs}`);
   assert.ok(!tabs.some((each) => /\bag-\d/u.test(each)), `no tab is named by an id: ${tabs}`);

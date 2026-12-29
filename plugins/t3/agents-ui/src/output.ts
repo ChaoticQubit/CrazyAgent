@@ -1,7 +1,8 @@
 import type { Host, Wire } from "../../../../crates/sdk/ts/src/core.ts";
-import { given, output } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
+import { given } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { el, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { printed, utf8 } from "./printed.ts";
 
 const ENTRIES_MAX = 40;
 const ENTRY_CHARS_MAX = 2_000;
@@ -11,11 +12,11 @@ const READS_PER_DRAW = 16;
 export type Entry = { readonly author: "Agent" | "Tool" | "Result" | "Output"; readonly body: string };
 export type Transcript = {
   next: bigint; rest: string; entries: Entry[]; cut: boolean; ended: boolean;
-  readonly decoder: TextDecoder;
+  partial: readonly number[];
 };
 
 export function transcript(): Transcript {
-  return { next: 0n, rest: "", entries: [], cut: false, ended: false, decoder: new TextDecoder() };
+  return { next: 0n, rest: "", entries: [], cut: false, ended: false, partial: [] };
 }
 
 const record = (value: Wire | undefined): { readonly [key: string]: Wire } | null =>
@@ -73,10 +74,12 @@ function take(held: Transcript, chunk: string, dropped: boolean): void {
  * Inputs: the host, the agent id and its transcript. */
 export async function follow(host: Host, id: string, held: Transcript): Promise<void> {
   for (let reads = 0; reads < READS_PER_DRAW; reads += 1) {
-    const read = await output(host, id, held.next);
+    const read = await printed(host, id, held.next);
     if (!read.ok) return;
-    const { data, next, ended, dropped } = read.value;
-    take(held, held.decoder.decode(data, { stream: true }), dropped > 0n);
+    const { bytes, next, ended, dropped } = read.value;
+    const { text: said, rest } = utf8(dropped > 0n ? bytes : [...held.partial, ...bytes]);
+    held.partial = rest;
+    take(held, said, dropped > 0n);
     held.ended = ended;
     const moved = next > held.next;
     held.next = next;

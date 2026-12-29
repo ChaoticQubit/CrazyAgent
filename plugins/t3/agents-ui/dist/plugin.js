@@ -896,6 +896,11 @@ function agentRow(agent       , drawn       , now        )       {
   return row(shows, ...stop, el({ kind: "menu", label: `Actions for ${name}` }, ...choices(agent, drawn)));
 }
 
+const otherRow = (agent       , now        )       => row(
+  face(null, false, text(named(agent.task)), row(chip(agent), text(ranWith(agent, now), "muted"))),
+  ...(actionable(agent.id) ? [button("Stop", `stop:${agent.id}`)] : []),
+);
+
 const sessionRow = (shown         )       => row(face("pick:", shown, text(SESSION_TASK)));
 
 const listOf = (rows                 )         =>
@@ -914,19 +919,71 @@ function sorted(agents                  )          {
 
 const copyRow = (name        )       =>
   row(text(clean(name)), ...(actionable(name) ? [button("Remove", `leftover:${name}`)] : []));
-return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, sessionRow, listOf, sessionOf, sorted, copyRow };
+return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, sessionRow, listOf, sessionOf, sorted, copyRow };
 })();
 
 const __m8 = (() => {
-const { given, output } = __m1;
+const { call, decodeU64, encodeU64 } = __m0;
+const { OUTPUT } = __m1;
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const LOST = "\ufffd";
+
+function bytes(value                  )           {
+  if (typeof value !== "string" || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(value)) {
+    throw new TypeError("sdk_wire_bytes");
+  }
+  const out           = [];
+  let held = 0;
+  let bits = 0;
+  for (const char of value.replace(/=+$/u, "")) {
+    held = ((held << 6) | ALPHABET.indexOf(char)) & 0xffff;
+    bits += 6;
+    if (bits < 8) continue;
+    bits -= 8;
+    out.push((held >> bits) & 255);
+  }
+  return out;
+}
+
+function utf8(from                   )                                                              {
+  const parts           = [];
+  let at = 0;
+  while (at < from.length) {
+    const lead = from[at] ;
+    const size = lead < 0x80 ? 1 : lead >= 0xc2 && lead < 0xe0 ? 2 : lead >= 0xe0 && lead < 0xf0 ? 3 : lead >= 0xf0 && lead < 0xf5 ? 4 : 0;
+    const tail = from.slice(at + 1, at + size);
+    const stray = tail.findIndex((byte) => (byte & 0xc0) !== 0x80);
+    if (size > 1 && stray === -1 && at + size > from.length) return { text: parts.join(""), rest: from.slice(at) };
+    const point = size < 2 ? lead : tail.reduce((held, byte) => (held << 6) | (byte & 0x3f), lead & (0x7f >> size));
+    const least = [0, 0, 0x80, 0x800, 0x10000][size] ;
+    const whole = size > 0 && stray === -1 && point >= least && point <= 0x10ffff && (point < 0xd800 || point > 0xdfff);
+    parts.push(whole ? String.fromCodePoint(point) : LOST);
+    at += whole ? size : 1;
+  }
+  return { text: parts.join(""), rest: [] };
+}
+
+function printed(host      , id        , from        )                           {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, (value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) throw new TypeError("sdk_wire_agent_output");
+    const { data, next, ended, dropped } = value                                    ;
+    return { bytes: bytes(data), next: decodeU64(next ), ended: ended === true, dropped: decodeU64(dropped ) };
+  });
+}
+return { utf8, printed };
+})();
+
+const __m9 = (() => {
+const { given } = __m1;
 const { el, stack, text } = __m3;
+const { printed, utf8 } = __m8;
 const ENTRIES_MAX = 40;
 const ENTRY_CHARS_MAX = 2_000;
 const LINE_CHARS_MAX = 262_144;
 const READS_PER_DRAW = 16;
 
 function transcript()             {
-  return { next: 0n, rest: "", entries: [], cut: false, ended: false, decoder: new TextDecoder() };
+  return { next: 0n, rest: "", entries: [], cut: false, ended: false, partial: [] };
 }
 
 const record = (value                  )                                          =>
@@ -977,10 +1034,12 @@ function take(held            , chunk        , dropped         )       {
 
 async function follow(host      , id        , held            )                {
   for (let reads = 0; reads < READS_PER_DRAW; reads += 1) {
-    const read = await output(host, id, held.next);
+    const read = await printed(host, id, held.next);
     if (!read.ok) return;
-    const { data, next, ended, dropped } = read.value;
-    take(held, held.decoder.decode(data, { stream: true }), dropped > 0n);
+    const { bytes, next, ended, dropped } = read.value;
+    const { text: said, rest } = utf8(dropped > 0n ? bytes : [...held.partial, ...bytes]);
+    held.partial = rest;
+    take(held, said, dropped > 0n);
     held.ended = ended;
     const moved = next > held.next;
     held.next = next;
@@ -1021,11 +1080,11 @@ async function instructions(host      , id        , task        )               
 return { transcript, entries, follow, shown, instructions };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { given } = __m1;
 const { actionable, button, el, heading, row, stack, text } = __m3;
 const { SESSION_TASK, chip, named, ranWith } = __m7;
-const { follow, shown, transcript } = __m8;
+const { follow, shown, transcript } = __m9;
 const CLOSED                                       = {
   accepted: "Its changes were accepted.",
   discarded: "Its changes were discarded.",
@@ -1087,7 +1146,7 @@ async function untyped(host      , agent                   )                  {
 return { placeOf, untyped };
 })();
 
-const __m10 = (() => {
+const __m11 = (() => {
 const { call, encodeU64 } = __m0;
 const LIST             = {
   name: "harness.list",
@@ -1227,7 +1286,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m11 = (() => {
+const __m12 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -1866,9 +1925,9 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m12 = (() => {
-const { list } = __m10;
-const { accounts, pick, pools } = __m11;
+const __m13 = (() => {
+const { list } = __m11;
+const { accounts, pick, pools } = __m12;
 const { actionable, button, row, stack, text } = __m3;
 const { words } = __m5;
 const ACCOUNTS_PAGE = 32;
@@ -1925,10 +1984,10 @@ async function blocker(host      , project        )                       {
 return { installedNow, blocker };
 })();
 
-const __m13 = (() => {
+const __m14 = (() => {
 const { counts, list } = __m1;
 const { el, heading, text } = __m3;
-const { HARNESSES, agentRow, listOf } = __m7;
+const { HARNESSES, listOf, otherRow } = __m7;
 const RUNNING_MAX = 8;
 
 function startForm(unserved                     , installed                   , agents                  , turn        )       {
@@ -1952,12 +2011,12 @@ async function busy(host      )                                 {
 const isFull = (running                       )          =>
   running.reduce((total, { running: count }) => total + count, 0) >= RUNNING_MAX;
 
-async function elsewhere(host      , project        , running                       , drawn       , now        )                  {
+async function elsewhere(host      , project        , running                       , now        )                  {
   const rows         = [];
   for (const other of running.filter((count) => count.project !== project)) {
     const read = await list(host, other.project, 0);
     if (!read.ok) continue;
-    rows.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agentRow(agent, drawn, now)));
+    rows.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => otherRow(agent, now)));
   }
   return rows.length === 0 ? [] : [heading("In other projects"), ...listOf(rows)];
 }
@@ -1969,8 +2028,8 @@ const limitPlace = ()       => text("Stop an agent to open this project's termin
 return { RUNNING_MAX, startForm, busy, isFull, elsewhere, limitNote, limitPlace };
 })();
 
-const __m14 = (() => {
-const { money, projectUsage } = __m11;
+const __m15 = (() => {
+const { money, projectUsage } = __m12;
 const { el, heading, stack, text } = __m3;
 const DAY_MS = 86_400_000;
 const DAYS_BEFORE = 6;
@@ -2016,11 +2075,11 @@ const { gitStep, makeCommit } = __m4;
 const { actionable, button, el, heading, reply, row, stack, text } = __m3;
 const { save, settingsPage } = __m6;
 const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m7;
-const { instructions } = __m8;
-const { placeOf, untyped } = __m9;
-const { blocker, installedNow } = __m12;
-const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m13;
-const { usageCard } = __m14;
+const { instructions } = __m9;
+const { placeOf, untyped } = __m10;
+const { blocker, installedNow } = __m13;
+const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m14;
+const { usageCard } = __m15;
 const { failed, words } = __m5;
 
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged"];
@@ -2140,7 +2199,7 @@ async function agentsPage(host      , project        )                       {
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
-    ...(full ? await elsewhere(host, project, running, drawn, now) : []),
+    ...(full ? await elsewhere(host, project, running, now) : []),
     ...await folds(closed, left, drawn, session, now),
     ...await usageCard(host, project, now),
   );

@@ -146,7 +146,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
-    ...(full ? await elsewhere(host, project, running, drawn, now) : []),
+    ...(full ? await elsewhere(host, project, running, now) : []),
     ...await folds(closed, left, drawn, session, now),
     ...await usageCard(host, project, now),
   );
