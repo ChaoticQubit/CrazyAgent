@@ -3597,6 +3597,36 @@ return { generalSection, generalAct };
 })();
 
 const __m20 = (() => {
+const { rename } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf, projectName } = __m8;
+const FIELD = "project-name";
+
+let note = "";
+
+async function nameSection(host      , project        )                {
+  const name = await projectName(host, project);
+  if (name === null) return stack();
+  return stack(
+    heading("Name"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),
+    text("The project's folder keeps its name.", "muted"),
+    row(button("Rename", "rename", [FIELD])),
+  );
+}
+
+async function renameAct(host      , project        , inputs                                    )                {
+  const done = await rename(host, project, (inputs[FIELD] ?? "").trim());
+  const code = done.ok ? "" : codeOf(done.refusal);
+  note = done.ok ? "" : code === "projects_name_invalid"
+    ? "A name is 1 to 100 characters on one line."
+    : `The name wasn't changed (${clean(code)}).`;
+}
+return { nameSection, renameAct };
+})();
+
+const __m21 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3647,7 +3677,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m21 = (() => {
+const __m22 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -3669,10 +3699,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m22 = (() => {
+const __m23 = (() => {
 const { overview, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m21;
+const { ELSEWHERE, UNWRITTEN, picks } = __m22;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -3743,7 +3773,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m23 = (() => {
+const __m24 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3808,18 +3838,24 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m24 = (() => {
+const __m25 = (() => {
 const { actionable, button, el, row, stack, text } = __m0;
 const { accessAct, accessSection } = __m15;
 const { foldersAct, foldersSection } = __m16;
 const { generalAct, generalSection } = __m19;
-const { poolSection, savePoolChoice } = __m20;
-const { refreshAct, refreshSection } = __m22;
-const { removeAct, removeSection } = __m23;
+const { nameSection, renameAct } = __m20;
+const { poolSection, savePoolChoice } = __m21;
+const { refreshAct, refreshSection } = __m23;
+const { removeAct, removeSection } = __m24;
 let poolNote = "";
 
 const SECTIONS                     = [
-  { page: "settings", label: "General", draw: generalSection, act: generalAct },
+  {
+    page: "settings",
+    label: "General",
+    draw: async (host, project) => stack(await nameSection(host, project), await generalSection(host, project)),
+    act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs) : generalAct(host, project, id, inputs),
+  },
   { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
   {
     page: "settings-pool",
@@ -3860,7 +3896,7 @@ return { isSettings, settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage } = __m14;
-const { isSettings, settingsAct, settingsPage } = __m24;
+const { isSettings, settingsAct, settingsPage } = __m25;
 
 const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
