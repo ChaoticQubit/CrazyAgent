@@ -1,0 +1,412 @@
+//! The project's files and git folder, read and written from the unconfined host: every
+//! step goes through an open folder and follows no link.
+
+use std::fs::File;
+use std::io::{Read as _, Write as _};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::Path;
+
+use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::io::Errno;
+
+use super::FAILED;
+
+pub(super) const NOT_PLAIN: &str = "github_publish_not_plain_repo";
+const DETACHED: &str = "github_publish_detached";
+const UNSUPPORTED: &str = "github_publish_unsupported_repository";
+const GITIGNORE_INVALID: &str = "github_publish_gitignore_invalid";
+const IGNORE_INVALID: &str = "github_publish_ignore_invalid";
+const FILE_INVALID: &str = "github_publish_file_invalid";
+
+const DIR: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+const READ: OFlags = OFlags::RDONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::CLOEXEC);
+const NEW: OFlags = OFlags::WRONLY
+    .union(OFlags::CREATE)
+    .union(OFlags::EXCL)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+pub(super) const CONFIG_BYTES_MAX: u64 = 64 << 10;
+const REFS_BYTES_MAX: u64 = 16 << 20;
+const TEXT_BYTES_MAX: u64 = 1 << 20;
+const BRANCH_BYTES_MAX: usize = 255;
+const LINES_BYTES_MAX: usize = 8192;
+const LINES_MAX: usize = 200;
+const LINE_BYTES_MAX: usize = 256;
+
+pub(super) const GITIGNORE: &str = ".gitignore";
+pub(super) const SECURITY: &str = "SECURITY.md";
+pub(super) const DEPENDABOT: &str = ".github/dependabot.yml";
+/// The only paths a publish writes.
+pub(super) const WRITTEN: [&str; 3] = [GITIGNORE, SECURITY, DEPENDABOT];
+
+const EXCLUDES: [&str; 2] = [".crazyagent/", "graphify-out/"];
+const DOCS_OFF: [&str; 2] = ["/.crazyagent/", "/graphify-out/"];
+const DOCS_ON: [&str; 4] = [
+    "!/.crazyagent/",
+    "/.crazyagent/*",
+    "!/.crazyagent/context/",
+    "/graphify-out/",
+];
+const DOCS_ON_ONLY: [&str; 3] = ["!/.crazyagent/", "/.crazyagent/*", "!/.crazyagent/context/"];
+const ECOSYSTEMS: [(&str, &str); 6] = [
+    ("Cargo.toml", "cargo"),
+    ("package.json", "npm"),
+    ("requirements.txt", "pip"),
+    ("pyproject.toml", "pip"),
+    ("go.mod", "gomod"),
+    (".github/workflows", "github-actions"),
+];
+const SECURITY_POLICY: &str = "# Security Policy\n\n## Reporting a Vulnerability\n\nPlease report a vulnerability privately through GitHub's private vulnerability reporting: open this repository's Security tab and choose \"Report a vulnerability\". Please do not open a public issue for it.\n";
+
+/// What a publish writes beside the approved lines.
+pub(super) struct Choices {
+    pub docs: bool,
+    pub dependabot: bool,
+    pub security: bool,
+}
+
+/// An open folder.
+pub(super) fn folder(path: &Path) -> Result<OwnedFd, &'static str> {
+    rustix::fs::open(path, DIR, Mode::empty()).map_err(|_| NOT_PLAIN)
+}
+
+/// The folder `name` inside `at`, or none when nothing is there.
+pub(super) fn inside(at: BorrowedFd<'_>, name: &str) -> Result<Option<OwnedFd>, &'static str> {
+    match rustix::fs::openat(at, name, DIR, Mode::empty()) {
+        Ok(found) => Ok(Some(found)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(_) => Err(NOT_PLAIN),
+    }
+}
+
+/// The folder `name` inside `at`, made when nothing is there.
+pub(super) fn made(at: BorrowedFd<'_>, name: &str) -> Result<OwnedFd, &'static str> {
+    match rustix::fs::mkdirat(at, name, Mode::from_raw_mode(0o755)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(_) => return Err(NOT_PLAIN),
+    }
+    inside(at, name)?.ok_or(NOT_PLAIN)
+}
+
+pub(super) fn exists(at: BorrowedFd<'_>, name: &str) -> bool {
+    !matches!(
+        rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW),
+        Err(Errno::NOENT)
+    )
+}
+
+/// The bytes of the plain file `name` inside `at`, at most `max`, or none when nothing is
+/// there; `code` for anything else.
+pub(super) fn read(
+    at: BorrowedFd<'_>,
+    name: &str,
+    max: u64,
+    code: &'static str,
+) -> Result<Option<Vec<u8>>, &'static str> {
+    let file = match rustix::fs::openat(at, name, READ, Mode::empty()) {
+        Ok(found) => File::from(found),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(_) => return Err(code),
+    };
+    let found = file.metadata().map_err(|_| code)?;
+    if !found.is_file() || found.len() > max {
+        return Err(code);
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| code)?;
+    (bytes.len() as u64 <= max)
+        .then_some(Some(bytes))
+        .ok_or(code)
+}
+
+/// Writes a new file, never over or through an entry that is there.
+pub(super) fn create(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    let file = rustix::fs::openat(at, name, NEW, Mode::from_raw_mode(0o644)).map_err(|_| FAILED)?;
+    let mut file = File::from(file);
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    if written.is_err() {
+        remove(at, name);
+        return Err(FAILED);
+    }
+    Ok(())
+}
+
+pub(super) fn remove(at: BorrowedFd<'_>, name: &str) {
+    let _ = rustix::fs::unlinkat(at, name, AtFlags::empty());
+}
+
+pub(super) fn rename(at: BorrowedFd<'_>, from: &str, to: &str) -> Result<(), &'static str> {
+    rustix::fs::renameat(at, from, at, to).map_err(|_| FAILED)
+}
+
+/// Puts new bytes at `name` through a new file renamed over it.
+fn replace(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    let temporary = format!("{name}.publish-{}", random()?);
+    create(at, &temporary, bytes)?;
+    rename(at, &temporary, name).inspect_err(|_| remove(at, &temporary))
+}
+
+/// Sixteen random hex digits.
+pub(super) fn random() -> Result<String, &'static str> {
+    let mut bytes = [0_u8; 8];
+    getrandom::fill(&mut bytes).map_err(|_| FAILED)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A project's own git folder: the branch HEAD names and the commit it is at, if any.
+pub(super) struct Repository {
+    pub git: OwnedFd,
+    pub branch: String,
+    pub head: Option<String>,
+}
+
+/// Reads a project's git folder by hand, so no git opens its config. Input: the project.
+/// Output: the repository, none without a `.git`, or the refusal for one a publish cannot
+/// vouch for: a link or file anywhere git would write, borrowed objects, a shared git
+/// folder, a detached HEAD or another object or ref format.
+pub(super) fn repository(root: &Path) -> Result<Option<Repository>, &'static str> {
+    let top = folder(root)?;
+    let Some(git) = inside(top.as_fd(), ".git")? else {
+        return Ok(None);
+    };
+    if exists(git.as_fd(), "commondir") {
+        return Err(NOT_PLAIN);
+    }
+    plain_objects(root, git.as_fd())?;
+    let config = read(git.as_fd(), "config", CONFIG_BYTES_MAX, NOT_PLAIN)?.unwrap_or_default();
+    let config = String::from_utf8_lossy(&config).to_ascii_lowercase();
+    if config.contains("objectformat") || config.contains("refstorage") {
+        return Err(UNSUPPORTED);
+    }
+    let head = read(git.as_fd(), "HEAD", CONFIG_BYTES_MAX, NOT_PLAIN)?.ok_or(NOT_PLAIN)?;
+    let branch = String::from_utf8(head)
+        .ok()
+        .as_deref()
+        .map(str::trim_end)
+        .and_then(|head| head.strip_prefix("ref: refs/heads/"))
+        .filter(|branch| branch_plain(branch))
+        .ok_or(DETACHED)?
+        .to_owned();
+    let head = tip(git.as_fd(), &branch)?;
+    Ok(Some(Repository { git, branch, head }))
+}
+
+fn plain_objects(root: &Path, git: BorrowedFd<'_>) -> Result<(), &'static str> {
+    let objects = inside(git, "objects")?.ok_or(NOT_PLAIN)?;
+    inside(git, "refs")?.ok_or(NOT_PLAIN)?;
+    if let Some(info) = inside(objects.as_fd(), "info")?
+        && (exists(info.as_fd(), "alternates") || exists(info.as_fd(), "http-alternates"))
+    {
+        return Err(NOT_PLAIN);
+    }
+    let listed = std::fs::read_dir(root.join(".git/objects")).map_err(|_| NOT_PLAIN)?;
+    for entry in listed {
+        let kind = entry.and_then(|entry| entry.file_type());
+        if !kind.is_ok_and(|kind| !kind.is_symlink()) {
+            return Err(NOT_PLAIN);
+        }
+    }
+    Ok(())
+}
+
+fn branch_plain(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch.len() <= BRANCH_BYTES_MAX
+        && !branch
+            .chars()
+            .any(|c| c.is_control() || " ~^:?*[\\".contains(c))
+        && !branch.contains("..")
+        && branch.split('/').all(|part| {
+            !part.is_empty() && !part.starts_with(['.', '-']) && !part.ends_with(".lock")
+        })
+}
+
+fn object_id(text: &str) -> Result<String, &'static str> {
+    if text.len() == 64 {
+        return Err(UNSUPPORTED);
+    }
+    let plain = text.len() == 40 && text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    plain.then(|| text.to_owned()).ok_or(NOT_PLAIN)
+}
+
+/// The folder that holds a branch's ref and the ref's file name. Inputs: the git folder,
+/// the branch and whether missing folders are made. Output: both, or none.
+pub(super) fn ref_place<'b>(
+    git: BorrowedFd<'_>,
+    branch: &'b str,
+    make: bool,
+) -> Result<Option<(OwnedFd, &'b str)>, &'static str> {
+    let (folders, leaf) = match branch.rsplit_once('/') {
+        Some((folders, leaf)) => (Some(folders), leaf),
+        None => (None, branch),
+    };
+    let parts = ["refs", "heads"]
+        .into_iter()
+        .chain(folders.into_iter().flat_map(|folders| folders.split('/')));
+    let mut at = git.try_clone_to_owned().map_err(|_| FAILED)?;
+    for part in parts {
+        at = if make {
+            made(at.as_fd(), part)?
+        } else {
+            match inside(at.as_fd(), part)? {
+                Some(next) => next,
+                None => return Ok(None),
+            }
+        };
+    }
+    Ok(Some((at, leaf)))
+}
+
+/// The commit a branch is at, from its own file or the packed list.
+pub(super) fn tip(git: BorrowedFd<'_>, branch: &str) -> Result<Option<String>, &'static str> {
+    if let Some((at, leaf)) = ref_place(git, branch, false)?
+        && let Some(bytes) = read(at.as_fd(), leaf, CONFIG_BYTES_MAX, NOT_PLAIN)?
+    {
+        let text = String::from_utf8(bytes).map_err(|_| NOT_PLAIN)?;
+        return object_id(text.trim_end()).map(Some);
+    }
+    let Some(packed) = read(git, "packed-refs", REFS_BYTES_MAX, NOT_PLAIN)? else {
+        return Ok(None);
+    };
+    let name = format!("refs/heads/{branch}");
+    String::from_utf8_lossy(&packed)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|(_, reference)| *reference == name)
+        .map(|(id, _)| object_id(id))
+        .transpose()
+}
+
+/// Writes the empty repository `git init` would.
+fn init(root: &Path) -> Result<(), &'static str> {
+    let top = folder(root)?;
+    let git = made(top.as_fd(), ".git")?;
+    let objects = made(git.as_fd(), "objects")?;
+    made(objects.as_fd(), "info")?;
+    made(objects.as_fd(), "pack")?;
+    let refs = made(git.as_fd(), "refs")?;
+    made(refs.as_fd(), "heads")?;
+    made(refs.as_fd(), "tags")?;
+    create(git.as_fd(), "HEAD", b"ref: refs/heads/main\n")?;
+    create(
+        git.as_fd(),
+        "config",
+        b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+    )
+}
+
+/// The text of a file with each missing line added, or none when nothing is missing.
+fn appended(text: &str, lines: &[&str]) -> Option<String> {
+    let mut all = text.to_owned();
+    for line in lines {
+        if !all.lines().any(|present| present.trim_end() == *line) {
+            if !all.is_empty() && !all.ends_with('\n') {
+                all.push('\n');
+            }
+            all.push_str(line);
+            all.push('\n');
+        }
+    }
+    (all != text).then_some(all)
+}
+
+fn text(at: BorrowedFd<'_>, name: &str) -> Result<String, &'static str> {
+    let bytes = read(at, name, TEXT_BYTES_MAX, GITIGNORE_INVALID)?.unwrap_or_default();
+    String::from_utf8(bytes).map_err(|_| GITIGNORE_INVALID)
+}
+
+fn approved(lines: &str) -> Result<Vec<&str>, &'static str> {
+    let all: Vec<&str> = lines.split_terminator('\n').collect();
+    let fine = lines.len() <= LINES_BYTES_MAX
+        && all.len() <= LINES_MAX
+        && all.iter().all(|line| {
+            line.len() <= LINE_BYTES_MAX
+                && !line.chars().any(char::is_control)
+                && !line.ends_with(char::is_whitespace)
+        });
+    fine.then(|| all.into_iter().filter(|line| !line.is_empty()).collect())
+        .ok_or(IGNORE_INVALID)
+}
+
+/// Whether anything is at a path of at most two parts inside the project.
+fn present(top: BorrowedFd<'_>, path: &str) -> bool {
+    match path.split_once('/') {
+        None => exists(top, path),
+        Some((first, rest)) => inside(top, first)
+            .ok()
+            .flatten()
+            .is_some_and(|at| exists(at.as_fd(), rest)),
+    }
+}
+
+/// Makes the project ready: a repository, the ignore lines the owner approved and the
+/// files the choices add where none of their kind exists. Inputs: the project, the lines
+/// and the choices. Output: the paths written.
+pub(super) fn prepare(
+    root: &Path,
+    lines: &str,
+    choices: &Choices,
+) -> Result<Vec<String>, &'static str> {
+    let approved = approved(lines)?;
+    if repository(root)?.is_none() {
+        init(root)?;
+    }
+    let repository = repository(root)?.ok_or(FAILED)?;
+    let top = folder(root)?;
+    let existing = text(top.as_fd(), GITIGNORE)?;
+
+    let info = made(repository.git.as_fd(), "info")?;
+    if let Some(all) = appended(&text(info.as_fd(), "exclude")?, &EXCLUDES) {
+        replace(info.as_fd(), "exclude", all.as_bytes())?;
+    }
+
+    let docs: &[&str] = if choices.docs { &DOCS_ON } else { &DOCS_OFF };
+    let kept: String = existing
+        .split_inclusive('\n')
+        .filter(|line| choices.docs || !DOCS_ON_ONLY.contains(&line.trim_end()))
+        .collect();
+    let wanted: Vec<&str> = docs.iter().copied().chain(approved).collect();
+    let all = appended(&kept, &wanted).unwrap_or(kept);
+    let mut written = Vec::new();
+    if all != existing {
+        replace(top.as_fd(), GITIGNORE, all.as_bytes())?;
+        written.push(GITIGNORE.to_owned());
+    }
+
+    let policies = [SECURITY, ".github/SECURITY.md", "docs/SECURITY.md"];
+    if choices.security && !policies.iter().any(|path| present(top.as_fd(), path)) {
+        create(top.as_fd(), SECURITY, SECURITY_POLICY.as_bytes())?;
+        written.push(SECURITY.to_owned());
+    }
+    let mut ecosystems: Vec<&str> = Vec::new();
+    for (marker, ecosystem) in ECOSYSTEMS {
+        if present(top.as_fd(), marker) && !ecosystems.contains(&ecosystem) {
+            ecosystems.push(ecosystem);
+        }
+    }
+    let kept = [DEPENDABOT, ".github/dependabot.yaml"];
+    if choices.dependabot
+        && !ecosystems.is_empty()
+        && !kept.iter().any(|path| present(top.as_fd(), path))
+    {
+        let mut update = String::from("version: 2\nupdates:\n");
+        for ecosystem in ecosystems {
+            update.push_str(&format!(
+                "  - package-ecosystem: \"{ecosystem}\"\n    directory: \"/\"\n    schedule:\n      interval: \"weekly\"\n"
+            ));
+        }
+        let github = made(top.as_fd(), ".github").map_err(|_| FILE_INVALID)?;
+        create(github.as_fd(), "dependabot.yml", update.as_bytes())?;
+        written.push(DEPENDABOT.to_owned());
+    }
+    Ok(written)
+}

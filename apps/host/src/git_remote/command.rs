@@ -18,7 +18,7 @@ const SESSION_BUS: [&str; 2] = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"];
 /// Starts a git command with a cleared environment, an empty private home and no system or
 /// global configuration. Inputs: the words that start git, the empty home and the one
 /// protocol it may use. Output: the command, without arguments of its own.
-pub(super) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
+pub(crate) fn git(git: &[OsString], home: &Path, scheme: &str) -> Command {
     let (program, first) = git.split_first().expect("git is started by a program");
     let mut command = Command::new(program);
     command
@@ -88,7 +88,7 @@ pub(super) fn start(command: &mut Command) -> Option<Child> {
 /// Waits for a started program, then ends everything it started. Inputs: the child and a
 /// look that gives the reason to give up, if there is one. Output: how it exited, or that
 /// reason or the fallback code.
-pub(super) fn wait(
+pub(crate) fn wait(
     mut child: Child,
     failed: &'static str,
     mut give_up: impl FnMut() -> Option<&'static str>,
@@ -135,7 +135,7 @@ fn end_tree(child: &Child) {
 
 /// When a program that has run since `since` must be given up. Inputs: the start, the
 /// limit, whether the host is stopping and the codes for both. Output: the reason, or none.
-pub(super) fn overdue(
+pub(crate) fn overdue(
     since: Instant,
     limit: Duration,
     stopping: &dyn Fn() -> bool,
