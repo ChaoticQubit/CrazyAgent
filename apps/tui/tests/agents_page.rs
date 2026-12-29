@@ -11,7 +11,8 @@ const PUMPS_MAX: usize = 1_000;
 
 fn agent(id: &str, task: &str, state: &str) -> Value {
     json!({ "id": id, "project": "p1", "harness": "claude-code", "task": task, "state": state,
-        "branch": "agent/x", "base": "b", "target": "main", "terminal": false, "started_ms": "1000" })
+        "branch": "agent/x", "base": "b", "target": "main", "terminal": false, "started_ms": "1000",
+        "session": false })
 }
 
 /// What a host with one running and one stopped agent answers. Inputs: the capability and its
@@ -24,9 +25,8 @@ fn answer(capability: &str, input: &Value) -> Value {
         "agent_desk.list" => json!({ "more": false, "items": [
             agent("ag-1", "Fix the login page\nand say why", "running"),
             agent("ag-2", "Old work", "stopped")] }),
-        "agent_desk.finished" | "agent_desk.leftovers" | "agent_desk.counts" => {
-            json!({ "items": [], "more": false })
-        }
+        "agent_desk.finished" | "agent_desk.leftovers" => json!({ "items": [], "more": false }),
+        "agent_desk.counts" => json!({ "items": [], "places": [], "more": false }),
         "agent_desk.output" if input["from"] == "0" => {
             json!({ "data": PRINTED, "next": "9", "ended": false, "dropped": "0" })
         }
