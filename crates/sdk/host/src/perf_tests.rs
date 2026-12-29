@@ -143,6 +143,28 @@ impl editor::Provide for Noop {
         black_box(launch);
         Ok(PID)
     }
+
+    fn extensions(&self, _: &'static str, _: String) -> Result<editor::Extensions, Refusal> {
+        unreachable!("no perf row calls this editor capability")
+    }
+
+    fn approve_extension(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<editor::Extension, Refusal> {
+        unreachable!("no perf row calls this editor capability")
+    }
+
+    fn run_mode(&self, _: &'static str, _: String) -> Result<editor::RunMode, Refusal> {
+        unreachable!("no perf row calls this editor capability")
+    }
+
+    fn save_run_mode(&self, _: &'static str, _: String, _: editor::RunMode) -> Result<(), Refusal> {
+        unreachable!("no perf row calls this editor capability")
+    }
 }
 
 impl fs::Provide for Noop {
