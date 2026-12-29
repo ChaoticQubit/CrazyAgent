@@ -13,6 +13,7 @@ const WORDS: ReadonlyMap<string, string> = new Map([
   ["installer_unavailable", "CrazyAgent can't install this one on this computer."],
   ["install_installer_missing", "CrazyAgent has nothing to install this one with yet. Install Node.js first."],
   ["setup_no_installer", "Install this one yourself."],
+  ["install_uv_missing", "Install uv from this page first."],
 ]);
 
 const started = new Map<string, bigint | null>();

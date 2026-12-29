@@ -28,6 +28,7 @@ fn the_status_names_what_is_found_and_what_the_app_can_install() {
         [
             ("uv", None, true),
             ("node", None, true),
+            ("graphify", None, true),
             ("git", Some("/usr/bin/git"), false),
         ]
     );
@@ -56,6 +57,26 @@ fn a_tool_install_runs_the_pinned_archive_through_the_shared_queue() {
             (Installer::UvRelease, Some("uv-1")),
         ]
     );
+}
+
+#[test]
+fn a_python_tool_is_named_by_package_and_pinned_version_only() {
+    let mut memory = pinned();
+    start(&mut memory, "graphify").unwrap();
+    assert_eq!(drain_one(&mut memory).id, "graphify");
+    let [recipe] = memory.started.as_slice() else {
+        panic!("one install ran");
+    };
+    assert_eq!(
+        (
+            recipe.installer,
+            recipe.name.as_str(),
+            recipe.version.as_deref()
+        ),
+        (Installer::UvTool, "graphifyy", Some("graphify-1"))
+    );
+    let others = [&recipe.python, &recipe.lock, &recipe.target, &recipe.sha256];
+    assert!(others.iter().all(|field| field.is_none()));
 }
 
 #[test]
