@@ -1067,6 +1067,8 @@ pub(crate) static HOST_ACCESS: AccessHooks = AccessHooks {
     harness_folders,
     state_folder,
     untracked: crate::project_policy::untracked,
+    tracked: crate::project_policy::tracked,
+    led_to: crate::project_policy::led_to,
 };
 
 /// The host's agent toolchain hooks.

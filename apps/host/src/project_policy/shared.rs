@@ -20,6 +20,10 @@ use kernel_sandbox::shared_folders::{
 
 use super::{LaunchPaths, tracked_git};
 
+mod led;
+
+pub(crate) use self::led::led_to;
+
 /// The refusal of a chosen folder that is no folder or is spelled another way.
 const MISSING: &str = "shared_folders_missing";
 
@@ -77,12 +81,27 @@ pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
         let tab = entry.iter().position(|byte| *byte == b'\t')?;
         entry.starts_with(b"160000 ").then(|| &entry[tab + 1..])
     })?;
-    modules.dedup();
     listed.append(&mut modules);
     let mut spelled = Vec::with_capacity(listed.len());
     let mut folders = HashMap::new();
     for path in &listed {
         spelled.append(&mut on_disk(root, path, &mut folders)?);
+    }
+    Some(spelled)
+}
+
+/// The top-level names of the project folder git tracks something in, each once, as
+/// [`on_disk`] spells them. Input: the project folder. Output: the names, or `None` when git
+/// cannot list them.
+pub(crate) fn tracked(root: &Path) -> Option<Vec<String>> {
+    let tops = listing(root, &["ls-files", "-z", "--stage"], 0, |entry| {
+        let tab = entry.iter().position(|byte| *byte == b'\t')?;
+        entry[tab + 1..].split(|byte| *byte == b'/').next()
+    })?;
+    let mut spelled = Vec::with_capacity(tops.len());
+    let mut folders = HashMap::new();
+    for top in &tops {
+        spelled.append(&mut on_disk(root, top, &mut folders)?);
     }
     Some(spelled)
 }
@@ -224,7 +243,7 @@ fn records(
     end: u8,
     pick: fn(&[u8]) -> Option<&[u8]>,
 ) -> Option<Vec<String>> {
-    let mut kept = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
     let mut bytes = 0;
     let mut record = Vec::new();
     loop {
@@ -240,7 +259,9 @@ fn records(
         if record.pop() != Some(end) {
             return None;
         }
-        if let Some(name) = pick(&record) {
+        if let Some(name) = pick(&record)
+            && kept.last().is_none_or(|last| last.as_bytes() != name)
+        {
             bytes += name.len() as u64 + 1;
             if bytes > LISTING_BYTES_MAX {
                 return None;

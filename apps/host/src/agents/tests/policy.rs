@@ -257,3 +257,31 @@ fn a_record_that_does_not_read_starts_nothing() {
         assert!(!case.project.join("ran.txt").exists());
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn narrowing_the_shared_folders_stops_a_running_agent_and_keeps_the_project_shell() {
+    use kernel_sandbox::shared_folders::SharedScope;
+
+    let (case, saved) = under(new_project_policy());
+    case.fake(
+        "claude",
+        "#!/bin/sh\nread -r task\necho ready\nwhile read -r line; do :; done\n",
+    );
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    let shell = crate::agents::terminal::Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    case.caps.terminal(shell).expect("a shell");
+    let state = || {
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        listed.items[0].state.clone()
+    };
+    saved.lock().expect("policy").shared_folders.scope = SharedScope::None;
+    case.caps.enforce_access();
+    assert_eq!(state(), "stopped");
+    assert_eq!(case.caps.held().shells.len(), 1);
+}
