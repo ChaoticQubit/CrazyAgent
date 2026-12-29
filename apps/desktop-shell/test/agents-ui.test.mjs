@@ -14,8 +14,16 @@ const printed = lines(
   { type: "result", result: "half \ud800 pair" },
 );
 const ready = ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" });
+const harness = (id, path = `/bin/${id}`) => ({ id, name: id, path, version: null, chosen: false });
+const account = (signed_in) => ({ id: "1", provider: "claude", label: "Claude 1", limited: false, signed_in });
+const rejected = (code) => ({ refused: { kind: "rejected", code } });
+const pool = { id: "mine", name: "Mine", members: ["1"], projects: [], strategy: null, fallback_allowed: false };
 const fixtures = (over = {}) => ({
   "agent_desk.repository": ready,
+  "harness.list": ok([harness("claude-code"), harness("codex", null)]),
+  "model.pick": ok({ account: "1", model: "" }),
+  "model.accounts": ok({ items: [account(true)], more: false }),
+  "model.pools": ok({ pools: [] }),
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
   "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
@@ -205,12 +213,11 @@ test("a task over the bus bound says how long it may be", async () => {
 
 test("each long list turns its own page", async () => {
   const items = [agent("ag-1", "accepted")];
-  const plugin = await loadPlugin("agents-ui", {
-    "agent_desk.repository": ready,
+  const plugin = await loadPlugin("agents-ui", fixtures({
     "agent_desk.list": ok({ items: [], more: false }),
     "agent_desk.finished": ({ after }) => ok({ items, more: after === 0 }),
     "agent_desk.leftovers": ({ after }) => ok({ items: ["ag-9"], more: after === 0 }),
-  });
+  }));
   await plugin.render({ page: "agents", target });
   await plugin.act("page:done:64");
   await plugin.act("page:left:64");
@@ -222,16 +229,100 @@ test("each long list turns its own page", async () => {
   }
 });
 
-test("the desktop opens a terminal of a harness session or of an agent that is not running", async () => {
-  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_harness_unserved") }));
+const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").map((node) => node.component);
+const terminals = (page) => actions(page).filter((id) => id.startsWith("term:"));
+const goes = (page) => actions(page).filter((id) => id.startsWith("go:") && id !== "go:project:changes:p1");
+const at = (page, found) => page.nodes.findIndex((node) => found(node.component));
+const sessionRow = (state) => agent("ag-7", state, "Interactive session");
+const only = (...items) => ok({ items, more: false });
+
+test("the first draw of a ready project names the session above the agents, with no press", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures());
   const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
-  const terminals = (page) => actions(page).filter((id) => id.startsWith("term:"));
-  assert.deepEqual(terminals(desktop.page), ["term:session:claude-code:p1", "term:session:codex:p1", "term:agent:ag-2"]);
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(boxes(drawn.page).map((box) => [box.feature, box.handle]), [["terminal", "session"]]);
+  }
+  const box = at(desktop.page, (node) => node.kind === "desktop_only");
+  assert.ok(box < at(desktop.page, (node) => node.kind === "form"), "the terminal is first, so it is whole on screen");
+  assert.ok(box < at(desktop.page, (node) => node.text === "Task of ag-1"));
+  assert.deepEqual(terminals(desktop.page), ["term:agent:ag-2"], "no button opens a session");
   assert.deepEqual(terminals(tui.page), []);
-  const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").length;
-  assert.deepEqual([boxes(desktop.page), boxes(tui.page)], [1, 0]);
-  await plugin.act("start", { harness: "codex", "task.0": "x" });
-  assert.deepEqual(terminals(await draw(plugin)), ["term:session:claude-code:p1", "term:agent:ag-2"]);
+  assert.deepEqual(goes(desktop.page), []);
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "model.pick").at(0),
+    ["model.pick", { harness: "claude-code", role: null, project: "p1", task: "" }]);
+});
+
+test("a project that cannot start one shows no box, one sentence and at most one button", async () => {
+  const running = Array.from({ length: 8 }, (_, each) => agent(`ag-${each}`, "running"));
+  const rows = [
+    ["no harness", { "harness.list": ok([harness("claude-code", null), harness("codex", null)]) },
+      "Install Claude Code or Codex to start agents.", "Open Harnesses", ["go:settings:harnesses"]],
+    ["no account", { "model.pick": rejected("model_rows_pool"), "model.accounts": only() },
+      "Sign in to an account to start agents.", "Open Accounts", ["go:settings:accounts"]],
+    ["only signed out accounts", { "model.pick": rejected("model_pick_none"), "model.accounts": only(account(false)) },
+      "Sign in to an account to start agents.", "Open Accounts", ["go:settings:accounts"]],
+    ["no pool made", { "model.pick": rejected("model_rows_pool") },
+      "No pool. Pick a pool to start.", "Open Pools", ["go:settings:pools"]],
+    ["no pool picked", { "model.pick": rejected("model_rows_pool"), "model.pools": ok({ pools: [pool] }) },
+      "No pool. Pick a pool to start.", "Open project settings", ["go:project:settings:p1"]],
+    ["pool with no usable account", { "model.pick": rejected("model_pick_none") },
+      "No account in this project's pool is signed in for this harness. Check the pool's accounts.", "Open Pools", ["go:settings:pools"]],
+    ["eight at work", { "agent_desk.list": only(...running), "agent_desk.finished": only() },
+      "Too many agents are running. Stop one and try again.", null, []],
+  ];
+  for (const [name, over, sentence, label, leads] of rows) {
+    const plugin = await loadPlugin("agents-ui", fixtures(over));
+    const { desktop, tui } = await plugin.renderBoth({ page: "agents", target });
+    for (const drawn of [desktop, tui]) {
+      assert.deepEqual(boxes(drawn.page), [], name);
+      assert.ok(texts(drawn.page).includes(sentence), `${name}: ${JSON.stringify(texts(drawn.page))}`);
+      assert.deepEqual(goes(drawn.page), leads, name);
+      if (label !== null) assert.ok(texts(drawn.page).includes(label), name);
+    }
+    assert.deepEqual(terminals(desktop.page), [], `${name}: no button for a terminal with nowhere to show`);
+  }
+});
+
+test("a project id no button can carry is led to the pools", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "model.pick": rejected("model_rows_pool"), "model.pools": ok({ pools: [pool] }),
+  }));
+  const { page } = await plugin.render({ page: "agents", target: { kind: "project", id: "p:1" } });
+  assert.ok(actions(page).includes("go:settings:pools") && !actions(page).some((id) => id.startsWith("go:project:settings")));
+});
+
+test("a pool picked later brings the terminal with no press, and the refused start's note goes", async () => {
+  let picked = false;
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "model.pick": () => (picked ? ok({ account: "1", model: "" }) : rejected("model_rows_pool")),
+    "agent_desk.start": refused("agents_project_no_pool"),
+  }));
+  assert.deepEqual(boxes(await draw(plugin)), []);
+  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  const refusedPage = await draw(plugin);
+  assert.ok(texts(refusedPage).some((text) => text.startsWith("This project has no account pool")));
+  assert.deepEqual(goes(refusedPage), ["go:settings:pools"], "one button");
+  picked = true;
+  const page = await draw(plugin);
+  assert.deepEqual(boxes(page).map((box) => box.handle), ["session"]);
+  assert.ok(!texts(page).some((text) => text.startsWith("This project has no account pool") || text.startsWith("No pool.")));
+});
+
+test("a session that already runs is named whatever an account says now", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.list": only(sessionRow("running")), "model.pick": rejected("model_rows_pool"),
+  }));
+  assert.deepEqual(boxes(await draw(plugin)).map((box) => box.handle), ["session"]);
+  assert.ok(!plugin.calls.some(([name]) => name === "model.pick"));
+});
+
+test("a read that cannot answer leaves the box to say what is wrong", async () => {
+  const rows = [{ "harness.list": refused() }, { "model.pick": refused("model_pick_refused") },
+    { "model.pick": rejected("model_rows_pool"), "model.accounts": refused() }];
+  for (const over of rows) {
+    const plugin = await loadPlugin("agents-ui", fixtures(over));
+    assert.deepEqual(boxes(await draw(plugin)).map((box) => box.handle), ["session"], JSON.stringify(Object.keys(over)));
+  }
 });
 
 test("Show instructions draws what the host kept for the agent, and hides again", async () => {
