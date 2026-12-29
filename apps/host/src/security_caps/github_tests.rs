@@ -360,7 +360,7 @@ fn a_hostile_github_and_a_refused_call_put_no_secret_in_a_log_row_or_reply() {
 }
 
 #[test]
-fn the_github_plugin_holds_only_what_signing_in_and_cloning_use() {
+fn the_github_plugin_holds_only_what_signing_in_cloning_and_publishing_use() {
     let grant = BUNDLED_GRANTS
         .iter()
         .find(|grant| grant.plugin == "github")
@@ -368,6 +368,8 @@ fn the_github_plugin_holds_only_what_signing_in_and_cloning_use() {
     assert_eq!(
         grant.permissions,
         [
+            "git_publish.read",
+            "git_publish.write",
             "git_remote.write",
             "net.request",
             "secrets.find",

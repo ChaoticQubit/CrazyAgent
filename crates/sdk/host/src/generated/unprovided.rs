@@ -475,6 +475,7 @@ impl git_publish::Provide for Unprovided {
         &self,
         _caller: &'static str,
         _project: alloc::string::String,
+        _docs: bool,
     ) -> Result<sdk::generated::git_publish::Local, Refusal> {
         Err(unprovided())
     }
@@ -484,6 +485,7 @@ impl git_publish::Provide for Unprovided {
         _caller: &'static str,
         _project: alloc::string::String,
         _written: alloc::vec::Vec<alloc::string::String>,
+        _docs: bool,
     ) -> Result<sdk::generated::git_publish::Scan, Refusal> {
         Err(unprovided())
     }
@@ -505,9 +507,24 @@ impl git_publish::Provide for Unprovided {
         _caller: &'static str,
         _project: alloc::string::String,
         _written: alloc::vec::Vec<alloc::string::String>,
+        _docs: bool,
+        _head: core::option::Option<alloc::string::String>,
+        _older_count: u32,
         _login: alloc::string::String,
         _user_id: u64,
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {
+        Err(unprovided())
+    }
+
+    fn attach(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _owner: alloc::string::String,
+        _name: alloc::string::String,
+        _branch: alloc::string::String,
+        _commit: alloc::string::String,
+    ) -> Result<bool, Refusal> {
         Err(unprovided())
     }
 }
@@ -526,7 +543,6 @@ impl git_remote::Provide for Unprovided {
     fn push(
         &self,
         _caller: &'static str,
-        _project: alloc::string::String,
         _owner: alloc::string::String,
         _name: alloc::string::String,
         _commit: alloc::string::String,

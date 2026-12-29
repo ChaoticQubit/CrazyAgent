@@ -932,6 +932,11 @@ interface git-publish-types {
     remote: option<string>,
     gitignore: list<u8>,
     workflows: bool,
+    head: option<string>,
+    commits: u32,
+    files: list<string>,
+    file-count: option<u32>,
+    ecosystems: list<string>,
   }
 
   record finding {
@@ -943,11 +948,15 @@ interface git-publish-types {
   record scan {
     findings: list<finding>,
     more: bool,
+    head: option<string>,
+    older: list<string>,
+    older-count: u32,
   }
 
   record committed {
     branch: string,
     commit: string,
+    workflows: bool,
   }
 }
 
@@ -955,9 +964,13 @@ interface git-publish {
   use sdk-types.{refusal};
   use git-publish-types.{committed, local, scan as git-publish-scan};
 
-  inspect: func(project: string) -> result<local, refusal>;
+  inspect: func(project: string, docs: bool) -> result<local, refusal>;
 
-  scan: func(project: string, written: list<string>) -> result<git-publish-scan, refusal>;
+  scan: func(
+    project: string,
+    written: list<string>,
+    docs: bool,
+  ) -> result<git-publish-scan, refusal>;
 
   prepare: func(
     project: string,
@@ -970,9 +983,20 @@ interface git-publish {
   commit: func(
     project: string,
     written: list<string>,
+    docs: bool,
+    head: option<string>,
+    older-count: u32,
     login: string,
     user-id: u64,
   ) -> result<committed, refusal>;
+
+  attach: func(
+    project: string,
+    owner: string,
+    name: string,
+    branch: string,
+    commit: string,
+  ) -> result<bool, refusal>;
 }
 
 interface git-remote-types {
@@ -989,7 +1013,6 @@ interface git-remote {
   clone: func(owner: string, name: string, token: secret) -> result<cloned, refusal>;
 
   push: func(
-    project: string,
     owner: string,
     name: string,
     commit: string,
@@ -1039,6 +1062,14 @@ interface github-types {
     never,
   }
 
+  enum rule-standing {
+    applied,
+    refused,
+    not-applicable,
+    waiting,
+    unknown,
+  }
+
   record status {
     state: sign-in-state,
     login: option<string>,
@@ -1073,6 +1104,8 @@ interface github-types {
   record owner-list {
     logins: list<string>,
     more: bool,
+    read-ms: option<u64>,
+    loading: bool,
     problem: option<string>,
   }
 
@@ -1093,8 +1126,18 @@ interface github-types {
   record publish {
     plan: option<plan>,
     step: step,
+    busy: bool,
+    ready: bool,
+    account: option<string>,
+    full-name: option<string>,
     lines: string,
+    sends: string,
+    files: list<string>,
+    file-count: option<u32>,
+    older: list<string>,
+    older-count: u32,
     findings: list<finding>,
+    more: bool,
     stopped: option<string>,
     left: option<string>,
   }
@@ -1106,13 +1149,19 @@ interface github-types {
 
   record rule-state {
     rule: string,
-    state: string,
+    on: option<bool>,
+    state: rule-standing,
     message: option<string>,
   }
 
   record rule-report {
+    full-name: option<string>,
+    is-private: bool,
     rules: list<rule-state>,
     checks: list<string>,
+    read-ms: option<u64>,
+    loading: bool,
+    problem: option<string>,
   }
 
   record work {
@@ -1171,14 +1220,22 @@ interface github {
 
   owners: func() -> result<owner-list, refusal>;
 
+  owners-load: func() -> result<_, refusal>;
+
   publish-start: func(project: string, plan: plan) -> result<_, refusal>;
 
   publish: func(project: string) -> result<github-publish, refusal>;
 
   publish-approve: func(
     project: string,
+    account: string,
     full-name: string,
     is-private: bool,
+    description: string,
+    docs: bool,
+    sends: string,
+    older: list<string>,
+    older-count: u32,
     lines: string,
   ) -> result<_, refusal>;
 
@@ -1192,6 +1249,8 @@ interface github {
 
   prompt: func(project: string) -> result<bool, refusal>;
 
+  prompt-load: func(project: string) -> result<_, refusal>;
+
   answer-prompt: func(project: string, answer: prompt-answer) -> result<_, refusal>;
 
   defaults: func() -> result<list<rule-choice>, refusal>;
@@ -1199,6 +1258,8 @@ interface github {
   save-defaults: func(rules: list<rule-choice>) -> result<_, refusal>;
 
   rules: func(project: string) -> result<rule-report, refusal>;
+
+  rules-load: func(project: string) -> result<_, refusal>;
 
   set-rule: func(project: string, rule: string, on: bool) -> result<_, refusal>;
 

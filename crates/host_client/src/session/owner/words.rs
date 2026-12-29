@@ -92,9 +92,14 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
     "github.publish_approve" "Publish a project to GitHub"
-        "The project is sent to this GitHub repository."
-        ["project" "Project", "full_name" "Repository", "is_private" "Visibility",
-         "lines" "Ignore lines"];
+        "This repository is made on GitHub, what is named here is sent to it, and your branch rules for new repositories are set on it."
+        ["project" "Project", "account" "GitHub account", "full_name" "Repository",
+         "is_private" "Visibility", "description" "Description", "sends" "What is sent",
+         "docs" "Also send the docs folder", "older" "App files that only older commits hold",
+         "older_count" "How many of those", "lines" "Ignore lines"];
+    "github.set_rule" "Change a rule of a GitHub repository"
+        "The rule is changed on GitHub for this project's repository."
+        ["project" "Project", "rule" "Rule", "on" "Change"];
     "harness.sign_in" "Sign an account in" "The account is signed in with its maker."
         ["harness" "Harness", "account" "Account number", "device_code" "Sign-in"];
     "harness.sign_out" "Sign an account out" "The account is signed out."

@@ -139,7 +139,7 @@ fn end_tree(child: &Child) {
 
 /// When a program that has run since `since` must be given up. Inputs: the start, the
 /// limit, whether the host is stopping and the codes for both. Output: the reason, or none.
-pub(super) fn overdue(
+pub(crate) fn overdue(
     since: Instant,
     limit: Duration,
     stopping: &dyn Fn() -> bool,

@@ -26,16 +26,17 @@ const SIZE_KIB_MAX: u64 = 8 << 20;
 const LIST_KEY: &str = "listing";
 const CLONE_KEY: &str = "clone";
 
-const NOT_SIGNED_IN: &str = "github_not_signed_in";
+pub(crate) const NOT_SIGNED_IN: &str = "github_not_signed_in";
 const PAGE_INVALID: &str = "github_repo_page_invalid";
-const NAME_INVALID: &str = "github_repo_name_invalid";
-const REPLY_INVALID: &str = "github_reply_invalid";
-const UNREACHABLE: &str = "github_unreachable";
+pub(crate) const NAME_INVALID: &str = "github_repo_name_invalid";
+pub(crate) const REPLY_INVALID: &str = "github_reply_invalid";
+pub(crate) const UNREACHABLE: &str = "github_unreachable";
 const RATE_LIMITED: &str = "github_rate_limited";
 const TOKEN_REFUSED: &str = "github_token_refused";
+pub(crate) const REPO_NOT_FOUND: &str = "github_repo_not_found";
 const TOO_LARGE: &str = "github_clone_too_large";
 const CLONE_FAILED: &str = "github_clone_failed";
-const STALE: &str = "github_job_stale";
+pub(crate) const STALE: &str = "github_job_stale";
 
 /// The kernel calls listing and cloning add to the sign-in's.
 pub(crate) trait GitHub: Kernel {
@@ -51,8 +52,9 @@ impl GitHub for Live<'_> {
     }
 }
 
+/// Whether a request waits, runs or is over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Phase {
+pub(crate) enum Phase {
     Over,
     Queued,
     Running,
@@ -65,7 +67,7 @@ impl Phase {
         (Phase::Running, "running"),
     ];
 
-    fn of(value: &Json) -> Phase {
+    pub(crate) fn of(value: &Json) -> Phase {
         let word = text_of(value, "phase");
         Phase::ALL
             .into_iter()
@@ -73,7 +75,7 @@ impl Phase {
             .map_or(Phase::Over, |(phase, _)| phase)
     }
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         Phase::ALL[self as usize].1
     }
 }
@@ -146,11 +148,11 @@ fn page_key(page: u32) -> String {
     format!("repos/{page}")
 }
 
-fn rejected(code: &str) -> Refusal {
+pub(crate) fn rejected(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
-fn signed_in(kernel: &dyn Kernel) -> Result<String, Refusal> {
+pub(crate) fn signed_in(kernel: &dyn Kernel) -> Result<String, Refusal> {
     account::account(kernel)?
         .map(|account| account.login)
         .ok_or_else(|| rejected(NOT_SIGNED_IN))
@@ -163,7 +165,7 @@ fn paged(page: u32) -> Result<(), Refusal> {
     }
 }
 
-fn some(text: String) -> Option<String> {
+pub(crate) fn some(text: String) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
@@ -243,7 +245,7 @@ pub(crate) fn load(kernel: &mut dyn Kernel, page: u32) -> Result<(), Refusal> {
     kernel.changed()
 }
 
-fn owner_word(word: &str) -> bool {
+pub(crate) fn owner_word(word: &str) -> bool {
     !word.is_empty()
         && word.len() <= OWNER_BYTES_MAX
         && !word.starts_with('-')
@@ -264,7 +266,7 @@ fn name_word(word: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
-fn split(full_name: &str) -> Option<(&str, &str)> {
+pub(crate) fn split(full_name: &str) -> Option<(&str, &str)> {
     full_name
         .split_once('/')
         .filter(|(owner, name)| owner_word(owner) && name_word(name))
@@ -383,11 +385,11 @@ pub(crate) fn owns(id: &str) -> bool {
     id.starts_with("clone.") || id.starts_with("list.")
 }
 
-fn attempt_of(id: &str, word: &str) -> Option<u64> {
+pub(crate) fn attempt_of(id: &str, word: &str) -> Option<u64> {
     id.strip_prefix(word)?.strip_prefix('.')?.parse().ok()
 }
 
-fn code_of(refusal: Refusal) -> String {
+pub(crate) fn code_of(refusal: Refusal) -> String {
     match refusal {
         Refusal::Failed { code } | Refusal::Rejected { code } => code,
         _ => "github_not_granted".into(),
@@ -396,39 +398,55 @@ fn code_of(refusal: Refusal) -> String {
 
 /// The fixed code for a reply that is not a 200. A rate limit is told by GitHub's status or
 /// message, which is searched and never kept.
-fn status_code(reply: &net::Reply) -> &'static str {
-    let limited = || {
-        json::read(&reply.body).is_ok_and(|body| text_of(&body, "message").contains("rate limit"))
-    };
+pub(crate) fn status_code(reply: &net::Reply) -> &'static str {
     match reply.status {
         401 => TOKEN_REFUSED,
         429 => RATE_LIMITED,
-        403 if limited() => RATE_LIMITED,
+        403 if limited(reply) => RATE_LIMITED,
         403 => "github_access_refused",
-        301 | 404 => "github_repo_not_found",
+        301 | 404 => REPO_NOT_FOUND,
         _ => UNREACHABLE,
     }
 }
 
-fn token(kernel: &mut dyn Kernel) -> Result<Secret, String> {
+/// Whether GitHub refused for having been asked too often.
+pub(crate) fn limited(reply: &net::Reply) -> bool {
+    reply.status == 429
+        || json::read(&reply.body)
+            .is_ok_and(|body| text_of(&body, "message").contains("rate limit"))
+}
+
+pub(crate) fn token(kernel: &mut dyn Kernel) -> Result<Secret, String> {
     kernel
         .find(TOKEN)
         .map_err(code_of)?
         .ok_or_else(|| NOT_SIGNED_IN.into())
 }
 
-/// Reads one API address with the kept token. Inputs: the kernel and the path under the API.
-/// Output: the JSON of a 200, else a fixed code.
-fn read(kernel: &mut dyn Kernel, path: &str) -> Result<Json, String> {
-    let mut asked = account::request(Method::Get, &format!("{API}{path}"), ACCEPT);
+/// Sends one request to the API with the kept token. Inputs: the kernel, the method, the path
+/// under the API and the JSON to send. Output: the reply, whatever its status, or a fixed code.
+pub(crate) fn ask(
+    kernel: &mut dyn Kernel,
+    method: Method,
+    path: &str,
+    body: Option<&Json>,
+) -> Result<net::Reply, String> {
+    let mut asked = account::request(method, &format!("{API}{path}"), ACCEPT);
     asked.bearer = Some(token(kernel)?);
-    let reply = kernel.request(asked).map_err(|refusal| {
+    asked.json = body.map(Json::write);
+    kernel.request(asked).map_err(|refusal| {
         let code = code_of(refusal);
         match code.starts_with("net_") {
             true => UNREACHABLE.into(),
             false => code,
         }
-    })?;
+    })
+}
+
+/// Reads one API address with the kept token. Inputs: the kernel and the path under the API.
+/// Output: the JSON of a 200, else a fixed code.
+pub(crate) fn read(kernel: &mut dyn Kernel, path: &str) -> Result<Json, String> {
+    let reply = ask(kernel, Method::Get, path, None)?;
     if reply.status != 200 {
         return Err(status_code(&reply).into());
     }

@@ -44,6 +44,9 @@ use crazyagent_plugin_github::GITHUB;
 #[cfg(not(target_os = "linux"))]
 use sdk::generated::github::{self, Serve as _};
 
+#[cfg(target_os = "macos")]
+mod publish;
+
 const DEVICE_STARTED: &str = r#"{"device_code":"3584d83530557fdd1f46af8289938c8ef79f9dc5","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
 const PENDING: &str = r#"{"error":"authorization_pending"}"#;
 const SLOW_DOWN: &str = r#"{"error":"slow_down","interval":12}"#;

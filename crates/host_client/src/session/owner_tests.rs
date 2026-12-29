@@ -355,6 +355,44 @@ fn the_sheet_for_a_clone_names_the_repository() {
 }
 
 #[test]
+fn the_sheet_for_a_publish_names_the_account_the_repository_and_what_is_sent() {
+    block_on(async {
+        let input = json!({
+            "project": "p1", "account": "octo", "full_name": "octo/shop", "is_private": false,
+            "description": "", "docs": false, "sends": "3 commits of main",
+            "older": [".crazyagent/state"], "older_count": 1, "lines": ".env*\n*.pem",
+        });
+        let ask = asked("github.publish_approve", input).await;
+        let rows = ask["rows"].as_array().expect("rows");
+        for row in [
+            json!(["Project", "Shop"]),
+            json!(["GitHub account", "octo"]),
+            json!(["Repository", "octo/shop"]),
+            json!(["Visibility", "Public"]),
+            json!(["What is sent", "3 commits of main"]),
+            json!(["Also send the docs folder", "No"]),
+            json!([
+                "App files that only older commits hold",
+                ".crazyagent/state"
+            ]),
+            json!(["Ignore lines", ".env*\n*.pem"]),
+        ] {
+            assert!(rows.contains(&row), "{row} in {rows:?}");
+        }
+        let input = json!({ "project": "p1", "rule": "block_force_push", "on": false });
+        let ask = asked("github.set_rule", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Project", "Shop"],
+                ["Rule", "block_force_push"],
+                ["Change", "Turn off"]
+            ])
+        );
+    });
+}
+
+#[test]
 fn every_action_that_reaches_the_sheet_has_words_of_its_own() {
     let rows: BTreeSet<_> = ACTIONS.iter().map(|row| row.capability).collect();
     assert_eq!(rows, askable());

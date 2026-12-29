@@ -1,5 +1,6 @@
 //! The `git_remote` capabilities the host serves: cloning a GitHub repository into the
-//! projects folder with the stored token, and keeping the GitHub CLI's sign-in.
+//! projects folder and pushing a checked commit with the stored token, and keeping the GitHub
+//! CLI's sign-in.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,10 +15,12 @@ use sdk::generated::secrets::Secret;
 use crate::sdk_install::Installs;
 
 pub use cli::Cli;
+pub(crate) use clone::plain;
 
 mod cli;
 mod clone;
-mod command;
+pub(crate) mod command;
+pub(crate) mod push;
 #[cfg(all(test, unix))]
 #[path = "git_remote_tests.rs"]
 mod tests;
@@ -50,13 +53,15 @@ impl Default for Limits {
 }
 
 /// What the provider works with: the web address repositories are cloned from, the words
-/// that start git, the projects folder, the folder that records unfinished clones, the limits, the
-/// GitHub CLI and whether cloning is on for this system.
+/// that start git, the projects folder, the folder that records unfinished clones, the
+/// folder of the commits ready to push, the limits, the GitHub CLI and whether cloning and
+/// pushing are on for this system.
 pub struct Setup {
     pub web: url::Url,
     pub git: Box<dyn Fn() -> Option<Vec<OsString>>>,
     pub home: Option<PathBuf>,
     pub records: PathBuf,
+    pub pushes: PathBuf,
     pub limits: Limits,
     pub cli: Cli,
     pub on: bool,
@@ -72,6 +77,7 @@ impl Setup {
             git: Box::new(host_git),
             home,
             records: state_root.join(RECORDS),
+            pushes: state_root.join(push::PUSHES),
             limits: Limits::default(),
             cli: Cli::of_this_computer(),
             on: !cfg!(target_os = "linux"),
@@ -140,6 +146,19 @@ impl<'a, 's> GitRemote<'a, 's> {
         self
     }
 
+    /// The web address of a repository, with no user or password, and its host as a token's
+    /// hosts name it. Inputs: the owner and the name, each a plain word.
+    fn address(&self, owner: &str, name: &str) -> Option<(url::Url, String)> {
+        let address = self.setup.web.join(&format!("{owner}/{name}.git")).ok()?;
+        assert!(address.username().is_empty() && address.password().is_none());
+        let host = address.host_str()?;
+        let host = match address.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        };
+        Some((address, host))
+    }
+
     /// Refuses clones while a move of the projects folder is on record. Input: whether one
     /// is. Output: the provider.
     #[must_use]
@@ -168,15 +187,15 @@ impl git_remote::Provide for GitRemote<'_, '_> {
 
     fn push(
         &self,
-        _caller: &'static str,
-        _project: String,
-        _owner: String,
-        _name: String,
-        _commit: String,
-        _branch: String,
-        _token: Secret,
+        caller: &'static str,
+        owner: String,
+        name: String,
+        commit: String,
+        branch: String,
+        token: Secret,
     ) -> Result<(), Refusal> {
-        Err(failed("cap_provider_absent"))
+        let what = (commit.as_str(), branch.as_str());
+        push::push(self, caller, (&owner, &name), what, token.kernel_id()).map_err(failed)
     }
 
     fn keep_cli_token(&self, caller: &'static str) -> Result<bool, Refusal> {
@@ -190,10 +209,11 @@ impl git_remote::Provide for GitRemote<'_, '_> {
     }
 }
 
-/// Removes the folders clones recorded under this state root and did not finish. Input:
-/// the state root. Output: nothing.
+/// Removes the folders clones recorded under this state root and did not finish, and the
+/// commits kept too long for a push. Input: the state root. Output: nothing.
 pub(crate) fn sweep_at_start(state_root: &Path) {
     clone::sweep(&state_root.join(RECORDS));
+    push::sweep(&state_root.join(push::PUSHES));
 }
 
 /// The clone a host put in place and has not yet recorded as done. Input: the state root.

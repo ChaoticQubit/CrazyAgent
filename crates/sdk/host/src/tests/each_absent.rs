@@ -53,8 +53,13 @@ fn each_none_provider_answers_provider_absent() {
     );
     agents_absent::calls(&none, &seen);
     seen(
-        sdk::generated::git_publish::Provide::inspect(none.git_publish, "plugin", String::new())
-            .map(drop),
+        sdk::generated::git_publish::Provide::inspect(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            false,
+        )
+        .map(drop),
     );
     seen(
         sdk::generated::git_publish::Provide::scan(
@@ -62,6 +67,7 @@ fn each_none_provider_answers_provider_absent() {
             "plugin",
             String::new(),
             Vec::new(),
+            false,
         )
         .map(drop),
     );
@@ -83,8 +89,23 @@ fn each_none_provider_answers_provider_absent() {
             "plugin",
             String::new(),
             Vec::new(),
+            false,
+            None,
+            0,
             String::new(),
             1,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::git_publish::Provide::attach(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
         )
         .map(drop),
     );
@@ -102,7 +123,6 @@ fn each_none_provider_answers_provider_absent() {
         sdk::generated::git_remote::Provide::push(
             none.git_remote,
             "plugin",
-            String::new(),
             String::new(),
             String::new(),
             String::new(),
@@ -621,5 +641,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 152);
+    assert_eq!(kernel, 153);
 }

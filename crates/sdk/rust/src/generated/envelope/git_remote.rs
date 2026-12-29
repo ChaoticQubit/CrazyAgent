@@ -42,7 +42,6 @@ impl core::convert::From<super::super::git_remote::Cloned> for CloneOutput {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PushInput {
-    pub project: alloc::string::String,
     pub owner: alloc::string::String,
     pub name: alloc::string::String,
     pub commit: alloc::string::String,
@@ -60,11 +59,9 @@ impl PushInput {
         alloc::string::String,
         alloc::string::String,
         alloc::string::String,
-        alloc::string::String,
         super::super::secrets::Secret,
     ) {
         (
-            self.project,
             self.owner,
             self.name,
             self.commit,

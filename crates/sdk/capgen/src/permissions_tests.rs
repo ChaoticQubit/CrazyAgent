@@ -148,6 +148,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "folders.keep_found",
         "github.clone",
         "github.publish_approve",
+        "github.set_rule",
         "harness.sign_in",
         "harness.sign_out",
         "mcp.approve",

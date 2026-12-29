@@ -1,0 +1,250 @@
+//! The `git_publish` capabilities the host serves: reading how a project's git stands,
+//! writing the files a publish needs, scanning what would be published and committing it.
+//! Every git here runs in a sandbox that reads the project and writes only a private folder
+//! under the state root; the host itself reads the files that are published and writes what
+//! goes into the project, through open folders that follow no link.
+
+use std::path::{Path, PathBuf};
+
+use sdk::Refusal;
+use sdk::generated::git_publish::{self, Committed, Local, Scan};
+
+use kernel_processes::finding::Places;
+
+use crate::layout::HostLayout;
+use crate::sdk_exec::ExecCaps;
+use crate::sdk_install::Installs;
+
+#[cfg(unix)]
+mod commit;
+#[cfg(unix)]
+mod confined;
+#[cfg(unix)]
+mod files;
+#[cfg(unix)]
+mod held;
+#[cfg(unix)]
+mod ignores;
+#[cfg(unix)]
+mod kept;
+#[cfg(unix)]
+mod scan;
+#[cfg(unix)]
+mod secrets;
+#[cfg(unix)]
+mod take;
+#[cfg(all(test, unix))]
+#[path = "git_publish_tests.rs"]
+mod tests;
+
+/// The folder under the state root that holds the private folders of running calls.
+const SCRATCH: &str = "github-publish";
+
+const FAILED: &str = "github_publish_failed";
+
+/// The host's folders and the maker of a run's own, or none where the host has no git.
+type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + 'a>;
+
+/// Where the owner's git keeps its settings: the home folder and the folder of settings.
+pub(crate) struct OwnerGit {
+    pub(crate) home: PathBuf,
+    pub(crate) config: PathBuf,
+}
+
+impl OwnerGit {
+    fn from_environment() -> Option<Self> {
+        let set = |name| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let home = set("HOME")?;
+        Some(Self {
+            config: set("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
+            home,
+        })
+    }
+}
+
+/// The `git_publish` provider of one job: how a project id names its folder, what a sandbox
+/// is made from, where the owner's git keeps its settings, the count of work a host stop asks about and whether the host is stopping.
+pub(crate) struct GitPublish<'a> {
+    pub(crate) root_of: &'a dyn Fn(&str) -> Option<PathBuf>,
+    pub(crate) sandbox: Sandbox<'a>,
+    pub(crate) owner: Option<OwnerGit>,
+    pub(crate) installs: &'a Installs,
+    pub(crate) stopping: &'a dyn Fn() -> bool,
+    /// A step run at each named point of a commit, for the rows that change the project there.
+    #[cfg(test)]
+    pub(crate) at: &'a dyn Fn(&str),
+}
+
+impl<'a> GitPublish<'a> {
+    /// The host's own provider. Inputs: the project lookup, the count and the stop flag.
+    /// Output: the provider.
+    pub(crate) fn host(
+        root_of: &'a dyn Fn(&str) -> Option<PathBuf>,
+        installs: &'a Installs,
+        stopping: &'a dyn Fn() -> bool,
+    ) -> Self {
+        Self {
+            root_of,
+            sandbox: Box::new(|| {
+                let layout = crate::layout::installed_layout()?;
+                let seed = crate::layout::host_finding_seed(&layout);
+                let places = Places::from_environment(Some(layout.state_root()), seed);
+                Some((layout.clone(), ExecCaps::new(layout, places)))
+            }),
+            owner: OwnerGit::from_environment(),
+            installs,
+            stopping,
+            #[cfg(test)]
+            at: &|_| (),
+        }
+    }
+
+    /// Marks a point of a commit, which does nothing outside a test.
+    fn reached(&self, _point: &str) {
+        #[cfg(test)]
+        (self.at)(_point);
+    }
+}
+
+/// The lookup of a project's folder in the host's saved records. Input: the state root.
+/// Output: the lookup.
+pub(crate) fn saved_projects(state_root: &Path) -> impl Fn(&str) -> Option<PathBuf> {
+    use crate::agents::Projects as _;
+    let projects = crate::agents::host::HostProjects(state_root.to_path_buf());
+    move |project| projects.root(project)
+}
+
+/// Finishes or undoes the commits a stopped host was in the middle of, and removes the
+/// private folders it left. Input: the state root. Output: nothing.
+pub(crate) fn sweep_at_start(state_root: &Path) {
+    #[cfg(unix)]
+    held::settle(&state_root.join(SCRATCH));
+    #[cfg(not(unix))]
+    let _ = std::fs::remove_dir_all(state_root.join(SCRATCH));
+}
+
+fn refused(code: &'static str) -> Refusal {
+    Refusal::Failed {
+        code: code.to_owned(),
+    }
+}
+
+#[cfg(unix)]
+impl git_publish::Provide for GitPublish<'_> {
+    fn inspect(&self, _: &'static str, project: String, docs: bool) -> Result<Local, Refusal> {
+        commit::inspect(self, &project, docs).map_err(refused)
+    }
+
+    fn scan(
+        &self,
+        _: &'static str,
+        project: String,
+        written: Vec<String>,
+        docs: bool,
+    ) -> Result<Scan, Refusal> {
+        commit::scan(self, &project, &written, docs).map_err(refused)
+    }
+
+    fn prepare(
+        &self,
+        _: &'static str,
+        project: String,
+        lines: String,
+        docs: bool,
+        dependabot: bool,
+        security: bool,
+    ) -> Result<Vec<String>, Refusal> {
+        let choices = files::Choices {
+            docs,
+            dependabot,
+            security,
+        };
+        commit::folder_of(self, &project)
+            .and_then(|root| files::prepare(&root, &lines, &choices))
+            .map_err(refused)
+    }
+
+    fn commit(
+        &self,
+        _: &'static str,
+        project: String,
+        written: Vec<String>,
+        docs: bool,
+        head: Option<String>,
+        older_count: u32,
+        login: String,
+        user_id: u64,
+    ) -> Result<Committed, Refusal> {
+        let approved = commit::Approved {
+            head: head.as_deref(),
+            older: older_count,
+        };
+        commit::commit(self, &project, &written, docs, &approved, (&login, user_id))
+            .map_err(refused)
+    }
+
+    fn attach(
+        &self,
+        _: &'static str,
+        project: String,
+        owner: String,
+        name: String,
+        branch: String,
+        commit: String,
+    ) -> Result<bool, Refusal> {
+        kept::attach(self, &project, (&owner, &name), (&branch, &commit)).map_err(refused)
+    }
+}
+
+#[cfg(not(unix))]
+impl git_publish::Provide for GitPublish<'_> {
+    fn inspect(&self, _: &'static str, _: String, _: bool) -> Result<Local, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn scan(&self, _: &'static str, _: String, _: Vec<String>, _: bool) -> Result<Scan, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn prepare(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: bool,
+        _: bool,
+        _: bool,
+    ) -> Result<Vec<String>, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn commit(
+        &self,
+        _: &'static str,
+        _: String,
+        _: Vec<String>,
+        _: bool,
+        _: Option<String>,
+        _: u32,
+        _: String,
+        _: u64,
+    ) -> Result<Committed, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn attach(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<bool, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+}

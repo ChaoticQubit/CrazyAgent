@@ -22,6 +22,7 @@ use sdk_host::{Bound, Providers};
 use crate::agents::{Browser, system_browser};
 use crate::daemon::dispatch::{self, Security};
 use crate::gateway::{bundled_grants, host_refusals};
+use crate::git_publish::{self, GitPublish};
 use crate::git_remote::{self, GitRemote, Setup};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_install::Installs;
@@ -249,6 +250,8 @@ impl Worker {
             at_ms: Clock::System.now_ms(),
         };
         let job = work.job.clone();
+        let root_of = git_publish::saved_projects(&self.state_root);
+        let publish = GitPublish::host(&root_of, &self.installs, &stopping);
         dispatch::lend(&self.security, |secrets, net| {
             let remote = GitRemote::new(
                 &secrets.0,
@@ -263,6 +266,7 @@ impl Worker {
                 secrets,
                 net,
                 git_remote: &remote,
+                git_publish: &publish,
                 ..Providers::NONE
             };
             Gateway::new(self.grants, host_refusals(), &self.switches)
@@ -377,6 +381,7 @@ pub(crate) fn spawn(worker: Worker) -> std::thread::JoinHandle<()> {
     worker.serving.hold_pastes(!settled);
     std::thread::spawn(move || {
         git_remote::sweep_at_start(&worker.state_root);
+        git_publish::sweep_at_start(&worker.state_root);
         if !settled {
             if !settle_paste_until_stopped(&worker.parts(), true) {
                 return;

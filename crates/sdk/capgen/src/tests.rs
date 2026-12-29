@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 320] = [
+const SHIPPED_ACCESS: [(&str, Access); 324] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.activity", Access::Read),
     ("agent_desk.branches", Access::Read),
@@ -1196,6 +1196,7 @@ const SHIPPED_ACCESS: [(&str, Access); 320] = [
     ("fs.move_home", Access::Write),
     ("fs.move_project", Access::Write),
     ("fs.watch_home", Access::Read),
+    ("git_publish.attach", Access::Write),
     ("git_publish.commit", Access::Write),
     ("git_publish.inspect", Access::Read),
     ("git_publish.prepare", Access::Write),
@@ -1209,8 +1210,10 @@ const SHIPPED_ACCESS: [(&str, Access); 320] = [
     ("github.clone_status", Access::Read),
     ("github.defaults", Access::Read),
     ("github.finish", Access::Write),
-    ("github.owners", Access::Write),
+    ("github.owners", Access::Read),
+    ("github.owners_load", Access::Write),
     ("github.prompt", Access::Read),
+    ("github.prompt_load", Access::Write),
     ("github.publish", Access::Read),
     ("github.publish_approve", Access::Write),
     ("github.publish_continue", Access::Write),
@@ -1220,7 +1223,8 @@ const SHIPPED_ACCESS: [(&str, Access); 320] = [
     ("github.publish_start", Access::Write),
     ("github.repos", Access::Read),
     ("github.repos_load", Access::Write),
-    ("github.rules", Access::Write),
+    ("github.rules", Access::Read),
+    ("github.rules_load", Access::Write),
     ("github.run", Access::Write),
     ("github.save_defaults", Access::Write),
     ("github.save_token", Access::Write),

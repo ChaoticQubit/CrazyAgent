@@ -164,3 +164,17 @@ fn a_built_body_writes_and_reads_back() -> Result<(), Refusal> {
     assert_eq!(back.field(text).and_then(Json::length), Some(0));
     Ok(())
 }
+
+#[test]
+fn one_field_is_set_and_the_others_stay() {
+    let value = read(br#"{"a":1.5,"b":{"c":[true]}}"#).unwrap();
+    let set = value
+        .clone()
+        .with("b", Json::text("x"))
+        .with("d", Json::null());
+    assert_eq!(set.write(), br#"{"a":1.5,"b":"x","d":null}"#);
+    let same = value.clone().with("a", value.field("a").unwrap().clone());
+    assert_eq!(same, value);
+    let list = Json::list([Json::bool(true)]);
+    assert_eq!(list.clone().with("a", Json::null()), list);
+}

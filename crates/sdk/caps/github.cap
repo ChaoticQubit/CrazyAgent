@@ -6,15 +6,16 @@ type Repo { full_name: text, is_private: bool, refused: option<text> }
 type RepoPage { items: list<Repo>, more: bool, read_ms: option<u64>, loading: bool, problem: option<text> }
 enum CloneState { idle, running, done, stopped }
 type CloneStatus { state: CloneState, full_name: option<text>, folder: option<text>, code: option<text> }
-type OwnerList { logins: list<text>, more: bool, problem: option<text> }
+type OwnerList { logins: list<text>, more: bool, read_ms: option<u64>, loading: bool, problem: option<text> }
 type Plan { owner: text, name: text, description: text, is_private: bool, docs: bool }
 enum Step { not_started, lines, checking, blocked, committed, creating, created, pushed, done }
 type Finding { path: text, line: u32, kind: text }
-type Publish { plan: option<Plan>, step: Step, lines: text, findings: list<Finding>, stopped: option<text>, left: option<text> }
+type Publish { plan: option<Plan>, step: Step, busy: bool, ready: bool, account: option<text>, full_name: option<text>, lines: text, sends: text, files: list<text>, file_count: option<u32>, older: list<text>, older_count: u32, findings: list<Finding>, more: bool, stopped: option<text>, left: option<text> }
 enum PromptAnswer { not_now, never }
 type RuleChoice { rule: text, on: bool }
-type RuleState { rule: text, state: text, message: option<text> }
-type RuleReport { rules: list<RuleState>, checks: list<text> }
+enum RuleStanding { applied, refused, not_applicable, waiting, unknown }
+type RuleState { rule: text, on: option<bool>, state: RuleStanding, message: option<text> }
+type RuleReport { full_name: option<text>, is_private: bool, rules: list<RuleState>, checks: list<text>, read_ms: option<u64>, loading: bool, problem: option<text> }
 type Work { job: text, project: option<text> }
 type Ended { job: text, project: option<text>, code: option<text>, output: bytes, ended_ms: u64 }
 capability github.status() -> Status
@@ -77,59 +78,71 @@ capability github.clone_status() -> CloneStatus
   words: "See how the clone is going"
 capability github.owners() -> OwnerList
   tier: t2
-  needs: github.write
+  needs: github.publish
+  access: read
+  words: "See the accounts you can publish to as last read"
+capability github.owners_load() -> unit
+  tier: t2
+  needs: github.publish
   access: write
-  words: "List the accounts you can publish to"
+  words: "Read the accounts you can publish to from GitHub"
+  emits: GithubChanged { changed: bool }
 capability github.publish_start(project: text, plan: Plan) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Prepare a project for publishing on GitHub"
   emits: GithubChanged { changed: bool }
 capability github.publish(project: text) -> Publish
   tier: t2
-  needs: github.read
+  needs: github.publish
   access: read
   words: "See how publishing a project is going"
-capability github.publish_approve(project: text, full_name: text, is_private: bool, lines: text) -> unit
+capability github.publish_approve(project: text, account: text, full_name: text, is_private: bool, description: text, docs: bool, sends: text, older: list<text>, older_count: u32, lines: text) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   confirm: owner
   words: "Publish to the GitHub repository shown, with the visibility and ignore lines shown"
   emits: GithubChanged { changed: bool }
 capability github.publish_exclude(project: text, path: text) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Leave one file out of what gets published"
   emits: GithubChanged { changed: bool }
 capability github.publish_recheck(project: text) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Check a project for secrets again"
   emits: GithubChanged { changed: bool }
 capability github.publish_continue(project: text) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Try a stopped publish again"
   emits: GithubChanged { changed: bool }
 capability github.publish_discard(project: text) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Discard a publish that has not been pushed"
   emits: GithubChanged { changed: bool }
 capability github.prompt(project: text) -> bool
   tier: t2
-  needs: github.read
+  needs: github.publish
   access: read
   words: "See whether to offer publishing a project"
+capability github.prompt_load(project: text) -> unit
+  tier: t2
+  needs: github.publish
+  access: write
+  words: "Look whether a project is on GitHub already"
+  emits: GithubChanged { changed: bool }
 capability github.answer_prompt(project: text, answer: PromptAnswer) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Put off or turn off the offer to publish a project"
   emits: GithubChanged { changed: bool }
@@ -140,19 +153,26 @@ capability github.defaults() -> list<RuleChoice>
   words: "Read the branch rules for new repositories"
 capability github.save_defaults(rules: list<RuleChoice>) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
   words: "Change the branch rules for new repositories"
   emits: GithubChanged { changed: bool }
 capability github.rules(project: text) -> RuleReport
   tier: t2
-  needs: github.write
+  needs: github.publish
+  access: read
+  words: "See a published repository's branch rules as last read"
+capability github.rules_load(project: text) -> unit
+  tier: t2
+  needs: github.publish
   access: write
-  words: "Read a published repository's branch rules"
+  words: "Read a published repository's branch rules from GitHub"
+  emits: GithubChanged { changed: bool }
 capability github.set_rule(project: text, rule: text, on: bool) -> unit
   tier: t2
-  needs: github.write
+  needs: github.publish
   access: write
+  confirm: owner
   words: "Turn a branch rule of a published repository on or off"
   emits: GithubChanged { changed: bool }
 capability github.take(now_ms: u64) -> option<Work>

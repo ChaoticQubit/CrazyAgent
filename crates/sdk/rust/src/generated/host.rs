@@ -614,6 +614,7 @@ pub trait Host {
     fn git_publish_inspect(
         &self,
         project: alloc::string::String,
+        docs: bool,
     ) -> Result<git_publish::Local, Refusal>;
 
     /// Calls git_publish.scan (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -621,6 +622,7 @@ pub trait Host {
         &self,
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
+        docs: bool,
     ) -> Result<git_publish::Scan, Refusal>;
 
     /// Calls git_publish.prepare (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -638,9 +640,22 @@ pub trait Host {
         &self,
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
+        docs: bool,
+        head: core::option::Option<alloc::string::String>,
+        older_count: u32,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<git_publish::Committed, Refusal>;
+
+    /// Calls git_publish.attach (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_attach(
+        &self,
+        project: alloc::string::String,
+        owner: alloc::string::String,
+        name: alloc::string::String,
+        branch: alloc::string::String,
+        commit: alloc::string::String,
+    ) -> Result<bool, Refusal>;
 
     /// Calls git_remote.clone (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_clone(
@@ -653,7 +668,6 @@ pub trait Host {
     /// Calls git_remote.push (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_push(
         &self,
-        project: alloc::string::String,
         owner: alloc::string::String,
         name: alloc::string::String,
         commit: alloc::string::String,
@@ -705,6 +719,9 @@ pub trait Host {
     /// Calls github.owners (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_owners(&self) -> Result<github::OwnerList, Refusal>;
 
+    /// Calls github.owners_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_owners_load(&self) -> Result<(), Refusal>;
+
     /// Calls github.publish_start (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_publish_start(
         &self,
@@ -719,8 +736,14 @@ pub trait Host {
     fn github_publish_approve(
         &self,
         project: alloc::string::String,
+        account: alloc::string::String,
         full_name: alloc::string::String,
         is_private: bool,
+        description: alloc::string::String,
+        docs: bool,
+        sends: alloc::string::String,
+        older: alloc::vec::Vec<alloc::string::String>,
+        older_count: u32,
         lines: alloc::string::String,
     ) -> Result<(), Refusal>;
 
@@ -743,6 +766,9 @@ pub trait Host {
     /// Calls github.prompt (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_prompt(&self, project: alloc::string::String) -> Result<bool, Refusal>;
 
+    /// Calls github.prompt_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_prompt_load(&self, project: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls github.answer_prompt (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_answer_prompt(
         &self,
@@ -761,6 +787,9 @@ pub trait Host {
 
     /// Calls github.rules (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_rules(&self, project: alloc::string::String) -> Result<github::RuleReport, Refusal>;
+
+    /// Calls github.rules_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_rules_load(&self, project: alloc::string::String) -> Result<(), Refusal>;
 
     /// Calls github.set_rule (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_set_rule(

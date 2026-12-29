@@ -956,8 +956,8 @@ fn github_grants() -> &'static Grants {
                     &[
                         "github.account",
                         "github.clone",
+                        "github.publish",
                         "github.read",
-                        "github.write",
                     ],
                 ),
             ],
@@ -969,7 +969,7 @@ fn github_grants() -> &'static Grants {
 }
 
 #[test]
-fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
+fn a_page_queues_a_github_sign_in_and_only_the_owner_clones_or_publishes() {
     let root = tempfile::tempdir().unwrap();
     let dispatch = over(root.path(), github_grants(), &Arc::new(Serving::new()));
     dispatch
@@ -992,14 +992,14 @@ fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
         "{}",
     );
     assert_eq!(idle["output"]["state"], "idle", "{idle}");
-    let unready = call(
+    let idle = call(
         &dispatch,
         "screen",
         Phase::Render,
         "github.publish",
         r#"{"project":"p"}"#,
     );
-    assert_eq!(unready["refusal"]["code"], "github_not_ready", "{unready}");
+    assert_eq!(idle["output"]["step"], "not_started", "{idle}");
     let clone = call(
         &dispatch,
         "screen",
@@ -1016,10 +1016,14 @@ fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
         "screen",
         Phase::Act,
         "github.publish_approve",
-        r#"{"project":"p","full_name":"o/n","is_private":true,"lines":".env*\n*.pem"}"#,
+        r#"{"project":"p","account":"o","full_name":"o/n","is_private":true,"description":"",
+            "docs":false,"sends":"","older":[],"older_count":0,"lines":".env*\n*.pem"}"#,
     );
     assert_eq!(
         approve["refusal"]["code"], "capability_needs_owner",
         "{approve}"
     );
+    let rule = r#"{"project":"p","rule":"wiki_off","on":false}"#;
+    let rule = call(&dispatch, "screen", Phase::Act, "github.set_rule", rule);
+    assert_eq!(rule["refusal"]["code"], "capability_needs_owner", "{rule}");
 }
