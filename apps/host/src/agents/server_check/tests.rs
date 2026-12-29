@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crazyagent_plugin_mcp::Listing;
+use kernel_sandbox::policy::AgentNetwork;
 use kernel_security::secret::SecretString;
 
 use super::*;
@@ -52,6 +53,16 @@ impl Checked {
         keys: &[(&str, &str)],
         limit: Duration,
     ) -> Result<Listing, &'static str> {
+        self.check_under(AgentNetwork::Open, program, keys, limit)
+    }
+
+    fn check_under(
+        &self,
+        network: AgentNetwork,
+        program: PathBuf,
+        keys: &[(&str, &str)],
+        limit: Duration,
+    ) -> Result<Listing, &'static str> {
         let keys = keys
             .iter()
             .map(|(name, value)| {
@@ -63,6 +74,7 @@ impl Checked {
             program,
             args: Vec::new(),
             keys,
+            network,
         };
         let layout = layout_of(&self.case.env);
         let found = check(&layout, &start, limit);
@@ -158,6 +170,26 @@ fn a_list_of_more_pages_than_are_read_says_it_was_cut() {
     let program = checked.server(&serves(&pages.join("\n")));
     let found = checked.check(program, &[], CHECK_TIME).expect("listed");
     assert_eq!((found.tools.len(), found.cut), (8, true));
+}
+
+#[test]
+fn a_server_is_given_only_the_network_the_check_runs_under() {
+    let checked = Checked::new();
+    let list = format!(
+        "if [ -n \"$HTTPS_PROXY\" ]; then t='{{\"name\":\"proxied\"}}'; else t='{{\"name\":\"alone\"}}'; fi\n{}",
+        listing("$t")
+    );
+    let program = checked.server(&serves(&list));
+    for (network, tool) in [
+        (AgentNetwork::Open, "proxied"),
+        (AgentNetwork::Https, "proxied"),
+        (AgentNetwork::None, "alone"),
+    ] {
+        let found = checked
+            .check_under(network, program.clone(), &[], CHECK_TIME)
+            .expect("listed");
+        assert_eq!(found.tools, [tool], "{network:?}");
+    }
 }
 
 #[test]

@@ -1,10 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::sleep;
 use std::time::Duration;
 
 use bus_gateway::Confirmed;
 use crazyagent_plugin_mcp::Listing;
+use kernel_sandbox::policy::{AgentAccess, AgentNetwork};
 
 use super::mcp_keys::{as_mcp, server_of, told};
 use super::paste::Turn;
@@ -12,6 +13,8 @@ use super::security::server_key;
 use super::{Dispatch, Security};
 use crate::agents::server_check::{CHECK_TIME, Start, check};
 use crate::layout::{HostLayout, installed_layout};
+use crate::project_policy::{launch_paths, new_project_policy};
+use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 use crate::switches::HostSwitches;
 
@@ -20,6 +23,8 @@ pub(super) const CHECK: &str = "mcp.check";
 
 const NO_KEY: &str = "a key it needs is not saved";
 const NO_SANDBOX: &str = "the sandbox for the check could not be set up";
+const NO_POLICY: &str = "the project's settings could not be read";
+
 /// The first and longest waits before a read or write of a check is tried again.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
@@ -38,9 +43,41 @@ fn patiently<T>(mut wait: Duration, mut attempt: impl FnMut() -> Option<T>) -> T
     }
 }
 
+/// The network one check runs under. Inputs: the host's state folder and the server's
+/// project, none for a server of every project. Output: the project's choice, every host under
+/// Full access, which bounds no network, the choice a new project gets for a server of every
+/// project, or why it could not be read.
+fn network_of(state_root: &Path, project: Option<&str>) -> Result<AgentNetwork, &'static str> {
+    let Some(project) = project else {
+        return Ok(new_project_policy().network);
+    };
+    let mut db = store::reader(state_root).map_err(|_| NO_POLICY)?;
+    let tx = db.transaction().map_err(|_| NO_POLICY)?;
+    let log = HostLog::reading(&tx);
+    let paths = launch_paths(&StorageCaps::new(&log, 0), project).map_err(|_| NO_POLICY)?;
+    Ok(match paths.policy().access {
+        AgentAccess::Full => AgentNetwork::Open,
+        _ => paths.policy().network,
+    })
+}
+
+/// A failed check's reason, with the network it ran under when that was less than every host.
+/// Inputs: the reason, the network and whether the server is one project's.
+fn noted(problem: &str, network: AgentNetwork, own: bool) -> String {
+    let whose = match own {
+        true => "this project's network",
+        false => "the network new projects get",
+    };
+    match network {
+        AgentNetwork::Open => problem.to_owned(),
+        _ => format!("{problem} (checked with {whose}: {})", network.label()),
+    }
+}
+
 /// Starts the server a check took, with its saved values, holding no lock. Inputs: the
 /// secrets, the layout, the server and what was taken. Output: its tools, or why not.
 fn started(
+    state_root: &Path,
     security: &Security,
     layout: Option<&HostLayout>,
     id: &str,
@@ -55,13 +92,16 @@ fn started(
     }
     let mut words = taken.runs.iter();
     let program = words.next().map(PathBuf::from).ok_or(NO_SANDBOX)?;
+    let network = network_of(state_root, taken.project.as_deref())?;
     let start = Start {
         program,
         args: words.cloned().collect(),
         keys,
+        network,
     };
     let layout = layout.ok_or(NO_SANDBOX)?;
-    Ok(check(layout, &start, CHECK_TIME)?)
+    check(layout, &start, CHECK_TIME)
+        .map_err(|problem| noted(problem, network, taken.project.is_some()))
 }
 
 impl Dispatch {
@@ -98,7 +138,7 @@ impl Dispatch {
             let Some(taken) = taken else {
                 return;
             };
-            let found = started(&security, layout.as_ref(), &id, &taken);
+            let found = started(&state_root, &security, layout.as_ref(), &id, &taken);
             patiently(FIRST_WAIT, || {
                 let mut db = store::open(&state_root).ok()?;
                 let switches = HostSwitches::load(&db);
@@ -124,7 +164,60 @@ impl Dispatch {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use kernel_storage::fs_home::home;
+    use serde_json::{Value, json};
+
+    use super::super::Phase;
+    use super::super::tests::over;
     use super::*;
+    use crate::gateway::bundled_grants;
+    use crate::projects_served_tests::owner_confirmed;
+    use crate::serving::Serving;
+
+    #[test]
+    fn a_check_runs_under_its_projects_network_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+        fs::create_dir(folder.join("alpha")).unwrap();
+        let dispatch = over(root.path(), bundled_grants(), &Arc::new(Serving::new()));
+        let mut db = store::open(root.path()).unwrap();
+        let tx = db.transaction().unwrap();
+        home::set_home(&tx, &folder).unwrap();
+        tx.commit().unwrap();
+        let asked = |plugin: &'static str, capability: &str, input: Value| -> Value {
+            let confirmed = capability
+                .starts_with("project_policy.save")
+                .then(|| owner_confirmed(capability));
+            let input = input.to_string();
+            let reply = dispatch.call(plugin, Phase::Act, capability, input.as_bytes(), confirmed);
+            serde_json::from_slice(&reply).expect("a reply")
+        };
+        let added = asked(
+            "projects-ui",
+            "projects.adopt",
+            json!({ "folder": "alpha" }),
+        );
+        let id = added["output"]["id"].as_str().expect("added").to_owned();
+        let network = |project| network_of(root.path(), project);
+        assert_eq!(network(Some(&id)), Ok(AgentNetwork::Open));
+        let policy = r#"{"access":"sandboxed","network":"none","toolchains":[]}"#;
+        let input = json!({
+            "project": id, "policy": policy, "read_paths": [], "hidden_paths": [], "version": "1",
+        });
+        let saved = asked("project-ui", "project_policy.save", input);
+        assert_eq!(saved["output"], "2", "{saved}");
+        assert_eq!(network(Some(&id)), Ok(AgentNetwork::None));
+        assert_eq!(network(None), Ok(AgentNetwork::Open));
+        assert_eq!(
+            noted("it stopped", AgentNetwork::Https, true),
+            "it stopped (checked with this project's network: Port 443 only)"
+        );
+        assert_eq!(noted("it stopped", AgentNetwork::Open, true), "it stopped");
+    }
 
     #[test]
     fn a_write_that_fails_is_tried_until_it_is_kept() {

@@ -56,7 +56,13 @@ pub(crate) fn taken(store: &dyn Store, id: &str) -> Result<Option<Taken>, Refusa
         .iter()
         .map(|name| (name.clone(), record.kept(name)))
         .collect();
-    Ok(record.form.runs.map(|runs| Taken { runs, keys, check }))
+    let project = record.project;
+    Ok(record.form.runs.map(|runs| Taken {
+        runs,
+        keys,
+        check,
+        project,
+    }))
 }
 
 /// Records what one check found, unless the server changed or went while it ran. Inputs: the

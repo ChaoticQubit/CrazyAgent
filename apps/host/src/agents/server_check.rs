@@ -45,11 +45,13 @@ const HIDDEN: &str = "agents can't read its program's folder";
 const UNSTARTED: &str = "its program can't be started";
 const UNCONFINED: &str = "the sandbox for the check could not be set up";
 
-/// The server one check starts: its program, its arguments and the saved values it is given.
+/// The server one check starts: its program, its arguments, the saved values it is given and
+/// the network it may reach.
 pub(crate) struct Start {
     pub(crate) program: PathBuf,
     pub(crate) args: Vec<String>,
     pub(crate) keys: Vec<(String, SecretString)>,
+    pub(crate) network: AgentNetwork,
 }
 
 /// The files of one check, removed when this is dropped. The empty project it runs over is
@@ -131,7 +133,7 @@ pub(crate) fn check(
     let home = files.folder.join("home");
     let tmp = files.folder.join("tmp");
     let run = i64::try_from(seq).unwrap_or(i64::MAX);
-    let reach = reach::reach(AgentNetwork::Open, run, &[]).map_err(|_| UNCONFINED)?;
+    let reach = reach::reach(start.network, run, &[]).map_err(|_| UNCONFINED)?;
     let paths =
         LaunchPaths::for_check().starting(std::iter::once(start.program.as_path()), [&root, &work]);
     let installed = agent_sandbox_running(

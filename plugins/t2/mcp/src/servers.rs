@@ -69,7 +69,7 @@ pub(crate) struct Checked {
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
     /// The one project it is for, none for every project.
-    project: Option<String>,
+    pub(crate) project: Option<String>,
     pub(crate) form: Form,
     on: bool,
     off_in: Vec<String>,

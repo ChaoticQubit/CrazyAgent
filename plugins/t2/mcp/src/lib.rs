@@ -57,6 +57,8 @@ pub struct Taken {
     pub keys: Vec<(String, Option<String>)>,
     /// The number this check alone has.
     pub check: u64,
+    /// The one project the server is for, none for every project.
+    pub project: Option<String>,
 }
 
 /// The tools one check found.
