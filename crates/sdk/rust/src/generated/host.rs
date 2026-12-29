@@ -646,6 +646,9 @@ pub trait Host {
     /// Calls github.repos (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_repos(&self, page: u32) -> Result<github::RepoPage, Refusal>;
 
+    /// Calls github.repos_load (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_repos_load(&self, page: u32) -> Result<(), Refusal>;
+
     /// Calls github.clone (github.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn github_clone(&self, full_name: alloc::string::String) -> Result<(), Refusal>;
 

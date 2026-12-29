@@ -3,7 +3,7 @@ enum SignInState { signed_out, starting, waiting, checking, signed_in }
 enum SignInMethod { device, cli, token }
 type Status { state: SignInState, login: option<text>, method: option<SignInMethod>, user_code: option<text>, url: option<text>, expires_ms: option<u64>, problem: option<text> }
 type Repo { full_name: text, is_private: bool, refused: option<text> }
-type RepoPage { items: list<Repo>, more: bool }
+type RepoPage { items: list<Repo>, more: bool, read_ms: option<u64>, loading: bool, problem: option<text> }
 enum CloneState { idle, running, done, stopped }
 type CloneStatus { state: CloneState, full_name: option<text>, folder: option<text>, code: option<text> }
 type OwnerList { logins: list<text>, more: bool, problem: option<text> }
@@ -55,8 +55,14 @@ capability github.sign_out() -> unit
 capability github.repos(page: u32) -> RepoPage
   tier: t2
   needs: github.clone
+  access: read
+  words: "See your GitHub repositories as last read"
+capability github.repos_load(page: u32) -> unit
+  tier: t2
+  needs: github.clone
   access: write
-  words: "List your GitHub repositories"
+  words: "Read your repositories from GitHub"
+  emits: GithubChanged { changed: bool }
 capability github.clone(full_name: text) -> unit
   tier: t2
   needs: github.clone

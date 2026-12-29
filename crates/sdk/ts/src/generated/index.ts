@@ -190,6 +190,7 @@ export const CAPABILITIES: readonly Capability[] = [
   github.SAVE_TOKEN,
   github.SIGN_OUT,
   github.REPOS,
+  github.REPOS_LOAD,
   github.CLONE,
   github.CLONE_STATUS,
   github.OWNERS,

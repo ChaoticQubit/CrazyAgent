@@ -159,6 +159,16 @@ impl Serve for Github {
         answer(&[])
     }
 
+    /// Serves github.repos_load. Output: the refusal of [`answer`].
+    fn repos_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _page: u32,
+    ) -> Result<(), Refusal> {
+        answer(&[])
+    }
+
     /// Serves github.clone. Output: the refusal of [`answer`].
     fn clone(
         &self,

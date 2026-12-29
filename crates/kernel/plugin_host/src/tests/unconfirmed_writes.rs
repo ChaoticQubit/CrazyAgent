@@ -58,7 +58,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 6] = [
     ),
     (
         "github.clone",
-        &["github.repos"],
+        &["github.repos_load"],
         "lists the signed-in account's repositories and changes nothing",
     ),
     (
@@ -170,7 +170,12 @@ fn cloning_has_a_screen_word_of_its_own_that_only_the_github_page_holds() {
     cloning.sort_unstable();
     assert_eq!(
         cloning,
-        ["github.clone", "github.clone_status", "github.repos"]
+        [
+            "github.clone",
+            "github.clone_status",
+            "github.repos",
+            "github.repos_load"
+        ]
     );
     assert!(
         CONFIRMED.contains(&"github.clone"),

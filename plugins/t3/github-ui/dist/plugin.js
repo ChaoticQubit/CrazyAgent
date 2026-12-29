@@ -178,6 +178,30 @@ function decodeStatus(value      )         {
   };
 }
 
+function encodeRepoPage(value          )       {
+  return {
+    items: value.items,
+    more: value.more,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeRepoPage(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_repo_page");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                   ,
+    more: record.more           ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
 function encodeEnded(value       )       {
   return {
     job: value.job,
@@ -269,7 +293,17 @@ const REPOS             = {
 };
 
 function repos(host      , page        )                            {
-  return call(host, REPOS, { page }, (value) => value            );
+  return call(host, REPOS, { page }, decodeRepoPage);
+}
+
+const REPOS_LOAD             = {
+  name: "github.repos_load",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function reposLoad(host      , page        )                        {
+  return call(host, REPOS_LOAD, { page }, () => null);
 }
 
 const CLONE             = {
@@ -487,7 +521,7 @@ function decodeGithubEvent(kind        , body      )                     {
       return null;
   }
 }
-return { encodeStatus, decodeStatus, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
+return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
 })();
 
 const __m2 = (() => {
