@@ -96,3 +96,12 @@ test("the head and the tabs span the list and the page, and a narrow window stac
   assert.match(css, /@media \(max-width: 760px\) \{[^@]*\.frame-body:is\(\.with-areas, \.with-sections\) \{ display: flex; flex-direction: column; \}/u);
   assert.match(css, /\.with-sections > \.frame-tabs \{[^}]*grid-column: 1 \/ -1;/u);
 });
+
+test("the list of sections stays where it was scrolled to and brings the open one into sight", () => {
+  const app = opened("#/project/p1/settings");
+  app.list().scrollTop = 140;
+  app.go("#/project/p1/settings-remove");
+  assert.equal(app.list().scrollTop, 140);
+  const open = app.list().childNodes.find((node) => node.getAttribute("aria-current") === "page");
+  assert.deepEqual(open.sought, { block: "nearest" });
+});

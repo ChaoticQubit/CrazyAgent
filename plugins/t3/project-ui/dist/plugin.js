@@ -3979,11 +3979,14 @@ const isSaved = (part      )          => last?.part === part && last.refused ===
 
 function details(fields             )         {
   return [
-    titled("General", isSaved("details")),
-    ...refusal("details"),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
-    row(button("Save changes", "save-setup", ["about", "tech"])),
+    el(
+      { kind: "card" },
+      titled("About", isSaved("details")),
+      ...refusal("details"),
+      el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
+      el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
+      row(button("Save changes", "save-setup", ["about", "tech"])),
+    ),
     titled("Platforms", isSaved("platforms")),
     ...refusal("platforms"),
     el({ kind: "card" }, ...PLATFORMS.map((each) => el({
@@ -3996,7 +3999,7 @@ function details(fields             )         {
 async function generalSection(host      , project        )                {
   const read = await setup(host, project);
   return stack(
-    ...(read.ok ? details(read.value) : [heading("General"), ...unread("project details", read.refusal)]),
+    ...(read.ok ? details(read.value) : [heading("About"), ...unread("project details", read.refusal)]),
     await landingSection(host, project),
     text(`Project id for support: ${clean(project)}`, "muted"),
   );
@@ -4171,7 +4174,8 @@ let note = { project: "", words: "" };
 async function nameSection(host      , project        )                {
   const name = await projectName(host, project);
   if (name === null) return stack();
-  return stack(
+  return el(
+    { kind: "card" },
     heading("Name"),
     ...(note.project !== project || note.words === "" ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
     el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),
@@ -4204,7 +4208,12 @@ async function poolSection(host      , project        )                {
   }
   const offered = listed.value.pools.filter((pool) => actionable(pool.id));
   if (offered.length === 0) {
-    return stack(heading("Account pool"), text("No pools yet. Make one under Settings, Pools. Agents can't start without one.", "muted"));
+    return stack(
+      heading("Account pool"),
+      el({ kind: "empty", text: "No pools yet" }),
+      text("Agents can't start without one.", "muted"),
+      button("Open pools", "go:settings:pools"),
+    );
   }
   const choices = [{ value: NONE, label: "No pool" }, ...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) }))];
   const held = offered.find((pool) => pool.projects.includes(project));
@@ -4485,8 +4494,18 @@ let open                                                                 = null;
 
 const isSettings = (page        )          => SECTIONS.some((section) => section.page === page);
 
-const links = (project        , page        )       => row(...SECTIONS.map((section) =>
-  section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`)));
+const OTHERS                                                                                        = [
+  { page: "settings-mcp", label: "MCP servers", before: "settings-access" },
+  { page: "settings-github", label: "GitHub", before: "settings-remove" },
+];
+
+const listed = SECTIONS.flatMap((section) => [...OTHERS.filter(({ before }) => before === section.page), section]);
+
+function links(project        , page        )       {
+  const all = listed.map((section) =>
+    section.page === page ? text(section.label, "accent") : button(section.label, `go:project:${section.page}:${project}`));
+  return stack(row(...all.slice(0, 4)), row(...all.slice(4)));
+}
 
 async function settingsPage(host      , page        , project        , client                                                       )                {
   const section = SECTIONS.find((each) => each.page === page) ?? SECTIONS[0] ;

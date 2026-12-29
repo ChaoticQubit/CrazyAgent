@@ -3,7 +3,7 @@ import { profile } from "../../../../crates/sdk/ts/src/generated/settings.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { skip, skipped, status } from "../../../../crates/sdk/ts/src/generated/setup.ts";
-import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { forgetInstalls, held, installing, installTool, recall, toolSection } from "../../installers-ui/src/tools.ts";
@@ -90,21 +90,23 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     ? [await toolSection(host, ", and it carries on if you skip this step")]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
-      : [adding() ? await addPage(host) : button("Add account", "add-open")];
+      : adding() ? [await addPage(host)] : [];
   if (current.id === "accounts" && adding() && !waitsOnSignIn()) {
     const after = await firstAccounts(host);
     if (after?.some((account) => account.signed_in) === true) return reply(stack(), KINDS, { keep: "" });
   }
+  const offer = current.id === "accounts" && !adding() ? [button("Add account", "add-open", [], { look: "primary", icon: "plus" })] : [];
   return reply(stack(
-    row(...shown.map((step) => text(
-      `${step.label}${done[step.id] === true ? ": done" : ""}`,
-      step.id === current.id ? "accent" : "muted",
-    ))),
+    row(...shown.map((step) => el({
+      kind: "status_chip",
+      text: `${step.label}${done[step.id] === true ? ": done" : ""}`,
+      tone: step.id === current.id ? "accent" : done[step.id] === true ? "success" : "normal",
+    })), text(`Step ${shown.indexOf(current) + 1} of ${shown.length}`, "muted")),
     heading(current.title),
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(button("Skip for now", `skip:${current.id}`)),
+    row(...offer, button("Skip for now", `skip:${current.id}`, [], { look: "quiet" })),
   ), waitsOnSignIn() || installing() ? [...KINDS, TICK] : KINDS, { keep: held() });
 }
 

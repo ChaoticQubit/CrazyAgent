@@ -37,6 +37,11 @@ export function bytes(value: string): number {
   return count;
 }
 
+/** A count of bytes in words. Input: the count. Output: the words. */
+export function size(count: number): string {
+  return count < 1_024 ? `${count} bytes` : `${Math.round(count / 1_024)} KB`;
+}
+
 /** A text in parts of at most `PART_BYTES_MAX` bytes that join back to it, cut after a line
  * feed where one fits and never inside a character. Input: the text. Output: the parts, none
  * for an empty text. */

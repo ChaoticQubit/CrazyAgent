@@ -46,8 +46,8 @@ test("the list names each account with its provider, status and pool count, cont
       node.component.action.id, ...node.children.map((at) => page.nodes[at].component).map((each) => (each.kind === "status_chip" ? [each.text, each.tone] : each.text)),
     ]);
     assert.deepEqual(rows, [
-      ["open:1", "Work  key", "OpenAI API. Sign-in method: Use an API key. In 1 pool.", ["Key saved", "success"]],
-      ["open:2", "Home", "Local models (Ollama). Sign-in method: Connect a URL. Not in a pool.", ["Signed in", "success"]],
+      ["open:1", "Work  key", "OpenAI API · Use an API key · In 1 pool", ["Key saved", "success"]],
+      ["open:2", "Home", "Local models (Ollama) · Connect a URL · Not in a pool", ["Signed in", "success"]],
     ]);
   }
   assert.ok(texts(reply.tui.page).includes("2 accounts"));
@@ -65,7 +65,7 @@ test("no accounts shows the empty state and a refused read shows retry", async (
 test("a refused pools read keeps the accounts", async () => {
   const plugin = await open({ "model.pools": refused() });
   assert.ok((await ids(plugin)).includes("open:1"));
-  assert.ok((await shown(plugin)).includes("OpenAI API. Sign-in method: Use an API key."));
+  assert.ok((await shown(plugin)).includes("OpenAI API · Use an API key"));
 });
 
 test("a limited or signed out account's chip warns, and one that only holds a URL stays plain", async () => {

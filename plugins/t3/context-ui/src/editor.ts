@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { defaultProcess, processText, saveProcessText } from "../../../../crates/sdk/ts/src/generated/context.ts";
 import { button, el, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { bytes, failure, parts, shown, TEXT_BYTES_MAX } from "./text.ts";
+import { bytes, failure, parts, shown, size, TEXT_BYTES_MAX } from "./text.ts";
 
 /** A text offered to the editor: its dialog's words, whether it goes after the editor's text
  * or replaces it, and whether the dialog draws it as a document. */
@@ -89,11 +89,12 @@ export async function editor(host: Host, project: string | null, extra: (ids: re
     label: drawn.length === 1 ? "Instructions for agents" : `Instructions for agents, part ${at + 1} of ${drawn.length}`,
   }));
   tree.push(held.stale ? stack(...fields) : el({ kind: "form", id: "instructions", label: "Save", submit: { id: "save", inputs: ids } }, ...fields));
-  tree.push(text(`${bytes(value)} of ${TEXT_BYTES_MAX} bytes${held.draft === null ? "" : ". Not saved yet."}`, "muted"));
+  if (held.draft !== null) tree.push(text("Not saved yet.", "warning"));
+  if (value !== "") tree.push(text(`${size(bytes(value))} of ${size(TEXT_BYTES_MAX)} used`, "muted"));
   const app = project === null
     ? button("Use the CrazyAgent default process", "default", ids)
     : button("Use app default", "clear");
-  tree.push(row(app, ...(held.stale ? [] : [button("Discard edits", "discard")]), ...extra(ids)));
+  tree.push(row(app, ...extra(ids), ...(held.stale ? [] : [button("Discard edits", "discard", [], { look: "quiet" })])));
   if (held.preview !== null) {
     tree.push(el(
       { kind: "dialog", title: held.preview.title, close: "cancel" },

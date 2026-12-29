@@ -3226,7 +3226,7 @@ const { profile } = __m1;
 const { list } = __m2;
 const { home } = __m3;
 const { skip, skipped, status } = __m4;
-const { button, clean, heading, reply, row, stack, text } = __m5;
+const { button, clean, el, heading, reply, row, stack, text } = __m5;
 const { forgetInstalls, held, installing, installTool, recall, toolSection } = __m8;
 const { form, save: saveProfile } = __m11;
 const { chooseFolder } = __m12;
@@ -3306,21 +3306,23 @@ async function render(host      , input             )                       {
     ? [await toolSection(host, ", and it carries on if you skip this step")]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
-      : [adding() ? await addPage(host) : button("Add account", "add-open")];
+      : adding() ? [await addPage(host)] : [];
   if (current.id === "accounts" && adding() && !waitsOnSignIn()) {
     const after = await firstAccounts(host);
     if (after?.some((account) => account.signed_in) === true) return reply(stack(), KINDS, { keep: "" });
   }
+  const offer = current.id === "accounts" && !adding() ? [button("Add account", "add-open", [], { look: "primary", icon: "plus" })] : [];
   return reply(stack(
-    row(...shown.map((step) => text(
-      `${step.label}${done[step.id] === true ? ": done" : ""}`,
-      step.id === current.id ? "accent" : "muted",
-    ))),
+    row(...shown.map((step) => el({
+      kind: "status_chip",
+      text: `${step.label}${done[step.id] === true ? ": done" : ""}`,
+      tone: step.id === current.id ? "accent" : done[step.id] === true ? "success" : "normal",
+    })), text(`Step ${shown.indexOf(current) + 1} of ${shown.length}`, "muted")),
     heading(current.title),
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(button("Skip for now", `skip:${current.id}`)),
+    row(...offer, button("Skip for now", `skip:${current.id}`, [], { look: "quiet" })),
   ), waitsOnSignIn() || installing() ? [...KINDS, TICK] : KINDS, { keep: held() });
 }
 

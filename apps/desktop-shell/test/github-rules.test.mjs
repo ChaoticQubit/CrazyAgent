@@ -37,8 +37,8 @@ const words = (reply) => texts(reply.page).join("\n");
 const switches = (reply) => reply.page.nodes.map((node) => node.component).filter((one) => one.kind === "switch");
 const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
 
-test("the rules of a repository are a card of the project's Settings", () => {
-  const row = PLACES.find((one) => one.route === "project/settings" && one.plugin === "github-ui");
+test("the rules of a repository are a section of the project's Settings", () => {
+  const row = PLACES.find((one) => one.route === "project/settings-github" && one.plugin === "github-ui");
   assert.deepEqual([row.slot, row.page, row.label, row.target], ["main", "rules", "GitHub", "id"]);
 });
 

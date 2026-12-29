@@ -22,11 +22,14 @@ const isSaved = (part: Part): boolean => last?.part === part && last.refused ===
 
 function details(fields: SetupFields): Tree[] {
   return [
-    titled("General", isSaved("details")),
-    ...refusal("details"),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
-    row(button("Save changes", "save-setup", ["about", "tech"])),
+    el(
+      { kind: "card" },
+      titled("About", isSaved("details")),
+      ...refusal("details"),
+      el({ kind: "field", id: "about", label: "What is it about?", value: prose(fields.about), multiline: true }),
+      el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(fields.tech_stack.join("\n")), multiline: true }),
+      row(button("Save changes", "save-setup", ["about", "tech"])),
+    ),
     titled("Platforms", isSaved("platforms")),
     ...refusal("platforms"),
     el({ kind: "card" }, ...PLATFORMS.map((each) => el({
@@ -41,7 +44,7 @@ function details(fields: SetupFields): Tree[] {
 export async function generalSection(host: Host, project: string): Promise<Tree> {
   const read = await setup(host, project);
   return stack(
-    ...(read.ok ? details(read.value) : [heading("General"), ...unread("project details", read.refusal)]),
+    ...(read.ok ? details(read.value) : [heading("About"), ...unread("project details", read.refusal)]),
     await landingSection(host, project),
     text(`Project id for support: ${clean(project)}`, "muted"),
   );

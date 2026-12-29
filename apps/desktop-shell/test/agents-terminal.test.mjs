@@ -57,6 +57,18 @@ test("the first draw of a ready project names the session beside the agents, wit
     ["model.pick", { harness: "claude-code", role: null, project: "p1", task: "" }]);
 });
 
+test("the start form comes last beside a terminal, and before the agents in the terminal app", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.finished": only(agent("ag-5", "closed")) }));
+  const form = (drawn) => at(drawn, (node) => node.kind === "form" && node.id === "start");
+  const row = (drawn) => at(drawn, (node) => node.text === "Task of ag-1");
+  const folded = (drawn) => at(drawn, (node) => node.title === "Finished");
+  const tag = (drawn) => at(drawn, (node) => node.title === "Tag a file");
+  const beside = await page(plugin);
+  assert.ok(row(beside) < form(beside) && folded(beside) < form(beside) && form(beside) < tag(beside));
+  const alone = (await draw(plugin, { client: "terminal" })).page;
+  assert.ok(form(alone) < row(alone) && form(alone) < tag(alone) && tag(alone) < row(alone));
+});
+
 test("the terminal keeps its place in the page whatever is drawn over it and beside it", async () => {
   const items = Array.from({ length: 40 }, (_, each) => agent(`ag-${each + 10}`, "stopped"));
   const lists = [[], [session("stopped")], [session("running")], [session("running"), agent("ag-1", "running")], [session("running"), ...items]];

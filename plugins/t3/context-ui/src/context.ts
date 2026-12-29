@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { addItem, bundle, deleteItem, item as readItem, items } from "../../../../crates/sdk/ts/src/generated/context.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { bytes, failure, parts, PART_BYTES_MAX, shown, TEXT_BYTES_MAX } from "./text.ts";
+import { bytes, failure, parts, PART_BYTES_MAX, shown, size, TEXT_BYTES_MAX } from "./text.ts";
 
 /** The id the app gives this plugin, under which its added items are kept. */
 const OWN = "context-ui";
@@ -38,10 +38,6 @@ async function given(host: Host, project: string): Promise<Tree> {
   return stack(...parts(shown(value)).map((part) => text(part)));
 }
 
-function size(count: number): string {
-  return count < 1_024 ? `${count} bytes` : `${Math.round(count / 1_024)} KB`;
-}
-
 /** The open item's name, its Delete and its text, drawn as plain text only. */
 async function shownItem(host: Host, project: string, item: Item): Promise<Tree> {
   const head = row(heading(clean(item.id)), button("Delete", "delete"));
@@ -71,7 +67,7 @@ async function listed(host: Host, project: string, add: Tree): Promise<Tree> {
   const rows = page.value.items.map((item, at) => el(
     { kind: "list_row", action: { id: `pick:${at}` }, current: item.from === open?.from && item.id === open.id },
     text(clean(item.id)),
-    text(`${item.from === OWN ? "Added by you" : `From ${clean(item.from)}`}, ${size(item.bytes)}`, "muted"),
+    text(`${item.from === OWN ? "Added by you" : `Added by the plugin ${clean(item.from)}`}, ${size(item.bytes)}`, "muted"),
   ));
   const pager: Tree[] = [];
   if (held.after !== null) pager.push(button("First items", "first"));
