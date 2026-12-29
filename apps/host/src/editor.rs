@@ -8,6 +8,8 @@ pub mod hide;
 pub mod lock;
 /// The loopback proxy that stands in front of the editor server.
 pub mod proxy;
+/// The one confined editor server of each project.
+pub mod server;
 /// The connection token of one server launch.
 pub mod token;
 /// The workspace file the editor opens.

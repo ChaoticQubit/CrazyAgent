@@ -322,11 +322,11 @@ async fn read_head(stream: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
     loop {
         let read = stream.read(&mut chunk).await?;
         buffer.extend_from_slice(&chunk[..read]);
-        if let Some(at) = find(&buffer, b"\r\n\r\n") {
-            if at + 4 <= HEAD_BYTES_MAX {
-                let rest = buffer.split_off(at + 4);
-                return Ok((buffer, rest));
-            }
+        if let Some(at) = find(&buffer, b"\r\n\r\n")
+            && at + 4 <= HEAD_BYTES_MAX
+        {
+            let rest = buffer.split_off(at + 4);
+            return Ok((buffer, rest));
         }
         if read == 0 || buffer.len() > HEAD_BYTES_MAX {
             return Err(io::Error::other("editor_proxy_head"));
