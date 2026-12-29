@@ -1,4 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import type { MoneySettings } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, list, listRow, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { choice, saveNotice, stored } from "./money.ts";
@@ -26,11 +27,11 @@ const SOURCE_HELP: Readonly<Record<string, string>> = {
 const line = (field: Field, label: string, value: string, help = ""): Tree =>
   listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
 
-/** The free resets of each account that is asked for them. Input: the host and the Spend
- * confirmation. Output: the lines. */
-async function held(host: Host, confirm: string): Promise<Tree[]> {
+/** The free resets of each account that is asked for them. Input: the host and the stored
+ * settings. Output: the lines. */
+async function held(host: Host, settings: MoneySettings): Promise<Tree[]> {
   const all = await allAccounts(host);
-  const resets = await heldResets(host, confirm);
+  const resets = await heldResets(host, settings.spend_confirm, settings.resets_source);
   if (all === null || resets.held === null) return [text("Couldn't load free resets.", "muted")];
   const now = Date.now();
   const rows = all.flatMap((account) => {
@@ -54,7 +55,7 @@ export async function spendPage(host: Host): Promise<Tree> {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    ...(await held(host, settings.spend_confirm)),
+    ...(await held(host, settings)),
     list(
       line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
       line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),

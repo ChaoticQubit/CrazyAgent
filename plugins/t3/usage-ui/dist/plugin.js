@@ -1504,9 +1504,9 @@ const DECLINED = ["owner_declined", "confirm_refused", "capability_needs_owner"]
 
 let notice = "";
 
-async function heldResets(host      , confirm        )                  {
+async function heldResets(host      , confirm        , source        )                  {
   const read = await resets(host);
-  return { held: read.ok ? read.value.items : null, confirm };
+  return { held: read.ok ? read.value.items : null, confirm, source };
 }
 
 function resetNotice()         {
@@ -1552,7 +1552,9 @@ function resetLines(account         , all        , now        )         {
   const held = all.held.find((one) => one.account === account.id);
   if (held === undefined) return [];
   if (account.provider !== "chatgpt") {
-    return [text(countLine(held, now), "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
+    const unread = all.source === "off" && held.count === null;
+    const count = unread ? "Free resets: not read. Settings, Pools turns reading on." : countLine(held, now);
+    return [text(count, "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
   }
   return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm)];
 }
@@ -1890,7 +1892,7 @@ async function metricsPage(host      , kept        )                            
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
   const reads = await limitReads(host);
-  const resets = await heldResets(host, settings?.spend_confirm ?? "off");
+  const resets = await heldResets(host, settings?.spend_confirm ?? "off", settings?.resets_source ?? "off");
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),
@@ -1950,9 +1952,9 @@ const SOURCE_HELP                                   = {
 const line = (field       , label        , value        , help = "")       =>
   listRow(null, choice(field, label, value), ...(help === "" ? [] : [text(help, "muted")]));
 
-async function held(host      , confirm        )                  {
+async function held(host      , settings               )                  {
   const all = await allAccounts(host);
-  const resets = await heldResets(host, confirm);
+  const resets = await heldResets(host, settings.spend_confirm, settings.resets_source);
   if (all === null || resets.held === null) return [text("Couldn't load free resets.", "muted")];
   const now = Date.now();
   const rows = all.flatMap((account) => {
@@ -1974,7 +1976,7 @@ async function spendPage(host      )                {
   return stack(
     heading("Free resets"),
     text("Some accounts hold free resets that start their limits over. These choose how CrazyAgent uses them.", "muted"),
-    ...(await held(host, settings.spend_confirm)),
+    ...(await held(host, settings)),
     list(
       line("spend_confirm", "Spend confirmation", settings.spend_confirm, CONFIRM_HELP[settings.spend_confirm]),
       line("all_limited", "When every pool account is limited", settings.all_limited, limitedHelp),

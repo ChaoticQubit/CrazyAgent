@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kernel_sandbox::egress::{BODY_BYTES_MAX, ExchangeError, exchange};
+use kernel_sandbox::egress::{BODY_BYTES_MAX, ExchangeError, Reply, exchange};
 use kernel_security::secret::Piece::{Escaped, Plain};
 use kernel_security::secret::sized;
 use kernel_storage::StorageError;
@@ -278,23 +278,21 @@ fn command(loopback: bool) -> Command {
     command
 }
 
-/// Makes one usage call. Inputs: the addresses, the provider, the sign-in and the time.
-/// Output: the windows, or the fixed code of why there are none.
-fn ask(
+/// Sends one signed-in GET. Inputs: the addresses, the provider, the sign-in, the address
+/// and the `User-Agent`. Output: the reply, or the fixed code of why there is none.
+fn get(
     endpoints: &Endpoints,
     provider: Provider,
     sign_in: &UsageSignIn,
-    now_ms: u64,
-) -> Result<Usage, &'static str> {
-    let url = match provider {
-        Provider::Claude => &endpoints.claude,
-        Provider::Codex => &endpoints.codex,
-    };
+    url: &str,
+    agent: &str,
+) -> Result<Reply, &'static str> {
     let mut pieces = vec![
         Plain("url = \""),
         Escaped(url),
-        Plain("\"\nheader = \"Accept: application/json\"\nheader = \"User-Agent: CrazyAgent\"\n"),
-        Plain("header = \"Authorization: Bearer "),
+        Plain("\"\nheader = \"Accept: application/json\"\nheader = \"User-Agent: "),
+        Escaped(agent),
+        Plain("\"\nheader = \"Authorization: Bearer "),
         Escaped(&sign_in.token),
         Plain("\"\n"),
     ];
@@ -310,10 +308,25 @@ fn ask(
         (Provider::Codex, None) => {}
     }
     let config = sized(&pieces).ok_or(FAILED)?;
-    let reply = exchange(command(endpoints.loopback), config).map_err(|error| match error {
+    exchange(command(endpoints.loopback), config).map_err(|error| match error {
         ExchangeError::Unreachable => UNREACHABLE,
         ExchangeError::ReplyInvalid => INVALID,
-    })?;
+    })
+}
+
+/// Makes one usage call. Inputs: the addresses, the provider, the sign-in and the time.
+/// Output: the windows, or the fixed code of why there are none.
+fn ask(
+    endpoints: &Endpoints,
+    provider: Provider,
+    sign_in: &UsageSignIn,
+    now_ms: u64,
+) -> Result<Usage, &'static str> {
+    let url = match provider {
+        Provider::Claude => &endpoints.claude,
+        Provider::Codex => &endpoints.codex,
+    };
+    let reply = get(endpoints, provider, sign_in, url, "CrazyAgent")?;
     match reply.status {
         200 => {}
         401 | 403 => return Err(LAPSED),
@@ -328,6 +341,72 @@ fn ask(
         Provider::Codex => parse_codex(&reply.body, now_ms),
     }
     .ok_or(INVALID)
+}
+
+/// The reasons Claude gives an ineligible account that mean it holds no reset.
+const NONE_HELD: [&str; 4] = ["no_grant", "seat", "tenure", "tier"];
+
+/// How Claude Code names itself on the call that lists its free resets.
+const CLAUDE_CODE_AGENT: &str = "claude-cli/2.1.322 (external, cli)";
+
+/// Asks Claude for its free resets as Claude Code does. Inputs: the addresses, the sign-in
+/// and the time. Output: them, none when the call or its reply leaves them unknown.
+fn ask_claude_resets(
+    endpoints: &Endpoints,
+    sign_in: &UsageSignIn,
+    now_ms: u64,
+) -> Option<spend::Resets> {
+    let url = format!("{}?cedar_ember=1&skip_spend=1", endpoints.claude);
+    let reply = get(
+        endpoints,
+        Provider::Claude,
+        sign_in,
+        &url,
+        CLAUDE_CODE_AGENT,
+    )
+    .ok()?;
+    if reply.status != 200 || reply.body.len() > REPLY_BYTES_MAX {
+        return None;
+    }
+    claude_resets(&reply.body, now_ms)
+}
+
+/// The resets one grant still offers and when they end: none left once paused or ended.
+/// Inputs: the grant and the time. Output: both, none for a shape that cannot be read.
+fn grant(value: &Value, now_ms: u64) -> Option<(u64, Option<u64>)> {
+    let left = value["resets_left"].as_u64()?;
+    let paused = match &value["paused"] {
+        Value::Null => false,
+        paused => paused.as_bool()?,
+    };
+    let ends_ms = match &value["ends_at"] {
+        Value::Null => None,
+        ends => Some(rfc3339_ms(ends.as_str()?)?),
+    };
+    let over = paused || ends_ms.is_some_and(|ends| ends <= now_ms);
+    Some(match over || left == 0 {
+        true => (0, None),
+        false => (left, ends_ms),
+    })
+}
+
+/// Claude's reply that lists free resets. Inputs: the body and the time. Output: how many are
+/// held and the soonest end, none when the reply does not say.
+fn claude_resets(body: &[u8], now_ms: u64) -> Option<spend::Resets> {
+    let reply: Value = serde_json::from_slice(body).ok()?;
+    let offer = &reply["cedar_ember"];
+    if !offer["eligible"].as_bool()? {
+        let why = offer["ineligible_reason"].as_str()?;
+        return spend::held(0, None).filter(|_| NONE_HELD.contains(&why));
+    }
+    let mut count = 0_u64;
+    let mut soonest: Option<u64> = None;
+    for value in offer["grants"].as_array()? {
+        let (left, ends_ms) = grant(value, now_ms)?;
+        count = count.checked_add(left)?;
+        soonest = soonest.into_iter().chain(ends_ms).min();
+    }
+    spend::held(count, soonest)
 }
 
 /// The wall clock in milliseconds since the epoch.
@@ -459,8 +538,13 @@ impl Source {
         let number = u64::try_from(account).unwrap_or_default();
         let home = sign_in_home(&self.state_root, harness, number);
         let asked_ms = now_ms();
-        let outcome = usage_sign_in(&home, codex, self.record)
-            .and_then(|sign_in| ask(&self.endpoints, provider, &sign_in, asked_ms));
+        let outcome = usage_sign_in(&home, codex, self.record).and_then(|sign_in| {
+            let mut usage = ask(&self.endpoints, provider, &sign_in, asked_ms)?;
+            if provider == Provider::Claude && self.reads_claude_resets() {
+                usage.resets = ask_claude_resets(&self.endpoints, &sign_in, asked_ms);
+            }
+            Ok(usage)
+        });
         if self.serving.is_on() {
             let kept = store::open(&self.state_root)
                 .map_err(|_| ())
@@ -472,6 +556,11 @@ impl Source {
             }
         }
         outcome.err()
+    }
+
+    /// Whether the owner chose a source for Claude free resets; off until they do.
+    fn reads_claude_resets(&self) -> bool {
+        store::reader(&self.state_root).is_ok_and(|db| spend::reads_claude(&db))
     }
 
     /// Sends one waiting reset attempt, holding no store connection while the request is out.

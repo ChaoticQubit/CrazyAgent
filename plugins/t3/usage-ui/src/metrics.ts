@@ -153,7 +153,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
   const usage = await (project === null ? usageTable(host, since) : projectUsage(host, project, since));
   const all = await allAccounts(host);
   const reads = await limitReads(host);
-  const resets = await heldResets(host, settings?.spend_confirm ?? "off");
+  const resets = await heldResets(host, settings?.spend_confirm ?? "off", settings?.resets_source ?? "off");
   const priced = settings !== null && settings.prices !== "off";
   const choices = row(
     segmented("range", "Range", RANGES, range, "range:pick"),

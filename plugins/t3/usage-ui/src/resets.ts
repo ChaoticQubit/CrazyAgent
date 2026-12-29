@@ -5,8 +5,8 @@ import { actionable, button, el, row, text } from "../../../../crates/sdk/ts/src
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { atText } from "./time.ts";
 
-/** Every account's free resets with the owner's Spend confirmation. */
-export type Resets = { readonly held: readonly AccountResets[] | null; readonly confirm: string };
+/** Every account's free resets with the two settings that say what may be done with them. */
+export type Resets = { readonly held: readonly AccountResets[] | null; readonly confirm: string; readonly source: string };
 
 const LIKELY_USED = "This account holds fewer resets than before, so the last try likely used one. It is not sent again.";
 const ENDED: Readonly<Record<string, string>> = {
@@ -34,10 +34,11 @@ const DECLINED = ["owner_declined", "confirm_refused", "capability_needs_owner"]
 
 let notice = "";
 
-/** The free resets as the host holds them. Inputs: the host and the Spend confirmation. */
-export async function heldResets(host: Host, confirm: string): Promise<Resets> {
+/** The free resets as the host holds them. Inputs: the host, the Spend confirmation and
+ * where Claude free resets are read from. */
+export async function heldResets(host: Host, confirm: string, source: string): Promise<Resets> {
   const read = await resets(host);
-  return { held: read.ok ? read.value.items : null, confirm };
+  return { held: read.ok ? read.value.items : null, confirm, source };
 }
 
 /** The line a refused press leaves, or nothing. */
@@ -87,7 +88,9 @@ export function resetLines(account: Account, all: Resets, now: number): Tree[] {
   const held = all.held.find((one) => one.account === account.id);
   if (held === undefined) return [];
   if (account.provider !== "chatgpt") {
-    return [text(countLine(held, now), "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
+    const unread = all.source === "off" && held.count === null;
+    const count = unread ? "Free resets: not read. Settings, Pools turns reading on." : countLine(held, now);
+    return [text(count, "muted"), text("CrazyAgent can't use a Claude free reset. Use it in Claude's own app.", "muted")];
   }
   return [text(countLine(held, now)), ...attemptLines(held, now), ...use(String(account.id), held, all.confirm)];
 }

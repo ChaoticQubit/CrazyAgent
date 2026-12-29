@@ -76,7 +76,12 @@ pub fn set_money(host: &dyn Host, field: String, value: String) -> Result<(), Re
     if !known {
         return Err(rejected("money_choice_invalid"));
     }
-    model_store::set_setting(host, field, Some(value))
+    let reread = field == "resets_source";
+    model_store::set_setting(host, field, Some(value))?;
+    match reread {
+        true => model_store::ask_limits(host),
+        false => Ok(()),
+    }
 }
 
 /// The usage of each account and model since the start of the hour holding `since_ms`.

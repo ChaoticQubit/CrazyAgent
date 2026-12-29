@@ -126,3 +126,15 @@ test("a looser spend setting goes through the confirmed verb, a tighter one does
   const sent = plugin.calls.map(([name, input]) => [name, input.value]);
   assert.deepEqual(sent, [["model.allow_spend", "one_click"], ["model.allow_spend", "auto_spend"], ["model.set_money", "off"]]);
 });
+
+test("a Claude account says not read while the source is off, and what it holds once read", async () => {
+  const claude = { accounts: [account(1, "Work", "claude")] };
+  const none = held(1, { count: null, ready: false, blocked: "usage_spend_not_in_app" });
+  const off = await load({ ...claude, resets: [none] });
+  assert.ok(texts((await off.render({ page: "metrics" })).page).includes("Free resets: not read. Settings, Pools turns reading on."));
+  const unread = await load({ ...claude, resets: [none], money: { resets_source: "as_claude_code" } });
+  assert.ok(texts((await unread.render({ page: "metrics" })).page).includes("Free resets: not reported"));
+  const read = await load({ ...claude, money: { resets_source: "as_claude_code" }, resets: [held(1, { ready: false, blocked: "usage_spend_not_in_app" })] });
+  const seen = texts((await read.render({ page: "metrics" })).page).join("\n");
+  assert.ok(seen.includes("2 free resets held"), seen);
+});

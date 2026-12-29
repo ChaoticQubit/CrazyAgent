@@ -33,15 +33,22 @@ pub(super) struct Resets {
     pub expires_ms: Option<u64>,
 }
 
+/// A count within range with its soonest end. Inputs: both. Output: the resets.
+pub(super) fn held(count: u64, expires_ms: Option<u64>) -> Option<Resets> {
+    let count = u32::try_from(count).ok()?;
+    (u64::from(count) <= COUNT_MAX).then_some(Resets { count, expires_ms })
+}
+
+/// Whether the owner chose to have Claude free resets read.
+pub(super) fn reads_claude(db: &Connection) -> bool {
+    setting(db, "resets_source", "off")
+        .is_ok_and(|source| matches!(source.as_str(), "through_claude_code" | "as_claude_code"))
+}
+
 /// Codex's count in its usage reply. Input: the reply. Output: it, none when not reported.
 pub(super) fn codex_resets(body: &Value) -> Option<Resets> {
-    let count = body["rate_limit_reset_credits"]["available_count"]
-        .as_u64()
-        .filter(|count| *count <= COUNT_MAX)?;
-    Some(Resets {
-        count: u32::try_from(count).ok()?,
-        expires_ms: None,
-    })
+    let count = body["rate_limit_reset_credits"]["available_count"].as_u64()?;
+    held(count, None)
 }
 
 /// Stores what a successful read said of an account's resets, no row for not reported.
