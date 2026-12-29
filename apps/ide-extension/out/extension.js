@@ -39,8 +39,9 @@ const agents_js_1 = require("./agents.js");
 const context_js_1 = require("./context.js");
 const session_js_1 = require("./session.js");
 const settings_js_1 = require("./settings.js");
-const LOST = "CrazyAgent is not connected to this editor: its one-time key could not be used. Another extension may have taken it. Open the IDE again from CrazyAgent; if this comes back, do not trust the extensions you approved for this project.";
+const unsaved_js_1 = require("./unsaved.js");
+const LOST = "This editor is not connected to CrazyAgent, so its side panel cannot work. Press Close editor above it in CrazyAgent, then open it again.";
 function activate(context) {
     const call = (0, session_js_1.connectHost)(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));
-    context.subscriptions.push(...(0, settings_js_1.holdSettings)(process.env), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)());
+    context.subscriptions.push(...(0, settings_js_1.keepSettings)(process.env), ...(0, unsaved_js_1.reportUnsaved)(call), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)());
 }

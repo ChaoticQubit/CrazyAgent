@@ -22,11 +22,11 @@ export interface Shown<T = unknown> {
 }
 
 /**
- * One line of another's text, safe to show: control and direction characters become spaces
- * and a long line is cut. Input: the text. Output: the line.
+ * One line of another's text, safe to show: control and direction characters become spaces,
+ * a long line is cut and a link a notification would draw stays text. Input: the text. Output: the line.
  */
 export function plain(text: string): string {
-  const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").trim();
+  const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").replaceAll("](", "] (").trim();
   return [...line].slice(0, CHARS_MAX).join("");
 }
 
