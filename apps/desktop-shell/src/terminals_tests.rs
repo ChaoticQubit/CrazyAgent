@@ -502,3 +502,92 @@ async fn a_view_that_was_left_reads_no_more() {
     }
     run.finish().await;
 }
+
+/// What one typed request of a stub held: its text and when it arrived.
+type Typed = Arc<Mutex<Vec<(String, std::time::Instant)>>>;
+
+/// A stub whose program prints `.` once anything is typed, or ends then when `ends`.
+async fn typist(ends: bool) -> (Stub, Typed) {
+    let typed: Typed = Arc::default();
+    let log = Arc::clone(&typed);
+    let stub = Stub::start(move |request| match did(request) {
+        "input" => {
+            let hex = request["action"]["data_hex"].as_str().unwrap();
+            let text = String::from_utf8(bytes_of(hex).unwrap()).unwrap();
+            log.lock().unwrap().push((text, std::time::Instant::now()));
+            Reply::Say(DONE)
+        }
+        _ => {
+            let from = request["action"]["from"].as_u64().unwrap();
+            match log.lock().unwrap().is_empty() || from > 0 {
+                true => Reply::Text(output("", from, false, "null")),
+                false if ends => Reply::Text(output("", from, true, "0")),
+                false => Reply::Text(output("2e", 1, false, "null")),
+            }
+        }
+    })
+    .await;
+    (stub, typed)
+}
+
+fn said(text: &str) -> Wire {
+    Wire::Message {
+        paste: text.as_bytes().to_vec(),
+        enter: b"\r".to_vec(),
+    }
+}
+
+fn texts(typed: &Typed) -> Vec<String> {
+    typed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(text, _)| text.clone())
+        .collect()
+}
+
+#[test]
+fn a_messages_enter_waits_and_nothing_is_typed_before_it() {
+    block_on(async {
+        let (stub, typed) = typist(false).await;
+        let mut run = Run::start(&stub, false);
+        run.wire.send(said("one")).await.unwrap();
+        run.wire.send(Wire::Input(b"k".to_vec())).await.unwrap();
+        run.wire.send(said("two")).await.unwrap();
+        let fed = run.next().await;
+        assert!(matches!(&fed, Fed::Output { .. }), "{fed:?}");
+        assert_eq!(texts(&typed), ["one"], "output is read while Enter waits");
+        run.finish().await;
+        assert_eq!(texts(&typed), ["one", "\r", "k", "two", "\r"]);
+        let at = typed.lock().unwrap();
+        for paste in [0, 3] {
+            let rest = at[paste + 1].1.duration_since(at[paste].1);
+            assert!(rest >= ENTER_REST, "{rest:?}");
+        }
+    });
+}
+
+#[test]
+fn a_view_that_closes_still_has_its_message_entered() {
+    block_on(async {
+        let (stub, typed) = typist(false).await;
+        let run = Run::start(&stub, false);
+        run.wire.send(said("one")).await.unwrap();
+        run.finish().await;
+        assert_eq!(texts(&typed), ["one", "\r"]);
+    });
+}
+
+#[test]
+fn a_program_that_ends_before_enter_is_typed_nothing_more() {
+    block_on(async {
+        let (stub, typed) = typist(true).await;
+        let mut run = Run::start(&stub, false);
+        run.wire.send(said("one")).await.unwrap();
+        run.wire.send(said("two")).await.unwrap();
+        let fed = run.next().await;
+        assert!(matches!(&fed, Fed::Ended { .. }), "{fed:?}");
+        run.finish().await;
+        assert_eq!(texts(&typed), ["one"]);
+    });
+}
