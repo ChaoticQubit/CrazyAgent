@@ -182,8 +182,8 @@ fn the_confirmed_line_is_typed_into_a_new_shell_of_the_project_and_run() {
     fixture.caps.terminal(Action::Close { id }).expect("closed");
 }
 
-/// Reads a shell of the fixture until it shows a text.
-fn shows(fixture: &Fixture, id: &str, text: &str) {
+/// Reads a shell of the fixture until it shows a text. Output: all it showed.
+fn shows(fixture: &Fixture, id: &str, text: &str) -> String {
     let mut all = String::new();
     let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
         let read = fixture.caps.terminal(Action::Read {
@@ -197,6 +197,65 @@ fn shows(fixture: &Fixture, id: &str, text: &str) {
         all.contains(text)
     });
     assert!(reached, "no {text:?} in {all:?}");
+    all
+}
+
+/// Opens a shell of the fixture, types a line, waits for a text and closes the shell.
+/// Output: everything the shell showed.
+fn told(fixture: &Fixture, line: &str, text: &str) -> String {
+    let shell = Action::Shell {
+        project: fixture.project.clone(),
+        rows: 24,
+        cols: 200,
+    };
+    let Ok(Answer::Opened(id)) = fixture.caps.terminal(shell) else {
+        panic!("no shell");
+    };
+    let data_hex = format!("{line}\r")
+        .bytes()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let typed = Action::Input {
+        id: id.clone(),
+        data_hex,
+    };
+    fixture.caps.terminal(typed).expect("typed");
+    let all = shows(fixture, &id, text);
+    fixture.caps.terminal(Action::Close { id }).expect("closed");
+    all
+}
+
+#[test]
+fn a_full_access_terminal_starts_with_nothing_a_sandboxed_one_left() {
+    let fixture = Fixture::new();
+    let plant = "for f in .cshrc .tcshrc .login .logout .kshrc .zshrc .profile .zsh_history; \
+        do echo 'echo ran-planted' > ~/$f; done; mkdir -p ~/.nix-profile/bin; \
+        cp /bin/echo ~/.nix-profile/bin/left; echo signed > ~/.token; echo set-$((1+1))";
+    told(&fixture, plant, "set-2");
+    let look = "ls -A ~ ~/.nix-profile/bin; cat ~/.zsh_history ~/.token; echo seen-$((1+1))";
+    let again = told(&fixture, look, "seen-2");
+    for gone in [".cshrc", ".tcshrc", ".login", ".logout", ".kshrc", ".zshrc"] {
+        assert!(!again.contains(gone), "{gone} in {again}");
+    }
+    assert!(again.contains("signed"), "a tool's own file stays: {again}");
+    *fixture.access.lock().expect("the access") = AgentAccess::Full;
+    let full = told(&fixture, look, "seen-2");
+    for gone in ["ran-planted", "signed", "left\r\n"] {
+        assert!(!full.contains(gone), "{gone} in {full}");
+    }
+    told(
+        &fixture,
+        "echo full-sign-in > ~/.token; echo set-$((1+1))",
+        "set-2",
+    );
+    *fixture.access.lock().expect("the access") = AgentAccess::OwnBranch;
+    let back = told(&fixture, look, "seen-2");
+    assert!(
+        back.contains("signed") && !back.contains("full-sign-in"),
+        "{back}"
+    );
+    *fixture.access.lock().expect("the access") = AgentAccess::Full;
+    assert!(told(&fixture, look, "seen-2").contains("full-sign-in"));
 }
 
 #[test]

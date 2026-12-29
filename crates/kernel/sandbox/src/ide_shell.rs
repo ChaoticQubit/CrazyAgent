@@ -28,6 +28,10 @@ pub const TERMINAL_VARIABLES: [&str; 7] = [
 const SHELL_ARGUMENTS_MAX: usize = 16;
 #[cfg(target_os = "macos")]
 const FOLDER: &str = "ide-shell";
+/// The folder in a project's own that holds the home and temp folder of its Full access shells.
+/// No confined shell may write, name or read anything there.
+#[cfg(target_os = "macos")]
+const FULL_FOLDER: &str = "full";
 const NO_STAGING: &str =
     "This terminal can't stage or commit. Use Source Control, or a Full access terminal.";
 const NO_STAGING_RAISE_ACCESS: &str = "This terminal can't stage or commit. Use Source Control, or a Full access terminal after raising project access.";
@@ -74,7 +78,8 @@ pub type Restricted = Result<crate::profile::ProjectSandbox, crate::error::Sandb
 /// Builds an engine-hosted terminal's command: the shell under the project's agent sandbox with the
 /// network its level allows, the engine runtime guarded (its IDE folder with each capability and
 /// server token lies outside every allowed root), the project's toolchains and extra folders
-/// readable, its own home and temp folders, the home cleared of every shell startup file first, and
+/// readable, its own home and temp folders, which no Full access shell shares, the home cleared of
+/// every shell startup file first, and
 /// only the [`TERMINAL_VARIABLES`] given. The engine runs it outside every sandbox, since macOS
 /// refuses a second Seatbelt profile inside a sandboxed process such as the IDE server. Its
 /// listeners stay off the owner's local model ports, and it keeps to the project's IDE agent
@@ -103,8 +108,9 @@ pub fn command(hooks: &'static ProfileHooks, launch: &Launch<'_>) -> Result<Comm
 /// `restrict` adds the toolchains and folders to the sandbox, last, and the launch's level,
 /// network choice and extra folders are not read. Inputs: the hooks, the launch, the
 /// network and the restriction. Output: the command, or the refusal [`command`] gives.
+/// A launch whose level is Full access starts with no Seatbelt profile, in a home and with a temp
+/// folder that no confined shell of the project can reach.
 #[cfg(target_os = "macos")]
-/// A launch whose level is Full access starts with no Seatbelt profile.
 pub fn command_reaching(
     hooks: &'static ProfileHooks,
     launch: &Launch<'_>,
@@ -112,6 +118,18 @@ pub fn command_reaching(
     restrict: impl FnOnce(crate::profile::ProjectSandbox) -> Restricted,
 ) -> Result<Command, SandboxError> {
     built(hooks, launch, network, |sandbox, _| restrict(sandbox))
+}
+
+/// The folder that holds the home and temp folder of a project's shells at a level: one for Full
+/// access and one for every confined level. Inputs: the engine root, the project and the level.
+/// Output: the path, which may not exist.
+#[cfg(target_os = "macos")]
+fn place_of(root: &Path, project: &str, level: AgentAccess) -> PathBuf {
+    let place = root.join(FOLDER).join(project);
+    match level {
+        AgentAccess::Full => place.join(FULL_FOLDER),
+        AgentAccess::Sandboxed | AgentAccess::OwnBranch => place,
+    }
 }
 
 /// Builds the command of [`command`] and [`command_reaching`].
@@ -143,10 +161,13 @@ fn built(
         return Err(invalid("the terminal must start inside the project folder"));
     }
     listed_shell(launch.shell)?;
-    let place = root.join(FOLDER).join(launch.project);
+    let place = place_of(root, launch.project, launch.level);
     let home = place.join("home");
     let tmp = place.join("tmp");
-    let place_folder = private_child(&private_child(&root_folder, FOLDER)?, launch.project)?;
+    let mut place_folder = private_child(&private_child(&root_folder, FOLDER)?, launch.project)?;
+    if launch.level == AgentAccess::Full {
+        place_folder = private_child(&place_folder, FULL_FOLDER)?;
+    }
     let home_folder = private_child(&place_folder, "home")?;
     private_child(&place_folder, "tmp")?;
     (hooks.toolchain.remove_shell_startup)(&home, root)

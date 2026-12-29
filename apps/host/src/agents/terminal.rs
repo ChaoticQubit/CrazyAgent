@@ -253,7 +253,7 @@ pub(super) fn claude_first_run(worktree: &str) -> String {
 }
 
 /// The startup files a shell runs on its own from its home.
-const STARTUP: [&str; 15] = [
+const STARTUP: [&str; 20] = [
     ".zshenv",
     ".zshenv.zwc",
     ".zprofile",
@@ -269,6 +269,11 @@ const STARTUP: [&str; 15] = [
     ".bash_login",
     ".bashrc",
     ".bash_logout",
+    ".cshrc",
+    ".tcshrc",
+    ".login",
+    ".logout",
+    ".kshrc",
 ];
 
 /// Removes the startup files of a shell home the host made, so nothing an earlier command
