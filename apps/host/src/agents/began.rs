@@ -32,6 +32,17 @@ impl Began {
         }
     }
 
+    /// Narrows the folders choice to what a sandbox granted. Input: whether it opened any
+    /// shared folder to writes. Output: the same, holding no writing when it opened none.
+    pub(super) fn granted(mut self, writable: bool) -> Self {
+        if let Some(shared) = &mut self.shared
+            && !writable
+        {
+            shared.access = SharedAccess::ReadOnly;
+        }
+        self
+    }
+
     /// What the owner's project shell gets, which no shared folders choice limits. Inputs:
     /// the launch's paths and the project's folder.
     pub(super) fn shell(paths: &LaunchPaths, project: &Path) -> Self {
@@ -206,5 +217,22 @@ mod tests {
         assert!(!under("link").wider_than(&under("private/inner")));
         assert!(under("private/inner").wider_than(&under("link")));
         assert!(under("private").wider_than(&under("private-too")));
+    }
+
+    #[test]
+    fn a_read_write_choice_that_opened_no_folder_loses_nothing_to_read_only() {
+        let written = r#""scope":"all","access":"read_write""#;
+        let read = r#""scope":"all""#;
+        let held = || launched("sandboxed", written);
+        assert!(
+            held()
+                .granted(true)
+                .wider_than(&launched("sandboxed", read))
+        );
+        assert!(
+            !held()
+                .granted(false)
+                .wider_than(&launched("sandboxed", read))
+        );
     }
 }

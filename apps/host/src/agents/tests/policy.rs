@@ -445,3 +445,29 @@ fn a_project_shell_opened_during_a_save_gets_the_saved_access() {
     });
     assert_eq!(case.caps.held().shells.len(), 0, "it kept the old network");
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn read_only_stops_only_an_agent_that_could_write_a_shared_folder() {
+    use kernel_sandbox::shared_folders::SharedAccess;
+
+    for (untracked, state) in [(false, "running"), (true, "stopped")] {
+        let mut policy = AgentPolicy::default();
+        policy.shared_folders.access = SharedAccess::ReadWrite;
+        let (case, saved) = under(policy);
+        if untracked {
+            std::fs::create_dir(case.project.join("data")).expect("a folder");
+            std::fs::write(case.project.join("data/x"), "x").expect("a file");
+        }
+        case.fake("claude", WAITS);
+        let agent = case.start().expect("started");
+        case.printed(&agent, "ready");
+        saved.lock().expect("policy").shared_folders.access = SharedAccess::ReadOnly;
+        case.caps.enforce_access();
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        assert_eq!(
+            listed.items[0].state, state,
+            "untracked folder: {untracked}"
+        );
+    }
+}

@@ -287,6 +287,7 @@ impl AgentCaps {
             failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
         })?;
         let held_read_only = installed.sandbox().shared_held_read_only();
+        let writable = !installed.sandbox().shared_writes().is_empty();
         let given = self
             .desk
             .as_deref()
@@ -367,7 +368,7 @@ impl AgentCaps {
             let driver = Driver::Terminal;
             let proxy = reach.proxy;
             return Ok(Spawned {
-                began: Began::under(&paths, &record.root),
+                began: Began::under(&paths, &record.root).granted(writable),
                 relay,
                 given,
                 channel,
@@ -383,7 +384,7 @@ impl AgentCaps {
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
         match self.drive(codex, leaves.owner, run, text(&worktree)?, &record.task) {
             Ok(driver) => Ok(Spawned {
-                began: Began::under(&paths, &record.root),
+                began: Began::under(&paths, &record.root).granted(writable),
                 relay,
                 given,
                 channel,
