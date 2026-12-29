@@ -87,8 +87,8 @@ struct Lenient {
 /// for one capability and input, after the owner's click; `paste` runs an `act` call with the
 /// key the owner typed, for the plugin that asked and the hosts the owner was shown; `pick`
 /// acts on a folder or name the owner chose; `terminal` is the owner's own use of a
-/// terminal, which no capability reaches. `version` answers the host's version, build and
-/// running work with no session, and `stop` ends the host for the owner, so an app can
+/// terminal, which no capability reaches. `version` answers the host's version, build,
+/// process id and running work with no session, and `stop` ends the host for the owner, so an app can
 /// replace a host of another build.
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -260,12 +260,19 @@ impl Requests {
         };
         let now = self.now_ms();
         match request {
-            Request::Version {} => format!(
-                r#"{{"version":"{VERSION}","build":"{}","agents":{}}}"#,
-                commit(),
-                self.dispatch.running_work()
-            )
-            .into_bytes(),
+            Request::Version {} => {
+                let work = self.dispatch.running_work();
+                serde_json::json!({
+                    "version": VERSION,
+                    "build": commit(),
+                    "pid": std::process::id(),
+                    "agents": work.total(),
+                    "work": work.kinds,
+                    "uncounted": work.uncounted,
+                })
+                .to_string()
+                .into_bytes()
+            }
             Request::Stop { packet, agents } => self.stop(packet, agents),
             Request::Hello {
                 wire,

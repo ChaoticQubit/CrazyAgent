@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bus_gateway::{Gateway, Switches};
@@ -8,13 +9,50 @@ use sdk_host::{Bound, Providers};
 
 use super::{Dispatch, STORE_FAILED, Security};
 use crate::gateway::host_refusals;
-use crate::sdk_install::Installs;
+use crate::sdk_install::{Installs, Task};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
 use crate::workflow_graphs::{Graphs, WORKFLOW_PLUGIN};
 
 /// The refusal of a stop while work runs that the owner did not agree to stop.
 const WORK_RUNNING: &str = "agents_running";
+
+/// The kind of counted work a call does, if it does one a stop would cut off.
+pub(super) fn task_of(capability: &str) -> Option<Task> {
+    match capability {
+        "projects.move_home" | "projects.end_move" | "projects.move_project" => Some(Task::Moves),
+        "agent_desk.accept" | "agent_desk.undo" | "agents.accept" | "agents.undo" => {
+            Some(Task::Landings)
+        }
+        "model.spend_reset" | "model.spend_reset_now" => Some(Task::Resets),
+        _ => None,
+    }
+}
+
+/// The work that runs now, by kind, and whether some of it could not be counted.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Working {
+    pub(crate) kinds: BTreeMap<&'static str, usize>,
+    pub(crate) uncounted: bool,
+}
+
+impl Working {
+    fn add(&mut self, counted: Option<impl IntoIterator<Item = (&'static str, usize)>>) {
+        let Some(counted) = counted else {
+            self.uncounted = true;
+            return;
+        };
+        for (kind, count) in counted.into_iter().filter(|(_, count)| *count > 0) {
+            *self.kinds.entry(kind).or_default() += count;
+        }
+    }
+
+    /// The pieces of work in one number. What could not be counted counts as one, so the
+    /// owner is asked.
+    pub(crate) fn total(&self) -> usize {
+        self.kinds.values().sum::<usize>() + usize::from(self.uncounted)
+    }
+}
 
 fn failed(code: &str) -> Refusal {
     Refusal::Failed {
@@ -34,21 +72,25 @@ impl Dispatch {
         Arc::clone(&self.security)
     }
 
-    /// How much work a stop of the host would cut off: agents, project shells, sign-ins,
-    /// harness installs and workflow runs. A kind that cannot be counted counts as one, so
-    /// the owner is asked.
-    pub(crate) fn running_work(&self) -> usize {
+    /// The work a stop of the host would cut off, by kind: agents, project shells, sign-ins,
+    /// the work [`Task`] names and workflow runs.
+    pub(crate) fn running_work(&self) -> Working {
+        let mut work = Working::default();
         #[cfg(unix)]
-        let agents = self
-            .agents
-            .as_ref()
-            .map_or(0, |agents| agents.running().unwrap_or(1));
-        #[cfg(not(unix))]
-        let agents = 0;
-        agents + self.installs.running() + self.running_workflows().unwrap_or(1)
+        if let Some(agents) = &self.agents {
+            work.add(agents.working());
+        }
+        work.add(
+            self.installs
+                .by_kind()
+                .map(|kinds| kinds.into_iter().map(|(task, count)| (task.word(), count))),
+        );
+        let runs = self.running_workflows().ok();
+        work.add(runs.map(|runs| [("workflows", runs)]));
+        work
     }
 
-    /// Readies the host to stop: no agent, shell, sign-in or install starts afterwards.
+    /// Readies the host to stop: no agent, shell, sign-in or counted work starts afterwards.
     /// Input: whether the owner agreed to stop running work.
     ///
     /// # Errors

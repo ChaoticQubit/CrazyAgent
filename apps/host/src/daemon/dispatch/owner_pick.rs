@@ -3,6 +3,7 @@ use crate::daemon::requests::refused;
 use crate::github_worker;
 use crate::sdk_folders;
 use crate::sdk_fs::FsCaps;
+use crate::sdk_install::{HOST_STOPPING, Task};
 use bus_gateway::{Confirmed, Gateway, Switches};
 use kernel_storage::fs_home::home::{self, PendingHome};
 use kernel_storage::fs_home::pick::{PICKS, PickHeld, PickKind};
@@ -253,7 +254,12 @@ impl Dispatch {
         };
         let folder = source.name.clone();
         let (done, waiting) = mpsc::channel();
+        let installs = self.installs();
         std::thread::spawn(move || {
+            let Some(_running) = installs.begin(Task::Copies) else {
+                let _ = done.send(Err(HOST_STOPPING.to_owned()));
+                return;
+            };
             let copied = add::copy_in(&saved, &source).map_err(|refusal| refusal.0);
             if let Err(code) = &copied {
                 eprintln!("home_copy_refused code={code}");

@@ -7,6 +7,7 @@ use super::Dispatch;
 use crate::agents::AgentCaps;
 use crate::agents::project_move::relink;
 use crate::daemon::requests::refused;
+use crate::sdk_install::{HOST_STOPPING, Task};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use kernel_storage::fs_home::home::{self, MoveMode, ProjectPending};
@@ -314,6 +315,8 @@ impl Dispatch {
             return Err("projects_move_cross_volume".into());
         }
         let agents = Arc::clone(self.agents.as_ref().ok_or("projects_move_agents_unknown")?);
+        let installs = self.installs();
+        let moving = installs.begin(Task::Moves).ok_or(HOST_STOPPING)?;
         let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
         if mode == MoveMode::Move {
             carry_out(&mut db, &agents, &self.serving, &plan.home, &pending)?;
@@ -323,7 +326,13 @@ impl Dispatch {
         let mut own = crate::store::open(&self.state_root).map_err(|refusal| refusal.0)?;
         let serving = Arc::clone(&self.serving);
         let (done, waiting) = mpsc::channel();
+        drop(moving);
+        let installs = self.installs();
         std::thread::spawn(move || {
+            let Some(_copying) = installs.begin(Task::Copies) else {
+                let _ = done.send(Err(HOST_STOPPING.to_owned()));
+                return;
+            };
             let copied = carry_out(&mut own, &agents, &serving, &plan.home, &pending);
             if let Err(code) = &copied {
                 eprintln!("projects_copy_refused code={code}");

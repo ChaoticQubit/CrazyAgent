@@ -34,7 +34,7 @@ use crate::sdk_exec::ExecCaps;
 use crate::sdk_folders::FolderCaps;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::programs::HostPrograms;
-use crate::sdk_install::{Counted, InstallCaps, Installs};
+use crate::sdk_install::{Counted, HOST_STOPPING, InstallCaps, Installs};
 use crate::sdk_questions::{QuestionsCaps, Runs};
 use crate::sdk_refusals::{self, drain_refusals};
 use crate::sdk_service::{OsManager, ServiceCaps, host_service};
@@ -64,6 +64,8 @@ mod owner_pick;
 mod owner_trash;
 mod paste;
 mod running;
+#[cfg(all(test, unix))]
+mod running_tests;
 mod security;
 pub(crate) use model_keys::LeftKeys;
 pub(crate) use security::{SavedKeys, Security};
@@ -269,6 +271,11 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
         turn: &Turn,
     ) -> Vec<u8> {
+        let task = running::task_of(capability).filter(|_| phase == Phase::Act);
+        let counted = task.map(|task| self.installs.begin(task));
+        if matches!(counted, Some(None)) {
+            return refused(HOST_STOPPING);
+        }
         if Self::moves_home(phase, capability) {
             let reply = self.move_home(plugin, capability, input, confirmed);
             self.log_refusals();
