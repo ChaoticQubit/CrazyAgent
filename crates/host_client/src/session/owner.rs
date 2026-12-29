@@ -167,6 +167,9 @@ impl Session {
         let action = words::action_of(named)?;
         let sent_input = serde_json::from_str::<Value>(input).ok()?;
         let detail = serde_json::to_string_pretty(&sent_input).ok()?;
+        if lock(&self.asks).held.len() >= ASKS_MAX {
+            return None;
+        }
         let rows = match &want {
             Want::Key { asker, .. } => {
                 let label = if words::bundled(asker) {
@@ -260,7 +263,7 @@ impl Session {
             "action": action.action,
             "words": action.change,
             "rows": rows,
-            "detail": "",
+            "detail": detail,
             "review": folder == Folder::MoveHome,
         });
         let held = Held {
@@ -324,7 +327,7 @@ impl Session {
             "action": action.action,
             "words": action.change,
             "rows": [["Folder", words::data(path)]],
-            "detail": "",
+            "detail": path,
         });
         let held = Held {
             plugin: plugin.to_owned(),

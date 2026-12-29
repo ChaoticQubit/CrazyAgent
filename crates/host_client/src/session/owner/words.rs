@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 /// The most characters of one value on the sheet.
 pub(super) const VALUE_CHARS_MAX: usize = 160;
 
+/// The most projects searched for what an agent or question id belongs to.
+const PROJECTS_SEARCHED_MAX: usize = 16;
+
 /// The most pages of projects searched for a name or for what an id belongs to.
 const PROJECT_PAGES_MAX: usize = 4;
 
@@ -261,7 +264,7 @@ impl Session {
         projects: &[(String, String)],
         id: &Value,
     ) -> Option<Vec<(&'static str, String)>> {
-        for (project, name) in projects {
+        for (project, name) in projects.iter().take(PROJECTS_SEARCHED_MAX) {
             for list in ["agent_desk.list", "agent_desk.finished"] {
                 let input = json!({ "project": project, "after": 0 });
                 let Some(page) = self.held("agents-ui", list, input).await else {
@@ -283,7 +286,7 @@ impl Session {
         id: &Value,
         picks: &Value,
     ) -> Option<Vec<(&'static str, String)>> {
-        for (project, name) in projects {
+        for (project, name) in projects.iter().take(PROJECTS_SEARCHED_MAX) {
             let input = json!({ "project": project, "after": null });
             let Some(page) = self.held("questions-ui", "questions.list", input).await else {
                 continue;
@@ -353,7 +356,13 @@ impl Session {
                 rows.extend(held);
                 continue;
             }
-            let Some(mut words) = spoken(field, value) else {
+            let unlocking = action.capability == "app_settings.unlock_essential";
+            let said = match value.as_bool() {
+                Some(true) if unlocking => Some("Allowed".to_owned()),
+                Some(false) if unlocking => Some("Not allowed".to_owned()),
+                _ => spoken(field, value),
+            };
+            let Some(mut words) = said else {
                 continue;
             };
             let mut label = label;

@@ -250,6 +250,18 @@ test("a move shows the picked folder for a second look before anything moves", a
   assert.deepEqual(settled, [[7, true, undefined]]);
 });
 
+test("a pick made after the owner left the screen writes nothing", async () => {
+  let answer = null;
+  const built = picking(FOLDER, new Promise((resolve) => { answer = resolve; }));
+  built.hostCall(1);
+  await tick();
+  built.location.hash = "#/metrics";
+  built.target.emit("hashchange");
+  answer({ path: "/a" });
+  await tick();
+  assert.deepEqual(built.settled, [[7, false, undefined]]);
+});
+
 test("a dialog that does not open is said on a sheet", async () => {
   const { hostCall, sheets, root, settled } = picking(FOLDER, { failed: "folder_dialog_failed" });
   hostCall(1);

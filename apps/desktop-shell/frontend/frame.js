@@ -97,7 +97,7 @@ export function createFrame(env) {
     const picked = await env.session.choose(request.ticket);
     picking = false;
     refreshInert();
-    if (press.handle !== plugin.handle) return { approve: false };
+    if (press.handle !== plugin.handle || press.route !== formatRoute(route)) return { approve: false };
     if (picked.failed !== undefined) return owner(plugin, request, { failed: NO_DIALOG });
     if (picked.path === undefined) return { approve: false };
     if (request.review !== false) return owner(plugin, request, { picked: picked.path });

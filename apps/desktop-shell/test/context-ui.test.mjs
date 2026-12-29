@@ -111,7 +111,9 @@ test("Settings > Process reads the app text and seeds the default only after a p
   const input = { page: "settings" };
   assert.ok(texts((await plugin.render(input)).page).includes("Process"));
   await plugin.act("default", { "text-0-0": "" });
-  const asked = (await plugin.render(input)).page;
+  const both = await plugin.renderBoth(input);
+  const asked = both.desktop.page;
+  assert.deepEqual(nodes(both.tui.page, "markdown").map((node) => node.text), ["The process"]);
   assert.equal(nodes(asked, "dialog")[0].title, "CrazyAgent default process");
   assert.equal(nodes(asked, "dialog")[0].close, "cancel");
   assert.deepEqual(nodes(asked, "markdown").map((node) => node.text), ["The process"]);

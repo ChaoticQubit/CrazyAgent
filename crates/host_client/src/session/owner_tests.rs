@@ -294,14 +294,25 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
 /// Every capability the shell can raise a sheet for.
 fn askable() -> BTreeSet<&'static str> {
     let folders = [
-        "owner.set_projects_folder",
-        "owner.new_project_folder",
-        "owner.copy_folder_in",
-        "owner.add_folder_in_place",
-        "owner.trash_project",
-        "projects.move_home",
-    ];
-    assert!(folders.iter().all(|name| Folder::of(name).is_some()));
+        Folder::SetHome,
+        Folder::New,
+        Folder::MoveHome,
+        Folder::CopyIn,
+        Folder::KeepPlace,
+        Folder::Trash,
+    ]
+    .map(|folder| {
+        let name = match folder {
+            Folder::SetHome => "owner.set_projects_folder",
+            Folder::New => "owner.new_project_folder",
+            Folder::MoveHome => "projects.move_home",
+            Folder::CopyIn => "owner.copy_folder_in",
+            Folder::KeepPlace => "owner.add_folder_in_place",
+            Folder::Trash => "owner.trash_project",
+        };
+        assert_eq!(Folder::of(name), Some(folder));
+        name
+    });
     let others = CONFIRMED.iter().copied().chain([PUT_KEY]);
     others.chain(folders).collect()
 }
@@ -396,6 +407,51 @@ fn text_a_page_supplies_is_one_bounded_line_of_data() {
         assert!(value.ends_with(" (10 more characters)"), "{value}");
         assert_eq!(ask["rows"][1][0], "Commit message");
         assert_eq!(ask["action"], "Commit your own changed files");
+    });
+}
+
+#[test]
+fn the_essential_lock_reads_the_way_it_acts() {
+    block_on(async {
+        for (on, words) in [(true, "Allowed"), (false, "Not allowed")] {
+            let ask = asked("app_settings.unlock_essential", json!({ "on": on })).await;
+            assert_eq!(ask["rows"], json!([["Turning them off", words]]));
+        }
+    });
+}
+
+#[test]
+fn a_folder_sheet_keeps_the_whole_name_and_path() {
+    block_on(async {
+        let long = format!("/home/{}/shop", "d".repeat(VALUE_CHARS_MAX * 2));
+        let planned = format!(r#"{{"path":"{long}"}}"#);
+        let stub = Stub::start(move |request| match request["op"].as_str() {
+            Some("pick") => Reply::Text(planned.clone()),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        let trash = ask_of(&session, "owner.trash_project", json!({ "project": "p1" })).await;
+        assert_eq!(trash["ask"]["detail"], long);
+        let named = json!({ "name": "a\u{202e}b" });
+        let new = ask_of(&session, "owner.new_project_folder", named).await;
+        assert_eq!(new["ask"]["detail"], "a\u{202e}b");
+        assert_eq!(new["ask"]["rows"], json!([["Folder name", "ab"]]));
+    });
+}
+
+#[test]
+fn a_read_made_for_the_words_leaves_that_screens_session_usable() {
+    block_on(async {
+        let stub = Stub::start(naming).await;
+        let session = stub.session();
+        let input = json!({ "id": "a1" });
+        session
+            .call("changes-ui", Phase::Act, "agent_desk.discard", &input)
+            .await;
+        assert!(session.admit("agents-ui", 0).await);
+        session.close("agents-ui", true).await;
+        assert_eq!(stub.count("close"), 1);
     });
 }
 
