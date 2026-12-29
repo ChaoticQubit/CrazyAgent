@@ -46,7 +46,16 @@ fn died_at(case: &Case, point: &str) {
     };
     let done = case.with_steps(&|| dead.get(), &at, |publish| {
         let written = owned(&[".gitignore"]);
-        publish.commit(CALLER, PROJECT.into(), written, false, "octo".into(), 7)
+        publish.commit(
+            CALLER,
+            PROJECT.into(),
+            written,
+            false,
+            case.head(),
+            0,
+            "octo".into(),
+            7,
+        )
     });
     assert!(done.is_err(), "{point}");
     for (copy, place) in kept.into_inner() {
@@ -145,7 +154,16 @@ fn a_pipe_git_would_wait_on_is_refused_soon() {
         let since = Instant::now();
         let stop = || since.elapsed() > Duration::from_secs(25);
         let done = case.with_stop(&stop, |publish| {
-            publish.commit(CALLER, PROJECT.into(), Vec::new(), false, "octo".into(), 7)
+            publish.commit(
+                CALLER,
+                PROJECT.into(),
+                Vec::new(),
+                false,
+                case.head(),
+                0,
+                "octo".into(),
+                7,
+            )
         });
         let refused = Err("github_publish_unreadable_file".to_owned());
         assert_eq!(

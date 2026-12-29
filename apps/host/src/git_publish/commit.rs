@@ -14,7 +14,8 @@ use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
 use super::held::Held;
 use super::ignores;
-use super::scan::{self, FILES_MAX, LISTING_BYTES_MAX, TOO_LARGE};
+use super::scan::{self, FILES_MAX, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
+use super::secrets;
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
 use super::{FAILED, GitPublish};
 
@@ -25,6 +26,7 @@ const IDENTITY_INVALID: &str = "github_publish_identity_invalid";
 const LOCKED: &str = "github_publish_index_locked";
 const MOVED: &str = "github_publish_head_moved";
 const SECRET: &str = "github_publish_secret_found";
+const OLDER: &str = "github_publish_older_private_files";
 const STOPPED: &str = "github_publish_stopped";
 
 /// How long git lists before the host looks for a pipe that holds it, and the most between
@@ -210,6 +212,7 @@ struct Built {
     history: bool,
     commit: String,
     scan: Scan,
+    workflows: bool,
 }
 
 fn known(written: &[String]) -> Result<Vec<&str>, &'static str> {
@@ -280,16 +283,36 @@ fn build(
                 .trim_ascii_end(),
         )?,
     };
-    let scan = scan::scan(work, &commit, &tree, &repository.branch, choice.docs)?;
+    let scanned = Scanned {
+        commit: &commit,
+        tree: &tree,
+        head: base,
+        branch: &repository.branch,
+        docs: choice.docs,
+    };
+    let (scan, workflows) = scan::scan(work, &scanned)?;
     Ok(Built {
         history,
         commit,
         scan,
+        workflows,
     })
 }
 
-/// Reads how a project's git stands. Inputs: the provider and the project. Output: it.
-pub(super) fn inspect(publish: &GitPublish<'_>, project: &str) -> Result<Local, &'static str> {
+/// The number of commits a commit reaches, itself included.
+fn counted(work: &Work<'_>, commit: &str) -> Result<u32, &'static str> {
+    let out = work.read(Call::new(THEIRS, &["rev-list", "--count", commit]))?;
+    let text = std::str::from_utf8(&out).map_err(|_| FAILED)?;
+    text.trim_end().parse().map_err(|_| FAILED)
+}
+
+/// Reads how a project's git stands and which files a publish would send as they are now.
+/// Inputs: the provider, the project and whether the docs go too. Output: it.
+pub(super) fn inspect(
+    publish: &GitPublish<'_>,
+    project: &str,
+    docs: bool,
+) -> Result<Local, &'static str> {
     let project = Project::open(publish, project)?;
     let top = project.top.as_fd();
     let gitignore = files::read(
@@ -308,24 +331,50 @@ pub(super) fn inspect(publish: &GitPublish<'_>, project: &str) -> Result<Local, 
             remote: None,
             gitignore,
             workflows,
+            head: None,
+            commits: 0,
+            files: Vec::new(),
+            file_count: 0,
         });
     };
     let work = Work::new(publish, &project.path)?;
-    let history = match &repository.head {
+    let commits = match &repository.head {
         Some(head) => {
             borrow(&work, &project)?;
-            !is_start(&work, THEIRS, head)?
+            match is_start(&work, THEIRS, head)? {
+                true => 0,
+                false => counted(&work, head)?,
+            }
         }
-        None => false,
+        None => 0,
     };
+    let sent = match &repository.head {
+        Some(head) if commits > 0 => {
+            let listing = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", head];
+            work.read(Call::new(THEIRS, &listing))?
+        }
+        _ => listed(&work, &project, &repository)?,
+    };
+    let sent: Vec<&[u8]> = sent
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty() && (commits > 0 || !ignores::private(path, docs)))
+        .collect();
     let remote = remote(&work, &repository)?;
     Ok(Local {
         repository: true,
-        history,
+        history: commits > 0,
         branch: Some(repository.branch),
         remote,
         gitignore,
         workflows,
+        head: repository.head,
+        commits,
+        file_count: u32::try_from(sent.len()).unwrap_or(u32::MAX),
+        files: sent
+            .iter()
+            .take(PATHS_SHOWN_MAX)
+            .map(|path| secrets::shown(&String::from_utf8_lossy(path)))
+            .collect(),
     })
 }
 
@@ -479,16 +528,25 @@ fn hand_over(work: &Work<'_>, repository: &Repository, commit: &str) -> Result<(
     )
 }
 
+/// What the owner approved: the commit the branch was at and how many files of the app's own
+/// folder its history was shown to hold.
+pub(super) struct Approved<'c> {
+    pub head: Option<&'c str>,
+    pub older: u32,
+}
+
 /// Commits what a publish pushes, once its scan finds nothing: the objects that were scanned
 /// go into the project, the branch moves only from the HEAD it was built on, and the owner's
 /// index, held from before it is read, is put to match. Inputs: the provider, the project,
-/// the written paths, whether the docs go too and the account's login and id. Output: the branch and the commit, or
-/// the refusal with HEAD, the branch and the index as they were.
+/// the written paths, whether the docs go too, what the owner approved, which holds for that
+/// history alone, and the account's login and id. Output: the branch and the commit, or the
+/// refusal with HEAD, the branch and the index as they were.
 pub(super) fn commit(
     publish: &GitPublish<'_>,
     project: &str,
     written: &[String],
     docs: bool,
+    approved: &Approved<'_>,
     (login, id): (&str, u64),
 ) -> Result<Committed, &'static str> {
     let choice = Choice {
@@ -507,6 +565,9 @@ pub(super) fn commit(
     let project = Project::open(publish, project)?;
     let _running = publish.installs.begin().ok_or(STOPPED)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
+    if repository.head.as_deref() != approved.head {
+        return Err(MOVED);
+    }
     let git = repository.git.as_fd();
     let work = Work::new(publish, &project.path)?;
     let mut held;
@@ -522,10 +583,14 @@ pub(super) fn commit(
         return Err(SECRET);
     }
     assert!(!built.scan.more);
+    if built.scan.older_count != approved.older {
+        return Err(OLDER);
+    }
     let commit = &built.commit;
     let done = Committed {
         branch: repository.branch.clone(),
         commit: commit.clone(),
+        workflows: built.workflows,
     };
     if repository.head.as_ref() == Some(commit) {
         return Ok(done);

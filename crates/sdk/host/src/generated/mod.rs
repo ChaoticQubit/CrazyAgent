@@ -4126,15 +4126,16 @@ impl sdk::Host for Bound<'_, '_> {
     fn git_publish_inspect(
         &self,
         project: alloc::string::String,
+        docs: bool,
     ) -> Result<sdk::generated::git_publish::Local, Refusal> {
         self.caller.call(
             &git_publish::INSPECT,
-            project,
-            |project| git_publish::check_inspect_input(project),
-            |project| {
+            (project, docs),
+            |(project, docs)| git_publish::check_inspect_input(project, docs),
+            |(project, docs)| {
                 self.providers
                     .git_publish
-                    .inspect(self.caller.plugin(), project)
+                    .inspect(self.caller.plugin(), project, docs)
             },
             git_publish::check_inspect_output,
         )
@@ -4198,21 +4199,33 @@ impl sdk::Host for Bound<'_, '_> {
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
         docs: bool,
+        head: core::option::Option<alloc::string::String>,
+        older_count: u32,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {
         self.caller.call(
             &git_publish::COMMIT,
-            (project, written, docs, login, user_id),
-            |(project, written, docs, login, user_id)| {
-                git_publish::check_commit_input(project, written, docs, login, user_id)
+            (project, written, docs, head, older_count, login, user_id),
+            |(project, written, docs, head, older_count, login, user_id)| {
+                git_publish::check_commit_input(
+                    project,
+                    written,
+                    docs,
+                    head,
+                    older_count,
+                    login,
+                    user_id,
+                )
             },
-            |(project, written, docs, login, user_id)| {
+            |(project, written, docs, head, older_count, login, user_id)| {
                 self.providers.git_publish.commit(
                     self.caller.plugin(),
                     project,
                     written,
                     docs,
+                    head,
+                    older_count,
                     login,
                     user_id,
                 )

@@ -15,12 +15,15 @@ use super::secrets::{self, FILE_FINDINGS_MAX, Hits, NAMED_VALUE, Pace};
 const PATH_INVALID: &str = "github_publish_path_invalid";
 pub(super) const TOO_LARGE: &str = "github_publish_too_large";
 
+const WORKFLOWS: &str = ".github/workflows/";
 const PRIVATE: &str = "github_publish_private_folder";
 pub(super) const FILES_MAX: usize = 20_000;
 pub(super) const BYTES_MAX: u64 = 200 << 20;
 pub(super) const LISTING_BYTES_MAX: u64 = 16 << 20;
 const PATH_BYTES_MAX: usize = 1024;
 const FINDINGS_MAX: usize = 64;
+/// The most paths one reply names.
+pub(super) const PATHS_SHOWN_MAX: usize = 64;
 const HEADER_BYTES_MAX: usize = 128;
 /// The bytes of an object's id in a tree.
 const TREE_ID_BYTES: usize = 20;
@@ -61,10 +64,17 @@ impl Found {
         }
     }
 
-    fn reply(self) -> Scan {
+    fn reply(self, head: Option<&str>, older: &[&String]) -> Scan {
         assert!(self.lines.len() <= FINDINGS_MAX);
         assert!(!self.more || !self.lines.is_empty());
         Scan {
+            head: head.map(str::to_owned),
+            older: older
+                .iter()
+                .take(PATHS_SHOWN_MAX)
+                .map(|path| secrets::shown(path))
+                .collect(),
+            older_count: u32::try_from(older.len()).unwrap_or(u32::MAX),
             findings: self
                 .lines
                 .into_iter()
@@ -213,21 +223,30 @@ fn objects(
     Ok(())
 }
 
-/// Scans everything the commit reaches. Inputs: the work, whose store holds exactly those
-/// objects, the commit, its tree, the branch it is pushed to and whether the owner chose to
-/// publish the docs. Output: the findings, or the refusal, one of which is a path of the
-/// app's own in any commit.
-pub(super) fn scan(
-    work: &Work<'_>,
-    commit: &str,
-    tree: &str,
-    branch: &str,
-    docs: bool,
-) -> Result<Scan, &'static str> {
+/// What a commit is scanned as: its id, its tree, the commit it was built on, the branch it
+/// is pushed to and whether the owner chose to publish the docs.
+pub(super) struct Scanned<'c> {
+    pub commit: &'c str,
+    pub tree: &'c str,
+    pub head: Option<&'c str>,
+    pub branch: &'c str,
+    pub docs: bool,
+}
+
+/// Scans everything a commit reaches. Inputs: the work, whose store holds exactly those
+/// objects, and the commit. Output: the findings with the paths of the app's own that only
+/// older commits hold, and whether any commit has a workflow; or the refusal, one of which is
+/// a path of the app's own in the commit's tree.
+pub(super) fn scan(work: &Work<'_>, of: &Scanned<'_>) -> Result<(Scan, bool), &'static str> {
+    let Scanned { commit, tree, .. } = *of;
     let listing = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree];
     let files = work.read(Call::new(STORE, &listing))?;
     if files.iter().filter(|byte| **byte == 0).count() > FILES_MAX {
         return Err(TOO_LARGE);
+    }
+    let mut now = files.split(|byte| *byte == 0);
+    if now.any(|path| ignores::private(path, of.docs)) {
+        return Err(PRIVATE);
     }
     let history = [
         "log",
@@ -242,14 +261,13 @@ pub(super) fn scan(
         "--",
     ];
     let named = named(&work.read(Call::new(STORE, &history))?)?;
-    let own = |path: &String| ignores::private(path.as_bytes(), docs);
-    if named.paths.iter().any(own) {
-        return Err(PRIVATE);
-    }
+    let own = |path: &&String| ignores::private(path.as_bytes(), of.docs);
+    let older: Vec<&String> = named.paths.iter().filter(own).collect();
+    let workflows = named.paths.iter().any(|path| path.starts_with(WORKFLOWS));
     let give_up = || work.give_up();
     let pace = Pace::new(&give_up);
     let mut found = Found::default();
-    found.name(branch);
+    found.name(of.branch);
     for path in &named.paths {
         pace.step(path.len())?;
         found.name(path);
@@ -257,5 +275,5 @@ pub(super) fn scan(
     let every = ["cat-file", "--batch-all-objects", "--unordered", "--batch"];
     let mut held = work.open(&Call::new(STORE, &every))?;
     objects(&mut held, &named, &mut found, &pace)?;
-    Ok(found.reply())
+    Ok((found.reply(of.head, &older), workflows))
 }

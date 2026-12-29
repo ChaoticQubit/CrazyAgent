@@ -723,9 +723,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.fs_end_home_move(p0).map(fs::EndHomeMoveOutput::from))
         }
         "git_publish.inspect" => {
-            let (p0,) = crate::wire::call_input::<git_publish::InspectInput>(input)?.into_parts();
+            let (p0, p1) =
+                crate::wire::call_input::<git_publish::InspectInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_publish_inspect(p0)
+                host.git_publish_inspect(p0, p1)
                     .map(git_publish::InspectOutput::from),
             )
         }
@@ -746,10 +747,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "git_publish.commit" => {
-            let (p0, p1, p2, p3, p4) =
+            let (p0, p1, p2, p3, p4, p5, p6) =
                 crate::wire::call_input::<git_publish::CommitInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_publish_commit(p0, p1, p2, p3, p4)
+                host.git_publish_commit(p0, p1, p2, p3, p4, p5, p6)
                     .map(git_publish::CommitOutput::from),
             )
         }

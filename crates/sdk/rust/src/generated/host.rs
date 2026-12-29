@@ -581,6 +581,7 @@ pub trait Host {
     fn git_publish_inspect(
         &self,
         project: alloc::string::String,
+        docs: bool,
     ) -> Result<git_publish::Local, Refusal>;
 
     /// Calls git_publish.scan (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -607,6 +608,8 @@ pub trait Host {
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
         docs: bool,
+        head: core::option::Option<alloc::string::String>,
+        older_count: u32,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<git_publish::Committed, Refusal>;

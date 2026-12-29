@@ -133,8 +133,8 @@ fn refused(code: &'static str) -> Refusal {
 
 #[cfg(unix)]
 impl git_publish::Provide for GitPublish<'_> {
-    fn inspect(&self, _: &'static str, project: String) -> Result<Local, Refusal> {
-        commit::inspect(self, &project).map_err(refused)
+    fn inspect(&self, _: &'static str, project: String, docs: bool) -> Result<Local, Refusal> {
+        commit::inspect(self, &project, docs).map_err(refused)
     }
 
     fn scan(
@@ -172,16 +172,23 @@ impl git_publish::Provide for GitPublish<'_> {
         project: String,
         written: Vec<String>,
         docs: bool,
+        head: Option<String>,
+        older_count: u32,
         login: String,
         user_id: u64,
     ) -> Result<Committed, Refusal> {
-        commit::commit(self, &project, &written, docs, (&login, user_id)).map_err(refused)
+        let approved = commit::Approved {
+            head: head.as_deref(),
+            older: older_count,
+        };
+        commit::commit(self, &project, &written, docs, &approved, (&login, user_id))
+            .map_err(refused)
     }
 }
 
 #[cfg(not(unix))]
 impl git_publish::Provide for GitPublish<'_> {
-    fn inspect(&self, _: &'static str, _: String) -> Result<Local, Refusal> {
+    fn inspect(&self, _: &'static str, _: String, _: bool) -> Result<Local, Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 
@@ -207,6 +214,8 @@ impl git_publish::Provide for GitPublish<'_> {
         _: String,
         _: Vec<String>,
         _: bool,
+        _: Option<String>,
+        _: u32,
         _: String,
         _: u64,
     ) -> Result<Committed, Refusal> {

@@ -53,8 +53,13 @@ fn each_none_provider_answers_provider_absent() {
     );
     agents_absent::calls(&none, &seen);
     seen(
-        sdk::generated::git_publish::Provide::inspect(none.git_publish, "plugin", String::new())
-            .map(drop),
+        sdk::generated::git_publish::Provide::inspect(
+            none.git_publish,
+            "plugin",
+            String::new(),
+            false,
+        )
+        .map(drop),
     );
     seen(
         sdk::generated::git_publish::Provide::scan(
@@ -85,6 +90,8 @@ fn each_none_provider_answers_provider_absent() {
             String::new(),
             Vec::new(),
             false,
+            None,
+            0,
             String::new(),
             1,
         )

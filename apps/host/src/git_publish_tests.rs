@@ -160,6 +160,8 @@ impl Case {
                 PROJECT.into(),
                 owned(written),
                 false,
+                self.head(),
+                0,
                 "octo".into(),
                 7,
             )
@@ -177,12 +179,34 @@ impl Case {
     }
 
     fn commit_choosing(&self, written: &[&str], docs: bool) -> Result<String, String> {
+        self.commit_approved(written, docs, self.head(), 0)
+    }
+
+    fn head(&self) -> Option<String> {
+        let out = Command::new("/usr/bin/git")
+            .args(["rev-parse", "--verify", "-q", "HEAD"])
+            .current_dir(&self.project)
+            .output()
+            .expect("git runs");
+        let head = String::from_utf8(out.stdout).expect("an id");
+        out.status.success().then(|| head.trim_end().to_owned())
+    }
+
+    fn commit_approved(
+        &self,
+        written: &[&str],
+        docs: bool,
+        head: Option<String>,
+        older: u32,
+    ) -> Result<String, String> {
         self.with(|publish| {
             publish.commit(
                 CALLER,
                 PROJECT.into(),
                 owned(written),
                 docs,
+                head,
+                older,
                 "octo".into(),
                 7,
             )
@@ -312,7 +336,7 @@ fn nothing_the_project_names_is_run() {
         fs::create_dir_all(path.parent().expect("hooks")).expect("hooks");
         fs::copy(script, &path).expect("a hook");
     }
-    case.with(|publish| publish.inspect(CALLER, PROJECT.into()))
+    case.with(|publish| publish.inspect(CALLER, PROJECT.into(), false))
         .expect("inspected");
     case.prepare("*.tmp", false).expect("prepared");
     let written = [".gitignore"];
@@ -507,7 +531,16 @@ fn the_hosts_own_provider_scans_and_commits() {
     publish.owner = None;
     let scan = publish.scan(CALLER, PROJECT.into(), Vec::new(), false);
     assert!(scan.expect("scanned").findings.is_empty());
-    let done = publish.commit(CALLER, PROJECT.into(), Vec::new(), false, "octo".into(), 7);
+    let done = publish.commit(
+        CALLER,
+        PROJECT.into(),
+        Vec::new(),
+        false,
+        case.head(),
+        0,
+        "octo".into(),
+        7,
+    );
     assert_eq!(
         done.expect("committed").commit,
         case.git(&["rev-parse", "HEAD"])
@@ -526,7 +559,7 @@ fn prepare_makes_the_repository_and_writes_only_plain_files() {
         [".gitignore", "SECURITY.md", ".github/dependabot.yml"]
     );
     let local = case
-        .with(|publish| publish.inspect(CALLER, PROJECT.into()))
+        .with(|publish| publish.inspect(CALLER, PROJECT.into(), false))
         .expect("inspected");
     assert!(local.repository && !local.history && !local.workflows);
     assert_eq!(local.branch.as_deref(), Some("main"));
@@ -590,7 +623,7 @@ fn inspect_gives_a_remote_without_its_sign_in() {
         &format!("https://x:{secret}@github.com/o/r.git"),
     ]);
     let local = case
-        .with(|publish| publish.inspect(CALLER, PROJECT.into()))
+        .with(|publish| publish.inspect(CALLER, PROJECT.into(), false))
         .expect("inspected");
     assert_eq!(local.remote.as_deref(), Some("https://github.com/o/r.git"));
 }

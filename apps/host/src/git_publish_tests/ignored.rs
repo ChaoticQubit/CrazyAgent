@@ -149,27 +149,119 @@ fn no_rule_of_the_project_publishes_the_apps_folder() {
     }
 }
 
+/// A project whose first commit held `path` and whose second took it out.
+fn once_held(path: &str, text: &str) -> Case {
+    let case = Case::repository();
+    case.write(path, text);
+    case.git(&["add", "-f", path]);
+    case.git(&["commit", "-q", "-m", "one"]);
+    case.git(&["rm", "-q", path]);
+    case.git(&["commit", "-q", "--allow-empty", "-m", "gone"]);
+    case.write(".gitignore", "*.log\n");
+    case
+}
+
 #[test]
-fn a_history_that_holds_the_apps_folder_is_refused_by_name() {
-    for (path, docs, refused) in [
-        (".crazyagent/state", true, true),
-        (".crazyagent/context/notes.md", false, true),
-        (".crazyagent/context/notes.md", true, false),
+fn a_file_of_the_apps_own_in_the_tree_refuses_and_changes_nothing() {
+    for (path, docs) in [
+        (".crazyagent/state", true),
+        ("sub/.crazyagent/state", true),
+        (".crazyagent/context/notes.md", false),
     ] {
         let case = Case::repository();
         case.write(path, "s\n");
         case.git(&["add", "-f", path]);
         case.git(&["commit", "-q", "-m", "one"]);
-        case.git(&["rm", "-q", path]);
-        case.git(&["commit", "-q", "-m", "gone"]);
-        case.write(".gitignore", "*.log\n");
         let before = case.state_of();
-        let done = case.commit_choosing(&[".gitignore"], docs);
-        if refused {
+        for older in [0, 1] {
+            let done = case.commit_approved(&[], docs, case.head(), older);
             assert_eq!(done, Err("github_publish_private_folder".into()), "{path}");
-            assert_eq!(case.state_of(), before);
-        } else {
-            done.expect("committed");
         }
+        assert_eq!(case.state_of(), before);
     }
+}
+
+#[test]
+fn files_only_older_commits_hold_are_named_and_go_once_accepted() {
+    for (path, docs, named) in [
+        (".crazyagent/state", true, true),
+        ("sub/.crazyagent/state", true, true),
+        (".crazyagent/context/notes.md", false, true),
+        (".crazyagent/context/notes.md", true, false),
+    ] {
+        let case = once_held(path, "s\n");
+        let scan = case
+            .with(|publish| publish.scan(CALLER, PROJECT.into(), owned(&[".gitignore"]), docs))
+            .expect("scanned");
+        let wanted: Vec<String> = named.then(|| path.to_owned()).into_iter().collect();
+        assert_eq!(scan.older, wanted);
+        assert_eq!(scan.older_count, u32::from(named));
+        assert_eq!(scan.head, case.head());
+        let before = case.state_of();
+        for other in [u32::from(!named), 2] {
+            let done = case.commit_approved(&[".gitignore"], docs, case.head(), other);
+            assert_eq!(done, Err("github_publish_older_private_files".into()));
+            assert_eq!(case.state_of(), before);
+        }
+        case.commit_approved(&[".gitignore"], docs, case.head(), u32::from(named))
+            .expect("committed");
+    }
+}
+
+#[test]
+fn an_accept_holds_for_the_history_it_was_given_for() {
+    let case = once_held(".crazyagent/state", "s\n");
+    let shown = case.head();
+    case.git(&["commit", "-q", "--allow-empty", "-m", "later"]);
+    let before = case.state_of();
+    let done = case.commit_approved(&[".gitignore"], false, shown, 1);
+    assert_eq!(done, Err("github_publish_head_moved".into()));
+    assert_eq!(case.state_of(), before);
+}
+
+#[test]
+fn an_accepted_older_file_that_holds_a_secret_still_blocks() {
+    let case = once_held(".crazyagent/state", &format!("key {}\n", token()));
+    let done = case.commit_approved(&[".gitignore"], false, case.head(), 1);
+    assert_eq!(done, Err("github_publish_secret_found".into()));
+    let scan = case.scan(&[".gitignore"]).expect("scanned");
+    assert_eq!(found(&scan), [(".crazyagent/state", 1, "token")]);
+}
+
+#[test]
+fn many_older_files_are_counted_and_the_first_ones_named() {
+    let case = Case::repository();
+    for at in 0..70 {
+        case.write(&format!(".crazyagent/f{at:02}"), "s\n");
+    }
+    case.git(&["add", "-f", ".crazyagent"]);
+    case.git(&["commit", "-q", "-m", "one"]);
+    case.git(&["rm", "-rq", ".crazyagent"]);
+    case.git(&["commit", "-q", "-m", "gone"]);
+    let scan = case.scan(&[]).expect("scanned");
+    assert_eq!((scan.older.len(), scan.older_count), (64, 70));
+}
+
+#[test]
+fn inspect_names_what_a_publish_would_send() {
+    let case = Case::repository();
+    case.write(".gitignore", "*.log\n");
+    case.write("app.txt", "hello\n");
+    case.write("a.log", "noise\n");
+    case.write(".crazyagent/context/notes.md", "n\n");
+    let inspect = |docs| {
+        case.with(|publish| publish.inspect(CALLER, PROJECT.into(), docs))
+            .expect("inspected")
+    };
+    let local = inspect(false);
+    assert_eq!(local.files, [".gitignore", "app.txt"]);
+    assert_eq!((local.file_count, local.commits, local.head), (2, 0, None));
+    assert_eq!(inspect(true).file_count, 3);
+    case.git(&["add", "app.txt"]);
+    case.git(&["commit", "-q", "-m", "one"]);
+    case.git(&["commit", "-q", "--allow-empty", "-m", "two"]);
+    let local = inspect(false);
+    assert_eq!(local.files, ["app.txt"]);
+    assert_eq!((local.file_count, local.commits), (1, 2));
+    assert_eq!(local.head, case.head());
 }
