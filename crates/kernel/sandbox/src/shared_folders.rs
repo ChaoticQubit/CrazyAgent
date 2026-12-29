@@ -104,7 +104,7 @@ impl SharedAccess {
         match self {
             Self::ReadOnly => "Agents read shared folders and never change them.",
             Self::ReadWrite => {
-                "Agents may also change files in shared top-level folders git does not track, but not in hidden folders such as .venv or .vscode, nested ones included. Folders such as node_modules, target and venv stay writable, hidden folders inside them included, and your own tools run what is in them outside the sandbox. Folders inside stay in place: agents can't move or delete them. A folder that holds another git checkout, or too many files to search for one, stays read-only, as do folders past the first 128. Tracked files change only in their worktree."
+                "Agents may also change files in shared top-level folders git does not track. They cannot change what the hidden folders there at the start hold, such as .venv or .vscode, nor make one in place, but they can move in a folder they built elsewhere with hidden folders inside, which your own tools then load. Folders such as node_modules, target and venv stay writable, hidden folders inside them included, and your own tools run what is in them outside the sandbox. Folders inside stay in place: agents can't move or delete them. A folder that holds another git checkout or a bare repository, or too many files to search for one, stays read-only, as do folders past the first 128. Tracked files change only in their worktree."
             }
         }
     }
@@ -233,6 +233,8 @@ pub const SEARCH_ENTRIES_MAX: usize = 400_000;
 pub const FOLDER_ENTRIES_MAX: usize = 100_000;
 
 const SEARCH_DEPTH_MAX: usize = 64;
+
+const BARE_NAMES: [&str; 3] = ["head", "objects", "refs"];
 
 /// The most top-level folders a project's view offers for Chosen folders.
 pub const LOCAL_FOLDERS_MAX: usize = 64;
@@ -416,8 +418,10 @@ pub fn plan(
     })
 }
 
-/// Tells whether `folder` is, or holds below it, a git checkout: any entry named `.git`, a
-/// file or a folder, in any spelling a case-insensitive volume opens as it. Follows no link.
+/// Tells whether `folder` is, or holds below it, a git checkout as it is when this looks:
+/// any entry named `.git`, or a folder holding `HEAD`, `objects` and `refs`, as a bare
+/// repository does. A name counts as a file, folder or link, in any spelling a
+/// case-insensitive volume opens as it. Follows no link; one made later is not found.
 /// Inputs: the folder and the entries the launch may still read, which this takes from.
 /// Output: true for a checkout, and on any doubt: a folder that cannot be read, more than
 /// [`SEARCH_DEPTH_MAX`] folders deep or no entries left.
@@ -435,6 +439,7 @@ fn searched_checkout(folder: &Path, unsearched: &mut usize) -> bool {
         let Ok(entries) = std::fs::read_dir(&at) else {
             return true;
         };
+        let mut bare = [false; BARE_NAMES.len()];
         for entry in entries {
             let Ok(entry) = entry else {
                 return true;
@@ -443,12 +448,13 @@ fn searched_checkout(folder: &Path, unsearched: &mut usize) -> bool {
                 return true;
             };
             *unsearched = left;
-            if entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| names_one_of(name, &[".git"]))
-            {
-                return true;
+            if let Some(name) = entry.file_name().to_str().map(crate::paths::folded) {
+                for (seen, part) in bare.iter_mut().zip(BARE_NAMES) {
+                    *seen |= name == part;
+                }
+                if name == ".git" || bare == [true; BARE_NAMES.len()] {
+                    return true;
+                }
             }
             match entry.file_type() {
                 Ok(kind) if !kind.is_dir() => {}
@@ -594,7 +600,7 @@ pub fn context_section(
         if shared.scope != SharedScope::None {
             text.push_str(match shared.access {
                 SharedAccess::ReadOnly => "They are read-only to you.\n",
-                SharedAccess::ReadWrite => "You may change files in the shared top-level folders git does not track, never in hidden ones (.venv, .vscode), nested ones included outside node_modules, target and venv, or in graphify-out, and you can't move or delete folders there; a folder that holds another git checkout, or too many files to search for one, stays read-only; tracked files change only in your worktree.\n",
+                SharedAccess::ReadWrite => "You may change files in the shared top-level folders git does not track, but not in graphify-out or in the hidden folders there when you start (.venv, .vscode), nested ones included outside node_modules, target and venv, and you can't move or delete folders there; a folder that holds another git checkout or a bare repository, or too many files to search for one, stays read-only; tracked files change only in your worktree.\n",
             });
         }
         text.push_str("Secret files there (.env files, keys, certificates, credential files) stay closed unless the owner shared them.\n");

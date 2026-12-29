@@ -566,3 +566,112 @@ fn a_file_made_later_in_a_tracked_folder_is_outside_the_choice_and_the_text_says
     let text = context_section(None, AgentAccess::Sandboxed, &paths.policy.shared_folders);
     assert!(text.contains("covers what is in the project folder when you start"));
 }
+
+#[test]
+fn a_submodule_git_spells_otherwise_than_the_disk_is_kept_out_as_any_other() {
+    for scope in [SharedScope::None, SharedScope::Chosen] {
+        let folders = prepared();
+        let project = folders.project.clone();
+        for module in ["Mod", "Libs/mod"] {
+            repository(&project.join(module), "tracked");
+            git(&project, &["add", module]);
+        }
+        git(&project, &["commit", "-q", "-m", "modules"]);
+        fs::rename(project.join("Mod"), project.join("mod")).unwrap();
+        fs::rename(project.join("Libs"), project.join("libs")).unwrap();
+        let inside = ["mod/data/x", "libs/mod/data/x"];
+        for file in inside {
+            put(&project, file);
+        }
+        let paths = choice(scope, SharedAccess::ReadOnly, &["data"]);
+        let installed = build(&folders, &paths).unwrap();
+
+        for file in inside {
+            assert!(!reads(&installed, &project.join(file)), "{scope:?} {file}");
+        }
+    }
+}
+
+fn bare_layout(at: &Path) {
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(at.join(folder)).unwrap();
+    }
+    fs::write(at.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
+#[test]
+fn read_write_never_opens_a_folder_that_holds_a_bare_repository() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    let bare = ["models/lib.git", "store.git"];
+    for repository in bare {
+        let path = project.join(repository);
+        git(&project, &["init", "-q", "--bare", path.to_str().unwrap()]);
+    }
+    for folder in ["cased/r/OBJECTS", "cased/r/Refs", "linked/r/refs"] {
+        fs::create_dir_all(project.join(folder)).unwrap();
+    }
+    put(&project, "cased/r/head");
+    put(&project, "linked/r/config");
+    symlink("refs/heads/main", project.join("linked/r/HEAD")).unwrap();
+    symlink(project.join("models"), project.join("linked/r/objects")).unwrap();
+    for half in ["half/objects/x", "half/refs/x"] {
+        put(&project, half);
+    }
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+
+    for repository in bare {
+        let at = project.join(repository);
+        assert!(reads(&installed, &at.join("config")), "{repository}");
+        for file in ["config", "hooks/post-checkout", "refs/heads/main"] {
+            let file = at.join(file);
+            assert!(!writes(&installed, &file), "{}", file.display());
+        }
+    }
+    for file in ["cased/r/new", "linked/r/config", "linked/r/new"] {
+        assert!(!writes(&installed, &project.join(file)), "{file}");
+    }
+    assert!(writes(&installed, &project.join("half/objects/x")));
+    assert!(writes(&installed, &project.join("data/x")));
+    bare_layout(&project.join("data/late.git"));
+    assert!(writes(&installed, &project.join("data/late.git/config")));
+}
+
+#[test]
+fn a_hidden_folder_moved_in_is_outside_the_promise_and_the_texts_say_so() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    put(&project, "data/nested/.vscode/x");
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+    let own = project.join(".crazyagent/worktrees/w");
+    let [hidden, holder] = [own.join(".idea"), own.join("pkg")];
+    let within = holder.join(".idea");
+
+    for made in [&hidden, &holder, &within] {
+        assert!(sandboxed(installed.profile(), "/bin/mkdir", &[made]));
+    }
+    let bare = project.join("data/nested/.idea");
+    assert!(!sandboxed(
+        installed.profile(),
+        "/bin/mv",
+        &[&hidden, &bare]
+    ));
+    let moved = project.join("data/nested/pkg");
+    assert!(sandboxed(
+        installed.profile(),
+        "/bin/mv",
+        &[&holder, &moved]
+    ));
+    assert!(moved.join(".idea").is_dir());
+    assert!(!writes(&installed, &moved.join(".idea/x")));
+    let kept = project.join("data/nested/.vscode/x");
+    assert!(!writes(&installed, &kept));
+    let alias = project.join("data/alias");
+    assert!(!sandboxed(installed.profile(), "/bin/ln", &[&kept, &alias]));
+    let help = SharedAccess::ReadWrite.help();
+    let text = context_section(None, AgentAccess::Sandboxed, &paths.policy.shared_folders);
+    assert!(help.contains("move in a folder"), "{help}");
+    assert!(text.contains("there when you start"), "{text}");
+}

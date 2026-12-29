@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::ffi::OsString;
+#[cfg(target_os = "macos")]
+use std::collections::HashSet;
+#[cfg(target_os = "macos")]
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -84,25 +87,18 @@ pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
     Some(spelled)
 }
 
-/// The paths a listed path names as the disk spells them: git lists a name the disk holds
-/// decomposed as composed, which a sandbox rule would not match. Inputs: the project folder
-/// the listed path and the folders already read. Output: every spelling, the listed one for an ASCII path or a part
-/// that is gone, or `None` when a part is there and its spelling cannot be read.
+/// The paths a listed path names as the disk spells them: git lists a submodule in its
+/// index's letter case, and a name the disk holds decomposed as composed, neither of which a
+/// sandbox rule would match. Inputs: the project folder, the listed path and the folders
+/// already read. Output: every spelling, the listed one for a part that is gone, or `None`
+/// when a part is there and its spelling cannot be read.
 fn on_disk(root: &Path, listed: &str, folders: &mut Folders) -> Option<Vec<String>> {
-    if listed.is_ascii() {
-        return Some(vec![listed.to_owned()]);
-    }
     let path = listed.trim_end_matches('/');
     let mut found = vec![String::new()];
     for part in path.split('/') {
         let mut next = Vec::new();
         for above in &found {
-            let names = if part.is_ascii() {
-                vec![part.to_owned()]
-            } else {
-                spellings(&root.join(above), part, folders)?
-            };
-            for name in names {
+            for name in spellings(&root.join(above), part, folders)? {
                 let slash = if above.is_empty() { "" } else { "/" };
                 next.push(format!("{above}{slash}{name}"));
             }
@@ -118,8 +114,33 @@ fn on_disk(root: &Path, listed: &str, folders: &mut Folders) -> Option<Vec<Strin
     )
 }
 
-/// The entries of each folder read for [`spellings`], by name, each with its file number.
-type Folders = HashMap<PathBuf, Vec<(OsString, u64)>>;
+/// The folders read for [`spellings`], each once; `None` for one that cannot be read.
+type Folders = HashMap<PathBuf, Option<Entries>>;
+
+/// One folder's entries: every name, and the names of each file number.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct Entries {
+    names: HashSet<OsString>,
+    numbered: HashMap<u64, Vec<OsString>>,
+}
+
+#[cfg(not(target_os = "macos"))]
+type Entries = ();
+
+#[cfg(target_os = "macos")]
+fn entries(folder: &Path) -> Option<Entries> {
+    use std::os::unix::fs::DirEntryExt;
+
+    let mut found = Entries::default();
+    for entry in fs::read_dir(folder).ok()? {
+        let entry = entry.ok()?;
+        let numbered = found.numbered.entry(entry.ino()).or_default();
+        numbered.push(entry.file_name());
+        found.names.insert(entry.file_name());
+    }
+    Some(found)
+}
 
 /// The names under which `folder` holds the entry `name` opens. Inputs: the folder, the name
 /// and the folders already read. Output: the name itself when it is stored so or opens
@@ -127,33 +148,33 @@ type Folders = HashMap<PathBuf, Vec<(OsString, u64)>>;
 /// be read.
 #[cfg(target_os = "macos")]
 fn spellings(folder: &Path, name: &str, folders: &mut Folders) -> Option<Vec<String>> {
-    use std::os::unix::fs::{DirEntryExt, MetadataExt};
+    use std::os::unix::fs::MetadataExt;
 
+    if !folders.contains_key(folder) {
+        folders.insert(folder.to_path_buf(), entries(folder));
+    }
+    let read = folders.get(folder)?.as_ref();
+    if read.is_some_and(|read| read.names.contains(OsStr::new(name))) {
+        return Some(vec![name.to_owned()]);
+    }
     let opened = match fs::symlink_metadata(folder.join(name)) {
         Ok(opened) => opened,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
             return Some(vec![name.to_owned()]);
         }
         Err(_) => return None,
     };
-    if !folders.contains_key(folder) {
-        let entries = fs::read_dir(folder)
-            .ok()?
-            .map(|entry| entry.map(|entry| (entry.file_name(), entry.ino())))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        folders.insert(folder.to_path_buf(), entries);
-    }
-    let entries = folders.get(folder)?;
-    if entries.iter().any(|(other, _)| other == name) {
-        return Some(vec![name.to_owned()]);
-    }
-    let same = entries
+    read?
+        .numbered
+        .get(&opened.ino())?
         .iter()
-        .filter(|(_, number)| *number == opened.ino())
-        .map(|(other, _)| other.clone().into_string().ok())
-        .collect::<Option<Vec<_>>>()?;
-    (!same.is_empty()).then_some(same)
+        .map(|other| other.clone().into_string().ok())
+        .collect()
 }
 
 #[cfg(not(target_os = "macos"))]
