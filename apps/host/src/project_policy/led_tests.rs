@@ -174,6 +174,80 @@ fn a_junk_file_in_the_project_starts_the_agent_with_the_folders_read_only() {
 }
 
 #[test]
+fn a_command_git_runs_keeps_the_folder_it_names_read_only() {
+    for (key, value) in [
+        ("hook.x.command", "sh tools/x.sh"),
+        ("hook.x.command", "run --config=tools/x.sh"),
+        ("hook.x.command", "python3 -Itools"),
+        ("core.fsmonitor", "tools/x.sh"),
+    ] {
+        let folders = local(&["tools/x.sh"]);
+        git(&folders.project, &["config", key, value]);
+
+        let files = ["tools/x.sh", "data/x"];
+        assert_eq!(written(&folders, &files), [false, true], "{key} {value}");
+    }
+}
+
+#[test]
+fn a_switch_for_the_built_in_watcher_holds_nothing_back() {
+    for value in ["true", "FALSE"] {
+        let folders = local(&["data/x"]);
+        git(&folders.project, &["config", "core.fsmonitor", value]);
+
+        assert_eq!(held(&folders, &["data/x"]), (true, false), "{value}");
+    }
+}
+
+#[test]
+fn a_command_that_is_more_than_plain_words_writes_nothing() {
+    for value in ["cd tools && ./x.sh", "sh \"$HOME/x\"", "sh `which x`"] {
+        let folders = local(&["data/x"]);
+        git(&folders.project, &["config", "hook.x.command", value]);
+
+        assert_eq!(held(&folders, &["data/x"]), (false, true), "{value}");
+    }
+}
+
+#[test]
+fn a_hook_file_with_a_second_hard_link_writes_nothing() {
+    for hooks in [".git/hooks", "tracked/hooks"] {
+        let folders = local(&["data/x"]);
+        let project = &folders.project;
+        put(project, &format!("{hooks}/pre-commit"));
+        if hooks != ".git/hooks" {
+            git(project, &["config", "core.hooksPath", hooks]);
+            git(project, &["add", hooks]);
+        }
+        fs::hard_link(
+            project.join(hooks).join("pre-commit"),
+            project.join("data/again"),
+        )
+        .unwrap();
+
+        assert_eq!(held(&folders, &["data/x"]), (false, true), "{hooks}");
+    }
+}
+
+#[test]
+fn a_hooks_path_of_a_linked_worktree_outside_the_project_counts() {
+    let folders = local(&["tools/x"]);
+    let project = &folders.project;
+    git(project, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        project,
+        &["worktree", "add", "-q", "--detach", "../elsewhere"],
+    );
+    let tools = project.join("tools").display().to_string();
+    git(
+        &project.join("../elsewhere"),
+        &["config", "--worktree", "core.hooksPath", &tools],
+    );
+
+    assert_eq!(written(&folders, &["tools/x", "data/x"]), [false, true]);
+}
+
+#[test]
 fn a_repository_setting_git_cannot_read_leaves_every_shared_folder_read_only() {
     let folders = local(&["settings/x"]);
     let project = &folders.project;

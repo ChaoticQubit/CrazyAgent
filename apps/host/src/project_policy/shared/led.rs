@@ -21,6 +21,12 @@ const LINKS_MAX: usize = 40;
 
 const BARE_NAMES: [&str; 3] = ["head", "objects", "refs"];
 
+/// The most words of commands git runs that one search follows, each from every worktree.
+const WORDS_MAX: usize = 8192;
+
+/// The values of `core.fsmonitor` that name no program.
+const SWITCHES: [&str; 9] = ["", "true", "false", "yes", "no", "on", "off", "1", "0"];
+
 /// What one search has passed through and may still read.
 struct Search<'a> {
     root: &'a Path,
@@ -30,6 +36,7 @@ struct Search<'a> {
     entries: usize,
     repositories: usize,
     configs: usize,
+    words: usize,
     over: bool,
 }
 
@@ -38,13 +45,15 @@ struct Search<'a> {
 struct Named {
     hooks: Vec<String>,
     worktrees: Vec<String>,
+    commands: Vec<String>,
 }
 
-/// Every path the linked parts and hooks paths of the repositories in `root` pass through:
-/// the project's own, submodules and every other checkout or bare repository below it. Input:
-/// the project folder, canonical. Output: the paths, or `None` when the search cannot finish:
-/// a folder, link, repository file or config cannot be read, or the search passes its
-/// bounds.
+/// Every path the linked parts, hooks paths and configured commands of the repositories in
+/// `root` pass through: the project's own, submodules and every other checkout or bare
+/// repository below it. A command is read as words, never run. Input: the project folder,
+/// canonical. Output: the paths, or `None` when the search cannot finish: a folder, link,
+/// repository file or config cannot be read, a command or path cannot be followed, a hook
+/// file has a second hard link or the search passes its bounds.
 pub(crate) fn led_to(root: &Path) -> Option<Vec<PathBuf>> {
     let mut search = Search {
         root,
@@ -54,6 +63,7 @@ pub(crate) fn led_to(root: &Path) -> Option<Vec<PathBuf>> {
         entries: ENTRIES_MAX,
         repositories: REPOSITORIES_MAX,
         configs: CONFIGS_MAX,
+        words: WORDS_MAX,
         over: false,
     };
     while let Some(folder) = search.folders.pop() {
@@ -154,10 +164,10 @@ impl Search<'_> {
         };
         for folder in [git, &common] {
             self.links(folder)?;
-            for part in ["hooks", "info"] {
-                let part = self.resolve(folder, Path::new(part))?;
-                self.links(&part)?;
-            }
+            let hooks = self.resolve(folder, Path::new("hooks"))?;
+            self.hooks(&hooks)?;
+            let info = self.resolve(folder, Path::new("info"))?;
+            self.links(&info)?;
         }
         let modules = self.resolve(&common, Path::new("modules"))?;
         if self.modules.insert(modules.clone()) {
@@ -166,34 +176,69 @@ impl Search<'_> {
         let mut named = Named::default();
         self.settings(&common.join("config"), &mut named)?;
         self.settings(&git.join("config.worktree"), &mut named)?;
-        if named.hooks.is_empty() {
+        let records = records(&common)?;
+        for record in &records {
+            self.settings(&record.join("config.worktree"), &mut named)?;
+        }
+        if named.hooks.is_empty() && named.commands.is_empty() {
             return Some(());
         }
         let mut worktrees = vec![worktree.to_path_buf()];
         for path in &named.worktrees {
             worktrees.push(self.resolve(git, Path::new(path))?);
         }
-        worktrees.extend(self.linked_worktrees(&common)?);
+        worktrees.extend(self.linked_worktrees(&records)?);
         for path in &named.hooks {
             let path = expanded(path)?;
             for worktree in &worktrees {
                 let hooks = self.resolve(worktree, &path)?;
-                self.links(&hooks)?;
+                self.hooks(&hooks)?;
+            }
+        }
+        for command in &named.commands {
+            self.command(command, &worktrees)?;
+        }
+        Some(())
+    }
+
+    /// Follows every word of a command git would hand to a shell, from each worktree. Only
+    /// plain words are followed; quoting, variables and operators end the search.
+    fn command(&mut self, command: &str, worktrees: &[PathBuf]) -> Option<()> {
+        let plain = |c: char| c.is_alphanumeric() || " \t\n_./@%+=:,~-".contains(c);
+        if !command.chars().all(plain) {
+            return None;
+        }
+        for word in command.split_whitespace() {
+            let parts = word.split(['=', ':', ',']).filter(|part| *part != word);
+            let joined = word
+                .strip_prefix('-')
+                .and_then(|flag| flag.get(1..))
+                .filter(|_| !word.starts_with("--"));
+            for part in std::iter::once(word).chain(parts).chain(joined) {
+                if part.is_empty() {
+                    continue;
+                }
+                let path = expanded(part)?;
+                for worktree in worktrees {
+                    let Some(left) = self.words.checked_sub(1) else {
+                        self.over = true;
+                        return Some(());
+                    };
+                    self.words = left;
+                    let end = self.resolve(worktree, &path)?;
+                    if end.starts_with(self.root) || end.starts_with(worktree) {
+                        single(&end)?;
+                    }
+                }
             }
         }
         Some(())
     }
 
-    /// The folders of the linked worktrees a repository records.
-    fn linked_worktrees(&mut self, common: &Path) -> Option<Vec<PathBuf>> {
-        let records = match fs::read_dir(common.join("worktrees")) {
-            Ok(records) => records,
-            Err(error) if absent(&error) => return Some(Vec::new()),
-            Err(_) => return None,
-        };
+    /// The folders of the linked worktrees a repository's records name.
+    fn linked_worktrees(&mut self, records: &[PathBuf]) -> Option<Vec<PathBuf>> {
         let mut found = Vec::new();
         for record in records {
-            let record = record.ok()?.path();
             if let Some(path) = pointer(&record.join("gitdir"), "")? {
                 let file = record.join(path);
                 found.push(self.resolve(Path::new("/"), file.parent()?)?);
@@ -206,17 +251,17 @@ impl Search<'_> {
     fn settings(&mut self, config: &Path, named: &mut Named) -> Option<()> {
         let mut files = VecDeque::from([config.to_path_buf()]);
         while let Some(file) = files.pop_front() {
-            let Some(left) = self.configs.checked_sub(1) else {
-                self.over = true;
-                return Some(());
-            };
-            self.configs = left;
             let read = self.resolve(Path::new("/"), &file)?;
             match fs::metadata(&read) {
                 Ok(found) if found.is_file() => {}
                 Err(error) if absent(&error) => continue,
                 _ => return None,
             }
+            let Some(left) = self.configs.checked_sub(1) else {
+                self.over = true;
+                return Some(());
+            };
+            self.configs = left;
             let arguments = [
                 "config",
                 "--file",
@@ -235,10 +280,34 @@ impl Search<'_> {
                     named.hooks.push(value.to_owned());
                 } else if key == "core.worktree" {
                     named.worktrees.push(value.to_owned());
+                } else if (key == "core.fsmonitor"
+                    && !SWITCHES.contains(&value.to_ascii_lowercase().as_str()))
+                    || (key.starts_with("hook.") && key.ends_with(".command"))
+                {
+                    named.commands.push(value.to_owned());
                 } else if included {
                     files.push_back(file.parent()?.join(expanded(value)?));
                 }
             }
+        }
+        Some(())
+    }
+
+    /// Follows every link in a hooks folder, and ends the search at a hook file with a
+    /// second hard link, which another path could write.
+    fn hooks(&mut self, folder: &Path) -> Option<()> {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(error) if absent(&error) => return Some(()),
+            Err(_) => return None,
+        };
+        for entry in entries {
+            let entry = entry.ok()?;
+            let mut file = entry.path();
+            if entry.file_type().ok()?.is_symlink() {
+                file = self.resolve(folder, Path::new(&entry.file_name()))?;
+            }
+            single(&file)?;
         }
         Some(())
     }
@@ -301,6 +370,37 @@ impl Search<'_> {
         }
         Some(at)
     }
+}
+
+/// The folders in a repository that record its linked worktrees.
+fn records(common: &Path) -> Option<Vec<PathBuf>> {
+    let records = match fs::read_dir(common.join("worktrees")) {
+        Ok(records) => records,
+        Err(error) if absent(&error) => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    records.map(|record| Some(record.ok()?.path())).collect()
+}
+
+/// Passes a path that is no file with a second hard link. Output: `None` for such a file, or
+/// when the path cannot be read.
+fn single(path: &Path) -> Option<()> {
+    match fs::metadata(path) {
+        Ok(found) => (!found.is_file() || links_of(&found) == 1).then_some(()),
+        Err(error) if absent(&error) => Some(()),
+        Err(_) => None,
+    }
+}
+
+#[cfg(unix)]
+fn links_of(found: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::nlink(found)
+}
+
+/// Off unix no launch writes a shared folder.
+#[cfg(not(unix))]
+fn links_of(_: &fs::Metadata) -> u64 {
+    1
 }
 
 /// A path as git's config names it, `~/` standing for the home folder. Input: the value.
