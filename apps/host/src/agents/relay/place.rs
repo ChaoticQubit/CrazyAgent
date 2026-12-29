@@ -2,7 +2,7 @@ use kernel_sandbox::grants::reserved_port;
 use kernel_sandbox::model_proxy::public_address;
 use kernel_security::net::{Query, pinned, target};
 use std::io::{self, ErrorKind};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::{Duration, Instant};
 use url::{Host, Url};
 
@@ -56,19 +56,35 @@ fn saved_number_allowed(address: IpAddr) -> bool {
     public_address(address) || (private && !kernel_common::net::metadata_address(address))
 }
 
+/// Whether a saved address writes its numbered IPv4 host as four decimal parts, so the
+/// number reached is the one that is read.
+fn written_plainly(saved: &str, address: Ipv4Addr) -> bool {
+    let after = saved.split_once("://").map_or("", |(_, rest)| rest);
+    let host = after.split(['/', '?', '#', ':']).next();
+    host == Some(address.to_string().as_str())
+}
+
 impl Place {
     /// Reads a saved address. Output: it, or none for one no key may be sent to: neither
     /// https nor http to this computer, with a user, password or fragment, on a port of this
     /// computer or of a private network that is kept from agents, a number that is neither
-    /// public nor private, or a name with a dot at its end.
+    /// public nor private, an IPv4 number not written as four decimal parts, an IPv6 number
+    /// that stands for an IPv4 one, or a name with a dot at its end.
     pub(super) fn of(saved: &str) -> Option<Self> {
         let found = target(saved, Query::Allowed).ok()?;
         let port = found.url.port_or_known_default()?;
         let number = match found.url.host()? {
             Host::Domain(name) if name.ends_with('.') => return None,
             Host::Domain(_) => None,
+            Host::Ipv4(ip) if !written_plainly(saved, ip) => return None,
             Host::Ipv4(ip) => Some(IpAddr::V4(ip)),
-            Host::Ipv6(ip) => Some(IpAddr::V6(ip)),
+            Host::Ipv6(ip) => {
+                let own = ip.is_loopback() || ip.is_unique_local();
+                if !own && ip.segments()[0] & 0xe000 != 0x2000 {
+                    return None;
+                }
+                Some(IpAddr::V6(ip))
+            }
         };
         let allowed = found.loopback || number.is_none_or(saved_number_allowed);
         let near = found.loopback || number.is_some_and(|ip| !public_address(ip));
@@ -95,7 +111,7 @@ impl Place {
         let port = self.0.port_or_known_default();
         let port = port.expect("a saved address has a port");
         if self.0.host_str() == Some("localhost") {
-            return Ok(Some(format!("localhost:{port}:127.0.0.1,[::1]")));
+            return Ok(Some(format!("localhost:{port}:127.0.0.1")));
         }
         let refused = || io::Error::from(ErrorKind::PermissionDenied);
         if matches!(self.0.host(), Some(Host::Ipv4(_) | Host::Ipv6(_))) {
