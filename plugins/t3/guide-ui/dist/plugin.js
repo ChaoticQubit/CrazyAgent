@@ -2920,13 +2920,18 @@ function form(offered                        )       {
 
 const card = (...kids                 )       => el({ kind: "card", action: null }, stack(...kids));
 
+async function hasAgent(host      , project        )                   {
+  const [live, ended] = [await agentList(host, project, 0), await finished(host, project, 0)];
+  return !live.ok || !ended.ok || live.value.items.length + ended.value.items.length > 0;
+}
+
 async function offer(host      )                {
   if (flow.step === "form") {
     const read = await pools(host);
     return card(form(read.ok ? read.value.pools.filter((pool) => actionable(pool.id)) : null));
   }
   const project = await demoProject(host);
-  if (project !== null) {
+  if (project !== null && (flow.step === "started" || await hasAgent(host, project))) {
     const words = flow.step === "started" ? "The demo's agent is running." : "Your demo project is ready.";
     return card(heading("Try the demo"), text(`${words} Open it to follow the guide.`, "muted"),
       row(button("Open the demo", `go:project:agents:${project}`)));
@@ -2965,7 +2970,7 @@ async function startAgent(host      , project        , pool        , desktop    
 async function create(host      , pool        , desktop         )                {
   let at       = { ...flow, note: "" };
   const stop = (why        )       => ({ ...at, step: "form", note: why });
-  if (!at.made) {
+  if (!at.made && await demoProject(host) === null) {
     const folder = await host.call("owner.new_demo_folder", {});
     if (!("ok" in folder)) return stop(refused(folder.refused, "Couldn't make the demo's folder."));
     at = { ...at, made: true };
@@ -3100,7 +3105,7 @@ const { demoAct, guidePage, offer } = __m13;
 const { card, progress } = __m14;
 
 const KINDS = ["projects.ProjectsChanged"];
-const OFFER_KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
+const OFFER_KINDS = ["projects.ProjectsChanged", "model.ModelChanged", "agent_desk.AgentsChanged"];
 const DEMO_KINDS = ["agent_desk.AgentsChanged", "questions.QuestionSettled"];
 
 let note = "";

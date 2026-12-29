@@ -87,6 +87,13 @@ function form(offered: readonly Pool[] | null): Tree {
 
 const card = (...kids: readonly Tree[]): Tree => el({ kind: "card", action: null }, stack(...kids));
 
+/** Whether the project has had an agent. A list that can't be read counts as one, so no
+ * second agent is offered blind. */
+async function hasAgent(host: Host, project: string): Promise<boolean> {
+  const [live, ended] = [await agentList(host, project, 0), await finished(host, project, 0)];
+  return !live.ok || !ended.ok || live.value.items.length + ended.value.items.length > 0;
+}
+
 /** The demo's card on Home: the offer, the form that makes the demo, or the way into it.
  * Input: the bound host. Output: the card. */
 export async function offer(host: Host): Promise<Tree> {
@@ -95,7 +102,7 @@ export async function offer(host: Host): Promise<Tree> {
     return card(form(read.ok ? read.value.pools.filter((pool) => actionable(pool.id)) : null));
   }
   const project = await demoProject(host);
-  if (project !== null) {
+  if (project !== null && (flow.step === "started" || await hasAgent(host, project))) {
     const words = flow.step === "started" ? "The demo's agent is running." : "Your demo project is ready.";
     return card(heading("Try the demo"), text(`${words} Open it to follow the guide.`, "muted"),
       row(button("Open the demo", `go:project:agents:${project}`)));
@@ -134,7 +141,7 @@ async function startAgent(host: Host, project: string, pool: string, desktop: bo
 async function create(host: Host, pool: string, desktop: boolean): Promise<Flow> {
   let at: Flow = { ...flow, note: "" };
   const stop = (why: string): Flow => ({ ...at, step: "form", note: why });
-  if (!at.made) {
+  if (!at.made && await demoProject(host) === null) {
     const folder = await host.call("owner.new_demo_folder", {});
     if (!("ok" in folder)) return stop(refused(folder.refused, "Couldn't make the demo's folder."));
     at = { ...at, made: true };

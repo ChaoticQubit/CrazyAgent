@@ -93,3 +93,13 @@ test("the guide shows on the demo project only and ticks what happened", async (
   assert.equal(texts(page).filter((one) => one === "Done").length, 1);
   assert.ok(!texts(await draw({ page: "demo", target: { kind: "project", id: "other" } })).includes("Demo guide"));
 });
+
+test("a demo project with no agent yet is finished from Home without a second folder", async () => {
+  const none = ok({ items: [], more: false });
+  const { plugin, draw, writes } = await open({ projects: [DEMO], fixtures: { "agent_desk.list": none, "agent_desk.finished": none } });
+  assert.deepEqual(actions(await draw()), ["demo:open"]);
+  await plugin.act("demo:open");
+  await plugin.act("demo:create", { "demo-pool": "pool-1" });
+  assert.ok(!writes().includes("owner.new_demo_folder"));
+  assert.equal(writes().at(-1), "agent_desk.open");
+});

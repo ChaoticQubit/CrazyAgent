@@ -8,7 +8,7 @@ import { demoAct, guidePage, offer } from "./demo.ts";
 import { card, progress } from "./steps.ts";
 
 const KINDS = ["projects.ProjectsChanged"];
-const OFFER_KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
+const OFFER_KINDS = ["projects.ProjectsChanged", "model.ModelChanged", "agent_desk.AgentsChanged"];
 const DEMO_KINDS = ["agent_desk.AgentsChanged", "questions.QuestionSettled"];
 
 let note = "";
