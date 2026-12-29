@@ -85,6 +85,8 @@ pub mod sdk_update;
 /// The SDK providers the kernel security crate backs: the secrets capabilities over the
 /// OS store, and `Absent`, which fails every call without opening anything.
 pub mod security_caps;
+/// The words `crazyagent service` runs.
+pub mod service_words;
 /// The flag that says the host serves, the fence of its writes and its production log.
 pub mod serving;
 /// The host's client sessions: single-use tokens, open sessions and the `after` poll over the

@@ -1,3 +1,4 @@
+use crate::service_words::{self, SERVICE_COMMAND};
 use background::BACKGROUND;
 use std::ffi::OsString;
 use std::future::Future;
@@ -76,7 +77,8 @@ const ROOT_MISMATCH: &str = "host_service_root_mismatch";
 
 /// Runs the host daemon's start sequence.
 ///
-/// The help form, then the layout of this process's environment, this state root's
+/// A first argument of [`SERVICE_COMMAND`] is a word about the login service: it is answered
+/// by [`service_words::run`] and starts no host. Else the help form, then the layout of this process's environment, this state root's
 /// single-instance lock, the host folders, the layout and data root every later call reads,
 /// the leftover runs of an earlier host, the host tick, whose first job is the periodic
 /// prune of plugin events, and the accept loop on the endpoint, which an accept failure ends,
@@ -92,6 +94,11 @@ const ROOT_MISMATCH: &str = "host_service_root_mismatch";
 /// [`kernel_processes::finding::record_engine_root`]).
 pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     let args: Vec<OsString> = args.collect();
+    if let Some((first, words)) = args.split_first()
+        && first == SERVICE_COMMAND
+    {
+        return service_words::run(words);
+    }
     let background = args.len() == 1 && args[0] == BACKGROUND;
     let (service_root, stop_with_stdin) = match args.as_slice() {
         [] => (None, false),

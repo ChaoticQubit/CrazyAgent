@@ -142,7 +142,7 @@ fn the_terminal_command_links_the_app_beside_the_host_and_keeps_the_owners_file(
     let app = root.join("app");
     std::fs::create_dir(&app).unwrap();
     std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o700)).unwrap();
-    for name in ["crazyagent-host", "crazyagent-tui"] {
+    for name in ["crazyagent-host", "crazyagent"] {
         std::fs::write(app.join(name), "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(app.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -159,10 +159,7 @@ fn the_terminal_command_links_the_app_beside_the_host_and_keeps_the_owners_file(
         made,
         home.join(".local/bin/crazyagent").display().to_string()
     );
-    assert_eq!(
-        std::fs::read_link(&made).unwrap(),
-        app.join("crazyagent-tui")
-    );
+    assert_eq!(std::fs::read_link(&made).unwrap(), app.join("crazyagent"));
     assert_eq!(
         link(&home, Some("/tmp/mount".into())),
         Err(failed("update_link_cli_unserved"))
