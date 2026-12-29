@@ -57,13 +57,19 @@ fn window_use(
     override_ms: Option<i64>,
     now_ms: i64,
 ) -> Option<WindowUse> {
-    let observed = observed?;
-    assert!((0.0..=100.0).contains(&observed.used_percent));
-    let resets_at_ms = override_ms.or(observed.resets_at_ms);
-    let current = resets_at_ms.is_none_or(|at| at > now_ms);
+    let order::Window {
+        used_percent,
+        resets_at_ms,
+    } = observed?;
+    assert!((0.0..=100.0).contains(&used_percent));
+    let reset = override_ms.or(resets_at_ms);
+    let percent = match reset {
+        Some(at) if at <= now_ms => None,
+        _ => Some((used_percent + 1e-9) as u16),
+    };
     Some(WindowUse {
-        percent: current.then_some((observed.used_percent + 1e-9) as u16),
-        resets_at_ms: resets_at_ms.map(|at| at as u64),
+        percent,
+        resets_at_ms: reset.map(|at| at as u64),
     })
 }
 
@@ -514,3 +520,24 @@ impl Serve for Model {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{order::Window, window_use};
+
+    #[test]
+    fn a_passed_reset_takes_the_share_but_keeps_the_time() {
+        let read = |override_ms, now| {
+            let window = Window {
+                used_percent: 41.999_999_999_9,
+                resets_at_ms: Some(50),
+            };
+            let shown = window_use(Some(window), override_ms, now).unwrap();
+            (shown.percent, shown.resets_at_ms)
+        };
+        assert!(window_use(None, Some(1), 0).is_none());
+        assert_eq!(read(None, 49), (Some(42), Some(50)));
+        assert_eq!(read(None, 50), (None, Some(50)));
+        assert_eq!(read(Some(90), 50), (Some(42), Some(90)));
+    }
+}

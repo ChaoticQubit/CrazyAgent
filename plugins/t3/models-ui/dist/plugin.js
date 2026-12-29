@@ -2016,13 +2016,12 @@ const planOf = (view              , account        )              =>
   view.accounts.find((plan) => plan.account === account) ?? { account, rank: null, reserve_percent: 0, pin: null };
 
 function planLine(plan             )         {
-  if (plan.pin === "never_use") return "Never used";
-  const parts = [
-    plan.rank === null ? "No rank" : `Rank ${plan.rank}`,
-    plan.reserve_percent === 0 ? "used to 100%" : `keeps ${plan.reserve_percent}% of its week`,
-  ];
-  if (plan.pin === "use_last") parts.push("used last");
-  return parts.join(", ");
+  const { pin, rank, reserve_percent: kept } = plan;
+  if (pin === "never_use") return "Never used";
+  const place = rank === null ? "No rank" : `Rank ${rank}`;
+  const week = kept === 0 ? "used to 100%" : `keeps ${kept}% of its week`;
+  const last = pin === "use_last" ? ", used last" : "";
+  return `${place}, ${week}${last}`;
 }
 
 const atText = (ms        )         => {

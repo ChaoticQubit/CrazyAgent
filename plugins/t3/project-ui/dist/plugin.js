@@ -2772,24 +2772,31 @@ function statusChip(question          )                                         
 }
 
 function ago(at        , now        )         {
-  const minutes = Math.floor((now - at) / 60_000);
-  if (minutes < 1) return "Just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return days === 1 ? "Yesterday" : `${days} days ago`;
+  const elapsed = now - at;
+  const whole = (unit        )         => Math.floor(elapsed / unit);
+  const days = whole(86_400_000);
+  if (days > 1) return `${days} days ago`;
+  if (days === 1) return "Yesterday";
+  if (whole(3_600_000) > 0) return `${whole(3_600_000)} h ago`;
+  return whole(60_000) > 0 ? `${whole(60_000)} min ago` : "Just now";
 }
 
 function settledNote(kind                          , asker        )         {
-  const [source] = asker.split(":");
-  if (source === "terminal" && kind === "dismissed") return "Dismissed. Nothing is sent to the agent's terminal.";
+  const source = asker.split(":", 1)[0];
+  const asked = {
+    answered: "Answered. The agent that asked gets your answer once.",
+    dismissed: "Dismissed. The agent that asked is told once.",
+  };
   if (source === "engine") {
-    return kind === "answered"
-      ? "Answered. The project's master gets your answer once, if its conversation has room."
-      : "Dismissed. The project's master is told once, if its conversation has room.";
+    return {
+      answered: "Answered. The project's master gets your answer once, if its conversation has room.",
+      dismissed: "Dismissed. The project's master is told once, if its conversation has room.",
+    }[kind];
   }
-  return kind === "answered" ? "Answered. The agent that asked gets your answer once." : "Dismissed. The agent that asked is told once.";
+  if (source === "terminal") {
+    return { ...asked, dismissed: "Dismissed. Nothing is sent to the agent's terminal." }[kind];
+  }
+  return asked[kind];
 }
 
 const REFUSALS                                   = {

@@ -60,10 +60,10 @@ fn with_parameters<'a>(kind: &str, fields: impl IntoIterator<Item = (&'a str, Js
 }
 
 fn sendable(checks: &[String]) -> bool {
-    checks.len() <= CHECKS_MAX
-        && checks.iter().all(|check| {
-            (1..=CHECK_BYTES_MAX).contains(&check.len()) && !check.chars().any(char::is_control)
-        })
+    let refused = |check: &String| {
+        check.is_empty() || check.len() > CHECK_BYTES_MAX || check.contains(char::is_control)
+    };
+    checks.len() <= CHECKS_MAX && !checks.iter().any(refused)
 }
 
 /// The ruleset of the app as GitHub holds it now, with the rule put into it: the bypass list,
@@ -332,5 +332,25 @@ impl Pass<'_> {
                 .field(RESOLUTION)?
                 .as_bool()
         }))
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{CHECK_BYTES_MAX, CHECKS_MAX, sendable};
+    use alloc::string::String;
+    use alloc::vec;
+
+    #[test]
+    fn checks_are_sent_only_when_each_and_their_count_are_within_bounds() {
+        let one = |name: &str| sendable(&[String::from(name)]);
+        assert!(sendable(&[]));
+        assert!(one("ci / test é"));
+        assert!(one(&"a".repeat(CHECK_BYTES_MAX)));
+        assert!(!one(&"a".repeat(CHECK_BYTES_MAX + 1)));
+        assert!(!one(""));
+        assert!(!one("a\n"));
+        assert!(sendable(&vec![String::from("a"); CHECKS_MAX]));
+        assert!(!sendable(&vec![String::from("a"); CHECKS_MAX + 1]));
     }
 }

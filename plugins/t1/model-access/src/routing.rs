@@ -332,15 +332,20 @@ fn candidate_order<'a, I: Ord>(request: &Request<'a, I>, policy: &Policy<'a, I>)
     if let Some(required) = request.required {
         return vec![required];
     }
-    let mut candidates: Vec<&I> = request.preferred.into_iter().collect();
-    for profile in policy.preference_order.iter().chain(policy.allowed.iter()) {
-        if !candidates.contains(&profile) {
-            candidates.push(profile);
-        }
-    }
-    if !policy.fallback_allowed {
-        candidates.truncate(1);
-    }
+    let mut seen = BTreeSet::new();
+    let wanted = if policy.fallback_allowed {
+        usize::MAX
+    } else {
+        1
+    };
+    let candidates: Vec<&I> = request
+        .preferred
+        .into_iter()
+        .chain(policy.preference_order)
+        .chain(policy.allowed)
+        .filter(|profile| seen.insert(*profile))
+        .take(wanted)
+        .collect();
     assert!(candidates.len() <= 129);
     candidates
 }
@@ -349,13 +354,19 @@ fn candidate_order<'a, I: Ord>(request: &Request<'a, I>, policy: &Policy<'a, I>)
 /// higher weight first under strict priority, then the earlier revision, then the project
 /// id. Inputs: the two projects and the policy. Output: their order.
 pub fn queue_order(a: &QueueKey<'_>, b: &QueueKey<'_>, scheduling: Scheduling) -> Ordering {
-    let rank = match scheduling {
-        Scheduling::FairShare => (u128::from(a.allocated_slots) * u128::from(b.priority_weight))
-            .cmp(&(u128::from(b.allocated_slots) * u128::from(a.priority_weight))),
-        Scheduling::StrictPriority => b.priority_weight.cmp(&a.priority_weight),
+    let crossed = |one: &QueueKey<'_>, other: &QueueKey<'_>| {
+        u128::from(one.allocated_slots) * u128::from(other.priority_weight)
     };
-    rank.then(a.queued_revision.cmp(&b.queued_revision))
-        .then(a.project.cmp(b.project))
+    let standing = |key: &QueueKey<'_>, other: &QueueKey<'_>| {
+        let turn = match scheduling {
+            Scheduling::FairShare => (crossed(key, other), 0),
+            Scheduling::StrictPriority => (0, u16::MAX - key.priority_weight),
+        };
+        (turn, key.queued_revision)
+    };
+    standing(a, b)
+        .cmp(&standing(b, a))
+        .then_with(|| a.project.cmp(b.project))
 }
 
 #[cfg(test)]

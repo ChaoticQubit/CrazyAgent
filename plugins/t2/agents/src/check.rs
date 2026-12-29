@@ -18,11 +18,9 @@ fn refuse(held: bool, code: &str) -> Result<(), Refusal> {
 }
 
 fn word(value: &str, max: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    let strange =
+        value.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    strange.is_empty() && (1..=max).contains(&value.len())
 }
 
 fn prose(value: &str, max: usize) -> bool {
@@ -121,4 +119,17 @@ pub fn tree(id: &str) -> Result<(), Refusal> {
         (40..=ID_BYTES_MAX).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "agents_changes_moved",
     )
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::word;
+
+    #[test]
+    fn a_word_is_ascii_within_the_bytes_given() {
+        assert!(word("aZ9-_", 5));
+        for value in ["", "abcdef", "a.b", "a b", "é"] {
+            assert!(!word(value, 5), "{value:?}");
+        }
+    }
 }

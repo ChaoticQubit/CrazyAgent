@@ -693,11 +693,8 @@ fn poll(kernel: &mut dyn Kernel) -> Result<Learned, Learned> {
 }
 
 fn scope(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= SCOPE_BYTES_MAX
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || matches!(byte, b':' | b'_'))
+    let strange = word.trim_start_matches(|c: char| c.is_ascii_lowercase() || ":_".contains(c));
+    matches!((word.len(), strange), (1..=SCOPE_BYTES_MAX, ""))
 }
 
 /// Asks GitHub whose the kept token is, then deletes the device code, which has served.
@@ -877,3 +874,18 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{SCOPE_BYTES_MAX, scope};
+
+    #[test]
+    fn a_scope_is_lowercase_colons_and_underscores() {
+        assert!(scope("read:org_x"));
+        assert!(scope(&"a".repeat(SCOPE_BYTES_MAX)));
+        assert!(!scope(&"a".repeat(SCOPE_BYTES_MAX + 1)));
+        for word in ["", "A", "a1", "a b", "a-b", "é"] {
+            assert!(!scope(word), "{word:?}");
+        }
+    }
+}

@@ -174,14 +174,10 @@ pub(crate) fn is_fan_out_child(graph: &Graph, index: u8) -> bool {
 /// Whether a name is 1 to [`NAME_BYTES_MAX`] bytes of ASCII letters, digits, `-`, `_` and
 /// `.`. Input: the name. Output: Ok, or `workflow_name_bounds`.
 fn name_fits(name: &str) -> Result<(), &'static str> {
-    let fits = (1..=NAME_BYTES_MAX).contains(&name.len())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
-    if fits {
-        Ok(())
-    } else {
-        Err("workflow_name_bounds")
+    let strange = name.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    match (name.len(), strange) {
+        (1..=NAME_BYTES_MAX, "") => Ok(()),
+        _ => Err("workflow_name_bounds"),
     }
 }
 
@@ -412,4 +408,21 @@ fn reaching_end(graph: &Graph) -> u64 {
         }
     }
     unreachable!("each pass adds a block or stops, so the passes stay within the blocks")
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{NAME_BYTES_MAX, name_fits};
+
+    #[test]
+    fn a_name_is_ascii_within_its_bytes() {
+        let longest = "a".repeat(NAME_BYTES_MAX);
+        for name in ["a", "A-9_.", longest.as_str()] {
+            assert_eq!(name_fits(name), Ok(()), "{name:?}");
+        }
+        let over = "a".repeat(NAME_BYTES_MAX + 1);
+        for name in ["", "a b", "a/b", "é", "a\n", over.as_str()] {
+            assert_eq!(name_fits(name), Err("workflow_name_bounds"), "{name:?}");
+        }
+    }
 }

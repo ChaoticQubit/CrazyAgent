@@ -37,9 +37,10 @@ pub enum Next<'a> {
 }
 
 /// Where a layout walk stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 enum State {
     Wants(String),
+    #[default]
     Clear,
     Refused(&'static str),
 }
@@ -48,7 +49,7 @@ enum State {
 /// tree holds a bare-repository layout there in any spelling the volume folds together.
 /// It names each folder listing it needs; the caller lists it with `TreeFolder` and feeds
 /// it back, so the rule stays free of git.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Layout {
     folders: Vec<Vec<String>>,
     listed: BTreeMap<String, Vec<(String, bool)>>,
@@ -71,36 +72,24 @@ impl Layout {
         let mut folders = BTreeSet::new();
         for path in paths {
             let path = std::str::from_utf8(path).map_err(|_| LISTING_INVALID)?;
-            let names: Vec<&str> = path.split('/').collect();
-            for (at, name) in names.iter().enumerate() {
+            let starts = std::iter::once(0).chain(path.match_indices('/').map(|(at, _)| at + 1));
+            for (start, name) in starts.zip(path.split('/')) {
                 if ascii_fold(name).is_some_and(|folded| LAYOUT_NAMES.contains(&folded.as_str())) {
-                    folders.insert(names[..at].join("/"));
+                    folders.insert(&path[..start.saturating_sub(1)]);
                 }
             }
             if folders.len() > LAYOUT_FOLDERS_MAX {
                 return Err(TOO_LARGE);
             }
         }
+        let split = |folder: &str| {
+            let parts = folder.split('/').filter(|part| !part.is_empty());
+            parts.map(str::to_owned).collect()
+        };
         let mut layout = Layout {
-            folders: folders
-                .iter()
-                .map(|folder| {
-                    folder
-                        .split('/')
-                        .filter(|part| !part.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .collect(),
-            listed: BTreeMap::new(),
-            bytes: 0,
-            at: 0,
-            part: 0,
+            folders: folders.into_iter().map(split).collect(),
             spellings: vec![String::new()],
-            walked: 0,
-            found: Vec::new(),
-            entries: BTreeSet::new(),
-            state: State::Clear,
+            ..Layout::default()
         };
         layout.advance();
         Ok(layout)
@@ -151,9 +140,9 @@ impl Layout {
         }
     }
 
-    /// Walks on from the listings at hand until one is missing or the answer is known, as
-    /// 2.4.4's `repository_layout` walks: each folder part keeps the folder entries that
-    /// may name it in every spelling so far, then the entries of every spelling decide.
+    /// Walks on from the listings at hand until one is missing or the answer is known: each
+    /// folder part keeps the folder entries that may name it in every spelling so far, then
+    /// the entries of every spelling decide.
     fn advance(&mut self) {
         loop {
             let Some(parts) = self.folders.get(self.at) else {
@@ -216,9 +205,9 @@ impl Layout {
 /// folder beside a `commondir`, or beside both `objects` and `refs` of any type. Input:
 /// the entries. Output: the answer.
 fn bare(entries: &BTreeSet<(String, bool)>) -> bool {
-    let has = |name: &str| entries.iter().any(|(entry, _)| entry == name);
-    entries.contains(&("head".to_owned(), true))
-        && (has("commondir") || (has("objects") && has("refs")))
+    let names: BTreeSet<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    let store = names.contains("objects") && names.contains("refs");
+    entries.contains(&("head".to_owned(), true)) && (store || names.contains("commondir"))
 }
 
 /// The NUL-ended records of a listing: empty for empty input, else every record non-empty
@@ -437,6 +426,37 @@ pub fn links_inside(
     Ok(())
 }
 
+/// Resolves a link's target by name from the link's folder. Inputs: the link path, its
+/// target and a check asked about the walk each time a name is added to it. Output: the
+/// parts the target ends at, or none when it is absolute, holds a NUL, climbs above the
+/// tree or the check refuses a step.
+fn follow<'a>(
+    path: &'a str,
+    target: &'a str,
+    refused: impl Fn(&[&str]) -> bool,
+) -> Option<Vec<&'a str>> {
+    if target.starts_with('/') || target.contains('\0') {
+        return None;
+    }
+    let mut walk: Vec<&str> = path.split('/').collect();
+    walk.pop();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                walk.pop()?;
+            }
+            name => {
+                walk.push(name);
+                if refused(&walk) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(walk)
+}
+
 /// Tells whether one changed link stays inside under [`links_inside`]'s rule; a target
 /// holding a NUL never does, since the installed link would stop at it. Inputs: its path,
 /// its target, the agents' folder parts, every link path in ASCII lower case and those of
@@ -451,50 +471,34 @@ fn fresh_inside(
     let Some(Ok(target)) = target.map(std::str::from_utf8) else {
         return false;
     };
-    if target.is_empty() || target.starts_with('/') || target.contains('\0') {
-        return false;
-    }
-    let mut walk: Vec<&str> = path.split('/').collect();
-    walk.pop();
-    let link = |walk: &[&str]| {
+    let is_link = |walk: &[&str]| {
         links.contains(&walk.join("/").to_ascii_lowercase())
             || folded.iter().any(|name| folds_onto(name, walk))
     };
-    if (1..=walk.len()).any(|end| link(&walk[..end])) {
+    let mut downward = target
+        .split('/')
+        .skip_while(|part| matches!(*part, "" | "." | ".."));
+    if target.is_empty() || !downward.all(|part| part != ".." && part.is_ascii()) {
         return false;
     }
-    let mut named = false;
-    for part in target.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if named => return false,
-            ".." => {
-                if walk.pop().is_none() {
-                    return false;
-                }
-            }
-            name if !name.is_ascii() => return false,
-            name => {
-                walk.push(name);
-                named = true;
-                if link(&walk) {
-                    return false;
-                }
-            }
-        }
-    }
-    !entered(&walk, agents) && !walk.iter().any(|part| part.eq_ignore_ascii_case(".git"))
+    let behind_a_link = path
+        .match_indices('/')
+        .any(|(at, _)| is_link(&path[..at].split('/').collect::<Vec<_>>()));
+    !behind_a_link
+        && follow(path, target, is_link).is_some_and(|end| {
+            !entered(&end, agents) && !end.iter().any(|part| part.eq_ignore_ascii_case(".git"))
+        })
 }
 
 /// Tells whether a walk may name a link path on a volume that folds names: every part of
 /// the one may name the same entry as the matching part of the other. Inputs: the link
 /// path and the walk's parts. Output: true when it may.
 fn folds_onto(link: &str, walk: &[&str]) -> bool {
-    link.split('/').count() == walk.len()
-        && link
-            .split('/')
-            .zip(walk)
-            .all(|(part, step)| same_name(part, step))
+    let mut parts = link.split('/');
+    let every = walk
+        .iter()
+        .all(|step| parts.next().is_some_and(|part| same_name(part, step)));
+    every && parts.next().is_none()
 }
 
 /// Tells whether a walk starts with the agents' folder; never for an empty one. A
@@ -502,18 +506,14 @@ fn folds_onto(link: &str, walk: &[&str]) -> bool {
 /// an ASCII name. Inputs: the walk's parts and the agents' folder parts. Output: true
 /// when it enters.
 fn entered(walk: &[&str], agents: &[&str]) -> bool {
-    if agents.is_empty() {
-        return false;
+    let apart = walk
+        .iter()
+        .zip(agents)
+        .find(|(part, agent)| !part.eq_ignore_ascii_case(agent));
+    match apart {
+        Some((part, _)) => !part.is_ascii(),
+        None => !agents.is_empty() && walk.len() >= agents.len(),
     }
-    for (part, agent) in walk.iter().zip(agents) {
-        if !part.is_ascii() {
-            return true;
-        }
-        if !part.eq_ignore_ascii_case(agent) {
-            return false;
-        }
-    }
-    walk.len() >= agents.len()
 }
 
 /// Tells whether another link of the tree, resolved by name from its folder, passes
@@ -523,34 +523,12 @@ fn entered(walk: &[&str], agents: &[&str]) -> bool {
 /// its path, its target and the changed link paths in ASCII lower case. Output: true
 /// when it does.
 fn passes_through(path: &str, target: &[u8], fresh: &BTreeSet<String>) -> bool {
-    let Ok(target) = std::str::from_utf8(target) else {
-        return true;
+    let changed = |walk: &[&str]| {
+        let unsure = walk.iter().any(|step| !step.is_ascii());
+        let exact = walk.join("/").to_ascii_lowercase();
+        fresh.contains(&exact) || (unsure && fresh.iter().any(|link| folds_onto(link, walk)))
     };
-    if target.starts_with('/') || target.contains('\0') {
-        return true;
-    }
-    let mut walk: Vec<&str> = path.split('/').collect();
-    walk.pop();
-    for part in target.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if walk.pop().is_none() {
-                    return true;
-                }
-            }
-            name => {
-                walk.push(name);
-                if fresh.contains(&walk.join("/").to_ascii_lowercase())
-                    || (!walk.iter().all(|step| step.is_ascii())
-                        && fresh.iter().any(|link| folds_onto(link, &walk)))
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    std::str::from_utf8(target).map_or(true, |target| follow(path, target, changed).is_none())
 }
 
 #[cfg(test)]

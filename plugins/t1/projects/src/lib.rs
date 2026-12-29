@@ -150,10 +150,8 @@ pub fn end_move(host: &dyn sdk::Host, finish: bool) -> Result<(), Refusal> {
 /// Whether `name` is one plain folder name: not empty, at most 255 bytes, no separator,
 /// NUL or drive colon, and not hidden or a dot entry. Input: the name. Output: the answer.
 fn plain(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 255
-        && !name.starts_with('.')
-        && !name.contains(['/', '\\', '\0', ':'])
+    let visible = !matches!(name.chars().next(), None | Some('.'));
+    visible && name.len() <= 255 && name.find(['/', '\\', '\0', ':']).is_none()
 }
 
 /// The projects plugin's server for `projects.*`: it holds no state; every call goes
@@ -478,5 +476,20 @@ impl Serve for Projects {
         settings: RefreshSettings,
     ) -> Result<(), Refusal> {
         told(host, save_refresh(host, project, settings))
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::plain;
+
+    #[test]
+    fn a_folder_name_has_no_separator_drive_or_leading_dot() {
+        assert!(plain("a b.c"));
+        assert!(plain(&"a".repeat(255)));
+        assert!(!plain(&"a".repeat(256)));
+        for name in ["", ".", "..", ".a", "a/b", "a\\b", "a\0", "c:"] {
+            assert!(!plain(name), "{name:?}");
+        }
     }
 }

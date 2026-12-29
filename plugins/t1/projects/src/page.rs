@@ -169,10 +169,8 @@ pub(crate) fn take(bytes: &[u8], len: usize) -> Result<(&[u8], &[u8]), Refusal> 
 /// Whether a text is a project id: 1 to 128 bytes, each a lowercase ASCII letter, a digit
 /// or `-`. Input: the text. Output: the answer.
 pub(crate) fn is_id(text: &str) -> bool {
-    (1..=ID_BYTES_MAX).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'-'))
+    let strange = text.trim_start_matches(|c| matches!(c, 'a'..='z' | '0'..='9' | '-'));
+    matches!((text.len(), strange), (1..=ID_BYTES_MAX, ""))
 }
 
 /// A refusal of the caller's own input. Input: the code. Output: the refusal.
@@ -191,5 +189,20 @@ pub(crate) fn record_invalid() -> Refusal {
 fn keys_invalid() -> Refusal {
     Refusal::Failed {
         code: "projects_keys_invalid".into(),
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{ID_BYTES_MAX, is_id};
+
+    #[test]
+    fn an_id_is_lowercase_digits_and_hyphens_within_its_bytes() {
+        assert!(is_id("a-9"));
+        assert!(is_id(&"a".repeat(ID_BYTES_MAX)));
+        assert!(!is_id(&"a".repeat(ID_BYTES_MAX + 1)));
+        for text in ["", "A", "a_b", "a b", "é", "a/"] {
+            assert!(!is_id(text), "{text:?}");
+        }
     }
 }

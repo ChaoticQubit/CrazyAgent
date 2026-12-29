@@ -920,3 +920,27 @@ fn a_meter_is_a_leaf_the_tui_draws_and_holds_a_share_of_at_most_a_hundred() {
         assert_eq!(code, refused.then_some("ui_bad_ratio"), "{percent}");
     }
 }
+
+#[test]
+fn one_selector_or_joiner_inside_an_emoji_is_not_hidden() {
+    for (given, visible, kept) in [
+        ("\u{263a}\u{fe0f}", "\u{263a}\u{fe0f}", "\u{263a}\u{fe0f}"),
+        ("a\u{fe0f}", "a\\ufe0f", "a"),
+        (
+            "\u{263a}\u{fe0f}\u{fe0f}",
+            "\u{263a}\\ufe0f\\ufe0f",
+            "\u{263a}",
+        ),
+        (
+            "\u{263a}\u{fe0f}\u{200d}\u{1f525}",
+            "\u{263a}\u{fe0f}\u{200d}\u{1f525}",
+            "\u{263a}\u{fe0f}\u{200d}\u{1f525}",
+        ),
+        ("\u{1f468}\u{200d}", "\u{1f468}\\u200d", "\u{1f468}"),
+        ("a\r\n\t\u{e0041}", "a\\u000d\n\t\\u{e0041}", "a\n\t"),
+    ] {
+        assert_eq!(crate::visible_text(given), visible, "{given:?}");
+        assert_eq!(crate::without_hidden(given), kept, "{given:?}");
+        assert_eq!(hidden_text(given), given != visible, "{given:?}");
+    }
+}

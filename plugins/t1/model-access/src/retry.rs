@@ -51,23 +51,21 @@ pub enum Harness {
 /// table the run uses. Output: the settings, in order; none under Harness default.
 #[inline]
 pub fn codex_settings(retry: Retry, provider: CodexProvider<'_>) -> Vec<String> {
-    let mut settings = Vec::new();
-    if retry == Retry::HarnessDefault {
-        return settings;
-    }
-    settings.push(String::from(CODEX_UNBOUNDED_OFF));
-    if let (Retry::StopAtOnce, CodexProvider::Custom(id)) = (retry, provider) {
+    let bounded = (retry != Retry::HarnessDefault).then(|| String::from(CODEX_UNBOUNDED_OFF));
+    let own = match (retry, provider) {
+        (Retry::StopAtOnce, CodexProvider::Custom(id)) => Some(id),
+        _ => None,
+    };
+    let stops = own.into_iter().flat_map(|id| {
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
         assert!(
-            id != "openai"
-                && !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+            !id.is_empty() && id != "openai" && id.bytes().all(plain),
             "a custom Codex provider id is a plain name, never the built-in openai"
         );
-        settings.push(format!("model_providers.{id}.request_max_retries=0"));
-        settings.push(format!("model_providers.{id}.stream_max_retries=0"));
-    }
+        ["request_max_retries", "stream_max_retries"]
+            .map(|limit| format!("model_providers.{id}.{limit}=0"))
+    });
+    let settings: Vec<String> = bounded.into_iter().chain(stops).collect();
     assert!(settings.len() <= 3);
     settings
 }
@@ -99,5 +97,32 @@ pub fn harness_line(retry: Retry, harness: Harness) -> &'static str {
             "Codex: its own retries. A provider that refuses connections keeps it waiting for the network without end."
         }
         (_, Harness::Listed) => LISTED_OWN_RETRIES,
+    }
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{CODEX_UNBOUNDED_OFF, CodexProvider, Retry, codex_settings};
+
+    #[test]
+    fn codex_takes_no_setting_one_or_three() {
+        let own = CodexProvider::Custom("mine_1");
+        assert!(codex_settings(Retry::HarnessDefault, own).is_empty());
+        assert_eq!(
+            codex_settings(Retry::RetryBriefly, own),
+            [CODEX_UNBOUNDED_OFF]
+        );
+        assert_eq!(
+            codex_settings(Retry::StopAtOnce, CodexProvider::BuiltIn),
+            [CODEX_UNBOUNDED_OFF]
+        );
+        assert_eq!(
+            codex_settings(Retry::StopAtOnce, own),
+            [
+                CODEX_UNBOUNDED_OFF,
+                "model_providers.mine_1.request_max_retries=0",
+                "model_providers.mine_1.stream_max_retries=0",
+            ]
+        );
     }
 }

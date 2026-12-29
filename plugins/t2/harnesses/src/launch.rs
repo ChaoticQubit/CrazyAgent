@@ -475,24 +475,23 @@ fn key_path(launch: &Launch<'_>, key: &str) -> Result<(), &'static str> {
 /// Checks a model id: 1 to [`MODEL_BYTES_MAX`] bytes, starting with a letter or digit, of
 /// letters, digits and `-_.:/@+`. Input: the id. Output: Ok, or [`MODEL_INVALID`].
 fn model_id(model: &str) -> Result<(), &'static str> {
-    let plain = !model.is_empty()
-        && model.len() <= MODEL_BYTES_MAX
-        && model.as_bytes()[0].is_ascii_alphanumeric()
-        && model
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/@+".contains(&byte));
-    plain.then_some(()).ok_or(MODEL_INVALID)
+    let strange =
+        model.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "-_.:/@+".contains(c));
+    let opens = model.starts_with(|c: char| c.is_ascii_alphanumeric());
+    match (model.len(), strange) {
+        (1..=MODEL_BYTES_MAX, "") if opens => Ok(()),
+        _ => Err(MODEL_INVALID),
+    }
 }
 
 /// Checks a git identity value: not blank, at most [`IDENTITY_BYTES_MAX`] bytes, with no
 /// control byte, `<` or `>`. Input: the value. Output: Ok, or [`IDENTITY_INVALID`].
 fn identity(value: &str) -> Result<(), &'static str> {
-    let plain = !value.trim().is_empty()
-        && value.len() <= IDENTITY_BYTES_MAX
-        && !value
-            .chars()
-            .any(|c| c.is_control() || c == '<' || c == '>');
-    plain.then_some(()).ok_or(IDENTITY_INVALID)
+    let breaks = |c: char| matches!(c, '<' | '>') || c.is_control();
+    if value.len() > IDENTITY_BYTES_MAX || value.contains(breaks) || value.trim().is_empty() {
+        return Err(IDENTITY_INVALID);
+    }
+    Ok(())
 }
 
 /// Checks a base URL: at most [`URL_BYTES_MAX`] bytes of visible ASCII with no quote,
@@ -636,15 +635,8 @@ fn codex_words(
 /// A checked path as the inside of a JSON string: `"` and `\` escaped. A checked path has
 /// no control byte. Input: the path. Output: the text.
 fn escaped(path: &str) -> String {
-    assert!(!path.chars().any(char::is_control));
-    let mut text = String::with_capacity(path.len());
-    for character in path.chars() {
-        if matches!(character, '"' | '\\') {
-            text.push('\\');
-        }
-        text.push(character);
-    }
-    text
+    assert!(!path.contains(char::is_control));
+    path.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// The variables of a launch: home, temp, path and locale; the toolchain with tools on; the
@@ -740,3 +732,36 @@ fn variables(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{
+        IDENTITY_BYTES_MAX, IDENTITY_INVALID, MODEL_BYTES_MAX, MODEL_INVALID, escaped, identity,
+        model_id,
+    };
+
+    #[test]
+    fn a_model_id_starts_plain_and_keeps_to_its_marks() {
+        assert_eq!(model_id("a-_.:/@+9"), Ok(()));
+        assert_eq!(model_id(&"a".repeat(MODEL_BYTES_MAX)), Ok(()));
+        let over = "a".repeat(MODEL_BYTES_MAX + 1);
+        for id in ["", "-a", ".a", "a b", "é", "aé", "a\n", over.as_str()] {
+            assert_eq!(model_id(id), Err(MODEL_INVALID), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn an_identity_is_not_blank_and_has_no_control_or_angle() {
+        assert_eq!(identity(" Ada é "), Ok(()));
+        assert_eq!(identity(&"a".repeat(IDENTITY_BYTES_MAX)), Ok(()));
+        let over = "a".repeat(IDENTITY_BYTES_MAX + 1);
+        for value in ["", " ", "a<b", "a>b", "a\tb", "a\u{85}", over.as_str()] {
+            assert_eq!(identity(value), Err(IDENTITY_INVALID), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_path_is_escaped_for_a_json_string() {
+        assert_eq!(escaped(r#"a\"b é"#), r#"a\\\"b é"#);
+    }
+}

@@ -2,9 +2,10 @@ import { linkTargetHost, parseMarkdown, pluginHref } from "./markdown.js";
 import { SVG_NS, iconShapes } from "./icons.js";
 import { h, invariant } from "./view-inputs.js";
 
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/u;
-const EMOJI_BASE = /^[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}]$/u;
-const SELECTOR = /^[\ufe00-\ufe0f]$/u;
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e0fff}]/gu;
+const EMOJI_BASE = String.raw`[\u00a9\u00ae\u203c\u2049\u2122\u2139\u2194-\u21aa\u231a-\u23ff\u24c2\u25aa-\u27bf\u2934\u2935\u2b05-\u2b55\u3030\u303d\u3297\u3299\u{1f000}-\u{1faff}]`;
+/** Matches, at one index, the selector or joiner that is part of an emoji there. */
+const EMOJI_GLUE = new RegExp(String.raw`(?<=${EMOJI_BASE})[\ufe0e\ufe0f](?![\ufe00-\ufe0f])|(?<=${EMOJI_BASE}\ufe0f?)\u200d(?=${EMOJI_BASE})`, "uy");
 
 const NAVIGATING_TAGS = new Set([
   "a", "img", "iframe", "link", "script", "form", "object", "embed", "base", "meta", "area",
@@ -22,29 +23,18 @@ const TEXT_NOTICE = "This text is too large to show.";
 const PAGE_NOTICE = "Part of this page is too large to show.";
 const DIFF_MARKS = Object.freeze({ hunk: "", context: " ", add: "+", remove: "-", no_newline: "\\" });
 
-function emojiPart(chars, at) {
-  const before = chars[at - 1] ?? "";
-  const after = chars[at + 1] ?? "";
-  if (chars[at] === "\ufe0e" || chars[at] === "\ufe0f") return EMOJI_BASE.test(before) && !SELECTOR.test(after);
-  if (chars[at] !== "\u200d") return false;
-  const base = before === "\ufe0f" ? chars[at - 2] ?? "" : before;
-  return EMOJI_BASE.test(base) && EMOJI_BASE.test(after);
-}
-
-function escaped(value) {
-  const point = value.codePointAt(0);
-  return point > 0xffff ? `\\u{${point.toString(16)}}` : `\\u${point.toString(16).padStart(4, "0")}`;
-}
-
 /**
  * Makes untrusted text safe to show: control, direction-changing, zero-width, tag and other
  * invisible characters become visible escapes, and one emoji selector or joiner inside an
  * emoji stays. Input: the text. Output: the shown text.
  */
 export function displayText(text) {
-  if (!HIDDEN.test(text)) return text;
-  const chars = Array.from(text);
-  return chars.map((value, at) => HIDDEN.test(value) && !emojiPart(chars, at) ? escaped(value) : value).join("");
+  return text.replace(HIDDEN, (found, at) => {
+    EMOJI_GLUE.lastIndex = at;
+    if (EMOJI_GLUE.test(text)) return found;
+    const hex = found.codePointAt(0).toString(16);
+    return hex.length > 4 ? `\\u{${hex}}` : `\\u${hex.padStart(4, "0")}`;
+  });
 }
 
 /**
@@ -60,10 +50,9 @@ export function el(tag, key, cls, parts = {}) {
 }
 
 function linkHost(href, text) {
-  const allowed = pluginHref(href);
-  if (allowed === null) return linkTargetHost(text, href);
-  const host = new URL(allowed).hostname;
-  return text.trim().toLowerCase() === host ? null : host;
+  if (pluginHref(href) === null) return linkTargetHost(text, href);
+  const { hostname } = new URL(href);
+  return hostname === text.trim().toLowerCase() ? null : hostname;
 }
 
 function inlineText(nodes) {

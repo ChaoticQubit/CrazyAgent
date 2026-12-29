@@ -121,11 +121,13 @@ pub fn version(output: &str) -> Result<Version, &'static str> {
     if output.len() > VERSION_LINE_BYTES_MAX {
         return Err(VERSION_TOO_LONG);
     }
-    let line = output.lines().next().unwrap_or("");
-    line.split_whitespace()
+    output
+        .lines()
+        .next()
+        .into_iter()
+        .flat_map(str::split_whitespace)
         .take(VERSION_WORDS_MAX)
-        .map(|word| word.strip_prefix('v').unwrap_or(word))
-        .find_map(plain)
+        .find_map(|word| plain(word.strip_prefix('v').unwrap_or(word)))
         .ok_or(VERSION_UNREADABLE)
 }
 
@@ -311,3 +313,25 @@ pub fn chosen(harness: &Harness, path: &str, kept: &[&str]) -> Result<(), &'stat
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{VERSION_UNREADABLE, VERSION_WORDS_MAX, version};
+
+    #[test]
+    fn the_version_is_read_from_the_first_words_of_the_first_line_only() {
+        let read = |text: &str| version(text).map(drop);
+        assert_eq!(read("tool v1.2.3 (x)"), Ok(()));
+        assert_eq!(read("vv1.2.3"), Err(VERSION_UNREADABLE));
+        assert_eq!(read(""), Err(VERSION_UNREADABLE));
+        assert_eq!(read("tool\n1.2.3"), Err(VERSION_UNREADABLE));
+        assert_eq!(
+            read(&["w "; VERSION_WORDS_MAX].concat()),
+            Err(VERSION_UNREADABLE)
+        );
+        assert_eq!(
+            read(&(["w "; VERSION_WORDS_MAX].concat() + "1.2.3")),
+            Err(VERSION_UNREADABLE)
+        );
+    }
+}

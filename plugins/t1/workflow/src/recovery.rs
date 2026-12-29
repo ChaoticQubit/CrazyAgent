@@ -105,10 +105,9 @@ fn tried(host: &dyn sdk::Host, run: u64) -> Result<Tried, Refusal> {
 /// Whether a text is a code a record may hold: lowercase letters, digits and underscores,
 /// never a message.
 fn is_code(text: &str) -> bool {
-    (1..=PAUSED_BYTES_MAX).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    let strange =
+        text.trim_start_matches(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    matches!((text.len(), strange), (1..=PAUSED_BYTES_MAX, ""))
 }
 
 /// Reads the codes record. Input: the host. Output: its entries.
@@ -534,4 +533,19 @@ fn close(host: &dyn sdk::Host, run: u64, bytes: &[u8], reason: &str) -> Result<(
         })],
     )?;
     end(host, run)
+}
+
+#[cfg(test)]
+mod bounds_tests {
+    use super::{PAUSED_BYTES_MAX, is_code};
+
+    #[test]
+    fn a_code_is_lowercase_digits_and_underscores_within_its_bytes() {
+        assert!(is_code("a_9"));
+        assert!(is_code(&"a".repeat(PAUSED_BYTES_MAX)));
+        assert!(!is_code(&"a".repeat(PAUSED_BYTES_MAX + 1)));
+        for text in ["", "A", "a-b", "a b", "é", "a."] {
+            assert!(!is_code(text), "{text:?}");
+        }
+    }
 }
