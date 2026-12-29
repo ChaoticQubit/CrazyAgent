@@ -242,6 +242,37 @@ fn input_past_its_bounds_is_refused() {
     assert!(place.agents.sent.lock().unwrap().is_empty());
 }
 
+/// An agent whose record does not fit one reply.
+struct Huge;
+
+impl Agents for Huge {
+    fn listed(&self, project: &str) -> Result<Vec<Agent>, String> {
+        let mut huge = agent("a1", project, "task", 1);
+        huge.harness = "x".repeat(FRAME_BYTES_MAX);
+        Ok(vec![huge])
+    }
+
+    fn sent(&self, _: &str, _: String) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_reply_past_one_frame_is_refused_and_not_sent() {
+    let mut place = place();
+    let (folder, tmp) = (
+        place.root.with_file_name("folder"),
+        place.root.with_file_name("tmp"),
+    );
+    drop(place.bridge);
+    place.bridge = Bridge::open(&folder, &tmp, "p1", &place.root, Arc::new(Huge)).unwrap();
+    let session = place.session();
+    assert_eq!(
+        place.ask(&session, "ide.agents", json!({})),
+        refused("ide_reply_too_large")
+    );
+}
+
 #[test]
 fn a_dropped_bridge_leaves_no_socket_and_no_capability() {
     let place = place();

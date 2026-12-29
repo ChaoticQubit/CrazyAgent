@@ -674,14 +674,7 @@ fn the_hosts_socket_can_be_reached_and_never_replaced_by_the_ide_server() {
     let tmp = crate::toolchains::make_tmp(crate::test_hooks::STAND_IN.toolchain, &home).unwrap();
     let socket = tmp.join(BRIDGE_SOCKET);
     let _ = fs::remove_file(&socket);
-    let host = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
-    host.set_nonblocking(true).unwrap();
-    std::thread::spawn(move || {
-        loop {
-            let _ = kernel_processes::spawn_gate::accept_unix_std(&host);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    });
+    let _host = kernel_processes::spawn_gate::bind_unix_std(&socket).unwrap();
     let grants = Grants {
         data: &data,
         root: &root,
@@ -703,7 +696,11 @@ fn the_hosts_socket_can_be_reached_and_never_replaced_by_the_ide_server() {
         AgentFilesRule::default(),
     )
     .unwrap();
-    assert!(sh(&profile, r#"/usr/bin/nc -U "$1" </dev/null"#, &socket));
+    let reach = r#"/usr/bin/perl -MIO::Socket::UNIX -e 'IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1' "$1""#;
+    assert!(sh(&profile, reach, &socket));
+    let variant = tmp.join(BRIDGE_SOCKET.to_uppercase());
+    assert!(!sh(&profile, r#"/bin/rm -f "$1""#, &variant));
+    assert!(!sh(&profile, r#"/bin/mv "$1" "$1-aside""#, &variant));
     assert!(!sh(&profile, r#"/bin/rm -f "$1""#, &socket));
     assert!(!sh(&profile, r#"/bin/mv "$1" "$1-aside""#, &socket));
     assert!(!sh(
@@ -711,6 +708,7 @@ fn the_hosts_socket_can_be_reached_and_never_replaced_by_the_ide_server() {
         r#"/bin/ln -sfn /private/tmp/x "$1""#,
         &socket
     ));
+    assert!(!sh(&profile, r#"/bin/mv "$1" "$1-aside""#, &tmp));
     assert!(sh(&profile, r#": > "$1-other""#, &socket));
     let kind = std::os::unix::fs::FileTypeExt::is_socket(
         &fs::symlink_metadata(&socket).unwrap().file_type(),

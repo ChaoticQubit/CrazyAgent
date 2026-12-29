@@ -267,6 +267,15 @@ fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
     serde_json::from_value(args).map_err(|_| INVALID.to_owned())
 }
 
+/// The bytes of one reply frame.
+fn reply(answered: Result<Value, String>) -> Vec<u8> {
+    let reply = match answered {
+        Ok(data) => json!({"kind": "ok", "data": data}),
+        Err(code) => json!({"kind": "rejected", "code": code}),
+    };
+    reply.to_string().into_bytes()
+}
+
 impl Served {
     fn grant(&self) -> std::sync::MutexGuard<'_, Grant> {
         self.grant.lock().unwrap_or_else(PoisonError::into_inner)
@@ -301,12 +310,10 @@ impl Served {
         } else {
             Err(INVALID.to_owned())
         };
-        let reply = match answered {
-            Ok(data) => json!({"kind": "ok", "data": data}),
-            Err(code) => json!({"kind": "rejected", "code": code}),
-        };
-        let body = reply.to_string().into_bytes();
-        assert!(body.len() <= FRAME_BYTES_MAX);
+        let mut body = reply(answered);
+        if body.len() > FRAME_BYTES_MAX {
+            body = reply(Err("ide_reply_too_large".to_owned()));
+        }
         let Ok(length) = u32::try_from(body.len()) else {
             return;
         };
