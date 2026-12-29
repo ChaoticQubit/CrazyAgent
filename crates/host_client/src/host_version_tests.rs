@@ -102,6 +102,21 @@ fn an_older_host_that_let_a_stop_lapse_is_asked_again() {
     assert_eq!(stops.load(Ordering::SeqCst), 2);
 }
 
+/// A host that runs and says nothing may be of any build, so it is not called an older one.
+#[test]
+fn a_host_that_never_answers_is_not_called_older() {
+    let home = tempfile::tempdir().unwrap();
+    let endpoint = home.path().canonicalize().unwrap().join("s");
+    let _held = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+    let link = || (None, Link::Serving(endpoint.clone()));
+    let (_, link) = settle(link(), DESKTOP_SLOT, |_| panic!("nothing to ask"), link);
+    let Link::Failed(said) = link else {
+        panic!("a silent host is not used");
+    };
+    assert!(said.starts_with("host_not_answering: "), "{said}");
+    assert!(!said.contains("older"), "{said}");
+}
+
 #[test]
 fn a_real_host_stopped_for_the_owner_exits_with_success_so_no_service_starts_it_again() {
     for slot in [DESKTOP_SLOT, TERMINAL_SLOT] {

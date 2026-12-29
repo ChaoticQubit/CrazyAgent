@@ -30,6 +30,8 @@ const NEWER: &str = "host_newer_than_app: a newer CrazyAgent background service 
                      Update this app, or stop that service and open the app again.";
 const OLDER: &str = "host_older_than_app: an older CrazyAgent background service is running and \
                      could not be replaced. Stop it, then open the app again.";
+const SILENT: &str = "host_not_answering: the CrazyAgent background service is running and does \
+                      not answer. Stop it, then open the app again.";
 
 /// The host an app of one build finds behind an endpoint.
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ enum Found {
     Other(u64),
     /// A host that names no version, which predates this exchange and cannot be stopped.
     Mute,
+    /// Something is there and gives no answer, so its build is not known.
+    Silent,
 }
 
 fn judge(reply: &[u8], version: &str, build: &str) -> Found {
@@ -75,7 +79,7 @@ async fn look(endpoint: &Path) -> Found {
     match listener::exchange(endpoint, LOOK, WAIT).await {
         Ok(reply) => judge(&reply, VERSION, commit()),
         Err(error) if is_gone(&error) => Found::Gone,
-        Err(_) => Found::Mute,
+        Err(_) => Found::Silent,
     }
 }
 
@@ -145,6 +149,7 @@ pub fn settle(
         Found::Same | Found::Gone => return (sidecar, link),
         Found::Newer => return (None, Link::Failed(NEWER.to_owned())),
         Found::Mute => return (None, Link::Failed(OLDER.to_owned())),
+        Found::Silent => return (None, Link::Failed(SILENT.to_owned())),
         Found::Other(agents) => agents,
     };
     if agents > 0 && !agree(agents) {
@@ -168,7 +173,7 @@ pub fn settle(
             Found::Other(now) if now > 0 && agents == 0 => {
                 return (None, link);
             }
-            Found::Other(_) | Found::Newer | Found::Mute => {}
+            Found::Other(_) | Found::Newer | Found::Mute | Found::Silent => {}
         }
         if asked.elapsed() >= WAIT {
             asked = Instant::now();
