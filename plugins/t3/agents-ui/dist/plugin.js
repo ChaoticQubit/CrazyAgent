@@ -514,8 +514,10 @@ const stack = (...kids                 )       => el({ kind: "stack", direction:
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (label        , id        , inputs                    = [])       =>
-  el({ kind: "button", label, action: { id, inputs } });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                   = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
   const drawn = value.replace(UNDRAWABLE, " ");
@@ -526,7 +528,7 @@ function actionable(value        )          {
   return ACTION_PART.test(value);
 }
 
-function reply(root      , kinds                    = [])              {
+function reply(root      , kinds                    = [], asks       = {})              {
   const nodes         = [];
   const place = (tree      )         => {
     const at = nodes.length;
@@ -535,7 +537,7 @@ function reply(root      , kinds                    = [])              {
     if (children.length > 0) nodes[at] = { component: tree.component, children };
     return at;
   };
-  return { page: { root: place(root), nodes }, kinds };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
 }
 return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
@@ -597,6 +599,11 @@ const WORDS                                      = {
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_account_choice_refused: "The project's pool couldn't be read, so the agent didn't start. Try again.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
   agents_account_key_missing: "This account has no saved key. Add it again on Models.",
   agents_account_key_refused: "The saved key can't be sent to this account's address. Add the account again.",
   agents_key_relay_unavailable: "A saved key can't be used on this computer right now, so the agent didn't start.",
@@ -632,7 +639,8 @@ const WORDS                                      = {
   agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
-  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
+  agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
@@ -836,6 +844,7 @@ const page = {
   open: null                 ,
   given: null                 ,
   problem: "",
+  poolless: false,
   turn: 0,
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set        (),
@@ -955,6 +964,8 @@ async function agentsPage(host      , project        )                {
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
+    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
+      ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
     ...(git.length > 0 ? git : [startForm(), ...sessions(project)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
@@ -983,6 +994,7 @@ async function render(host      , input             )                       {
 function settled(result                 , harness = "")          {
   const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
   page.problem = result.ok || declined ? "" : words(result.refusal);
+  page.poolless = !result.ok && "code" in result.refusal && result.refusal.code === "agents_project_no_pool";
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }
@@ -993,12 +1005,14 @@ async function commitFirst(host      )                {
   const refusal = await makeCommit(host, page.project);
   const declined = refusal !== null && "code" in refusal && refusal.code === "owner_declined";
   page.problem = refusal === null || declined ? "" : words(refusal);
+  page.poolless = false;
 }
 
 async function startAgent(host      , inputs                                   )                {
   const harness = inputs["harness"] ?? "";
   const task = inputs[`task.${page.turn}`] ?? "";
   if (task.trim() === "") {
+    page.poolless = false;
     page.problem = "Write what the agent should do.";
     return;
   }

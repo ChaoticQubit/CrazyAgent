@@ -294,6 +294,7 @@ fn a_line_feed_breaks_a_text_and_flattens_in_a_one_line_slot() {
         label: "Note".into(),
         value: "a\nb".into(),
         multiline: true,
+        focus: None,
     };
     assert_eq!(drawn_alone(field), ["Note", "a", "b"]);
 }
@@ -308,12 +309,15 @@ fn the_input_components_draw_their_resting_form() {
         label: "Save".into(),
         action,
         key: None,
+        icon: None,
+        look: None,
     };
     assert_eq!(drawn_alone(button), ["[ Save ]"]);
     let switch = Component::Switch {
         id: "on".into(),
         label: "Sync".into(),
         on: true,
+        change: None,
     };
     assert_eq!(drawn_alone(switch), ["[x] Sync"]);
     let choices = vec![
@@ -331,6 +335,7 @@ fn the_input_components_draw_their_resting_form() {
         label: "Pool".into(),
         choices: choices.clone(),
         selected: 1,
+        change: None,
     };
     assert_eq!(drawn_alone(select), [format!("Pool Beta {}", UNICODE.down)]);
     let segmented = Component::Segmented {
@@ -338,6 +343,7 @@ fn the_input_components_draw_their_resting_form() {
         label: "Pool".into(),
         choices,
         selected: 0,
+        change: None,
     };
     assert_eq!(drawn_alone(segmented), ["Pool", "(*) Alpha   ( ) Beta"]);
 }
@@ -348,6 +354,7 @@ fn tabs_draw_the_strip_and_only_the_selected_tab() {
         id: "view".into(),
         labels: vec!["One".into(), "Two".into()],
         selected: 1,
+        change: None,
     };
     let page = Page {
         nodes: vec![node(tabs, vec![1, 2]), text("first"), text("second")],
@@ -375,7 +382,14 @@ fn in_dialog(below: Vec<Node>) -> CheckedPage {
 /// the nodes, the split first.
 fn split_of(direction: Direction, ratio: u8, first: &str, second: &str) -> Vec<Node> {
     vec![
-        node(Component::Split { direction, ratio }, vec![2, 3]),
+        node(
+            Component::Split {
+                direction,
+                ratio,
+                fill: None,
+            },
+            vec![2, 3],
+        ),
         text(first),
         text(second),
     ]
@@ -591,6 +605,7 @@ fn a_form_draws_its_children_then_its_submit_button() {
         label: "Name".into(),
         value: "pool".into(),
         multiline: false,
+        focus: None,
     };
     let page = in_dialog(vec![node(form, vec![2]), node(field, Vec::new())]);
     let body = body_at(&page, 80);
@@ -923,4 +938,43 @@ fn a_chart_draws_its_numbers_as_a_table() {
     assert!(drawn[0].contains("Tokens"));
     assert!(drawn[1].contains("input"));
     assert!(drawn[2].contains("06:00") && drawn[2].contains("30k"));
+}
+
+#[test]
+fn a_menu_and_a_fold_are_drawn_as_a_title_over_their_children() {
+    let button = Component::Button {
+        label: "inside".into(),
+        action: Action {
+            id: "stop".into(),
+            inputs: Vec::new(),
+        },
+        key: None,
+        look: None,
+        icon: None,
+    };
+    for (held, child) in [
+        (
+            Component::Menu {
+                label: "More".into(),
+            },
+            node(button, Vec::new()),
+        ),
+        (
+            Component::Fold {
+                title: "More".into(),
+                open: false,
+            },
+            text("inside"),
+        ),
+    ] {
+        let page = Page {
+            nodes: vec![node(held, vec![1]), child],
+            root: 0,
+        };
+        assert!(::ui::check(page.clone()).is_ok());
+        let rows = plain_rows(&lines(&page, 0, 1, wide(), &plain(), &UNICODE));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], "More");
+        assert!(rows[1].contains("inside"), "{rows:?}");
+    }
 }

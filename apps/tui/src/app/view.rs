@@ -83,7 +83,9 @@ fn walk(page: &Page, at: u16, depth: usize, values: &Values, found: &mut Vec<Sto
         | Component::Select { .. }
         | Component::Segmented { .. }
         | Component::Switch { .. }
-        | Component::ListRow { action: Some(_) }
+        | Component::ListRow {
+            action: Some(_), ..
+        }
         | Component::Card { action: Some(_) } => found.push(stop),
         Component::Table { rows, .. } => {
             let pressable = rows
@@ -251,7 +253,7 @@ impl Values {
         let node = page.nodes.get(usize::from(stop.node))?;
         match &node.component {
             Component::Button { action, .. } => Some(self.collect(action)),
-            Component::ListRow { action } | Component::Card { action } => {
+            Component::ListRow { action, .. } | Component::Card { action } => {
                 action.as_ref().map(|action| self.collect(action))
             }
             Component::Table { rows, .. } => {

@@ -1,3 +1,4 @@
+use crate::security_caps::absent;
 use kernel_processes::service::link_cli;
 use kernel_processes::update::{
     Channel, MANIFEST_BYTES_MAX, UpdateError, download, is_newer, not_published, read_channel,
@@ -131,6 +132,10 @@ impl update::Provide for UpdateCaps<'_> {
     fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
         let var = |name: &str| std::env::var_os(name);
         link_terminal(std::env::current_exe().ok(), var("HOME"), var("APPDIR"))
+    }
+
+    fn restart_engine(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(absent())
     }
 }
 

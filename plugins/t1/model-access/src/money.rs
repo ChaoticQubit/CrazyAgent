@@ -1,7 +1,7 @@
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 use sdk::generated::model::{ModelUsage, MoneySettings, UsageTable};
-use sdk::generated::model_store;
+use sdk::generated::model_store::{self, ModelSumRows};
 use sdk::{Host, Refusal};
 
 use crate::serve::{HOUR_MS, NANOS_PER_CENT};
@@ -18,6 +18,9 @@ const CHOICES: [(&str, &[&str]); 6] = [
         &["off", "through_claude_code", "as_claude_code"],
     ),
 ];
+
+/// The longest project name usage rows keep, in bytes.
+const PROJECT_BYTES_MAX: usize = 128;
 
 /// A refusal of the call itself with `code`. Input: the code. Output: the refusal.
 fn rejected(code: &str) -> Refusal {
@@ -64,7 +67,29 @@ pub fn set_money(host: &dyn Host, field: String, value: String) -> Result<(), Re
 pub fn usage_table(host: &dyn Host, since_ms: u64) -> Result<UsageTable, Refusal> {
     let priced = money(host)?.prices != "off";
     let sums = model_store::usage_table(host, since_ms - since_ms % HOUR_MS)?;
-    Ok(UsageTable {
+    Ok(table(sums, priced))
+}
+
+/// [`usage_table`] of one project's rows alone. Inputs: the host, the project and the
+/// start. Output: the rows, `usage_project_invalid` for a name that is empty or too long,
+/// or the refusal.
+pub fn project_usage(
+    host: &dyn Host,
+    project: String,
+    since_ms: u64,
+) -> Result<UsageTable, Refusal> {
+    if project.is_empty() || project.len() > PROJECT_BYTES_MAX {
+        return Err(rejected("usage_project_invalid"));
+    }
+    let priced = money(host)?.prices != "off";
+    let sums = model_store::project_usage(host, project, since_ms - since_ms % HOUR_MS)?;
+    Ok(table(sums, priced))
+}
+
+/// The stored sums as the usage table. Inputs: the sums and whether prices are on. Output:
+/// the table, input tokens counting cache reads and writes.
+fn table(sums: ModelSumRows, priced: bool) -> UsageTable {
+    UsageTable {
         rows: sums
             .rows
             .into_iter()
@@ -83,7 +108,7 @@ pub fn usage_table(host: &dyn Host, since_ms: u64) -> Result<UsageTable, Refusal
             })
             .collect(),
         more: sums.more,
-    })
+    }
 }
 
 /// Sets or clears the owner's reset time of one account's window. Inputs: the host, the

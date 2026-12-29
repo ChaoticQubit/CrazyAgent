@@ -65,6 +65,7 @@ impl App {
         let project = |node: &::ui::Node| {
             let Component::ListRow {
                 action: Some(action),
+                ..
             } = &node.component
             else {
                 return None;

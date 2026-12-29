@@ -11,8 +11,10 @@ const stack = (...kids                 )       => el({ kind: "stack", direction:
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (label        , id        , inputs                    = [])       =>
-  el({ kind: "button", label, action: { id, inputs } });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                   = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
   const drawn = value.replace(UNDRAWABLE, " ");
@@ -23,7 +25,7 @@ function actionable(value        )          {
   return ACTION_PART.test(value);
 }
 
-function reply(root      , kinds                    = [])              {
+function reply(root      , kinds                    = [], asks       = {})              {
   const nodes         = [];
   const place = (tree      )         => {
     const at = nodes.length;
@@ -32,7 +34,7 @@ function reply(root      , kinds                    = [])              {
     if (children.length > 0) nodes[at] = { component: tree.component, children };
     return at;
   };
-  return { page: { root: place(root), nodes }, kinds };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
 }
 return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
@@ -509,6 +511,7 @@ const WORDS                              = new Map([
   ["installer_unavailable", "CrazyAgent can't install this one on this computer."],
   ["install_installer_missing", "CrazyAgent has nothing to install this one with yet. Install Node.js first."],
   ["setup_no_installer", "Install this one yourself."],
+  ["install_uv_missing", "Install uv from this page first."],
 ]);
 
 const started = new Map                       ();
@@ -725,7 +728,7 @@ const { queued } = __m3;
 const { run, status } = __m6;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { job, jobLines, marker, refusalWords } = __m4;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["git", "git"]]);
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);

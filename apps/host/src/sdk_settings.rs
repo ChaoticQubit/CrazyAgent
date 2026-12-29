@@ -1,4 +1,5 @@
 use crate::sdk_storage::HostLog;
+use crate::security_caps::absent;
 use kernel_sandbox::settings::{
     LinuxSockets, LinuxStrict, LinuxSupervisor, SandboxSettings, StoredSandboxSettings,
 };
@@ -151,6 +152,54 @@ impl settings::Provide for SettingsCaps<'_, '_, '_> {
             return Ok(NOTIFY_DEFAULT);
         };
         Ok(serde_json::from_slice(&bytes).unwrap_or(NOTIFY_UNREADABLE))
+    }
+
+    fn profile(&self, _: &'static str) -> Result<settings::Profile, Refusal> {
+        Err(absent())
+    }
+
+    fn save_profile(&self, _: &'static str, _: settings::Profile) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn guide(&self, _: &'static str) -> Result<settings::Guide, Refusal> {
+        Err(absent())
+    }
+
+    fn hide_guide(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn plugins(&self, _: &'static str, _: Option<String>) -> Result<settings::PluginPage, Refusal> {
+        Err(absent())
+    }
+
+    fn switch_plugin(&self, _: &'static str, _: String, _: bool, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn save_when_off(&self, _: &'static str, _: settings::TurnOff) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn plugin_review(&self, _: &'static str) -> Result<Option<settings::Review>, Refusal> {
+        Err(absent())
+    }
+
+    fn trust_plugin(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn remove_plugin(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn lock_advanced(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn unlock_essential(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        Err(absent())
     }
 }
 

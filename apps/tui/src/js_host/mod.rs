@@ -259,6 +259,7 @@ impl JsPlugin {
             modifier: Modifier::Ctrl,
             page,
             target,
+            keep: None,
         };
         if let Err(refusal) = ::ui::check_input(&input) {
             return Err(self.stop(Stop::Refused(refusal.code)));

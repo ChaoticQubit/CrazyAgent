@@ -326,6 +326,7 @@ fn input(arrows: [&str; 4], keys: Vec<crate::KeyHint>) -> crate::RenderInput {
         modifier: crate::Modifier::Ctrl,
         page: crate::PageId::main(),
         target: crate::Target::None,
+        keep: None,
     }
 }
 
@@ -504,6 +505,7 @@ fn split_and_form_hold_children_and_table_and_kv_are_leaves_all_drawn_by_the_tui
             Component::Split {
                 direction: Direction::Row,
                 ratio: 50,
+                fill: None,
             },
             true,
         ),
@@ -837,4 +839,67 @@ fn a_target_that_is_malformed_is_refused_at_decode() {
         crate::TargetId::parse("").unwrap_err().code,
         "ui_bad_target"
     );
+}
+
+#[test]
+fn a_menu_holds_at_most_the_item_limit_of_buttons() {
+    let buttons = |count: usize| {
+        let menu = json!({
+            "component": { "kind": "menu", "label": "More" },
+            "children": (1..=count).collect::<Vec<_>>(),
+        });
+        let held = (0..count).map(|at| {
+            json!({ "component": {
+                "kind": "button", "label": "x", "action": { "id": format!("a{at}") },
+            } })
+        });
+        reply(std::iter::once(menu).chain(held).collect(), 0)
+    };
+    assert_eq!(verdict(&buttons(crate::ITEMS_MAX)), "ok");
+    assert_eq!(verdict(&buttons(crate::ITEMS_MAX + 1)), "ui_too_many_items");
+}
+
+#[test]
+fn what_a_page_keeps_is_bounded_on_the_way_out_and_on_the_way_back() {
+    let held = "k".repeat(crate::KEEP_BYTES_MAX);
+    assert_eq!(crate::KEEP_BYTES_MAX, 1_024);
+    let mut value = input(["<", ">", "^", "v"], Vec::new());
+    let wire = serde_json::to_value(&value).expect("an input encodes");
+    assert!(wire.get("keep").is_none(), "old inputs stay as they were");
+    value.keep = Some(held.clone());
+    assert_eq!(input_verdict(&value), "ok");
+    value.keep = Some(format!("{held}k"));
+    assert_eq!(input_verdict(&value), "ui_text_too_long");
+    value.keep = Some("a\u{1b}".into());
+    assert_eq!(input_verdict(&value), "ui_text_control");
+    let mut asked = reply(vec![text("x")], 0);
+    asked["keep"] = json!(format!("{held}k"));
+    let bytes = serde_json::to_vec(&asked).expect("a JSON value encodes");
+    let refused = decode_reply(&bytes).expect_err("the kept text is over its limit");
+    assert_eq!((refused.code, refused.node), ("ui_text_too_long", None));
+}
+
+#[test]
+fn a_node_without_the_new_fields_encodes_as_before() {
+    for before in [
+        json!({ "kind": "button", "label": "x", "action": { "id": "a", "inputs": [] }, "key": null }),
+        json!({ "kind": "list_row", "action": null }),
+        json!({ "kind": "split", "direction": "row", "ratio": 50 }),
+        json!({ "kind": "switch", "id": "s", "label": "S", "on": true }),
+    ] {
+        let after = serde_json::to_value(component(before.clone())).expect("it encodes");
+        assert_eq!(after, before);
+    }
+}
+
+#[test]
+fn both_checkers_name_the_same_icons() {
+    let shape = include_str!("../../ts/src/ui_shape.ts");
+    let (_, rest) = shape
+        .split_once("ICON_NAMES: ReadonlySet<string> = new Set(`")
+        .expect("the table");
+    let (table, _) = rest.split_once('`').expect("the table ends");
+    let named: Vec<&str> = table.split_whitespace().collect();
+    assert_eq!(named, crate::ICON_NAMES);
+    assert!(crate::ICON_NAMES.is_sorted());
 }

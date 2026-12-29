@@ -6,6 +6,10 @@ const NAME = /^[^\u0000-\u001f\u007f:]{1,128}$/u;
 const REFUSED = Object.freeze({
   agents_already_running: "This agent is running. Stop it to open a terminal.",
   agents_already_closed: "This agent is closed, so it has no terminal.",
+  agents_project_no_pool: "This project has no account pool. Make one under Settings, Pools, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
   terminal_limit: "Too many terminals are open. Close one first.",
   terminal_unserved: "Terminals are not available on this system yet.",
   native_terminal_unsupported: "Terminals are not drawn on this system yet.",
@@ -60,9 +64,18 @@ export function createTerminals({ invoke, channel, measure, draw }) {
     return name;
   }
 
+  /** Asks the shell for its menu on the view in front, at the point the view was
+   * right-clicked. Inputs: the item, the view that said so and its event. */
+  function menu(item, view, { x, y }) {
+    if (view === null || item.view !== view || item.terminal !== selected) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    invoke("terminal_menu", { view, x, y }).catch(() => {});
+  }
+
   function hear(item, view) {
     const events = channel();
     events.onmessage = (event) => {
+      if (event?.type === "menu") return menu(item, view(), event);
       if (event?.type !== "ended") return;
       item.note = sentence(event.code);
       if (event.closed === true && item.view === view()) item.view = null;
@@ -168,7 +181,8 @@ export function createTerminals({ invoke, channel, measure, draw }) {
         changed();
       });
     },
-    /** Copies the selection, or jumps to the latest output, of the terminal in front. */
+    /** Copies the selection or the whole output, pastes the clipboard, or jumps to the
+     * latest output, in the terminal in front. Input: `copy`, `output`, `paste` or `jump`. */
     async ask(what) {
       const item = items.get(selected);
       if (item === undefined || item.view === null) return;

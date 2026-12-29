@@ -11,8 +11,10 @@ const stack = (...kids                 )       => el({ kind: "stack", direction:
 const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
 const heading = (text        )       => el({ kind: "heading", text });
 const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (label        , id        , inputs                    = [])       =>
-  el({ kind: "button", label, action: { id, inputs } });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                   = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
 
 function clean(value        )         {
   const drawn = value.replace(UNDRAWABLE, " ");
@@ -23,7 +25,7 @@ function actionable(value        )          {
   return ACTION_PART.test(value);
 }
 
-function reply(root      , kinds                    = [])              {
+function reply(root      , kinds                    = [], asks       = {})              {
   const nodes         = [];
   const place = (tree      )         => {
     const at = nodes.length;
@@ -32,7 +34,7 @@ function reply(root      , kinds                    = [])              {
     if (children.length > 0) nodes[at] = { component: tree.component, children };
     return at;
   };
-  return { page: { root: place(root), nodes }, kinds };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
 }
 return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
@@ -724,7 +726,7 @@ return { editor, offer, edit };
 })();
 
 const __m6 = (() => {
-const { call, decodeU64, encodeU64 } = __m1;
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeStoredPolicy(value              )       {
   return {
     policy: value.policy,
@@ -744,6 +746,26 @@ function decodeStoredPolicy(value      )               {
     read_paths: record.read_paths                     ,
     hidden_paths: record.hidden_paths                     ,
     version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
   };
 }
 
@@ -838,7 +860,17 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile };
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
 })();
 
 const __m7 = (() => {

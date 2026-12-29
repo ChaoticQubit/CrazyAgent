@@ -12,9 +12,11 @@ const HANDLERS = Object.freeze({
   flip: { events: ["click"], needs: null },
   tab: { events: ["click"], needs: null },
   arrows: { events: ["keydown"], needs: null },
+  popup: { events: ["click", "keydown", "focusout"], needs: null },
 });
 const LINK_ATTRS = new Set(["href", "src", "srcset", "action", "formaction", "data"]);
-const CONTROL_TAGS = new Set(["button", "input", "select", "textarea", "a"]);
+const CONTROL_TAGS = new Set(["button", "input", "select", "textarea", "a", "summary"]);
+const TYPING_TAGS = new Set(["INPUT", "TEXTAREA"]);
 const CONTROL_ROLES = new Set(["switch", "tab", "radio", "button", "link", "checkbox"]);
 const STEPS = Object.freeze({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 });
 const ENDS = Object.freeze({ Home: 0, End: -1 });
@@ -70,16 +72,38 @@ function syncMap(old, next, set, unset) {
   for (const name of Object.keys(next)) if (old[name] !== next[name]) set(name, next[name]);
 }
 
-/** Makes the tree under one container follow each view tree, keeping the element of an
- * unchanged subtree and of keyed children. Text goes by textContent and style by setProperty.
- * Input values live here and outlast a redraw while the plugin's first value is unchanged, and
- * a field the owner is typing in outlasts any redraw, as does the focus.
- * Only a trusted event runs a handler the view names. Inputs: the document, container, host. */
+const menusOf = new WeakMap();
+
+function within(element, target) {
+  for (let at = target; at !== null && at !== undefined; at = at.parentNode) if (at === element) return true;
+  return false;
+}
+
+/** The mounts of one document with an open menu, each told of every press so it can close
+ * what the press is outside of. Input: the document. Output: the set of their closers, each
+ * answering whether a menu stays open. */
+function openMenus(document) {
+  const found = menusOf.get(document);
+  if (found !== undefined) return found;
+  const menus = new Set();
+  menusOf.set(document, menus);
+  document.addEventListener?.("pointerdown", (event) => {
+    if (event.isTrusted !== true) return;
+    for (const shut of menus) if (!shut(event.target)) menus.delete(shut);
+  }, true);
+  return menus;
+}
+
+/** Makes the tree under one container follow each view tree, keeping unchanged and keyed elements,
+ * with text by textContent, style by setProperty, and only trusted events running handlers. Typed
+ * values and focus outlast redraws; a field asking for focus gets it when new; a pick with a change
+ * action runs it once and the next draw shows the plugin value. Inputs: document, container, host. */
 export function createMount(document, container, host) {
   let root = null;
   let tree = null;
   const held = new Map();
   const recs = new WeakMap();
+  const menus = openMenus(document);
 
   function control(node) {
     return node.on !== null || CONTROL_TAGS.has(node.tag) || CONTROL_ROLES.has(node.attrs.role);
@@ -106,19 +130,88 @@ export function createMount(document, container, host) {
     host.act(arg.id, collect(held, arg.inputs));
   }
 
+  /** A pick of the owner's: holds the value and runs the change action, if the value is new.
+   * A pick the frame refuses to send goes back. Inputs: the input id, the value, the action. */
+  function choose(id, value, change) {
+    const was = held.get(id)?.value;
+    invariant(was !== undefined, `${id} is a held input`);
+    if (was === value) return;
+    setHeld(id, value);
+    if (change === undefined || host.act(change.id, collect(held, change.inputs)) !== false) return;
+    if (held.has(id)) setHeld(id, was);
+  }
+
+  function shutOutside(target) {
+    let open = false;
+    for (const [id, entry] of held) {
+      if (!id.startsWith(" menu ") || entry.value !== "true") continue;
+      const element = find(root, `popup:${id}:`);
+      if (element !== null && within(element, target)) open = true;
+      else setHeld(id, "false");
+    }
+    return open;
+  }
+
+  const items = (rec) => rec.kids[1].kids.map((kid) => kid.element);
+
+  /** Opens or closes a fold or a menu. An opened menu takes the focus to its first item. */
+  function openTo(rec, open) {
+    if (open && rec.node.input.kind === "menu") menus.add(shutOutside);
+    setHeld(rec.node.arg.id, String(open));
+    if (open && rec.node.input.kind === "menu") items(rec)[0]?.focus();
+  }
+
+  /** The presses and keys of a fold or a menu: its title turns it, a menu closes on an item,
+   * on Esc and when the focus goes elsewhere, and arrows move between a menu's items. */
+  function popup(rec, type, event) {
+    const open = held.get(rec.node.arg.id).value === "true";
+    const menu = rec.node.input.kind === "menu";
+    const [summary] = rec.kids;
+    if (type === "click") {
+      if (within(summary.element, event.target)) {
+        openTo(rec, !open);
+      } else if (menu && open && items(rec).some((item) => within(item, event.target))) {
+        openTo(rec, false);
+        summary.element.focus();
+      }
+      return;
+    }
+    if (!menu || !open) return;
+    if (type === "focusout") {
+      const next = event.relatedTarget;
+      if (next && !within(rec.element, next) && !within(next, rec.element)) openTo(rec, false);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      openTo(rec, false);
+      summary.element.focus();
+      return;
+    }
+    if (!Object.hasOwn(STEPS, event.key) && !Object.hasOwn(ENDS, event.key)) return;
+    const list = items(rec);
+    const at = list.indexOf(document.activeElement);
+    const next = Object.hasOwn(ENDS, event.key) ? ENDS[event.key] + list.length : at + STEPS[event.key] + list.length;
+    event.preventDefault();
+    list[next % list.length]?.focus();
+  }
+
   function step(rec, event) {
-    const { id, values } = rec.node.arg;
+    const { id, values, change } = rec.node.arg;
     const at = values.indexOf(held.get(id).value);
     const next = Object.hasOwn(ENDS, event.key)
       ? (ENDS[event.key] + values.length) % values.length
       : (at + STEPS[event.key] + values.length) % values.length;
     event.preventDefault();
-    setHeld(id, values[next]);
-    rec.kids[next].element.focus();
+    choose(id, values[next], change);
+    const shown = values.indexOf(held.get(id)?.value);
+    rec.kids[shown]?.element.focus();
   }
 
   function dispatch(rec, type, event) {
-    if (type === "submit") event.preventDefault();
+    const titled = type === "click" && rec.node.on === "popup" && within(rec.kids[0].element, event.target);
+    if (type === "submit" || titled) event.preventDefault();
     if (event.isTrusted !== true) return;
     const { on, arg } = rec.node;
     const pressed = event.key === "Enter" || event.key === " ";
@@ -128,6 +221,7 @@ export function createMount(document, container, host) {
       event.preventDefault();
       if (event.repeat) return;
     }
+    if (on === "popup") return popup(rec, type, event);
     if (type === "keydown" && on === "arrows") {
       const handled = Object.hasOwn(STEPS, event.key) || Object.hasOwn(ENDS, event.key);
       if (handled && !event.metaKey && !event.ctrlKey && !event.altKey) step(rec, event);
@@ -138,12 +232,12 @@ export function createMount(document, container, host) {
       case "act": case "row": case "submit": act(arg); break;
       case "type": setHeld(arg.id, rec.element.value); break;
       case "menu":
-        if (arg.values.includes(rec.element.value)) setHeld(arg.id, rec.element.value);
+        if (arg.values.includes(rec.element.value)) choose(arg.id, rec.element.value, arg.change);
         else rec.element.value = held.get(arg.id).value;
         break;
-      case "pick": setHeld(arg.id, arg.value); break;
-      case "flip": setHeld(arg.id, held.get(arg.id).value === "true" ? "false" : "true"); break;
-      default: setHeld(arg.id, String(arg.index));
+      case "pick": choose(arg.id, arg.value, arg.change); break;
+      case "flip": choose(arg.id, held.get(arg.id).value === "true" ? "false" : "true", arg.change); break;
+      default: choose(arg.id, String(arg.index), arg.change);
     }
   }
 
@@ -215,11 +309,12 @@ export function createMount(document, container, host) {
     return kids;
   }
 
-  /** What names a control across redraws: its DOM id, else its handler and action id, else
-   * null. Input: the element's record. */
+  /** What names a control across redraws: its DOM id, else its handler, action or input id and
+   * the choice or tab it picks, else null. Input: the element's record. */
   function identity(rec) {
     const { attrs, on, arg } = rec.node;
-    return attrs.id ?? (on !== null && typeof arg?.id === "string" ? `${on}:${arg.id}` : null);
+    if (attrs.id !== undefined) return attrs.id;
+    return on !== null && typeof arg?.id === "string" ? `${on}:${arg.id}:${arg.value ?? arg.index ?? ""}` : null;
   }
 
   /** The focused control of this page, or null. Output: its record and its identity. */
@@ -269,12 +364,25 @@ export function createMount(document, container, host) {
     refocus(was);
   }
 
+  /** The first drawn field that asks for focus and was not in the page before, or null. */
+  function asking(rec, before) {
+    const { on, arg } = rec.node;
+    if (on === "type" && arg.focus === true && !before.has(arg.id)) return rec.element;
+    for (const kid of rec.kids) {
+      const found = asking(kid, before);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+
   return {
     update(next) {
       tree = next;
       const typed = focused()?.rec.node;
+      const before = new Set(held.keys());
       settle(tree, held, typed?.on === "type" ? typed.arg.id : undefined);
       draw();
+      if (!TYPING_TAGS.has(document.activeElement?.tagName)) asking(root, before)?.focus();
     },
   };
 }

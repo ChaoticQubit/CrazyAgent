@@ -911,6 +911,7 @@ version = "2.5.0"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
+ "crazyagent-kernel-processes",
  "serde_json",
  "tempfile",
  "tokio",

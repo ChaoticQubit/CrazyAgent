@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use native_terminal::host::{self, Command, NativeEvent, Open, WIRE_MAX};
-use native_terminal::style::{Style, Theme, css_color, font_for};
+use native_terminal::style::{Style, Theme, font_for};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -20,15 +20,10 @@ const PLACE_MAX: f64 = 100_000.0;
 const FONT: &str = "JetBrains Mono";
 const FONT_PX: f64 = 13.0;
 
-/// The terminal's colours from the page's `--terminal-*` tokens, over the renderer's own.
+/// The renderer's own colours, which are the values of the page's `--terminal-*` tokens.
 fn style() -> Result<Style, &'static str> {
     let (family, source) = font_for(FONT)?;
-    let token = |text: &str| css_color(text).map(|(colour, _)| colour);
-    let mut theme = Theme::default();
-    theme.background = token("#111113").unwrap_or(theme.background);
-    theme.foreground = token("#e4e4e7").unwrap_or(theme.foreground);
-    theme.cursor = token("#f4f4f5").unwrap_or(theme.cursor);
-    theme.cursor_accent = theme.background;
+    let theme = Theme::default();
     Ok(Style {
         family,
         source,
@@ -55,7 +50,7 @@ fn placed(rect: [f64; 4], viewport: f64) -> Result<(), &'static str> {
 }
 
 /// Applies calls to one of the calling window's views on the main thread.
-async fn apply(
+pub(crate) async fn apply(
     app: &AppHandle,
     window: &str,
     view: u64,
@@ -161,17 +156,29 @@ pub async fn terminal_place(
     apply(window.app_handle(), window.label(), view, calls).await
 }
 
-/// Runs one thing the page asks of a view: `focus`, `copy` (the selection) or `jump` (to the
-/// latest output).
+/// The view calls one ask makes, or nothing for a word that is not an ask: `focus`, `copy`
+/// (the selection), `output` (all of it), `paste` (the owner's clipboard, typed as their own
+/// paste is) or `jump` (to the latest output). No ask carries text.
+pub(crate) fn calls_for(ask: &str) -> Option<Vec<Command>> {
+    Some(match ask {
+        "focus" => vec![Command::Focus],
+        "copy" => vec![Command::Copy(false)],
+        "output" => vec![Command::Copy(true)],
+        "paste" => vec![Command::PasteClipboard, Command::Focus],
+        "jump" => vec![Command::Jump],
+        _ => return None,
+    })
+}
+
+/// Runs one thing the page asks of a view, as [`calls_for`] names them.
+///
+/// # Errors
+///
+/// `terminal_ask_unknown` for another word, else the view's own code.
 #[tauri::command]
 pub async fn terminal_ask(window: WebviewWindow, view: u64, ask: String) -> Result<(), String> {
-    let call = match ask.as_str() {
-        "focus" => Command::Focus,
-        "copy" => Command::Copy(false),
-        "jump" => Command::Jump,
-        _ => return Err("terminal_ask_unknown".to_owned()),
-    };
-    apply(window.app_handle(), window.label(), view, vec![call]).await
+    let calls = calls_for(&ask).ok_or("terminal_ask_unknown")?;
+    apply(window.app_handle(), window.label(), view, calls).await
 }
 
 /// Ends what runs in a terminal the shell opened and takes its view away.
@@ -207,11 +214,32 @@ pub fn terminal_list(terminals: State<'_, Arc<Terminals>>) -> Vec<Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use native_terminal::style::css_color;
 
     #[test]
     fn the_style_is_one_the_renderer_takes() {
         let style = style().expect("a style");
         assert_eq!(style.family, font_for(FONT).expect("font").0);
+    }
+
+    #[test]
+    fn the_terminal_colours_are_the_page_tokens() {
+        let css = include_str!("../frontend/page.css");
+        let token = |name: &str| {
+            let from = css.find(&format!("--terminal-{name}:")).expect("the token");
+            let value = css[from..]
+                .split([':', ';'])
+                .nth(1)
+                .expect("a value")
+                .trim();
+            css_color(value).expect("a colour").0
+        };
+        let theme = style().expect("a style").theme;
+        assert_eq!(theme.background, token("bg"));
+        assert_eq!(theme.foreground, token("fg"));
+        assert_eq!(theme.cursor, token("cursor"));
+        assert_eq!(theme.background, css_color("#161513").expect("a colour").0);
+        assert_eq!(theme.cursor, css_color("#ff6a45").expect("a colour").0);
     }
 
     #[test]

@@ -311,7 +311,13 @@ fn a_finish_for_another_id_is_refused_and_long_results_are_cut() {
 
 #[test]
 fn stored_bytes_this_plugin_did_not_write_are_refused() {
-    for bytes in [vec![0u8], vec![4, 0], vec![0, 2], vec![0; 10]] {
+    let past = u8::try_from(PLACES).unwrap();
+    for bytes in [
+        vec![0u8],
+        vec![past, 0],
+        vec![0, 2],
+        vec![0; 2 * PLACES + 2],
+    ] {
         let mut memory = Memory::default();
         memory
             .records

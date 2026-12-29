@@ -1,10 +1,13 @@
 use super::{QUIT_KEY, SANDBOX_KEY, SettingsCaps};
+use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_emit::HostEmits;
 use crate::sdk_storage::HostLog;
-use bus_gateway::{AllOn, Confirmed, Gateway, Grants};
+use crate::serving::Serving;
+use crate::switches::HostSwitches;
+use bus_gateway::{AllOn, Confirmed, Confirms, Gateway, Grants};
 use kernel_common::names::ENGINE_DATABASE;
-use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+use kernel_plugin_host::generated::permissions::{BUNDLED_GRANTS, PERMISSIONS};
 use kernel_storage::StorageError;
 use kernel_storage::namespace::{self, Namespace, PLUGINS};
 use kernel_storage::state_log::{AggregateName, Appender, FenceCheck};
@@ -12,6 +15,8 @@ use rusqlite::Connection;
 use sdk::generated::{sandbox, settings};
 use sdk::{Refusal, Tier};
 use sdk_host::{Bound, Providers};
+use serde_json::{Value, json};
+use std::sync::Arc;
 
 const PLUGIN: &str = "screen";
 const AT_MS: u64 = 7;
@@ -267,4 +272,112 @@ fn both_notifications_are_on_until_saved_and_a_saved_choice_reads_back() {
     };
     call(&mut db, |host| sdk::settings::save_notify(host, chosen)).unwrap();
     assert_eq!(read(&mut db), chosen);
+}
+
+/// Every verb declared ahead of its leaf: the plugin that calls it, its name and an input.
+const UNBUILT: [(&str, &str, &str); 13] = [
+    ("screen", "settings.profile", "{}"),
+    ("screen", "settings.guide", "{}"),
+    ("screen", "settings.plugins", r#"{"after":null}"#),
+    ("screen", "settings.plugin_review", "{}"),
+    (
+        "screen",
+        "app_settings.save_profile",
+        r#"{"profile":{"name":"Ada","role":"","bio":"","preferred_stack":[],"detail":"terse","initiative":"ask_first"}}"#,
+    ),
+    ("screen", "app_settings.hide_guide", r#"{"hide":true}"#),
+    (
+        "screen",
+        "app_settings.switch_plugin",
+        r#"{"id":"usage-ui","on":false,"stop_runs":false}"#,
+    ),
+    (
+        "screen",
+        "app_settings.save_when_off",
+        r#"{"when_off":"stop_runs"}"#,
+    ),
+    (
+        "screen",
+        "app_settings.trust_plugin",
+        r#"{"id":"mine","sha256":"00"}"#,
+    ),
+    ("screen", "app_settings.remove_plugin", r#"{"id":"mine"}"#),
+    ("screen", "app_settings.lock_advanced", "{}"),
+    ("screen", "app_settings.unlock_essential", r#"{"on":true}"#),
+    ("screen", "update.restart_engine", "{}"),
+];
+
+/// The verbs of [`UNBUILT`] the owner confirms.
+const UNBUILT_CONFIRMED: [&str; 5] = [
+    "app_settings.switch_plugin",
+    "app_settings.trust_plugin",
+    "app_settings.remove_plugin",
+    "app_settings.unlock_essential",
+    "update.restart_engine",
+];
+
+/// A test grant table: the app settings plugin serving its namespace and a screen holding
+/// the permissions the settings screen holds for these verbs. Output: the table.
+fn unbuilt_grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "app-settings",
+                    Tier::T2,
+                    &["settings.write", "update.write"],
+                ),
+                (
+                    PLUGIN,
+                    Tier::T3,
+                    &["app_settings.write", "settings.read", "update.apply"],
+                ),
+            ],
+            &[("app_settings", "app-settings")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+#[test]
+fn a_verb_ahead_of_its_leaf_answers_absent_once_the_owner_confirmed_it() {
+    let root = tempfile::tempdir().unwrap();
+    let writer = crate::store::open(root.path()).unwrap();
+    let dispatch = Dispatch::new(
+        root.path().to_path_buf(),
+        unbuilt_grants(),
+        HostSwitches::load(&writer),
+        writer,
+        Arc::new(Serving::new()),
+    );
+    let call = |plugin, capability, input: &str, confirmed| -> Value {
+        let phase = Phase::Act;
+        let reply = dispatch.call(plugin, phase, capability, input.as_bytes(), confirmed);
+        serde_json::from_slice(&reply).unwrap()
+    };
+    let absent = json!({"refusal":{"kind":"failed","code":"cap_provider_absent"}});
+    let needs_owner = json!({"refusal":{"kind":"failed","code":"capability_needs_owner"}});
+    for (plugin, capability, input) in UNBUILT {
+        let confirmed = UNBUILT_CONFIRMED.contains(&capability).then(|| {
+            assert_eq!(
+                call(plugin, capability, input, None),
+                needs_owner,
+                "{capability}"
+            );
+            let mut table = Confirms::default();
+            let bytes = input.as_bytes();
+            table
+                .mint(b"token", b"session", capability, bytes, 1)
+                .unwrap();
+            table
+                .spend(b"token", b"session", capability, bytes, 2)
+                .unwrap()
+        });
+        assert_eq!(
+            call(plugin, capability, input, confirmed),
+            absent,
+            "{capability}"
+        );
+    }
 }
