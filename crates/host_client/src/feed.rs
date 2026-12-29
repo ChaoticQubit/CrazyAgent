@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -13,6 +15,13 @@ pub const PAGES_MAX: usize = 16;
 
 /// The host's refusal of a stem or kind a plugin may not read.
 const KINDS_REFUSED: &str = "session_kinds_refused";
+
+/// The one kind the feed makes itself, from no event: it draws a page that waits on something
+/// again, and the host is never asked for it.
+const TICK: (&str, &str) = ("clock", "Tick");
+
+/// How long between two ticks.
+const TICK_EVERY: Duration = Duration::from_secs(3);
 
 /// Where one plugin has read one stem to, kept for the life of the process.
 #[derive(Default)]
@@ -42,6 +51,8 @@ struct Found {
 #[derive(Default)]
 pub struct Feed {
     cursors: tokio::sync::Mutex<HashMap<(String, String), Cursor>>,
+    clock: Mutex<Option<Instant>>,
+    tick_every: Option<Duration>,
 }
 
 /// Whether a text is a stem or a kind word.
@@ -157,7 +168,26 @@ async fn read_stem(
 }
 
 impl Feed {
+    /// Whether a tick is due. The clock starts when a page first names the kind, which it has
+    /// just been drawn for, and stops once none does. Input: whether a page names it.
+    fn ticked(&self, named: bool) -> bool {
+        let mut clock = self.clock.lock().unwrap_or_else(PoisonError::into_inner);
+        if !named {
+            *clock = None;
+            return false;
+        }
+        let now = Instant::now();
+        let every = self.tick_every.unwrap_or(TICK_EVERY);
+        let due = clock.is_some_and(|last| now.duration_since(last) >= every);
+        if due || clock.is_none() {
+            *clock = Some(now);
+        }
+        due
+    }
+
     /// Reads what is new for the watched kinds. A silent host gets one probe and no read.
+    ///
+    /// A page naming `clock.Tick` gets it back every few seconds without an event.
     ///
     /// Output: `link` as [`Session::link`], `kinds`, the `<stem>.<Kind>` words with a new event,
     /// and `refused`, the plugins naming a kind they may not read. No event body is returned.
@@ -166,12 +196,24 @@ impl Feed {
     ///
     /// `watches_invalid` for watches of another shape.
     pub async fn pull(&self, session: &Session, watches: &Value) -> Result<Value, &'static str> {
-        let watches = watches_of(watches)?;
+        let mut watches = watches_of(watches)?;
+        let mut named = false;
+        for watch in &mut watches {
+            if let Some(words) = watch.stems.get_mut(TICK.0) {
+                named |= words.remove(TICK.1);
+                if words.is_empty() {
+                    watch.stems.remove(TICK.0);
+                }
+            }
+        }
         let mut found = Found::default();
         if let Ok(mut cursors) = self.cursors.try_lock() {
             if session.state() == State::HostSilent {
                 session.wake().await;
             } else if matches!(session.state(), State::Starting | State::Connected) {
+                if self.ticked(named) {
+                    found.kinds.insert(format!("{}.{}", TICK.0, TICK.1));
+                }
                 for watch in &watches {
                     if watch.junk {
                         found.refused.insert(watch.plugin.clone());

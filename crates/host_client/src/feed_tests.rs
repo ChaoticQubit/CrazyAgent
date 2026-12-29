@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -196,5 +197,43 @@ fn watches_of_another_shape_are_refused_before_any_exchange() {
             assert_eq!(answer, Err("watches_invalid"), "{row}");
         }
         assert!(stub.seen.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn a_page_naming_the_clock_is_ticked_without_asking_the_host_for_it() {
+    block_on(async {
+        let head = Arc::new(AtomicU64::new(0));
+        let stub = Stub::start(log(&head)).await;
+        let session = stub.session();
+        let feed = Feed {
+            tick_every: Some(Duration::ZERO),
+            ..Feed::default()
+        };
+        let watched = watch(&["clock.Tick"]);
+        let first = feed.pull(&session, &watched).await.unwrap();
+        assert_eq!(kinds(&first), &json!([]), "the page was just drawn");
+        let second = feed.pull(&session, &watched).await.unwrap();
+        assert_eq!(kinds(&second), &json!(["clock.Tick"]));
+        assert_eq!(second["refused"], json!([]));
+        let asked = stub.seen.lock().unwrap();
+        assert!(asked.iter().all(|request| request["stem"] != "clock"));
+    });
+}
+
+#[test]
+fn a_tick_waits_its_time_and_starts_over_once_no_page_asks() {
+    block_on(async {
+        let head = Arc::new(AtomicU64::new(0));
+        let stub = Stub::start(log(&head)).await;
+        let session = stub.session();
+        let feed = Feed::default();
+        let watched = watch(&["clock.Tick"]);
+        for _ in 0..3 {
+            let pulled = feed.pull(&session, &watched).await.unwrap();
+            assert_eq!(kinds(&pulled), &json!([]), "three seconds have not passed");
+        }
+        feed.pull(&session, &json!([])).await.unwrap();
+        assert!(feed.clock.lock().unwrap().is_none());
     });
 }

@@ -1,14 +1,20 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { add, catalog, check, localModels, remove } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { add, catalog, check, localModels, pools, remove, savePool } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { MethodEntry, ProviderEntry } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { signInStatus } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { allAccounts, failed, field, form, hint, note, picker, why } from "./common.ts";
-import { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } from "./sign_in.ts";
+import { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } from "./sign_in.ts";
 import type { Panel } from "./sign_in.ts";
 
 const MODELS_MAX = 64;
+const MEMBERS_MAX = 15;
+
+type Pooling =
+  | { readonly kind: "offer" }
+  | { readonly kind: "picking"; readonly error: string }
+  | { readonly kind: "added"; readonly name: string };
 
 const TILES: { readonly [provider: string]: { readonly name: string; readonly line: string } } = {
   chatgpt: { name: "ChatGPT", line: "Sign in with your ChatGPT subscription." },
@@ -38,7 +44,13 @@ type Step =
     readonly found: readonly string[];
     readonly error: string;
   }
-  | { readonly kind: "done"; readonly name: string; readonly line: string }
+  | {
+    readonly kind: "done";
+    readonly account: bigint;
+    readonly name: string;
+    readonly line: string;
+    readonly pool: Pooling;
+  }
   | { readonly kind: "signin"; readonly name: string; readonly panel: Panel };
 
 let step: Step = { kind: "closed" };
@@ -119,25 +131,52 @@ async function entryForm(host: Host, offer: Offer, at: Extract<Step, { kind: "fo
   if (local) kids.push(row(button("Find models", "add-find", ["account-name", "account-url", "account-model"])));
   return stack(
     heading(clean(entry.label)),
-    form("add-account", "Add account", "add-save", inputs, ...kids),
+    ...(entry.method === "subscription"
+      ? [...kids, starts(provider.provider, inputs)]
+      : [form("add-account", "Add account", "add-save", inputs, ...kids)]),
     ...note(at.error, "danger"),
     row(button("Back", "add-open"), button("Cancel", "add-close")),
   );
 }
 
+const doneWith = (account: bigint, name: string, line: string): Step =>
+  ({ kind: "done", account, name, line, pool: { kind: "offer" } });
+
+async function pooled(host: Host, at: Extract<Step, { kind: "done" }>): Promise<readonly Tree[]> {
+  if (at.pool.kind === "offer") return [row(button("Add to a pool", "add-pool-open"))];
+  if (at.pool.kind === "added") return [text(`Added to ${clean(at.pool.name)}.`, "success")];
+  const read = await pools(host);
+  if (!read.ok) return [el({ kind: "notice", text: "Couldn't load pools.", tone: "danger" })];
+  const open = read.value.pools
+    .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));
+  if (open.length === 0) return [hint("No pool can take this account."), row(button("New pool", "go:settings:pools"))];
+  const offered = open.map((pool, index) => ({ value: `p${index}`, label: clean(pool.name) }));
+  return [
+    picker("select", "add-pool-choice", "Pool", offered, "p0"),
+    row(button("Add to pool", "add-pool", ["add-pool-choice"])),
+    ...note(at.pool.error, "danger"),
+  ];
+}
+
 export async function addPage(host: Host): Promise<Tree> {
-  const at = step;
-  if (at.kind === "signin") {
-    return signInPanel(host, at.panel, [
-      hint("Leaving before it's signed in removes this account."),
-      row(button("Stop signing in", "add-close")),
-    ]);
+  if (step.kind === "signin") {
+    const read = await readSignIn(host, step.panel);
+    if (read?.ok === true && read.value.state === "signed_in") {
+      step = doneWith(step.panel.account, step.name, "Signed in.");
+    } else {
+      return signInPanel(step.panel, read, [
+        hint("Leaving before it's signed in removes this account."),
+        row(button("Stop signing in", "add-close")),
+      ]);
+    }
   }
+  const at = step;
   if (at.kind === "done") {
     return stack(
       heading("Account added"),
       text(clean(at.name)),
       text(at.line),
+      ...await pooled(host, at),
       row(button("Done", "add-close"), button("Add another account", "add-open")),
     );
   }
@@ -180,7 +219,12 @@ function typedModel(at: Extract<Step, { kind: "form" }>, inputs: Inputs): string
   return at.found.length > 0 ? at.found[Number(value.slice(1))] ?? "" : value;
 }
 
-async function save(host: Host, at: Extract<Step, { kind: "form" }>, inputs: Inputs): Promise<void> {
+async function save(
+  host: Host,
+  at: Extract<Step, { kind: "form" }>,
+  inputs: Inputs,
+  press: string,
+): Promise<void> {
   const offer = (await offers(host))?.find((each) => each.provider.provider === at.provider);
   if (offer === undefined) return;
   const { entry, provider } = offer;
@@ -210,10 +254,11 @@ async function save(host: Host, at: Extract<Step, { kind: "form" }>, inputs: Inp
   });
   if (!added.ok) return refuse(why(added.refusal));
   if (entry.method === "subscription") {
-    step = { kind: "signin", name, panel: openPanel(added.value, provider.provider) };
+    const panel = await signInAct(host, openPanel(added.value, provider.provider), press, inputs);
+    step = { kind: "signin", name, panel };
     return;
   }
-  step = { kind: "done", name, line: await addedLine(host, added.value, entry.method) };
+  step = doneWith(added.value, name, await addedLine(host, added.value, entry.method));
 }
 
 type Inputs = { readonly [id: string]: string };
@@ -232,11 +277,22 @@ async function abandon(host: Host, panel: Panel): Promise<string> {
 }
 
 async function onSignIn(host: Host, at: Extract<Step, { kind: "signin" }>, id: string, inputs: Inputs): Promise<void> {
-  if (id === "signin-done") step = { kind: "closed" };
-  else if (id === "signin-cancel") {
-    await abandon(host, at.panel);
-    step = { kind: "closed" };
-  } else step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
+  step = { ...at, panel: await signInAct(host, at.panel, id, inputs) };
+}
+
+async function toPool(host: Host, at: Extract<Step, { kind: "done" }>, inputs: Inputs): Promise<void> {
+  const refuse = (error: string): void => {
+    step = { ...at, pool: { kind: "picking", error } };
+  };
+  const read = await pools(host);
+  if (!read.ok) return refuse(why(read.refusal));
+  const open = read.value.pools
+    .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));
+  const picked = open[Number((inputs["add-pool-choice"] ?? "").slice(1))];
+  if (picked === undefined) return refuse("Choose a pool.");
+  const saved = await savePool(host, { ...picked, members: [...picked.members, at.account] });
+  if (!saved.ok) return refuse(why(saved.refusal));
+  step = { ...at, pool: { kind: "added", name: picked.name } };
 }
 
 export async function addAct(host: Host, id: string, inputs: Inputs): Promise<void> {
@@ -252,8 +308,11 @@ export async function addAct(host: Host, id: string, inputs: Inputs): Promise<vo
   else if (id === "add-close") step = { kind: "closed" };
   else if (id.startsWith("add-pick:")) {
     step = { kind: "form", provider: id.slice("add-pick:".length), draft: null, found: [], error: "" };
+  } else if (at.kind === "done") {
+    if (id === "add-pool-open") step = { ...at, pool: { kind: "picking", error: "" } };
+    else if (id === "add-pool") await toPool(host, at, inputs);
   } else if (at.kind !== "form") return;
-  else if (id === "add-save") await save(host, at, inputs);
+  else if (["add-save", "signin-start", "signin-browser"].includes(id)) await save(host, at, inputs, id);
   else if (id === "add-find") {
     const url = (inputs["account-url"] ?? "").trim();
     const draft = {

@@ -10,9 +10,11 @@ const profile = (provider = "claude") => ok({
   account: "1", provider, provider_name: "Claude", method: "subscription", method_label: "Sign in",
   name: "Mine", url: null, model: "native-default", keyed: false, signed_in: false,
 });
-const CATALOG = ok({ providers: [{ provider: "chatgpt", name: "ChatGPT", methods: [
-  { method: "subscription", label: "Sign in with ChatGPT", url: "hidden", url_preset: null, key: "hidden", model: "hidden" },
-] }] });
+const subscribes = (provider, name) => ({ provider, name, methods: [
+  { method: "subscription", label: `Sign in with ${name}`, url: "hidden", url_preset: null, key: "hidden", model: "hidden" },
+] });
+const CATALOG = ok({ providers: [subscribes("chatgpt", "ChatGPT"), subscribes("claude", "Claude")] });
+const POOLS = ok({ pools: [{ id: "a", name: "Team", members: [], projects: [], strategy: null, fallback_allowed: false }] });
 
 const fixtures = (extra = {}, signed_in = false, provider = "claude") => ({
   "model.accounts": ok({ items: [account(signed_in, provider)], more: false }),
@@ -21,6 +23,7 @@ const fixtures = (extra = {}, signed_in = false, provider = "claude") => ({
   "model.catalog": CATALOG,
   "model.add": ok("1"),
   "model.remove": ok(null),
+  "model.save_pool": ok(null),
   "harness.list": ok([
     { id: "claude-code", name: "Claude Code", path: "/bin/claude", version: null, chosen: false },
     { id: "codex", name: "Codex", path: "/bin/codex", version: null, chosen: false },
@@ -82,8 +85,6 @@ test("ChatGPT offers a device code first, and failed and done show", async () =>
   assert.ok((await shown(plugin)).includes("Sign-in didn't finish."));
   state = view("signed_in");
   assert.ok((await shown(plugin)).includes("Signed in."));
-  await plugin.act("signin-done");
-  assert.ok((await ids(plugin)).includes("signin-open"));
 });
 
 test("cancel and closing the drawer stop an open sign-in", async () => {
@@ -119,28 +120,109 @@ test("an account whose sign-out is refused is not deleted", async () => {
   assert.ok((await shown(plugin)).includes("Not confirmed, so nothing changed."));
 });
 
-test("adding a subscription opens its sign-in, and leaving it removes the account", async () => {
+const WAITS = "clock.Tick";
+const drawn = async (plugin) => (await plugin.renderBoth({ page: "accounts" })).desktop;
+
+/** Presses that each must be on the page drawn just before. Inputs: the plugin, the ids and
+ * the name typed. Output: how many were pressed. */
+async function press(plugin, presses) {
+  for (const id of presses) {
+    assert.ok((await ids(plugin)).includes(id), `${id} is offered`);
+    await plugin.act(id, { "account-name": "Mine" });
+  }
+  return presses.length;
+}
+
+for (const [method, provider, start, device_code, url] of [
+  ["Claude", "claude", "signin-start", false, URL_CLAUDE],
+  ["a ChatGPT device code", "chatgpt", "signin-start", true, URL_CODEX],
+  ["a ChatGPT browser sign-in", "chatgpt", "signin-browser", false, URL_CODEX],
+]) {
+  test(`${method} takes three presses, then the page goes to Account added by itself`, async () => {
+    let state = view("waiting", { url });
+    const plugin = await open({ "harness.sign_in_status": () => state, "model.pools": POOLS }, false, provider);
+    const pressed = await press(plugin, ["add-open", `add-pick:${provider}`, start]);
+    assert.equal(pressed, 3, "2.4.4 took four, one of them the method menu 2.5 has no step for");
+    assert.equal(called(plugin, "model.add")[0].draft.name, "Mine");
+    assert.deepEqual(called(plugin, "harness.sign_in"),
+      [{ harness: provider === "claude" ? "claude-code" : "codex", account: "1", device_code }]);
+    const waiting = await drawn(plugin);
+    assert.ok(waiting.kinds.includes(WAITS), "the frame redraws a waiting sign-in");
+    assert.deepEqual(actions(waiting.page).filter((id) => id.startsWith("signin-")), ["signin-cancel"],
+      "no press only to look again or go on");
+    state = view("signed_in");
+    const done = await drawn(plugin);
+    for (const words of ["Account added", "Mine", "Signed in."]) assert.ok(texts(done.page).includes(words), words);
+    assert.deepEqual(actions(done.page), ["add-pool-open", "add-close", "add-open"]);
+    assert.ok(!done.kinds.includes(WAITS), "a finished sign-in stops the redraws");
+    await plugin.act("add-close");
+    assert.deepEqual(called(plugin, "model.remove"), []);
+  });
+}
+
+test("Account added offers a pool and puts the account in the picked one", async () => {
+  const plugin = await open({ "harness.sign_in_status": view("signed_in"), "model.pools": POOLS });
+  await press(plugin, ["add-open", "add-pick:claude", "signin-start"]);
+  await draw(plugin);
+  await plugin.act("add-pool-open");
+  await plugin.act("add-pool", { "add-pool-choice": "a" });
+  assert.deepEqual(called(plugin, "model.save_pool")[0].pool.members, ["1"]);
+  assert.ok((await shown(plugin)).includes("Added to Team."));
+});
+
+test("a cancelled sign-in says so, offers to start again and stops the redraws", async () => {
   const plugin = await open();
-  await plugin.act("add-open");
-  await plugin.act("add-pick:chatgpt");
-  await plugin.act("add-save", { "account-name": "Mine" });
-  assert.equal(called(plugin, "model.add")[0].draft.method, "subscription");
-  assert.ok((await ids(plugin)).includes("signin-start"));
-  await plugin.act("signin-start");
+  await press(plugin, ["add-open", "add-pick:claude", "signin-start", "signin-cancel"]);
+  assert.equal(called(plugin, "harness.sign_in_cancel").length, 1);
+  assert.deepEqual(called(plugin, "model.remove"), []);
+  const after = await drawn(plugin);
+  assert.ok(texts(after.page).includes("Sign-in cancelled."));
+  assert.ok(actions(after.page).includes("signin-start"));
+  assert.ok(!after.kinds.includes(WAITS));
   await plugin.act("add-close");
+  assert.equal(called(plugin, "model.remove").length, 1, "leaving unsigned removes the account");
+});
+
+test("a failed sign-in stops the redraws and keeps the start button", async () => {
+  const plugin = await open({ "harness.sign_in_status": view("failed", { error: "agents_sign_in_failed" }) });
+  await press(plugin, ["add-open", "add-pick:claude", "signin-start"]);
+  const after = await drawn(plugin);
+  assert.ok(texts(after.page).includes("Sign-in didn't finish."));
+  assert.ok(actions(after.page).includes("signin-start"));
+  assert.ok(!after.kinds.includes(WAITS));
+});
+
+test("a status read that is refused is read again without a press", async () => {
+  const plugin = await open({ "harness.sign_in_status": refused("host_busy") });
+  await press(plugin, ["add-open", "add-pick:claude", "signin-start"]);
+  const after = await drawn(plugin);
+  assert.ok(after.kinds.includes(WAITS));
+  assert.ok(!actions(after.page).includes("signin-check"));
+});
+
+test("leaving an unfinished sign-in removes the account", async () => {
+  const plugin = await open();
+  await press(plugin, ["add-open", "add-pick:chatgpt", "signin-start", "add-close"]);
   assert.equal(called(plugin, "harness.sign_in_cancel").length, 1);
   assert.deepEqual(called(plugin, "model.remove"), [{ account: "1" }]);
 });
 
-test("leaving a finished sign-in keeps the account", async () => {
-  const plugin = await open({ "harness.sign_in_status": view("signed_in") });
-  await plugin.act("add-open");
-  await plugin.act("add-pick:chatgpt");
-  await plugin.act("add-save", { "account-name": "Mine" });
-  await plugin.act("signin-start");
-  assert.ok(!(await ids(plugin)).includes("add-close"), "a signed-in account offers no stop");
-  await plugin.act("add-close");
-  assert.deepEqual(called(plugin, "model.remove"), []);
+test("a drawer sign-in turns into Signed in with no press", async () => {
+  let state = view("waiting", { url: URL_CLAUDE });
+  let signed = false;
+  const plugin = await open({
+    "harness.sign_in_status": () => state,
+    "model.accounts": () => ok({ items: [account(signed)], more: false }),
+  });
+  await press(plugin, ["open:1", "signin-open", "signin-start"]);
+  assert.ok((await drawn(plugin)).kinds.includes(WAITS));
+  state = view("signed_in");
+  signed = true;
+  const done = await drawn(plugin);
+  assert.ok(texts(done.page).includes("Signed in."));
+  assert.ok(!actions(done.page).includes("signin-done"));
+  assert.ok(actions(done.page).includes("signin-out"));
+  assert.ok(!done.kinds.includes(WAITS));
 });
 
 test("Get ready for agents names each blocker with the page that fixes it", async () => {

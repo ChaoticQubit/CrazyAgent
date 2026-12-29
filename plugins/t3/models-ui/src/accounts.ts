@@ -6,7 +6,7 @@ import { button, clean, el, heading, row, stack, text } from "../../../../crates
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { adding, addAct, addPage } from "./add.ts";
 import { readyPart } from "./ready.ts";
-import { harnessOf, openPanel, signInAct, signInPanel, subscriptionProvider } from "./sign_in.ts";
+import { harnessOf, openPanel, readSignIn, signInAct, signInPanel, subscriptionProvider } from "./sign_in.ts";
 import type { Panel } from "./sign_in.ts";
 import { allAccounts, andList, failed, field, form, hint, note, picker, why } from "./common.ts";
 
@@ -73,11 +73,14 @@ function confirmDelete(held: Entry, list: readonly Pool[]): Tree {
 const subscribed = (held: Entry): boolean =>
   held.profile?.method === "subscription" && subscriptionProvider(held.account.provider);
 
+/** The read of the drawer's open panel. */
+type Signing = Awaited<ReturnType<typeof readSignIn>>;
+
 /** The sign-in part of the drawer: the open panel, else the buttons that fit the account. A
  * signed-out account's "Sign in" is drawn by its blocker, so it is not repeated here. */
-async function signInPart(host: Host, held: Entry): Promise<readonly Tree[]> {
+function signInPart(held: Entry, signing: Signing): readonly Tree[] {
   if (!subscribed(held)) return [];
-  if (panel?.account === held.account.id) return [await signInPanel(host, panel)];
+  if (panel?.account === held.account.id) return [signInPanel(panel, signing)];
   if (!held.account.signed_in) return [];
   return [row(button("Sign in again", "signin-open"), button("Sign out", "signin-out"))];
 }
@@ -164,6 +167,11 @@ function listed(held: readonly Entry[], more: boolean, list: readonly Pool[] | n
 
 export async function accountsPage(host: Host): Promise<Tree> {
   if (adding()) return addPage(host);
+  const signing = panel === null ? null : await readSignIn(host, panel);
+  if (signing?.ok === true && signing.value.state === "signed_in") {
+    panel = null;
+    message = "Signed in.";
+  }
   const read = await allAccounts(host, after);
   if (!read.ok) return failed("Couldn't load accounts.");
   const held = await Promise.all(read.value.items.map((account) => entry(host, account)));
@@ -188,7 +196,7 @@ export async function accountsPage(host: Host): Promise<Tree> {
     : [confirming ? confirmDelete(current, list ?? []) : details(current, list ?? [], [
       ...await readyPart(host, current.account, current.profile, list,
         panel?.account === current.account.id ? null : button("Sign in", "signin-open")),
-      ...await signInPart(host, current),
+      ...signInPart(current, signing),
     ])];
   return stack(...head, button("Add account", "add-open"), ...drawer, ...listed(held, read.value.more, list));
 }
@@ -214,12 +222,7 @@ async function onSignIn(host: Host, held: Account, id: string, inputs: { readonl
   else if (id === "signin-out") {
     if (await signedOut(host, held) && problem === "") message = "Signed out.";
   } else if (panel === null) return;
-  else if (id === "signin-done") panel = null;
-  else {
-    const stop = id === "signin-cancel";
-    panel = await signInAct(host, panel, id, inputs);
-    if (stop && panel.problem === "") panel = null;
-  }
+  else panel = await signInAct(host, panel, id, inputs);
 }
 
 async function onDelete(host: Host, held: Account): Promise<void> {
