@@ -75,10 +75,13 @@ pub(super) fn typed(case: &Case, id: &str, text: &str) {
 /// Opens a new session of a harness, types into it, resizes it and closes it. Output: what
 /// its screen showed.
 fn session(harness: &str, program: &str) -> String {
-    let case = Case::new();
+    session_in(&Case::new(), harness, program)
+}
+
+fn session_in(case: &Case, harness: &str, program: &str) -> String {
     case.fake(program, SCREEN);
     let id = opened(
-        &case,
+        case,
         Action::Session {
             project: "p1".into(),
             harness: harness.into(),
@@ -86,7 +89,7 @@ fn session(harness: &str, program: &str) -> String {
             cols: 80,
         },
     );
-    let start = shown(&case, &id, "ready");
+    let start = shown(case, &id, "ready");
     assert!(start.contains("on a terminal"), "{start}");
     assert!(start.contains("term xterm-256color"), "{start}");
     refused(
@@ -117,8 +120,8 @@ fn session(harness: &str, program: &str) -> String {
             .iter()
             .any(|agent| agent.id == id && agent.terminal)
     );
-    typed(&case, &id, "hello\r");
-    let all = shown(&case, &id, "30 100");
+    typed(case, &id, "hello\r");
+    let all = shown(case, &id, "30 100");
     assert!(all.contains("got hello"), "{all}");
     case.caps
         .terminal(Action::Close { id: id.clone() })
@@ -160,6 +163,17 @@ fn a_codex_session_runs_on_a_terminal_with_the_account_and_no_app_server() {
     assert!(all.contains("danger-full-access"), "{all}");
     assert!(all.contains("check_for_update_on_startup=false"), "{all}");
     assert!(!all.contains("app-server"), "{all}");
+    assert!(all.contains(r#"={trust_level="trusted"}}"#), "{all}");
+    assert!(!all.contains("untrusted"), "{all}");
+}
+
+#[test]
+fn a_codex_session_in_a_project_with_codex_settings_trusts_nothing() {
+    let case = Case::new();
+    fs::create_dir(case.project.join(".codex")).expect("settings");
+    let all = session_in(&case, "codex", "codex");
+    assert!(all.contains(r#"={trust_level="untrusted"}"#), "{all}");
+    assert!(!all.contains(r#"trust_level="trusted""#), "{all}");
 }
 
 #[test]
