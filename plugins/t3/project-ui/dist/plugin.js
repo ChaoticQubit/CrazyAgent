@@ -2279,8 +2279,13 @@ const ACCEPT             = {
   needs: "agent_desk.write",
 };
 
-function accept(host      , id        , tree        )                            {
-  return call(host, ACCEPT, { id, tree }, (value) => value            );
+function accept(
+  host      ,
+  id        ,
+  tree        ,
+  message        ,
+)                            {
+  return call(host, ACCEPT, { id, tree, message }, (value) => value            );
 }
 
 const DISCARD             = {

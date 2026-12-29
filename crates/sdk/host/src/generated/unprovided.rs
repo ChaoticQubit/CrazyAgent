@@ -117,6 +117,7 @@ impl agents::Provide for Unprovided {
         _caller: &'static str,
         _id: alloc::string::String,
         _tree: alloc::string::String,
+        _message: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         Err(unprovided())
     }

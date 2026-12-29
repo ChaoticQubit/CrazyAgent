@@ -154,8 +154,14 @@ impl agents::Provide for Seen {
             lines: vec![b'x'; landing::diff::PAGE_BUDGET + 4 * landing::diff::PAGE_LINES_MAX * 2],
         })
     }
-    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
-        self.commit(format!("accept {id} {}", tree.len()))
+    fn accept(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        self.commit(format!("accept {id} {} {message}", tree.len()))
     }
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
         self.unit(format!("discard {id} {}", &tree[..4]))
@@ -309,7 +315,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             agent_desk::diff(h, id(), 3).is_ok(),
             "a full page passes the bus"
         );
-        let _ = agent_desk::accept(h, id(), "a".repeat(40));
+        let _ = agent_desk::accept(h, id(), "a".repeat(40), "wip".into());
         let _ = agent_desk::restore(h, id());
         let _ = agent_desk::undo(h, id());
         let _ = agent_desk::update(h, id());
@@ -336,7 +342,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "restart ag-1",
             "changes ag-1 2",
             "diff ag-1 3",
-            "accept ag-1 40",
+            "accept ag-1 40 wip",
             "restore ag-1",
             "undo ag-1",
             "update ag-1",

@@ -80,7 +80,7 @@ capability agent_desk.diff(id: text, after: u32) -> Diff
   needs: agent_desk.read
   access: read
   words: "See your agents and what they changed"
-capability agent_desk.accept(id: text, tree: text) -> Accepted
+capability agent_desk.accept(id: text, tree: text, message: text) -> Accepted
   tier: t2
   needs: agent_desk.write
   access: write

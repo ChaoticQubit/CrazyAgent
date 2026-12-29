@@ -93,6 +93,7 @@ pub trait Host {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<agent_desk::Accepted, Refusal>;
 
     /// Calls agent_desk.discard (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
@@ -250,6 +251,7 @@ pub trait Host {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<agents::Accepted, Refusal>;
 
     /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.

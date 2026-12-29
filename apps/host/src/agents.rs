@@ -690,8 +690,15 @@ impl agents::Provide for AgentCaps {
         self.diffed(&self.held(), &id, after)
     }
 
-    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
-        self.accepted(&mut self.held(), &id, &tree)
+    fn accept(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        land::may_commit(&message)?;
+        self.accepted(&mut self.held(), &id, &tree, &message)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {

@@ -388,8 +388,13 @@ const ACCEPT             = {
   needs: "agent_desk.write",
 };
 
-function accept(host      , id        , tree        )                            {
-  return call(host, ACCEPT, { id, tree }, (value) => value            );
+function accept(
+  host      ,
+  id        ,
+  tree        ,
+  message        ,
+)                            {
+  return call(host, ACCEPT, { id, tree, message }, (value) => value            );
 }
 
 const DISCARD             = {
@@ -965,11 +970,120 @@ async function detail(
 return { detail };
 })();
 
+const __m8 = (() => {
+const { button, el, row, text } = __m3;
+const MESSAGE_BYTES_MAX = 4_096;
+const SUBJECT_BYTES_MAX = 72;
+const FIELD_BYTES_MAX = 8_192;
+
+const HIDDEN         = [
+  [0x0, 0x8], [0xb, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160],
+  [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0x3164, 0x3164],
+  [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfffb], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a],
+  [0xe0000, 0xe0fff],
+];
+const EMOJI         = [
+  [0xa9, 0xa9], [0xae, 0xae], [0x203c, 0x203c], [0x2049, 0x2049], [0x2122, 0x2122], [0x2139, 0x2139],
+  [0x2194, 0x21aa], [0x231a, 0x23ff], [0x24c2, 0x24c2], [0x25aa, 0x27bf], [0x2934, 0x2935], [0x2b05, 0x2b55],
+  [0x3030, 0x3030], [0x303d, 0x303d], [0x3297, 0x3297], [0x3299, 0x3299], [0x1f000, 0x1faff],
+];
+const SELECTORS         = [[0xfe00, 0xfe0f]];
+const SELECTOR_TEXT = 0xfe0e;
+const SELECTOR_EMOJI = 0xfe0f;
+const JOINER = 0x200d;
+
+const code = (point                    )         => point?.codePointAt(0) ?? -1;
+
+const within = (point                    , ranges        )          =>
+  ranges.some(([from, to]) => code(point) >= from && code(point) <= to);
+
+const INVALID = "Write a commit message of up to 4096 bytes that has no hidden characters and does not start with a dash.";
+const MOVED = "The agent's files changed since you read them, so nothing was accepted. Read the new changes, then accept.";
+
+const none = (turn = 0)        => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "" });
+
+const fieldId = (draft       )         => `message.${draft.turn}`;
+
+const bytes = (value        )         => new TextEncoder().encode(value).length;
+
+function hiddenAt(points                   , at        )          {
+  if (!within(points[at], HIDDEN)) return false;
+  const point = code(points[at]);
+  const before = points[at - 1];
+  const after = points[at + 1];
+  if (point === SELECTOR_TEXT || point === SELECTOR_EMOJI) return !(within(before, EMOJI) && !within(after, SELECTORS));
+  if (point !== JOINER) return true;
+  const base = code(before) === SELECTOR_EMOJI ? points[at - 2] : before;
+  return !(within(base, EMOJI) && within(after, EMOJI));
+}
+
+function drawable(value        , tab        , mark                           )         {
+  const points = [...value];
+  return points.map((point, at) => point === "\t" ? tab : hiddenAt(points, at) ? mark(point) : point).join("");
+}
+
+function mayCommit(message        )          {
+  const points = [...message];
+  return message.trim() !== "" && bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
+    && !points.some((_, at) => hiddenAt(points, at));
+}
+
+function proposed(task        )                                     {
+  const [first = ""] = task.trim().split(/\r?\n/u);
+  let kept = "";
+  for (const point of first) {
+    if (bytes(kept + point) > SUBJECT_BYTES_MAX) break;
+    kept += point;
+  }
+  const shown = drawable(kept, " ", () => "�");
+  return { text: `agent: ${shown}`, altered: shown !== kept };
+}
+
+function held(typed        )         {
+  let kept = "";
+  let size = 0;
+  for (const point of drawable(typed, "    ", (mark) => `[U+${code(mark).toString(16).toUpperCase()}]`)) {
+    size += bytes(point);
+    if (size > FIELD_BYTES_MAX) break;
+    kept += point;
+  }
+  return kept;
+}
+
+function opened(draft       , id        , task        )        {
+  const typed = draft.id === id ? draft.typed : "";
+  const first = typed === "" ? proposed(task) : { text: held(typed), altered: false };
+  return { id, open: true, turn: draft.turn + 1, seed: first.text, typed, altered: first.altered, problem: "" };
+}
+
+function dialog(draft       , newer         )       {
+  const field = fieldId(draft);
+  const problem = newer ? MOVED : draft.problem;
+  return el(
+    { kind: "dialog", title: "Accept these changes?", close: `keep:${draft.id}` },
+    ...(problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })]),
+    ...(draft.altered
+      ? [text("The proposed message held characters you can't see. They are shown as �: check it before you accept.", "warning")]
+      : []),
+    el(
+      { kind: "form", id: "accept", label: "Accept", submit: { id: `send:${draft.id}`, inputs: [field] } },
+      el({ kind: "field", id: field, label: "Commit message", value: draft.seed, multiline: true, focus: true }),
+    ),
+    row(
+      button("Keep reviewing", `keep:${draft.id}`, [field]),
+      ...(newer ? [button("Show new changes", `review:${draft.id}`, [field])] : []),
+    ),
+  );
+}
+return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
+})();
+
 const { accept, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
 const { detail } = __m7;
+const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m8;
 const { turn, unchanged, unseen } = __m5;
 const { changed, forget, sets } = __m6;
 
@@ -979,16 +1093,20 @@ const page = {
   project: "",
   note: "",
   problem: "",
-  blocked: "",
+  blocked: { id: "", message: "" },
   turn: 0,
   older: 0,
   agent: null                ,
+  draft: none()         ,
   shown: unseen("")         ,
   paging: { after: 0, earlier: [], read: null }          ,
 };
 
 function pick(id        )       {
-  if (id !== page.shown.id) page.agent = null;
+  if (id !== page.shown.id) {
+    page.agent = null;
+    page.draft.open = false;
+  }
   page.paging = { after: 0, earlier: [], read: null };
   page.shown = unseen(id);
 }
@@ -1032,8 +1150,11 @@ async function changesPage(host      , project        )                         
     : [el(
       { kind: "split", direction: "row", ratio: 28, fill: true },
       stack(...aside),
-      await detail(host, shown, page.paging, page.shown, page.blocked === shown.id ? commitForm(shown.id) : []),
+      await detail(host, shown, page.paging, page.shown, page.blocked.id === shown.id ? commitForm(shown.id) : []),
     )];
+  const accepting = shown !== null && page.draft.open && page.draft.id === shown.id
+    && shown.state !== "accepted" && shown.state !== "discarded";
+  if (accepting) body.push(dialog(page.draft, page.shown.newer));
   const waiting = shown === null
     ? agents.some((agent) => agent.state === "running")
     : shown.state === "running" && !page.shown.newer;
@@ -1046,8 +1167,9 @@ async function render(host      , input             )                       {
     page.project = input.target.id;
     page.note = "";
     page.problem = "";
-    page.blocked = "";
+    page.blocked = { id: "", message: "" };
     page.older = 0;
+    page.draft = none(page.draft.turn);
     pick("");
   }
   const { tree, waiting } = await changesPage(host, page.project);
@@ -1085,20 +1207,47 @@ async function wrote(result                 , id        , note        )         
   if (settled(result, note) && page.shown.id === id) pick(id);
 }
 
-async function acceptChanges(host      , id        )                {
+function unaccepted(sentence        )       {
+  if (page.draft.open) page.draft.problem = sentence;
+  else page.problem = sentence;
+}
+
+async function acceptChanges(host      , id        , message        )                {
   const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
   if (tree === "") {
-    page.problem = "Read the changes, then accept them.";
+    unaccepted("Read the changes, then accept them.");
     return;
   }
-  const accepted = await accept(host, id, tree);
+  const accepted = await accept(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
   if (code === "agents_changes_moved") page.shown.newer = true;
-  page.blocked = code === "agents_your_files_in_the_way" ? id : "";
-  if (settled(accepted, "") && accepted.ok) {
+  const inTheWay = code === "agents_your_files_in_the_way";
+  page.blocked = inTheWay ? { id, message } : { id: "", message: "" };
+  if (inTheWay) page.draft.open = false;
+  if (accepted.ok) {
+    page.draft = none(page.draft.turn);
+    settled(accepted, "");
     pick(id);
     page.note = `Accepted as commit ${accepted.value.commit.replace(/[^0-9a-f]/gu, "").slice(0, 8)}.`;
+    return;
   }
+  page.note = "";
+  page.problem = "";
+  unaccepted(code === "agents_commit_message_invalid" ? INVALID : code === "agents_changes_moved" ? MOVED : words(accepted.refusal));
+}
+
+async function answered(host      , verb        , id        , typed        )                {
+  if (page.draft.id !== id) return;
+  page.draft.typed = typed;
+  page.draft.problem = "";
+  if (verb !== "send") {
+    page.draft.open = false;
+    if (verb === "review") pick(id);
+  } else if (page.shown.newer) {
+    page.draft.problem = MOVED;
+  } else if (!mayCommit(typed)) {
+    page.draft.problem = INVALID;
+  } else await acceptChanges(host, id, typed);
 }
 
 async function act(
@@ -1120,12 +1269,23 @@ async function act(
     page.paging = { after: Number(id), earlier: [...page.paging.earlier, page.paging.after], read: null };
   } else if (verb === "previous") {
     page.paging = { after: page.paging.earlier.at(-1) ?? 0, earlier: page.paging.earlier.slice(0, -1), read: null };
-  } else if (verb === "accept") await acceptChanges(host, id);
+  } else if (verb === "accept") {
+    if ((page.shown.id === id ? page.shown.read?.tree ?? "" : "") === "") {
+      page.problem = "Read the changes, then accept them.";
+    } else {
+      page.draft = opened(page.draft, id, page.agent?.task ?? "");
+      page.note = "";
+      page.problem = "";
+    }
+  } else if (verb === "send" || verb === "keep" || verb === "review") {
+    await answered(host, verb, id, action.inputs?.[fieldId(page.draft)] ?? page.draft.typed);
+  }
   else if (verb === "discard") await discardChanges(host, id);
   else if (verb === "restore") await wrote(await restore(host, id), id, "Restored. The changes are ready to review again.");
   else if (verb === "undo") await wrote(await undo(host, id), id, "Taken off your branch. The changes are kept.");
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");
-  else if (verb === "commit") {
+  else if (verb === "commit" && page.blocked.id === id) {
+    const kept = page.blocked.message;
     const message = action.inputs?.[`commit.${page.turn}`] ?? "";
     if (message.trim() === "") {
       page.problem = "Write a commit message for your files.";
@@ -1133,7 +1293,7 @@ async function act(
     }
     if (settled(await commitOwnerFiles(host, page.project, message), "")) {
       page.turn += 1;
-      await acceptChanges(host, id);
+      await acceptChanges(host, id, kept);
     }
   }
 }

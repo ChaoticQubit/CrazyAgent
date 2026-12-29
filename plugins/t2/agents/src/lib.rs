@@ -243,10 +243,11 @@ impl Serve for AgentDesk {
         _: &'static str,
         id: String,
         tree: String,
+        message: String,
     ) -> Result<Accepted, Refusal> {
         check::agent(&id)?;
         check::tree(&tree)?;
-        agents::accept(host, id, tree).map(accepted)
+        agents::accept(host, id, tree, message).map(accepted)
     }
 
     fn discard(

@@ -43,6 +43,7 @@ pub(crate) mod detached;
 #[cfg(target_os = "macos")]
 mod installed;
 mod keyed;
+mod message;
 pub(in crate::agents) mod policy;
 mod repository;
 mod sign_in;
@@ -640,7 +641,12 @@ fn accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off() {
     let before = head(&case);
     let accepted = case
         .caps
-        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+        .accept(
+            PLUGIN,
+            agent.id.clone(),
+            shown(&case, &agent),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert_eq!(head(&case), accepted.commit);
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
@@ -664,7 +670,12 @@ fn accept_refuses_to_overwrite_an_owner_file() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+            .accept(
+                PLUGIN,
+                agent.id.clone(),
+                shown(&case, &agent),
+                "agent: work".into()
+            )
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_your_files_in_the_way".into()
@@ -697,7 +708,12 @@ fn owner_commit_update_and_accept_merge_both_sides() {
     case.caps.update(PLUGIN, agent.id.clone()).expect("updated");
     assert_eq!(read(case.worktree(&agent).join("mine.txt")), "mine\n");
     case.caps
-        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+        .accept(
+            PLUGIN,
+            agent.id.clone(),
+            shown(&case, &agent),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
     assert_eq!(read(case.project.join("mine.txt")), "mine\n");
@@ -754,7 +770,12 @@ fn accept_waits_for_the_owners_own_git() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+            .accept(
+                PLUGIN,
+                agent.id.clone(),
+                shown(&case, &agent),
+                "agent: work".into()
+            )
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_index_locked".into()
@@ -793,7 +814,12 @@ fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
         )
         .expect("saved");
     case.caps
-        .accept(PLUGIN, kept.id.clone(), shown(&case, &kept))
+        .accept(
+            PLUGIN,
+            kept.id.clone(),
+            shown(&case, &kept),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert!(!case.worktree(&kept).exists());
     let done = case

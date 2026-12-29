@@ -720,7 +720,13 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
-    fn accept(&self, _: &'static str, _: String, _: String) -> Result<agents::Accepted, Refusal> {
+    fn accept(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<agents::Accepted, Refusal> {
         Err(absent())
     }
 

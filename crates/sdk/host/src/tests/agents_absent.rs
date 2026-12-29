@@ -44,6 +44,7 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
             "plugin",
             String::new(),
             String::new(),
+            String::new(),
         )
         .map(drop),
     );

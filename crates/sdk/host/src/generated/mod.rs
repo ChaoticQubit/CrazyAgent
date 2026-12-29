@@ -203,6 +203,7 @@ impl agent_desk::Serve for Unserved {
         _caller: &'static str,
         _id: alloc::string::String,
         _tree: alloc::string::String,
+        _message: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -2192,12 +2193,13 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<sdk::generated::agent_desk::Accepted, Refusal> {
         self.caller.serve(
             &agent_desk::ACCEPT,
-            (id, tree),
-            |(id, tree)| agent_desk::check_accept_input(id, tree),
-            |provider, (id, tree)| {
+            (id, tree, message),
+            |(id, tree, message)| agent_desk::check_accept_input(id, tree, message),
+            |provider, (id, tree, message)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -2205,7 +2207,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .accept(&host, self.caller.plugin(), id, tree)
+                    .accept(&host, self.caller.plugin(), id, tree, message)
             },
             agent_desk::check_accept_output,
         )
@@ -2794,12 +2796,17 @@ impl sdk::Host for Bound<'_, '_> {
         &self,
         id: alloc::string::String,
         tree: alloc::string::String,
+        message: alloc::string::String,
     ) -> Result<sdk::generated::agents::Accepted, Refusal> {
         self.caller.call(
             &agents::ACCEPT,
-            (id, tree),
-            |(id, tree)| agents::check_accept_input(id, tree),
-            |(id, tree)| self.providers.agents.accept(self.caller.plugin(), id, tree),
+            (id, tree, message),
+            |(id, tree, message)| agents::check_accept_input(id, tree, message),
+            |(id, tree, message)| {
+                self.providers
+                    .agents
+                    .accept(self.caller.plugin(), id, tree, message)
+            },
             agents::check_accept_output,
         )
     }

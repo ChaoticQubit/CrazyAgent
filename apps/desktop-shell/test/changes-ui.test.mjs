@@ -28,6 +28,11 @@ const fixtures = (over = {}) => ({
   ...over,
 });
 const draw = async (plugin) => (await plugin.render({ page: "changes", target })).page;
+async function acceptNow(plugin, id) {
+  await plugin.act(`accept:${id}`);
+  const box = (await draw(plugin)).nodes.map((node) => node.component).find((found) => found.kind === "field" && found.id.startsWith("message."));
+  await plugin.act(`send:${id}`, { [box.id]: box.value });
+}
 const forms = (page) => page.nodes.filter((node) => node.component.kind === "form").map((node) => node.component.submit.id);
 const offers = async (plugin, id) => {
   await plugin.act(`pick:${id}`);
@@ -69,13 +74,16 @@ test("accept, discard, restore, undo and update each call their own verb", async
     "agent_desk.restore": unit, "agent_desk.undo": unit, "agent_desk.update": unit,
   }));
   await draw(plugin);
+  const tree = "a".repeat(40);
+  const inputs = { accept: { id: "ag-1", tree, message: "agent: Task of ag-1" }, discard: { id: "ag-1", tree } };
   for (const verb of ["accept", "discard", "restore", "undo", "update"]) {
-    await plugin.act(`${verb}:ag-1`);
-    const sent = verb === "accept" || verb === "discard" ? { id: "ag-1", tree: "a".repeat(40) } : { id: "ag-1" };
+    if (verb === "accept") await acceptNow(plugin, "ag-1");
+    else await plugin.act(`${verb}:ag-1`);
+    const sent = inputs[verb] ?? { id: "ag-1" };
     assert.deepEqual(plugin.calls.filter(([name]) => name === `agent_desk.${verb}`).at(-1), [`agent_desk.${verb}`, sent]);
     await draw(plugin);
   }
-  await plugin.act("accept:ag-1");
+  await acceptNow(plugin, "ag-1");
   assert.ok(texts(await draw(plugin)).includes("Accepted as commit 01234567."));
 });
 
@@ -89,14 +97,14 @@ test("files in the way offer a commit, which commits then accepts", async () => 
     },
   }));
   await draw(plugin);
-  await plugin.act("accept:ag-1");
+  await acceptNow(plugin, "ag-1");
   assert.deepEqual(forms(await draw(plugin)), ["commit:ag-1"]);
   await plugin.act("commit:ag-1", { "commit.0": " " });
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.commit_owner_files"));
   await plugin.act("commit:ag-1", { "commit.0": "wip" });
   assert.deepEqual(plugin.calls.slice(-2), [
     ["agent_desk.commit_owner_files", { project: "p1", message: "wip" }],
-    ["agent_desk.accept", { id: "ag-1", tree: "a".repeat(40) }],
+    ["agent_desk.accept", { id: "ag-1", tree: "a".repeat(40), message: "agent: Task of ag-1" }],
   ]);
   assert.deepEqual(forms(await draw(plugin)), []);
 });
@@ -110,7 +118,7 @@ test("no sets, a refused read, refused files, a refused write and no project eac
     "agent_desk.changes": refused(), "agent_desk.accept": refused("agents_accept_conflict"),
   }));
   assert.ok(texts(await draw(half)).includes("Couldn't load the changed files."));
-  await half.act("accept:ag-1");
+  await acceptNow(half, "ag-1");
   assert.ok(texts(await draw(half)).includes("These changes conflict with your branch. Update from your branch first."));
   assert.ok(texts((await none.render({ page: "changes" })).page).includes("No project is open."));
 });
@@ -237,8 +245,9 @@ test("newer changes are offered, and the diff being read stays until the owner t
   assert.ok(texts(after).includes("Newer changes are waiting"));
   assert.equal(await tick(plugin), false);
   assert.deepEqual(actions(after).filter((id) => /^(accept|discard|show)/u.test(id)), ["show"]);
-  await plugin.act("accept:ag-1");
-  assert.deepEqual(sent(plugin, "accept"), [{ id: "ag-1", tree: "a".repeat(40) }]);
+  await acceptNow(plugin, "ag-1");
+  assert.deepEqual(sent(plugin, "accept"), []);
+  await plugin.act("keep:ag-1", {});
   assert.deepEqual(diffs(await draw(plugin)), diffs(before));
   await plugin.act("show");
   const shown = await draw(plugin);
