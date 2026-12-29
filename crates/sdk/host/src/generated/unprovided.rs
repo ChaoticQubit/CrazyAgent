@@ -967,6 +967,15 @@ impl project_policy::Provide for Unprovided {
     ) -> Result<core::option::Option<sdk::generated::project_policy::Readme>, Refusal> {
         Err(unprovided())
     }
+
+    fn files(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _query: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::FileList, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {

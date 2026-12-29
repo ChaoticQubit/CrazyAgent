@@ -336,6 +336,7 @@ export const CAPABILITIES: readonly Capability[] = [
   project_policy.SHELL,
   project_policy.PLACED_OUTSIDE,
   project_policy.README,
+  project_policy.FILES,
   project_rows.PAGE,
   projects.LIST,
   projects.CARDS,

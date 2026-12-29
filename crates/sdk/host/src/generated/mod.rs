@@ -7912,6 +7912,26 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.files (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_files(
+        &self,
+        project: alloc::string::String,
+        query: alloc::string::String,
+    ) -> Result<sdk::generated::project_policy::FileList, Refusal> {
+        self.caller.call(
+            &project_policy::FILES,
+            (project, query),
+            |(project, query)| project_policy::check_files_input(project, query),
+            |(project, query)| {
+                self.providers
+                    .project_policy
+                    .files(self.caller.plugin(), project, query)
+            },
+            project_policy::check_files_output,
+        )
+    }
+
     /// Calls project_rows.page (project_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

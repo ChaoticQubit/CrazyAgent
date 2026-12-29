@@ -22,6 +22,7 @@ mod choices;
 mod files;
 #[cfg(all(test, target_os = "macos"))]
 mod led_tests;
+mod listing;
 #[cfg(all(test, target_os = "macos"))]
 mod reach_tests;
 mod readme;
@@ -609,6 +610,17 @@ impl project_policy::Provide for PolicyCaps<'_> {
         name: String,
     ) -> Result<project_policy::InstructionFile, Refusal> {
         files::read(&project_folder(self.storage, self.state, &project)?, &name)
+    }
+
+    fn files(
+        &self,
+        _: &'static str,
+        project: String,
+        query: String,
+    ) -> Result<project_policy::FileList, Refusal> {
+        let hidden = record(self.storage, &project)?.hidden_paths;
+        let folder = project_folder(self.storage, self.state, &project)?;
+        listing::list(&folder, &hidden, &query)
     }
 
     fn readme(
