@@ -595,3 +595,30 @@ fn the_longest_answers_fit_the_storage() {
     assert_eq!(fake.one("dependabot_alerts").2.len(), MESSAGE_BYTES_MAX);
     assert!(publish::publish(&fake, PROJECT).is_ok());
 }
+
+#[test]
+fn a_read_between_a_lost_answer_and_the_next_try_still_knows_the_ruleset() {
+    let mut fake = published();
+    fake.fault(Method::Post, "rulesets", Fault::LostAfter);
+    fake.change("signed_commits", true);
+    assert_eq!(fake.report().problem.as_deref(), Some("github_unreachable"));
+    load(&mut fake, PROJECT).unwrap();
+    fake.rule_job();
+    assert_eq!(
+        fake.one("signed_commits").0,
+        Some(true),
+        "as GitHub holds it"
+    );
+    fake.change("signed_commits", true);
+    assert_eq!(fake.one("signed_commits").1, RuleStanding::Applied);
+    assert_eq!(fake.settings.rulesets.len(), 6);
+
+    let mut fake = Fake::new().started();
+    fake.fault(Method::Post, "rulesets", Fault::LostAfter);
+    assert_eq!(fake.approved().0, Step::Pushed);
+    load(&mut fake, PROJECT).unwrap();
+    fake.rule_job();
+    assert_eq!(fake.continued(), (Step::Done, None));
+    assert_eq!(fake.one("pull_request").0, Some(true));
+    assert_eq!(fake.settings.rulesets.len(), 5);
+}

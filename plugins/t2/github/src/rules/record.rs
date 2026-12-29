@@ -172,10 +172,12 @@ impl Row {
             }))
     }
 
-    /// Notes that requests to make rulesets may go out now.
-    fn sending(&mut self, now_ms: u64) {
+    /// Notes, as a pass starts, whether an earlier request to make a ruleset has no answer,
+    /// and when one of this pass may go out first. Inputs: whether this pass changes a rule
+    /// and the clock.
+    fn begin(&mut self, changes: bool, now_ms: u64) {
         self.lost = self.sent_ms != 0;
-        if !self.lost {
+        if changes && !self.lost {
             self.sent_ms = now_ms.max(1);
         }
     }
@@ -332,9 +334,7 @@ pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>,
             continue;
         };
         row.phase = Phase::Running;
-        if row.change.is_some() {
-            row.sending(now_ms);
-        }
+        row.begin(row.change.is_some(), now_ms);
         row.save(kernel, &project)?;
         return Ok(Some(Work {
             job: format!("rules.{}", row.attempt),
@@ -470,7 +470,7 @@ pub(crate) fn starting(
     now_ms: u64,
 ) -> Result<(), Refusal> {
     let mut row = Row::of(kernel, project, repository, &repository.rules)?;
-    row.sending(now_ms);
+    row.begin(true, now_ms);
     row.save(kernel, project)
 }
 
