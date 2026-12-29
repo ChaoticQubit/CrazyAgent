@@ -154,7 +154,7 @@ impl Dispatch {
         let agents = self.agents.as_ref().ok_or("projects_move_agents_unknown")?;
         let installs = self.installs();
         let _moving = installs.begin(Task::Moves).ok_or(HOST_STOPPING)?;
-        landing::forget_end(&db, &project).map_err(store_failed)?;
+        landing::forget_end(&db, project).map_err(store_failed)?;
         let Found {
             pending,
             name,
