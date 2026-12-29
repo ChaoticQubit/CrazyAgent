@@ -59,6 +59,11 @@ const press = async (label, within) => {
 
 const sidebarRows = () => app.page(`return document.querySelectorAll(".frame-nav-pages button").length`);
 
+const oneRow = async (width) => {
+  const tops = await app.page(`return [...document.querySelectorAll(".frame-tabs .tab")].map((tab) => tab.offsetTop)`);
+  assert.equal(new Set(tops).size, 1, `the project's ${tops.length} tabs are one row at ${width} px`);
+};
+
 const fits = async (what) => {
   const [bottom, height] = await app.page(`
     return [document.querySelector(".frame").getBoundingClientRect().bottom, innerHeight]`);
@@ -110,6 +115,7 @@ try {
   await settled(app);
   await press("demo", ".frame-nav");
   await shot("project-first");
+  await oneRow(900);
   const id = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(id, null, "a project opened");
   {
@@ -129,6 +135,7 @@ try {
     await app.size(640, 480);
     await settled(app);
     await shot("project-settings-narrow", ["dark"]);
+    await oneRow(760);
     await app.size(1600, 900);
     await settled(app);
     await shot("project-settings-wide", ["dark"]);
@@ -155,6 +162,11 @@ try {
     await go(`#/settings/${area}`);
     await shot(`settings-${area}`);
   }
+  const seen = await app.page(`
+    const list = document.querySelector(".settings-nav").getBoundingClientRect();
+    const open = document.querySelector(".settings-nav [aria-current]").getBoundingClientRect();
+    return open.top >= list.top && open.bottom <= list.bottom`);
+  assert.equal(seen, true, "the open area is in sight in the list of areas");
   await app.size(640, 480);
   await settled(app);
   await go("#/settings/pools");

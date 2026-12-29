@@ -431,6 +431,15 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-nav-pages .ui-list-row:has(> .badge.tone-ok) > .icon { width: 8px; height: 8px; margin: 0 4px; border-radius: 50%; background: var(--ok); }
 .frame-nav-pages .ui-list-row:has(> .badge.tone-ok) > .icon > * { display: none; }
 .frame-tabs:empty { display: none; }
+@media (max-width: 1120px) {
+  .frame-tabs { gap: 0; }
+  .frame-tabs .tab { padding: 0 9px; }
+  .frame-tabs .tab > .icon { display: none; }
+}
+@media (max-width: 890px) {
+  .frame-tabs { padding-inline: var(--space-3); }
+  .frame-tabs .tab { height: 32px; padding: 0 5px; font-size: 12px; }
+}
 .frame-head { flex: none; padding: var(--space-4) var(--space-6) 0; }
 .frame-head:empty { display: none; }
 .frame-head .frame-view { min-height: 76px; }

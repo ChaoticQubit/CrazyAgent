@@ -172,6 +172,19 @@ export function createSections({ document: doc, storage, mac, places, settings, 
     areas.append(item(LATER_AREA, LATER_TITLE));
   }
 
+  /** Lists the sections anew where the list was scrolled to, the open one in sight. Inputs: the
+   * route and the frame's body. */
+  function redrawAreas(route, body) {
+    const top = areas.scrollTop;
+    drawAreas(route, body);
+    areas.scrollTop = top;
+    for (const box of areas.childNodes) {
+      for (const node of [box, ...box.childNodes]) {
+        if (node.getAttribute?.("aria-current") === "page") node.scrollIntoView({ block: "nearest" });
+      }
+    }
+  }
+
   function drawLater(route, main) {
     if (route.name !== "settings" || route.area !== LATER_AREA) return;
     later.textContent = "";
@@ -209,7 +222,7 @@ export function createSections({ document: doc, storage, mac, places, settings, 
     draw(route, body) {
       drawLinks(route);
       drawTabs(route);
-      drawAreas(route, body);
+      redrawAreas(route, body);
     },
     clearMain(main) {
       if (later.parentNode === main) main.removeChild(later);
