@@ -344,7 +344,7 @@ impl AgentCaps {
     /// Finishes or undoes every change a stopped host left, or one that could not be settled
     /// when it was made: done once its branch has moved, undone when it has not. One that
     /// cannot be settled now stays for the next time. Inputs: what is held, and the project
-    /// folder, none for every project. Output: the refusal when one stays.
+    /// folder, none for every project at a start. Output: the refusal when one stays.
     pub(in super::super) fn settled(
         &self,
         held: &mut Held,
@@ -354,6 +354,10 @@ impl AgentCaps {
         for noted in Noted::all(self.layout.state_root()) {
             if root.is_some_and(|root| root != noted.list.root) {
                 continue;
+            }
+            let at_a_start = root.is_none();
+            if at_a_start && let Ok(swap) = Swap::open(&noted.list) {
+                swap.unlock_head();
             }
             if let Err(why) = self.settled_one(held, noted) {
                 eprintln!("{UNSETTLED} {why}");
@@ -367,9 +371,6 @@ impl AgentCaps {
         let root = noted.list.root.clone();
         let git = self.git(&root);
         let record = noted.list.record.clone();
-        if let Ok(swap) = Swap::open(&noted.list) {
-            swap.unlock_head();
-        }
         let done = noted.list.stage != Stage::Open || moved(&git, &noted.list)?;
         let why = if done {
             self.finished_change(held, &git, noted)?;

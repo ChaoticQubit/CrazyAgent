@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use sdk::generated::agents::Provide;
+use sdk::generated::agents::{Agent, Provide};
 use serde_json::Value;
 
 use super::only_copy_tests::once;
 use super::putback_tests::{accept, finished, on_disk, put};
-use super::settle_tests::{activity, stopped_at};
+use super::settle_tests::{activity, leftovers, stopped_at};
 use super::steps::acting;
 use crate::agents::tests::{Case, PLUGIN, git};
 
@@ -103,15 +104,14 @@ fn a_lock_of_another_git_is_not_taken_by_the_owners_commit() {
 
 /// Leaves what git leaves when it is ended while it moves a branch, at a point of a landing
 /// that then stops as a killed host does. Inputs: the point, what the lock on HEAD holds and
-/// how long before it was made. Output: the case and whether that lock is there after the
-/// next start.
-fn head_lock_after_a_stop(moment: &'static str, holds: &'static str, age: Duration) -> bool {
-    let mut case = Case::new();
+/// how long before it was made. Output: the case, its agent and the lock on HEAD.
+fn with_head_lock(moment: &str, holds: &str, age: Duration) -> (Case, Agent, PathBuf) {
+    let case = Case::new();
     let (agent, copy) = finished(&case);
     put(&copy, "kept.txt", "the agent's\n");
     let (points, _) = stopped_at(usize::MAX, || accept(&case, &agent));
     case.caps.undo(PLUGIN, agent.id.clone()).expect("undone");
-    let number = points.iter().position(|point| point == moment);
+    let number = points.iter().position(|point| *point == moment);
     let number = number.expect("a point") + 1;
     stopped_at(number, || accept(&case, &agent));
     let git_folder = case.project.join(".git");
@@ -129,33 +129,44 @@ fn head_lock_after_a_stop(moment: &'static str, holds: &'static str, age: Durati
     let made = SystemTime::now() - age;
     let file = fs::File::options().write(true).open(&lock).expect("open");
     file.set_modified(made).expect("its time");
-    case.caps = case.restarted();
-    let stays = lock.exists();
-    if !stays {
-        let landed = moment == "moved";
-        assert_eq!(accept(&case, &agent).is_ok(), !landed);
-        case.caps.undo(PLUGIN, agent.id).expect("undone");
-    }
-    stays
+    (case, agent, lock)
 }
 
 #[test]
 fn a_lock_on_head_our_own_git_left_when_it_was_ended_goes_at_the_next_start() {
     for moment in ["indexed", "moved"] {
-        assert!(
-            !head_lock_after_a_stop(moment, "", Duration::ZERO),
-            "{moment}"
-        );
+        let (mut case, agent, lock) = with_head_lock(moment, "", Duration::ZERO);
+        case.caps = case.restarted();
+        assert!(!lock.exists(), "{moment}");
+        assert_eq!(accept(&case, &agent).is_ok(), moment == "indexed");
+        case.caps.undo(PLUGIN, agent.id).expect("undone");
     }
 }
 
 #[test]
 fn a_lock_on_head_of_another_git_stays() {
+    let (mut case, _, lock) = with_head_lock("moved", "ref: refs/heads/x\n", Duration::ZERO);
+    case.caps = case.restarted();
+    assert!(lock.exists());
+}
+
+#[test]
+fn a_lock_on_head_stays_while_the_host_runs() {
+    let (case, agent, lock) = with_head_lock("moved", "", Duration::ZERO);
+    let _ = accept(&case, &agent);
+    let left = leftovers(&case)
+        .into_iter()
+        .map(|path| path.file_name().map(ToOwned::to_owned));
+    assert_eq!(left.collect::<Vec<_>>(), [Some("HEAD.lock".into())]);
+    assert!(lock.exists());
+}
+
+/// Only there does an older time of change also move the time a file was made.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_older_lock_on_head_stays() {
     let hour = Duration::from_secs(3600);
-    assert!(head_lock_after_a_stop("moved", "", hour));
-    assert!(head_lock_after_a_stop(
-        "moved",
-        "ref: refs/heads/x\n",
-        Duration::ZERO
-    ));
+    let (mut case, _, lock) = with_head_lock("moved", "", hour);
+    case.caps = case.restarted();
+    assert!(lock.exists());
 }
