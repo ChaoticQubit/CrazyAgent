@@ -465,6 +465,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 }
 .frame-main { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
 .frame-main > * { min-width: 0; }
+.frame-main .empty-state[aria-label]:not(.not-ready) { padding: var(--space-6) 0 0; border: 0; background: none; }
+.frame-main .empty-state[aria-label]:not(.not-ready) > .icon { box-sizing: content-box; padding: var(--space-2); border-radius: var(--radius-control); background: var(--accent-soft); color: var(--accent-text); }
 .frame-main :is(.empty-state, .notice, .ui-text, .frame-notice) { max-width: 760px; }
 .frame-page:has(> .frame-view:empty):has(> .frame-error:empty) { display: none; }
 .frame-error:empty { display: none; }
