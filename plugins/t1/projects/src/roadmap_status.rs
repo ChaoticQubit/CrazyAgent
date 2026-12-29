@@ -610,6 +610,74 @@ mod tests {
         );
     }
 
+    fn read(markdown: &str) -> Vec<(String, String)> {
+        items(markdown)
+            .into_iter()
+            .map(|item| (item.section, item.text))
+            .collect()
+    }
+
+    #[test]
+    fn a_list_line_is_a_dash_star_or_number_at_indent_0_or_2_without_its_box() {
+        let texts = |line: &str| {
+            read(line)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+        };
+        for (line, text) in [
+            ("- a", "a"),
+            ("  * a", "a"),
+            ("12. a", "a"),
+            ("-   [ ] a", "a"),
+            ("- [X] [x] a", "[x] a"),
+            ("- [x]a", "[x]a"),
+            ("- \ta \t", "a"),
+        ] {
+            assert_eq!(texts(line), [text], "{line:?}");
+        }
+        for line in [
+            " - a", "   - a", "    - a", "\t- a", "+ a", "-a", "1) a", ". a", "a. b", "- ",
+            "- [ ] ",
+        ] {
+            assert!(texts(line).is_empty(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn headings_name_the_section_and_fences_of_either_kind_hide_lines() {
+        assert_eq!(
+            read(
+                "- a\n#  One  \n- b\n#### Four\n#None\n- c\n## RELEASE PROCESS\n- d\n    ```\n# In\n  ~~~\n- e\n### Two\n- f"
+            ),
+            [("", "a"), ("One", "b"), ("One", "c"), ("Two", "f")]
+                .map(|(section, text)| (String::from(section), String::from(text)))
+        );
+        assert!(read("## Open questions\n```\n## Real\n```\n- a").is_empty());
+    }
+
+    #[test]
+    fn one_selector_or_joiner_inside_an_emoji_stays_and_others_are_shown() {
+        for (given, shown) in [
+            ("\u{263a}\u{fe0f}", "\u{263a}\u{fe0f}"),
+            ("a\u{fe0f}", "a\\ufe0f"),
+            ("\u{263a}\u{fe0f}\u{fe0f}", "\u{263a}\\ufe0f\\ufe0f"),
+            (
+                "\u{263a}\u{fe0f}\u{200d}\u{1f525}",
+                "\u{263a}\u{fe0f}\u{200d}\u{1f525}",
+            ),
+            (
+                "\u{1f468}\u{fe0e}\u{200d}\u{1f469}",
+                "\u{1f468}\u{fe0e}\\u200d\u{1f469}",
+            ),
+            ("\u{1f468}\u{200d}", "\u{1f468}\\u200d"),
+            ("a\u{fe0f}\u{200d}\u{1f525}", "a\\ufe0f\\u200d\u{1f525}"),
+            ("a\rb\u{e0041}", "a\\u000db\\u{e0041}"),
+        ] {
+            assert_eq!(read(&format!("- {given}"))[0].1, shown, "{given:?}");
+        }
+    }
+
     #[test]
     fn a_full_record_fits_one_stored_value_and_reads_back() {
         let full: Vec<Kept> = (0..RECORD_ITEMS)
