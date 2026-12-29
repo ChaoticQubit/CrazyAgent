@@ -336,6 +336,24 @@ return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SI
 
 const __m4 = (() => {
 const { call, decodeU64, encodeU64 } = __m2;
+function encodeWindowUse(value           )       {
+  return {
+    percent: value.percent,
+    resets_at_ms: value.resets_at_ms === null ? null : encodeU64(value.resets_at_ms),
+  };
+}
+
+function decodeWindowUse(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_window_use");
+  }
+  const record = value                                    ;
+  return {
+    percent: record.percent                 ,
+    resets_at_ms: record.resets_at_ms === null ? null : decodeU64(record.resets_at_ms),
+  };
+}
+
 function encodeAccount(value         )       {
   return {
     id: encodeU64(value.id),
@@ -343,6 +361,8 @@ function encodeAccount(value         )       {
     label: value.label,
     limited: value.limited,
     signed_in: value.signed_in,
+    five_hour: value.five_hour === null ? null : encodeWindowUse(value.five_hour),
+    weekly: value.weekly === null ? null : encodeWindowUse(value.weekly),
   };
 }
 
@@ -357,6 +377,8 @@ function decodeAccount(value      )          {
     label: record.label          ,
     limited: record.limited           ,
     signed_in: record.signed_in           ,
+    five_hour: record.five_hour === null ? null : decodeWindowUse(record.five_hour),
+    weekly: record.weekly === null ? null : decodeWindowUse(record.weekly),
   };
 }
 
@@ -946,7 +968,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m5 = (() => {

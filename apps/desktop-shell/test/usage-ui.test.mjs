@@ -7,7 +7,8 @@ const settings = (changed = {}) => ({
   spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off", ...changed,
 });
 const account = (id, label, changed = {}) => ({
-  id: String(id), provider: "claude", label, limited: false, signed_in: true, ...changed,
+  id: String(id), provider: "claude", label, limited: false, signed_in: true,
+  five_hour: null, weekly: null, ...changed,
 });
 const used = (id, model, input, output, cents) => ({
   account: String(id), model, input_tokens: String(input), output_tokens: String(output), cents: String(cents),
@@ -191,4 +192,67 @@ test("more projects than a select holds are cut and said so", async () => {
   const { desktop } = await plugin.renderBoth({ page: "metrics" });
   assert.equal(selectOf(desktop.page).choices.length, 64);
   assert.ok(texts(desktop.page).includes("Only the first 63 projects are listed."));
+});
+
+const pad = (value) => String(value).padStart(2, "0");
+const clock = (at) => `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+const daysAway = (days) => {
+  const at = new Date();
+  at.setDate(at.getDate() + days);
+  at.setHours(9, 0, 0, 0);
+  return at;
+};
+const windows = async (five_hour, weekly) => {
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "model.accounts": ok({ items: [account(1, "Work", { five_hour, weekly })], more: false }),
+  }));
+  return plugin.renderBoth({ page: "metrics" });
+};
+const reading = (percent, at) => ({ percent, resets_at_ms: at === null ? null : String(at.getTime()) });
+const lines = (page) => texts(page).filter((words) => /^(5-hour|Weekly):/u.test(words));
+const chips = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "status_chip");
+
+test("each window says how much is used and when it resets", async () => {
+  const soon = daysAway(0);
+  const later = daysAway(3);
+  const day = later.toLocaleDateString("en-US", { weekday: "short" });
+  const { desktop, tui } = await windows(reading(62, soon), reading(88, later));
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(lines(drawn.page), [
+      `5-hour: 62% used, resets ${clock(soon)}`,
+      `Weekly: 88% used, resets ${day} ${clock(later)}`,
+    ]);
+    assert.equal(chips(drawn.page).filter((chip) => chip.text === "Near limit" && chip.tone === "warning").length, 1);
+  }
+});
+
+test("a window the provider did not report says so and shows no share", async () => {
+  const { desktop, tui } = await windows(null, null);
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(lines(drawn.page), ["5-hour: not reported", "Weekly: not reported"]);
+    assert.ok(!texts(drawn.page).some((words) => words.includes("%")));
+    assert.ok(actions(drawn.page).includes("edit:1:five_hour"));
+  }
+});
+
+test("a reading older than its reset is not shown as current", async () => {
+  const { desktop, tui } = await windows(reading(null, new Date(2001, 0, 2, 3, 4)), reading(null, daysAway(0)));
+  for (const drawn of [desktop, tui]) {
+    assert.deepEqual(lines(drawn.page), [
+      "5-hour: not reported since the reset at 2001-01-02 03:04",
+      `Weekly: not reported since the reset at ${clock(daysAway(0))}`,
+    ]);
+    assert.ok(!texts(drawn.page).some((words) => words.includes("%") || words === "Near limit"));
+  }
+});
+
+test("a share with no reset time is shown as the last read one, and the editor keeps the line", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "model.accounts": ok({ items: [account(1, "Work", { five_hour: reading(40, null) })], more: false }),
+  }));
+  const line = "5-hour: 40% used when last read, reset time not reported";
+  assert.ok(texts((await plugin.render({ page: "metrics" })).page).includes(line));
+  await plugin.act("edit:1:five_hour");
+  const open = (await plugin.render({ page: "metrics" })).page;
+  assert.ok(texts(open).includes(line) && actions(open).includes("save:1:five_hour"));
 });

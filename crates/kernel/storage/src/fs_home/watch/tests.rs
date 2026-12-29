@@ -73,14 +73,18 @@ fn a_removed_home_reads_unreadable() {
     assert_eq!(scan(&home).unwrap_err().0, "fs_watch_unreadable");
 }
 
+/// The full waits a folder event gets: macOS hands events over more than a minute late while
+/// other programs change many files.
+const EVENT_WAITS: usize = 8;
+
 #[test]
 fn an_os_folder_event_wakes_a_waiter_with_no_refresh() {
     let (_temp, home) = home();
     let watch = HomeWatch::start(&home).unwrap();
     let (before, _) = watch.folders();
     std::fs::create_dir(home.join("dropped")).unwrap();
-    let after = watch.wait_changed(before, 5_000).unwrap();
-    assert!(after > before);
+    let woke = (0..EVENT_WAITS).any(|_| watch.wait_changed(before, WAIT_MS_MAX).unwrap() > before);
+    assert!(woke, "no folder event came");
     assert_eq!(watch.folders().1, vec!["dropped".to_owned()]);
 }
 

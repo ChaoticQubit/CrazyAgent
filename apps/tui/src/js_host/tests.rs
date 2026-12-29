@@ -320,7 +320,7 @@ fn a_plugin_is_handed_the_page_and_target_it_is_started_at_and_main_by_default()
     };
     let page = ::ui::PageId::parse("run").expect("a page id");
     plugin
-        .start_render_at(page, target, Vec::new(), arrows(), Instant::now())
+        .start_render_at(page, target, Vec::new(), arrows(), None, Instant::now())
         .expect("the render starts");
     assert_eq!(
         heading(settle(&mut plugin)),

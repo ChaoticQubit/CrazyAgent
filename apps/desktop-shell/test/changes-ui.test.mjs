@@ -4,7 +4,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const target = { kind: "project", id: "p1" };
 const agent = (id, state) => ({
-  id, project: "p1", harness: "claude-code", task: `Task of ${id}`, state, branch: `agent/${id}`, base: "b", target: "main",
+  id, project: "p1", harness: "claude-code", task: `Task of ${id}`, state, branch: `agent/${id}`, base: "b", target: "main", terminal: false, started_ms: "0",
 });
 const file = (at) => ({ path: `src/f${at}.rs`, status: "modified" });
 const items = [agent("ag-1", "stopped"), agent("ag-2", "accepted"), agent("ag-3", "discarded"), agent("ag-4", "running")];

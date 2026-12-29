@@ -44,10 +44,22 @@ interface agent-desk-types {
     branch: string,
     base: string,
     target: string,
+    terminal: bool,
+    started-ms: u64,
   }
 
   record agent-list {
     items: list<agent>,
+    more: bool,
+  }
+
+  record agent-count {
+    project: string,
+    running: u32,
+  }
+
+  record agent-counts {
+    items: list<agent-count>,
     more: bool,
   }
 
@@ -125,6 +137,10 @@ interface agent-desk-types {
     chunks: list<string>,
     more: bool,
   }
+
+  record agents-changed {
+    changed: bool,
+  }
 }
 
 interface agent-desk {
@@ -132,6 +148,7 @@ interface agent-desk {
   use agent-desk-types.{
     accepted,
     agent,
+    agent-counts,
     agent-list,
     agent-output,
     branch-list,
@@ -145,6 +162,10 @@ interface agent-desk {
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  open: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  counts: func() -> result<agent-counts, refusal>;
 
   %list: func(project: string, after: u32) -> result<agent-list, refusal>;
 
@@ -241,10 +262,22 @@ interface agents-types {
     branch: string,
     base: string,
     target: string,
+    terminal: bool,
+    started-ms: u64,
   }
 
   record agent-list {
     items: list<agent>,
+    more: bool,
+  }
+
+  record agent-count {
+    project: string,
+    running: u32,
+  }
+
+  record agent-counts {
+    items: list<agent-count>,
     more: bool,
   }
 
@@ -337,6 +370,7 @@ interface agents {
   use agents-types.{
     accepted,
     agent,
+    agent-counts,
     agent-list,
     agent-output,
     branch-list,
@@ -351,6 +385,10 @@ interface agents {
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  open: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  counts: func() -> result<agent-counts, refusal>;
 
   %list: func(project: string, after: u32) -> result<agent-list, refusal>;
 
@@ -800,6 +838,286 @@ interface fs {
   end-home-move: func(finish: bool) -> result<_, refusal>;
 }
 
+interface git-publish-types {
+  record local {
+    repository: bool,
+    history: bool,
+    branch: option<string>,
+    remote: option<string>,
+    gitignore: list<u8>,
+    workflows: bool,
+  }
+
+  record finding {
+    path: string,
+    line: u32,
+    kind: string,
+  }
+
+  record scan {
+    findings: list<finding>,
+    more: bool,
+  }
+
+  record committed {
+    branch: string,
+    commit: string,
+  }
+}
+
+interface git-publish {
+  use sdk-types.{refusal};
+  use git-publish-types.{committed, local, scan as git-publish-scan};
+
+  inspect: func(project: string) -> result<local, refusal>;
+
+  scan: func(project: string, written: list<string>) -> result<git-publish-scan, refusal>;
+
+  prepare: func(
+    project: string,
+    lines: string,
+    docs: bool,
+    dependabot: bool,
+    security: bool,
+  ) -> result<list<string>, refusal>;
+
+  commit: func(
+    project: string,
+    written: list<string>,
+    login: string,
+    user-id: u64,
+  ) -> result<committed, refusal>;
+}
+
+interface git-remote-types {
+  record cloned {
+    folder: string,
+  }
+}
+
+interface git-remote {
+  use sdk-types.{refusal};
+  use git-remote-types.{cloned};
+  use secrets-types.{secret};
+
+  clone: func(owner: string, name: string, token: secret) -> result<cloned, refusal>;
+
+  push: func(
+    project: string,
+    owner: string,
+    name: string,
+    commit: string,
+    branch: string,
+    token: secret,
+  ) -> result<_, refusal>;
+
+  keep-cli-token: func() -> result<bool, refusal>;
+}
+
+interface github-types {
+  enum sign-in-state {
+    signed-out,
+    starting,
+    waiting,
+    checking,
+    signed-in,
+  }
+
+  enum sign-in-method {
+    device,
+    cli,
+    token,
+  }
+
+  enum clone-state {
+    idle,
+    running,
+    done,
+    stopped,
+  }
+
+  enum step {
+    not-started,
+    lines,
+    checking,
+    blocked,
+    committed,
+    creating,
+    created,
+    pushed,
+    done,
+  }
+
+  enum prompt-answer {
+    not-now,
+    never,
+  }
+
+  record status {
+    state: sign-in-state,
+    login: option<string>,
+    method: option<sign-in-method>,
+    user-code: option<string>,
+    url: option<string>,
+    expires-ms: option<u64>,
+    problem: option<string>,
+  }
+
+  record repo {
+    full-name: string,
+    is-private: bool,
+    refused: option<string>,
+  }
+
+  record repo-page {
+    items: list<repo>,
+    more: bool,
+  }
+
+  record clone-status {
+    state: clone-state,
+    full-name: option<string>,
+    folder: option<string>,
+    code: option<string>,
+  }
+
+  record owner-list {
+    logins: list<string>,
+    more: bool,
+    problem: option<string>,
+  }
+
+  record plan {
+    owner: string,
+    name: string,
+    description: string,
+    is-private: bool,
+    docs: bool,
+  }
+
+  record finding {
+    path: string,
+    line: u32,
+    kind: string,
+  }
+
+  record publish {
+    plan: option<plan>,
+    step: step,
+    lines: string,
+    findings: list<finding>,
+    stopped: option<string>,
+    left: option<string>,
+  }
+
+  record rule-choice {
+    rule: string,
+    on: bool,
+  }
+
+  record rule-state {
+    rule: string,
+    state: string,
+    message: option<string>,
+  }
+
+  record rule-report {
+    rules: list<rule-state>,
+    checks: list<string>,
+  }
+
+  record work {
+    job: string,
+    project: option<string>,
+  }
+
+  record ended {
+    job: string,
+    project: option<string>,
+    code: option<string>,
+    output: list<u8>,
+    ended-ms: u64,
+  }
+
+  record github-changed {
+    changed: bool,
+  }
+}
+
+interface github {
+  use sdk-types.{refusal};
+  use github-types.{
+    clone-status as github-clone-status,
+    ended,
+    owner-list,
+    plan,
+    prompt-answer,
+    publish as github-publish,
+    repo-page,
+    rule-choice,
+    rule-report,
+    status as github-status,
+    work,
+  };
+
+  status: func() -> result<github-status, refusal>;
+
+  sign-in: func() -> result<_, refusal>;
+
+  cancel-sign-in: func() -> result<_, refusal>;
+
+  use-cli: func() -> result<_, refusal>;
+
+  save-token: func() -> result<_, refusal>;
+
+  sign-out: func() -> result<_, refusal>;
+
+  repos: func(page: u32) -> result<repo-page, refusal>;
+
+  clone: func(full-name: string) -> result<_, refusal>;
+
+  clone-status: func() -> result<github-clone-status, refusal>;
+
+  owners: func() -> result<owner-list, refusal>;
+
+  publish-start: func(project: string, plan: plan) -> result<_, refusal>;
+
+  publish: func(project: string) -> result<github-publish, refusal>;
+
+  publish-approve: func(
+    project: string,
+    full-name: string,
+    is-private: bool,
+    lines: string,
+  ) -> result<_, refusal>;
+
+  publish-exclude: func(project: string, path: string) -> result<_, refusal>;
+
+  publish-recheck: func(project: string) -> result<_, refusal>;
+
+  publish-continue: func(project: string) -> result<_, refusal>;
+
+  publish-discard: func(project: string) -> result<_, refusal>;
+
+  prompt: func(project: string) -> result<bool, refusal>;
+
+  answer-prompt: func(project: string, answer: prompt-answer) -> result<_, refusal>;
+
+  defaults: func() -> result<list<rule-choice>, refusal>;
+
+  save-defaults: func(rules: list<rule-choice>) -> result<_, refusal>;
+
+  rules: func(project: string) -> result<rule-report, refusal>;
+
+  set-rule: func(project: string, rule: string, on: bool) -> result<_, refusal>;
+
+  take: func(now-ms: u64) -> result<option<work>, refusal>;
+
+  run: func(work: work) -> result<ended, refusal>;
+
+  finish: func(ended: ended) -> result<_, refusal>;
+}
+
 interface harness-types {
   enum sign-in-state {
     signed-out,
@@ -1098,12 +1416,19 @@ interface message-rows {
 }
 
 interface model-types {
+  record window-use {
+    percent: option<u16>,
+    resets-at-ms: option<u64>,
+  }
+
   record account {
     id: u64,
     provider: string,
     label: string,
     limited: bool,
     signed-in: bool,
+    five-hour: option<window-use>,
+    weekly: option<window-use>,
   }
 
   record account-page {
@@ -2603,6 +2928,9 @@ world plugin {
   import events;
   import exec;
   import fs;
+  import git-publish;
+  import git-remote;
+  import github;
   import harness;
   import installer;
   import landing;

@@ -54,6 +54,14 @@ pub const TERMINALS_MAX: usize = 16;
 pub enum Target {
     /// A harness session in the worktree of an agent that is not running.
     Agent { id: String },
+    /// The one session a project keeps, on the harness named when one is.
+    Project {
+        project: String,
+        #[serde(default)]
+        harness: Option<String>,
+    },
+    /// The terminal of an agent that already runs on one.
+    Attach { id: String },
     /// A new agent of a harness in a project, as an interactive session.
     Session { project: String, harness: String },
     /// A login shell confined to a project.
@@ -76,6 +84,21 @@ impl Target {
     pub fn action(&self, rows: u16, cols: u16) -> Result<Option<Value>, &'static str> {
         let checked = |text: &str| plain(text, NAME_BYTES_MAX);
         let (valid, action) = match self {
+            Self::Project { project, harness } => {
+                let mut action =
+                    json!({ "do": "project", "project": project, "rows": rows, "cols": cols });
+                if let Some(harness) = harness {
+                    action["harness"] = json!(harness);
+                }
+                (
+                    checked(project) && harness.as_deref().is_none_or(checked),
+                    Some(action),
+                )
+            }
+            Self::Attach { id } => (
+                checked(id),
+                Some(json!({ "do": "attach", "id": id, "rows": rows, "cols": cols })),
+            ),
             Self::Agent { id } => (
                 checked(id),
                 Some(json!({ "do": "agent", "id": id, "rows": rows, "cols": cols })),
@@ -141,14 +164,17 @@ impl Terminals {
         self.held().len() >= TERMINALS_MAX
     }
 
-    /// Keeps a terminal the host opened.
+    /// Keeps a terminal the host opened. One already kept keeps the view that shows it,
+    /// which [`Self::shown`] then hands back to be closed.
     pub fn keep(&self, terminal: &str, title: String) {
+        let mut held = self.held();
+        let view = held.get(terminal).and_then(|listed| listed.view);
         let listed = Listed {
             terminal: terminal.to_owned(),
             title,
-            view: None,
+            view,
         };
-        self.held().insert(terminal.to_owned(), listed);
+        held.insert(terminal.to_owned(), listed);
     }
 
     /// Records the view that shows a terminal. Output: the view it had, or
@@ -209,12 +235,20 @@ fn refusal(reply: &Value) -> Option<String> {
     Some(shaped.unwrap_or("host_reply_malformed").to_owned())
 }
 
+/// What the host's opening answered: the terminal's id, and whether its program already
+/// ran, so what it has printed is shown again and not answered again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub terminal: String,
+    pub running: bool,
+}
+
 /// Opens a terminal in the host.
 ///
 /// # Errors
 ///
 /// The host's refusal code, or the reason it could not be asked.
-pub async fn open_host(session: &Session, action: &Value) -> Result<String, String> {
+pub async fn open_host(session: &Session, action: &Value) -> Result<Opening, String> {
     let reply = ask(session, Phase::Act, action)
         .await
         .map_err(|lost| lost.code().to_owned())?;
@@ -224,7 +258,10 @@ pub async fn open_host(session: &Session, action: &Value) -> Result<String, Stri
     reply["terminal"]
         .as_str()
         .filter(|id| plain(id, NAME_BYTES_MAX))
-        .map(str::to_owned)
+        .map(|terminal| Opening {
+            terminal: terminal.to_owned(),
+            running: reply["running"] == true,
+        })
         .ok_or_else(|| "host_reply_malformed".to_owned())
 }
 
@@ -283,10 +320,15 @@ async fn read(session: &Session, terminal: &str, from: u64) -> Result<Output, En
 
 /// Types bytes, waiting while the program's input queue is full. A refused chunk was not
 /// typed; a lost one may have been, so it is never sent again.
-async fn type_bytes(session: &Session, terminal: &str, bytes: &[u8]) -> Result<(), Ending> {
+async fn type_bytes(
+    session: &Session,
+    terminal: &str,
+    verb: &str,
+    bytes: &[u8],
+) -> Result<(), Ending> {
     for chunk in bytes.chunks(INPUT_CHUNK_BYTES) {
         let hex: String = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
-        let action = json!({ "do": "input", "id": terminal, "data_hex": hex });
+        let action = json!({ "do": verb, "id": terminal, "data_hex": hex });
         let mut tries = 0;
         loop {
             let reply = ask(session, Phase::Act, &action)
@@ -335,7 +377,12 @@ pub async fn pump<F, T>(
                 Some(Wire::Input(bytes)) if !over => {
                     busy = Instant::now();
                     gap = Duration::from_millis(1);
-                    type_bytes(session, terminal, &bytes).await
+                    type_bytes(session, terminal, "input", &bytes).await
+                }
+                Some(Wire::Reply(bytes)) if !over => {
+                    busy = Instant::now();
+                    gap = Duration::from_millis(1);
+                    type_bytes(session, terminal, "reply", &bytes).await
                 }
                 Some(Wire::Resize { cols, rows }) if !over => {
                     let action =

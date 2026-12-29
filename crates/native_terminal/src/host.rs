@@ -96,8 +96,10 @@ static BLINKING: AtomicBool = AtomicBool::new(false);
 /// is gone.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Wire {
-    /// Bytes to type: what the owner typed or pasted, or the terminal's answer to a query.
+    /// Bytes to type: what the owner typed or pasted.
     Input(Vec<u8>),
+    /// Bytes to type by which the terminal answers a query of the program.
+    Reply(Vec<u8>),
     /// The grid the view now draws.
     Resize { cols: u16, rows: u16 },
 }
@@ -579,7 +581,7 @@ impl Native {
                 entry.pane.on_output(&bytes);
                 let replies = entry.pane.take_replies();
                 if !replies.is_empty() && !quiet {
-                    self.send(view, Wire::Input(replies));
+                    self.send(view, Wire::Reply(replies));
                 }
                 self.tell(view);
             }

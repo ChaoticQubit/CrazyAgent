@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
-const account = (id, label) => ({ id, provider: "openai_api", label, limited: false, signed_in: false });
+const account = (id, label) => ({ id, provider: "openai_api", label, limited: false, five_hour: null, weekly: null, signed_in: false });
 const pool = (id, name, members, more = {}) =>
   ({ id, name, members, projects: ["p1"], strategy: "balanced", fallback_allowed: true, ...more });
 const MAIN = pool("main", "Main\u202e", ["1", "2"]);

@@ -92,6 +92,9 @@ impl model_store::Provide for ModelRows<'_> {
             .execute("DELETE FROM model_pool_members WHERE account=?1", [account])
             .map_err(failed)?;
         self.db
+            .execute("DELETE FROM model_limit_polls WHERE account=?1", [account])
+            .map_err(failed)?;
+        self.db
             .execute("DELETE FROM model_accounts WHERE seq=?1", [account])
             .map(|changed| changed == 1)
             .map_err(failed)

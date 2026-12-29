@@ -5,7 +5,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 const URL_CODEX = "https://auth.openai.com/device";
 const URL_CLAUDE = `https://claude.com/cai/oauth/authorize?code=true&state=${"s".repeat(600)}`;
 const view = (state, more = {}) => ok({ state, url: "", code: "", wants_code: false, error: "", ...more });
-const account = (signed_in, provider = "claude") => ({ id: "1", provider, label: "Mine", limited: false, signed_in });
+const account = (signed_in, provider = "claude") => ({ id: "1", provider, label: "Mine", limited: false, five_hour: null, weekly: null, signed_in });
 const profile = (provider = "claude") => ok({
   account: "1", provider, provider_name: "Claude", method: "subscription", method_label: "Sign in",
   name: "Mine", url: null, model: "native-default", keyed: false, signed_in: false,

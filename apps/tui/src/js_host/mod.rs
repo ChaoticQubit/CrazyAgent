@@ -234,7 +234,7 @@ impl JsPlugin {
         arrows: Arrows,
         now: Instant,
     ) -> Result<(), Stop> {
-        self.start_render_at(PageId::main(), Target::None, keys, arrows, now)
+        self.start_render_at(PageId::main(), Target::None, keys, arrows, None, now)
     }
 
     /// Starts a render for the TUI, whose shortcut key is Ctrl. The input passes
@@ -247,6 +247,7 @@ impl JsPlugin {
         target: Target,
         keys: Vec<KeyHint>,
         arrows: Arrows,
+        keep: Option<String>,
         now: Instant,
     ) -> Result<(), Stop> {
         if let Some(stop) = self.stopped {
@@ -259,7 +260,7 @@ impl JsPlugin {
             modifier: Modifier::Ctrl,
             page,
             target,
-            keep: None,
+            keep,
         };
         if let Err(refusal) = ::ui::check_input(&input) {
             return Err(self.stop(Stop::Refused(refusal.code)));
