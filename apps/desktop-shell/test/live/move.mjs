@@ -142,7 +142,9 @@ const confirm = async (label, name) => {
   await until("the owner's question", () => app.page(`return document.querySelector(".ask-panel .btn.primary:not(:disabled)") !== null`));
   await shot(`${name}-ask`);
   const yes = await app.page(`return document.querySelector(".ask-panel .btn.primary").innerText.trim()`);
+  const agreed = Date.now();
   await app.tap(yes, ".ask-panel");
+  return agreed;
 };
 
 /** Adds a folder as a project where it is. Input: the folder. Output: the project's id. */
@@ -166,9 +168,9 @@ function halfMoved(id, from, to) {
   const { dev, ino } = lstatSync(from);
   const quoted = (text) => `'${text.replaceAll("'", "''")}'`;
   execFileSync("/usr/bin/sqlite3", [join(state, "engine.db"), `BEGIN;
-    INSERT INTO fs_home_project_pending (exchange, request, project, origin, target, mode)
+    INSERT INTO fs_home_project_moves (exchange, request, project, origin, target, mode)
       VALUES (1, 'move-1', ${quoted(id)}, ${quoted(from)}, ${quoted(to)}, 'move');
-    INSERT INTO fs_home_project_landing (exchange, device, inode, made_ns) VALUES (1, ${dev}, ${ino}, NULL);
+    INSERT INTO fs_home_project_move_marks (exchange, device, inode, made_ns) VALUES (1, ${dev}, ${ino}, NULL);
     COMMIT;`]);
   renameSync(from, to);
 }
@@ -218,8 +220,7 @@ try {
 
   const betaBefore = manifest(join(work, "beta"));
   await settings(beta);
-  const began = Date.now();
-  await confirm("Copy", "copy");
+  const began = await confirm("Copy", "copy");
   await shown(STILL, LONG_MS);
   console.log(`the page said the copy goes on ${Date.now() - began} ms after the owner agreed`);
   assert.ok(Date.now() - began >= COPY_WAITS_MS, "the copy took over 5 seconds");

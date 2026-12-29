@@ -57,7 +57,7 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
              target TEXT NOT NULL CHECK (length(CAST(target AS BLOB)) BETWEEN 1 AND 1024),
              folders TEXT NOT NULL CHECK (length(CAST(folders AS BLOB)) BETWEEN 2 AND 1048576)
          );
-         CREATE TABLE IF NOT EXISTS fs_home_project_pending (
+         CREATE TABLE IF NOT EXISTS fs_home_project_moves (
              exchange INTEGER PRIMARY KEY CHECK (exchange > 0),
              request TEXT NOT NULL CHECK (length(CAST(request AS BLOB)) BETWEEN 1 AND 128),
              project TEXT NOT NULL UNIQUE
@@ -207,7 +207,7 @@ pub fn project_pendings(db: &Connection) -> Result<Vec<ProjectPending>, StorageE
     let mut statement = db
         .prepare(
             "SELECT request, exchange, project, origin, target, mode
-             FROM fs_home_project_pending ORDER BY exchange",
+             FROM fs_home_project_moves ORDER BY exchange",
         )
         .map_err(error)?;
     let rows = statement
@@ -269,7 +269,7 @@ pub fn record_project_pending(
     };
     let rows = tx
         .execute(
-            "INSERT INTO fs_home_project_pending
+            "INSERT INTO fs_home_project_moves
              (request, exchange, project, origin, target, mode)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
             params![
@@ -296,7 +296,7 @@ pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool
     };
     let rows = tx
         .execute(
-            "DELETE FROM fs_home_project_pending WHERE exchange = ?1",
+            "DELETE FROM fs_home_project_moves WHERE exchange = ?1",
             [exchange],
         )
         .map_err(error)?;
