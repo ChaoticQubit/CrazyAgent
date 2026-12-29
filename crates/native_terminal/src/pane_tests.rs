@@ -377,3 +377,45 @@ fn dropped_output_is_named_and_the_next_output_reads_cleanly() {
     );
     assert!(shown.contains("after"), "{shown}");
 }
+
+#[test]
+fn with_typing_off_the_owners_input_stays_and_the_box_still_sends() {
+    let mut pane = attached(b"");
+    pane.set_typing(false);
+    for input in [
+        Input::Text(b"a".to_vec()),
+        Input::Paste { text: "b".into() },
+    ] {
+        assert_eq!(pane.apply(input), Action::Nothing);
+    }
+    assert_eq!(pane.message("hi"), Ok([b"hi".to_vec(), b"\r".to_vec()]));
+    pane.set_typing(true);
+    assert!(matches!(
+        pane.apply(Input::Text(b"a".to_vec())),
+        Action::Input { .. }
+    ));
+}
+
+#[test]
+fn with_typing_off_a_program_that_asks_is_still_answered() {
+    let mut pane = attached(b"");
+    pane.set_typing(false);
+    pane.on_output(b"\x1b[6n");
+    assert_eq!(pane.take_replies(), b"\x1b[1;1R".to_vec());
+}
+
+#[test]
+fn a_box_message_is_one_bracketed_paste_then_enter() {
+    let mut pane = attached(b"\x1b[?2004h");
+    assert_eq!(
+        pane.message("one\ntwo"),
+        Ok([b"\x1b[200~one\rtwo\x1b[201~".to_vec(), b"\r".to_vec()])
+    );
+    assert_eq!(pane.message(""), Err("native_terminal_message_empty"));
+    assert_eq!(
+        pane.message("\x1b\x03"),
+        Err("native_terminal_message_empty")
+    );
+    pane.on_ended(&Ending::Lost);
+    assert_eq!(pane.message("late"), Err("native_terminal_keys_off"));
+}
