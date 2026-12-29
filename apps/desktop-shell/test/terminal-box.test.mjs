@@ -76,10 +76,11 @@ function rig({ hash = "#/project/p1/agents", answer = null, listed = [] } = {}) 
     return answer === null ? made : answer(made, args.target);
   };
   const Channel = class { constructor() { channels.push(this); } };
-  const show = (handle, plugin = "agents-ui") => {
+  const show = (handle, plugin = "agents-ui", label = null) => {
     if (box !== null) box.node.isConnected = false;
     const node = element("section");
     node.setAttribute("data-run", handle);
+    if (label !== null) node.setAttribute("aria-label", label);
     box = { node, plugin };
   };
   const terminals = createTerminalBox({ window, document, invoke, Channel });
@@ -101,6 +102,7 @@ function rig({ hash = "#/project/p1/agents", answer = null, listed = [] } = {}) 
     fix: () => all(find("terminal-fix")).filter((node) => node.tagName === "BUTTON"),
     button: (label) => buttons().find((node) => node.textContent === label),
     tabs: () => find("terminal-tabs").kids.map((node) => node.textContent),
+    tabsHidden: () => find("terminal-tabs").hidden,
     node: () => box.node,
     drop: () => { box.node.isConnected = false; box = null; },
     cover: (on) => { dialog = on; },
@@ -184,11 +186,64 @@ test("a stopped agent is said, and only a press starts it again", async () => {
   const page = rig({ answer: (made, target) => { if (target.kind === "attach") throw "agents_not_running"; return made; } });
   page.show("ag-7");
   await page.pass(10);
-  assert.equal(page.status(), "This agent is stopped.");
+  assert.equal(page.status(), "This agent isn't running.");
   assert.equal(page.targets().length, 1);
   page.button("Start again").press();
   await page.pass(2);
   assert.deepEqual(page.targets()[1], { kind: "agent", id: "ag-7", project: "p1" });
+});
+
+test("a terminal has the name its page gives it, and one the page picks shows no tabs and no Close", async () => {
+  const page = rig();
+  page.show("ag-7", "agents-ui", "Fix the login page");
+  await page.pass(2);
+  assert.equal(page.sent("terminal_open")[0].title, "Fix the login page");
+  assert.equal(page.tabsHidden(), true);
+  assert.equal(page.button("Close terminal"), undefined);
+  assert.notEqual(page.button("Copy output"), undefined);
+  page.show("session", "agents-ui", "Interactive session");
+  await page.pass(2);
+  assert.equal(page.sent("terminal_open")[1].title, "Interactive session");
+  page.show("shell", "terminals-ui", "Terminal");
+  await page.pass(2);
+  assert.deepEqual(page.tabs(), ["Fix the login page", "Interactive session", "Shell"]);
+  assert.equal(page.tabsHidden(), false);
+  assert.notEqual(page.button("Close terminal"), undefined);
+});
+
+test("the box says it is opening the terminal while another agent's is still listed", async () => {
+  let letGo = null;
+  const page = rig({ answer: (made, target) => (target.id === "ag-8" ? new Promise((done) => { letGo = () => done(made); }) : made) });
+  page.show("ag-7");
+  await page.pass(2);
+  assert.equal(page.status(), "");
+  page.show("ag-8");
+  await page.pass(2);
+  assert.equal(page.status(), "Opening the terminal.");
+  assert.deepEqual(page.asked("leave").map((args) => args.view), [1], "the other terminal is off the screen at once");
+  letGo();
+  await page.pass(2);
+  assert.equal(page.status(), "");
+});
+
+test("an agent that ended while shown starts again in the same box, whichever button asks", async () => {
+  for (const [code, again] of [
+    ["terminal_ended", (page) => page.button("Start again").press()],
+    ["terminal_unknown", (page) => page.terminals.open("term:agent:ag-7")],
+  ]) {
+    const page = rig();
+    page.show("ag-7", "agents-ui", "Fix the login page");
+    await page.pass(2);
+    page.channels[0].onmessage({ type: "ended", code, closed: false });
+    assert.equal(page.status(), "The program ended.");
+    again(page);
+    await page.pass(2);
+    assert.deepEqual(page.targets().slice(1), [{ kind: "agent", id: "ag-7", project: "p1" }], code);
+    assert.equal(page.sent("terminal_open")[1].title, "Fix the login page");
+    assert.deepEqual(page.asked("leave").map((args) => args.view), [1], "the ended view is closed");
+    assert.equal(page.status(), "");
+    assert.deepEqual(page.fix(), []);
+  }
 });
 
 test("a refusal is gone on the next appearance, so a picked pool is not asked for again", async () => {

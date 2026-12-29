@@ -7,6 +7,8 @@ const LATE_MS = 60_000;
 const LATE = "The terminal hasn't opened after a minute.";
 const SESSION_TITLE = "Project terminal";
 const RETRY = Object.freeze({ label: "Try again" });
+const ENDED = Object.freeze(["terminal_ended", "terminal_unknown"]);
+const AGENT_ENDED = "The program ended.";
 const ACCOUNTS = Object.freeze({ label: "Open Accounts", go: "#/settings/accounts" });
 const FIXES = Object.freeze({
   agents_project_no_pool: Object.freeze({ label: "Open Pools", go: "#/settings/pools" }),
@@ -25,7 +27,7 @@ const REFUSED = Object.freeze({
   agents_project_no_commit: "This project has no commit yet. Make the first commit, then try again.",
   agents_project_missing: "The project's folder is missing. Put it back, then try again.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
-  agents_not_running: "This agent is stopped.",
+  agents_not_running: "This agent isn't running.",
   agents_copy_missing: "This agent's copy of the project is gone, so its terminal cannot open. Start a new agent.",
   exec_program_missing: "Install Claude Code or Codex to start agents.",
   terminal_limit: "Too many terminals are open. Close one first.",
@@ -84,11 +86,13 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   function state() {
     const listed = here().map(({ terminal, title, view }) => ({ terminal, title, live: view !== null }));
     const current = items.get(selected);
+    const again = current?.ended ? { label: "Start again", start: current.terminal } : null;
     return {
       items: listed,
       selected,
       message: current?.note || message,
-      fix: current?.gone ? RETRY : fix,
+      named: wanted !== null && !["", "shell"].includes(wanted.handle),
+      fix: again ?? (current?.gone ? RETRY : fix),
       behind: current?.behind === true && current.view !== null,
       opening: pending !== null || opening !== null,
       used: listed.length > 0 || pending !== null || opening !== null,
@@ -122,7 +126,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
         return changed();
       }
       if (event?.type !== "ended") return;
-      item.note = sentence(event.code);
+      item.ended = !item.shell && ENDED.includes(event.code);
+      item.note = item.ended ? AGENT_ENDED : sentence(event.code);
       if (event.closed === true && item.view === view()) {
         item.view = null;
         item.gone = true;
@@ -138,6 +143,17 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     if (item.view === null) return;
     invoke("terminal_ask", { view: item.view, ask: "leave" }).catch(() => {});
     Object.assign(item, { view: null, sent: "", behind: false });
+  }
+
+  /** Has an agent whose program is not running opened again in the box, in place of what its
+   * last run left there. Input: the agent. */
+  function restart(id) {
+    const last = items.get(id);
+    if (last !== undefined) leave(last);
+    items.delete(id);
+    if (selected === id) selected = null;
+    const title = last?.title ?? (wanted?.handle === id ? wanted.title : null) ?? `Agent ${id}`;
+    pending = { target: { kind: "agent", id }, title };
   }
 
   /** Opens a target in the box, once the box has a place. */
@@ -220,25 +236,26 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   /** Asks for what the box's handle names: `session`, `shell`, an agent of the project, or
    * with no handle the project's terminal that was in front. */
   function request() {
-    const { project, handle } = wanted;
+    const { project, handle, title } = wanted;
     const mine = here();
     const front = mine.find((item) => item.terminal === selected);
     const again = (item) => (item ? { target: { kind: "open", terminal: item.terminal }, title: item.title } : null);
     let next = null;
-    if (handle === "session") next = { target: { kind: "project", project }, title: SESSION_TITLE };
+    if (handle === "session") next = { target: { kind: "project", project }, title: title ?? SESSION_TITLE };
     else if (handle === "shell") {
       next = again(front?.shell ? front : mine.find((item) => item.shell))
         ?? { target: { kind: "shell", project }, title: "Shell" };
     } else if (handle === "") next = again(front ?? mine[0]);
-    else if (NAME.test(handle)) next = { target: { kind: "attach", id: handle, project }, title: `Agent ${handle}` };
+    else if (NAME.test(handle)) next = { target: { kind: "attach", id: handle, project }, title: title ?? `Agent ${handle}` };
     selected = null;
     pending = next === null ? null : { ...next, auto: true };
     changed();
     launch();
   }
 
-  /** Takes where the box now is, `{project, tab, handle}` or null for none. The same place
-   * again does nothing, so one appearance opens at most once. Leaving a place closes its
+  /** Takes where the box now is, `{project, tab, handle, title}` or null for none, the title
+   * being what the page calls the terminal. The same place again does nothing, so one
+   * appearance opens at most once. Leaving a place closes its
    * views and stops nothing. */
   function appear(at) {
     const key = at === null ? null : JSON.stringify([at.project, at.tab, at.handle]);
@@ -278,7 +295,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const current = items.get(selected);
     if (current !== undefined) current.gone = false;
     if (offered.start !== undefined) {
-      pending = { target: { kind: "agent", id: offered.start }, title: `Agent ${offered.start}` };
+      restart(offered.start);
       changed();
       launch();
     } else if (current !== undefined && current.view === null) show(current.terminal);
@@ -303,7 +320,9 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       if (asked === null) return false;
       message = "";
       fix = null;
-      if (asked.target.kind === "agent" && items.has(asked.target.id)) show(asked.target.id);
+      const known = asked.target.kind === "agent" ? items.get(asked.target.id) : undefined;
+      if (known !== undefined && !known.ended) show(known.terminal);
+      else if (asked.target.kind === "agent") restart(asked.target.id);
       else pending = asked;
       changed();
       reveal();
