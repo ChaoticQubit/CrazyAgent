@@ -53,10 +53,9 @@ fn link_line(state: &str) -> Option<&'static str> {
 }
 
 fn paragraphs(text: &str, role: Role, width: u16, theme: &Theme) -> Vec<Line<'static>> {
-    wrap(text, usize::from(width.max(1)))
-        .into_iter()
-        .map(|part| styled(part, role, theme))
-        .collect()
+    let cells = usize::from(width).max(1);
+    let broken = wrap(text, cells).into_iter();
+    broken.map(|line| styled(line, role, theme)).collect()
 }
 
 /// The labels of a row of links, wrapped to the width. The focused one carries the mark.
@@ -122,14 +121,16 @@ fn slot_lines(
     theme: &Theme,
     glyphs: &Glyphs,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for page in app.pages.iter().filter(|page| page.slot == slot) {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-        lines.extend(page_lines(page, app, width, theme, glyphs));
-    }
-    lines
+    let placed = app.pages.iter().filter(|page| page.slot == slot);
+    placed
+        .map(|page| page_lines(page, app, width, theme, glyphs))
+        .fold(Vec::new(), |mut above, mut own| {
+            if !above.is_empty() {
+                above.push(Line::default());
+            }
+            above.append(&mut own);
+            above
+        })
 }
 
 /// The line the focus is on, with every mark drawn as the cursor.

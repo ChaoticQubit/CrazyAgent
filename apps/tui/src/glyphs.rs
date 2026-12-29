@@ -71,13 +71,16 @@ pub static ASCII: Glyphs = Glyphs {
 /// Input: an environment lookup. Output: true when the first set value names
 /// UTF-8; false when none is set.
 pub fn unicode_locale(var: impl Fn(&str) -> Option<String>) -> bool {
-    ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .find_map(|name| var(name).filter(|value| !value.is_empty()))
-        .is_some_and(|value| {
-            let value = value.to_ascii_lowercase();
-            value.contains("utf-8") || value.contains("utf8")
-        })
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        match var(name) {
+            Some(set) if !set.is_empty() => {
+                let set = set.to_ascii_lowercase();
+                return ["utf-8", "utf8"].iter().any(|mark| set.contains(mark));
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 impl Glyphs {
