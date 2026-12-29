@@ -47,9 +47,19 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 9] = [
     ),
     (
         "mcp.write",
-        &["mcp.add", "mcp.change", "mcp.remove", "mcp.set_on"],
+        &[
+            "mcp.add",
+            "mcp.change",
+            "mcp.check",
+            "mcp.forget_secret",
+            "mcp.remove",
+            "mcp.restore_tools",
+            "mcp.save_secret",
+            "mcp.set_on",
+            "mcp.switch_tool",
+        ],
         "the owner's list of servers; a server added or changed reaches no agent until the owner \
-         approves it",
+         approves it, and a key is kept only as the owner types it in the app's own dialog",
     ),
     (
         "model.write",

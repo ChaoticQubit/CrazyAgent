@@ -1129,11 +1129,48 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.mcp_set_on(p0, p1, p2).map(mcp::SetOnOutput::from))
         }
         "mcp.approve" => {
-            let (p0, p1, p2, p3, p4) =
+            let (p0, p1, p2, p3, p4, p5) =
                 crate::wire::call_input::<mcp::ApproveInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.mcp_approve(p0, p1, p2, p3, p4)
+                host.mcp_approve(p0, p1, p2, p3, p4, p5)
                     .map(mcp::ApproveOutput::from),
+            )
+        }
+        "mcp.save_secret" => {
+            let (p0, p1, p2) = crate::wire::call_input::<mcp::SaveSecretInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.mcp_save_secret(p0, p1, p2)
+                    .map(mcp::SaveSecretOutput::from),
+            )
+        }
+        "mcp.forget_secret" => {
+            let (p0, p1) = crate::wire::call_input::<mcp::ForgetSecretInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.mcp_forget_secret(p0, p1)
+                    .map(mcp::ForgetSecretOutput::from),
+            )
+        }
+        "mcp.check" => {
+            let (p0,) = crate::wire::call_input::<mcp::CheckInput>(input)?.into_parts();
+            crate::wire::call_output(host.mcp_check(p0).map(mcp::CheckOutput::from))
+        }
+        "mcp.tools" => {
+            let (p0,) = crate::wire::call_input::<mcp::ToolsInput>(input)?.into_parts();
+            crate::wire::call_output(host.mcp_tools(p0).map(mcp::ToolsOutput::from))
+        }
+        "mcp.switch_tool" => {
+            let (p0, p1, p2, p3) =
+                crate::wire::call_input::<mcp::SwitchToolInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.mcp_switch_tool(p0, p1, p2, p3)
+                    .map(mcp::SwitchToolOutput::from),
+            )
+        }
+        "mcp.restore_tools" => {
+            let (p0, p1) = crate::wire::call_input::<mcp::RestoreToolsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.mcp_restore_tools(p0, p1)
+                    .map(mcp::RestoreToolsOutput::from),
             )
         }
         "message_rows.send" => {
@@ -2287,6 +2324,12 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "mcp.remove" => Some(&super::mcp::REMOVE),
         "mcp.set_on" => Some(&super::mcp::SET_ON),
         "mcp.approve" => Some(&super::mcp::APPROVE),
+        "mcp.save_secret" => Some(&super::mcp::SAVE_SECRET),
+        "mcp.forget_secret" => Some(&super::mcp::FORGET_SECRET),
+        "mcp.check" => Some(&super::mcp::CHECK),
+        "mcp.tools" => Some(&super::mcp::TOOLS),
+        "mcp.switch_tool" => Some(&super::mcp::SWITCH_TOOL),
+        "mcp.restore_tools" => Some(&super::mcp::RESTORE_TOOLS),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),
         "message_rows.withdraw" => Some(&super::message_rows::WITHDRAW),

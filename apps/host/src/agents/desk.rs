@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::Gateway;
 use crazyagent_plugin_context::given;
+use kernel_security::secret::SecretString;
 use kernel_storage::questions::{self, ClosedBy, NewQuestion, Status};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::Refusal;
@@ -13,6 +14,7 @@ use sdk_host::{Bound, Providers};
 
 use super::bundle;
 use crate::context_rows::ContextRows;
+use crate::daemon::dispatch::SavedKeys;
 use crate::gateway::{bundled_grants, host_refusals};
 use crate::sdk_questions::{agent_ask, agent_close};
 use crate::sdk_storage::{HostLog, StorageCaps};
@@ -41,6 +43,12 @@ pub(crate) struct Briefing {
 /// What an agent's launch and its questions need from the host's store.
 #[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) trait Desk: Send + Sync {
+    /// The saved value of one key of an approved server, none when there is none. Inputs:
+    /// the server and the name the value is stored under.
+    fn server_key(&self, _server: &str, _kept: &str) -> Option<SecretString> {
+        None
+    }
+
     /// The owner's instructions of a project. Input: the project id. Output: them, or the
     /// refusal, on which no agent starts.
     fn briefing(&self, project: &str) -> Result<Briefing, Refusal>;
@@ -86,6 +94,7 @@ pub(crate) struct HostDesk {
     state_root: PathBuf,
     serving: Arc<Serving>,
     db: Mutex<Option<Connection>>,
+    keys: Option<SavedKeys>,
 }
 
 impl HostDesk {
@@ -96,7 +105,14 @@ impl HostDesk {
             state_root,
             serving,
             db: Mutex::new(None),
+            keys: None,
         }
+    }
+
+    /// The desk with the reader of the owner's saved server keys.
+    pub(crate) fn with_keys(mut self, keys: SavedKeys) -> Self {
+        self.keys = Some(keys);
+        self
     }
 
     /// Runs work on the desk's own connection. Input: the work. Output: its result, or the
@@ -146,6 +162,10 @@ fn unreadable() -> Refusal {
 }
 
 impl Desk for HostDesk {
+    fn server_key(&self, server: &str, kept: &str) -> Option<SecretString> {
+        self.keys.as_ref()?.server_key(server, kept)
+    }
+
     fn briefing(&self, project: &str) -> Result<Briefing, Refusal> {
         let mut db = store::reader(&self.state_root).map_err(|_| unreadable())?;
         let switches = HostSwitches::load(&db);

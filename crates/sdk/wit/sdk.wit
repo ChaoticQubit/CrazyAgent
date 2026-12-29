@@ -1489,9 +1489,34 @@ interface mcp-types {
     approved,
   }
 
+  enum tool-state {
+    on,
+    off,
+    inherit,
+  }
+
   record draft {
     runs: option<list<string>>,
     url: option<string>,
+    keys: list<string>,
+  }
+
+  record server-key {
+    name: string,
+    saved: bool,
+  }
+
+  record tool {
+    server: string,
+    name: string,
+    on: bool,
+    here: option<bool>,
+  }
+
+  record server-check {
+    running: bool,
+    problem: option<string>,
+    tools: list<string>,
   }
 
   record server {
@@ -1499,10 +1524,12 @@ interface mcp-types {
     project: option<string>,
     runs: option<list<string>>,
     url: option<string>,
+    keys: list<server-key>,
     on: bool,
     on-here: bool,
     state: server-state,
     version: u64,
+    check: option<server-check>,
   }
 
   record mcp-changed {
@@ -1512,7 +1539,7 @@ interface mcp-types {
 
 interface mcp {
   use sdk-types.{refusal};
-  use mcp-types.{draft, server};
+  use mcp-types.{draft, server, tool, tool-state};
 
   servers: func(project: option<string>) -> result<list<server>, refusal>;
 
@@ -1528,9 +1555,27 @@ interface mcp {
     id: string,
     runs: option<list<string>>,
     url: option<string>,
+    keys: list<string>,
     project: option<string>,
     version: u64,
   ) -> result<_, refusal>;
+
+  save-secret: func(id: string, name: string, reaches: string) -> result<_, refusal>;
+
+  forget-secret: func(id: string, name: string) -> result<_, refusal>;
+
+  check: func(id: string) -> result<_, refusal>;
+
+  tools: func(project: option<string>) -> result<list<tool>, refusal>;
+
+  switch-tool: func(
+    server: string,
+    project: option<string>,
+    tool: string,
+    state: tool-state,
+  ) -> result<_, refusal>;
+
+  restore-tools: func(server: string, project: option<string>) -> result<_, refusal>;
 }
 
 interface message-rows-types {

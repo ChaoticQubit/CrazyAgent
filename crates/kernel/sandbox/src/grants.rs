@@ -208,6 +208,16 @@ pub enum Requested {
     AlreadyAllowed,
 }
 
+/// Whether a loopback port is one no agent is given: 0, the owner's fixed ports, Docker's
+/// API and debugger ports, and the model proxy and key relay ports.
+pub fn reserved_port(port: u16) -> bool {
+    port == 0
+        || OWNER_PORTS.contains(&port)
+        || CONTROL_PORTS.contains(&port)
+        || PROXY_PORTS.contains(&port)
+        || RELAY_PORTS.contains(&port)
+}
+
 /// Checks one grant the owner or an agent named, as a save, an Allow and each launch take
 /// it: a socket as the canonical path of an existing socket with one name the user owns in
 /// a folder no other user can change, never with the owner's credentials, in the engine's
@@ -251,12 +261,7 @@ pub fn checked(
             Ok(kept)
         }
         AccessGrant::Port { port } => {
-            let reserved = *port == 0
-                || OWNER_PORTS.contains(port)
-                || CONTROL_PORTS.contains(port)
-                || PROXY_PORTS.contains(port)
-                || RELAY_PORTS.contains(port)
-                || (hooks.ide_ports)(data_root).contains(port);
+            let reserved = reserved_port(*port) || (hooks.ide_ports)(data_root).contains(port);
             if reserved {
                 return Err("grant_port_reserved");
             }

@@ -39,6 +39,17 @@ impl Turn {
         }
     }
 
+    /// Has a key the call saves noted instead of stored, so it is stored once the call's
+    /// write has committed. Input: whether the call carried a paste.
+    pub(super) fn store_later(&self, pasted: bool) {
+        self.later.set(Some(pasted));
+    }
+
+    /// The plugin and name of the key such a call left to be stored.
+    pub(super) fn wanted(&self) -> Option<(&'static str, String)> {
+        self.wanted.take()
+    }
+
     /// The paste, once.
     pub(super) fn take_paste(&self) -> Option<OwnerEntry> {
         self.paste.take()
@@ -188,6 +199,12 @@ pub(super) fn hosts_of(capability: &str, input: &[u8]) -> Vec<String> {
             .map(|url| host_key(&url))
             .collect();
     }
+    if capability == "mcp.save_secret" {
+        let id = serde_json::from_slice::<serde_json::Value>(input)
+            .ok()
+            .and_then(|input| input["id"].as_str().map(str::to_owned));
+        return id.map(|id| vec![server_host(&id)]).unwrap_or_default();
+    }
     if capability != "model.add" {
         return Vec::new();
     }
@@ -216,4 +233,10 @@ pub(super) fn hosts_of(capability: &str, input: &[u8]) -> Vec<String> {
         .filter(url::Url::has_host)
         .map(|url| vec![host_key(&url)])
         .unwrap_or_default()
+}
+
+/// The host key a command server's keys are stored for: it has no address, so the server
+/// stands for one, and no request is ever sent to it. Input: the server.
+pub(crate) fn server_host(id: &str) -> String {
+    format!("mcp-server:{id}")
 }

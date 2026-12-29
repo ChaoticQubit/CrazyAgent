@@ -1,13 +1,14 @@
 import { button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { add, approve, change, remove, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
-import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import { add, approve, change, check, forgetSecret, remove, restoreTools, saveSecret, servers, setOn, switchTool, tools } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import type { Server, Tool } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { drafted, formTree } from "./form.ts";
 import type { Form } from "./form.ts";
 import { card } from "./servers.ts";
+import { builtin, switches } from "./tools.ts";
 
 const KINDS = ["mcp.McpChanged"];
 const NAME_PAGE = 32;
@@ -22,8 +23,20 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_command_invalid: "Enter the full path to the command, starting with /.",
   mcp_args_invalid: "Use up to 32 arguments of at most 1024 characters each, 4096 in all.",
   mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
+  mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
-  mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+  mcp_key_name_invalid: "A key name starts with a letter or _ and has letters, digits, _ or -, such as API_KEY.",
+  mcp_key_duplicate: "Each key needs its own name.",
+  mcp_key_limit: "A server can have up to 16 keys.",
+  mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_tool_limit: "You can switch up to 256 tools. Restore some defaults first.",
+  mcp_tool_invalid: "That tool can't be switched.",
+  mcp_check_running: "This server is being checked.",
+  mcp_check_command_only: "Only a server started by a command can be checked.",
+  mcp_key_missing: "This key was removed.",
+  owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
+  paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",
 };
 
@@ -62,9 +75,9 @@ async function projectNames(host: Host, all: readonly Server[]): Promise<Readonl
   return names;
 }
 
-function listed(all: readonly Server[], names: ReadonlyMap<string, string>): readonly Tree[] {
+function listed(all: readonly Server[], names: ReadonlyMap<string, string>, known: readonly Tool[]): readonly Tree[] {
   if (all.length === 0) return form === null ? [el({ kind: "empty", text: "No MCP servers yet" })] : [];
-  return all.map((server) => card(server, here, names.get(server.project ?? "")));
+  return all.map((server) => card(server, here, names.get(server.project ?? ""), switches(known, server.id, here !== null)));
 }
 
 /** Draws the owner's MCP servers, for every project in Settings and for one project on its
@@ -79,12 +92,15 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   if (!read.ok) {
     return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
   }
+  const offered = await tools(host, here);
+  const known = offered.ok ? offered.value : [];
   const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
   const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
   return reply(stack(
     ...top,
     ...opening,
-    ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map()),
+    ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map(), known),
+    ...builtin(known, here !== null),
     ...(removing === null ? [] : [removal(removing)]),
   ), KINDS);
 }
@@ -100,7 +116,7 @@ async function approving(host: Host, version: string, id: string): Promise<void>
     problem = CHANGED;
     return;
   }
-  report(await approve(host, server.id, server.runs, server.url, server.project, server.version));
+  report(await approve(host, server.id, server.runs, server.url, server.keys.map((key) => key.name), server.project, server.version));
 }
 
 async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {
@@ -109,6 +125,15 @@ async function saving(host: Host, open: Form, inputs: Readonly<Record<string, st
     ? await add(host, (inputs["name"] ?? "").trim(), here, draft)
     : await change(host, open.server.id, draft, open.server.version);
   if (report(done)) form = null;
+}
+
+async function savingKey(host: Host, id: string, name: string): Promise<void> {
+  const server = await found(host, id);
+  if (server?.runs === undefined || server.runs === null) {
+    problem = CHANGED;
+    return;
+  }
+  report(await saveSecret(host, id, name, server.runs.join(" ")));
 }
 
 function report(done: Result<null>): boolean {
@@ -120,7 +145,8 @@ function report(done: Result<null>): boolean {
  * inputs. Output: none. */
 export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
   const inputs = press.inputs ?? {};
-  const [verb, first = "", second = ""] = press.id.split(":");
+  const [verb, first = "", ...rest] = press.id.split(":");
+  const second = rest.join(":");
   problem = "";
   if (verb === "add") form = { server: null, kind: "command", typed: {} };
   if (verb === "cancel") form = null;
@@ -133,6 +159,14 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
   if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "tool") {
+    const state = inputs[`tool.${first}.${second}`] === "true" ? "on" : "off";
+    report(await switchTool(host, first, here, second, state));
+  }
+  if (verb === "restore") report(await restoreTools(host, first, here));
+  if (verb === "check") report(await check(host, first));
+  if (verb === "save-key") await savingKey(host, first, second);
+  if (verb === "forget-key") report(await forgetSecret(host, first, second));
   if (verb === "remove") removing = first;
   if (verb === "remove-no") removing = null;
   if (verb === "remove-yes") {

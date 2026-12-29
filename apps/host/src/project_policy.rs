@@ -81,6 +81,17 @@ pub struct LaunchPaths {
 }
 
 impl LaunchPaths {
+    /// The paths of the sandbox a server is checked in: a new project's policy with no
+    /// folder of the owner's added.
+    pub(crate) fn for_check() -> Self {
+        Self {
+            policy: new_project_policy(),
+            reads: Vec::new(),
+            hidden: Vec::new(),
+            asking: None,
+        }
+    }
+
     /// Opens the launch's sandbox for one socket: the run's own way to ask the owner. Input:
     /// the socket. Output: the paths with it.
     pub(crate) fn reaching(mut self, socket: PathBuf) -> Self {

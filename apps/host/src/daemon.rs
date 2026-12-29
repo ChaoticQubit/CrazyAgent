@@ -230,6 +230,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         dispatch.settle_project_move();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
+        #[cfg(unix)]
+        dispatch.abandon_checks();
         let installs = dispatch.installs();
         let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();
@@ -396,7 +398,8 @@ fn agent_provider(layout: &HostLayout, serving: &Arc<Serving>) -> std::io::Resul
     let places =
         Places::from_environment(Some(layout.state_root()), layout::host_finding_seed(layout));
     let state_root = layout.state_root().to_path_buf();
-    let desk = HostDesk::new(state_root.clone(), Arc::clone(serving));
+    let desk = HostDesk::new(state_root.clone(), Arc::clone(serving))
+        .with_keys(dispatch::SavedKeys::new(&state_root));
     let agents = AgentCaps::new(
         layout.clone(),
         places,

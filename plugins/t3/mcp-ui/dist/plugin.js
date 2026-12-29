@@ -200,10 +200,12 @@ function encodeServer(value        )       {
     project: value.project,
     runs: value.runs,
     url: value.url,
+    keys: value.keys,
     on: value.on,
     on_here: value.on_here,
     state: value.state,
     version: encodeU64(value.version),
+    check: value.check,
   };
 }
 
@@ -217,10 +219,12 @@ function decodeServer(value      )         {
     project: record.project                 ,
     runs: record.runs                            ,
     url: record.url                 ,
+    keys: record.keys                        ,
     on: record.on           ,
     on_here: record.on_here           ,
     state: record.state               ,
     version: decodeU64(record.version),
+    check: record.check                      ,
   };
 }
 
@@ -300,10 +304,98 @@ function approve(
   id        ,
   runs                          ,
   url               ,
+  keys                   ,
   project               ,
   version        ,
 )                        {
-  return call(host, APPROVE, { id, runs, url, project, version: encodeU64(version) }, () => null);
+  return call(
+    host,
+    APPROVE,
+    {
+      id,
+      runs,
+      url,
+      keys,
+      project,
+      version: encodeU64(version),
+    },
+    () => null,
+  );
+}
+
+const SAVE_SECRET             = {
+  name: "mcp.save_secret",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function saveSecret(
+  host      ,
+  id        ,
+  name        ,
+  reaches        ,
+)                        {
+  return call(host, SAVE_SECRET, { id, name, reaches }, () => null);
+}
+
+const FORGET_SECRET             = {
+  name: "mcp.forget_secret",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function forgetSecret(host      , id        , name        )                        {
+  return call(host, FORGET_SECRET, { id, name }, () => null);
+}
+
+const CHECK             = {
+  name: "mcp.check",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function check(host      , id        )                        {
+  return call(host, CHECK, { id }, () => null);
+}
+
+const TOOLS             = {
+  name: "mcp.tools",
+  tier: "t2",
+  needs: "mcp.read",
+};
+
+function tools(host      , project               )                                   {
+  return call(host, TOOLS, { project }, (value) => value                   );
+}
+
+const SWITCH_TOOL             = {
+  name: "mcp.switch_tool",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function switchTool(
+  host      ,
+  server        ,
+  project               ,
+  tool        ,
+  state           ,
+)                        {
+  return call(host, SWITCH_TOOL, { server, project, tool, state }, () => null);
+}
+
+const RESTORE_TOOLS             = {
+  name: "mcp.restore_tools",
+  tier: "t2",
+  needs: "mcp.write",
+};
+
+function restoreTools(
+  host      ,
+  server        ,
+  project               ,
+)                        {
+  return call(host, RESTORE_TOOLS, { server, project }, () => null);
 }
 
 const MCP_EVENT_KINDS = ["McpChanged"]         ;
@@ -316,7 +408,7 @@ function decodeMcpEvent(kind        , body      )                  {
       return null;
   }
 }
-return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, MCP_EVENT_KINDS, decodeMcpEvent };
+return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change, REMOVE, remove, SET_ON, setOn, APPROVE, approve, SAVE_SECRET, saveSecret, FORGET_SECRET, forgetSecret, CHECK, check, TOOLS, tools, SWITCH_TOOL, switchTool, RESTORE_TOOLS, restoreTools, MCP_EVENT_KINDS, decodeMcpEvent };
 })();
 
 const __m3 = (() => {
@@ -772,21 +864,25 @@ const field = (id        , label        , value        , multiline = false)     
   el({ kind: "field", id, label, value, multiline });
 
 function drafted(inputs                                  )        {
-  if (inputs["kind"] === "url") return { runs: null, url: (inputs["url"] ?? "").trim() };
-  const lines = (inputs["args"] ?? "").split("\n").map((line) => line.replace(/\r$/u, ""));
-  return { runs: [(inputs["command"] ?? "").trim(), ...lines.filter((line) => line.trim() !== "")], url: null };
+  if (inputs["kind"] === "url") return { runs: null, url: (inputs["url"] ?? "").trim(), keys: [] };
+  const lines = (id        )           => (inputs[id] ?? "").split("\n").map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.trim() !== "");
+  const keys = lines("keys").map((name) => name.trim());
+  return { runs: [(inputs["command"] ?? "").trim(), ...lines("args")], url: null, keys };
 }
 
 function formTree({ server, kind, typed: kept }      , said                 )       {
   const runs = server?.runs ?? [];
-  const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
+  const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args", "keys"])];
   const fields = kind === "url"
-    ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
+    ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")]
     : [
       field("command", "Command", kept["command"] ?? runs[0] ?? ""),
       text("The full path, such as /opt/homebrew/bin/npx. Sandboxed agents can then read the folder it is in. One placed straight in your home folder, in a folder with keys or behind a linked folder may not start for them.", "muted"),
       field("args", "Arguments", kept["args"] ?? runs.slice(1).join("\n"), true),
       text("One per line. Agents run it exactly as written, inside their sandbox, or with your own permissions in a project with Full access.", "muted"),
+      field("keys", "Key names", kept["keys"] ?? (server?.keys ?? []).map((key) => key.name).join("\n"), true),
+      text("One per line, such as API_KEY. The server is run with each in its environment. You type each value after saving; agents that use this server can read it.", "muted"),
     ];
   const name = server !== null ? []
     : [field("name", "Name", kept["name"] ?? ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
@@ -844,12 +940,38 @@ function toggle(server        , here               )                  {
   })];
 }
 
-function card(server        , here               , name         )       {
+function keys(server        , owned         )                  {
+  if (server.keys.length === 0) return [];
+  return [
+    ...server.keys.map((key) => row(
+      text(clean(key.name), "normal"),
+      el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
+      ...(owned ? [button(key.saved ? "Replace key" : "Save key", `save-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
+      ...(owned && key.saved ? [button("Forget", `forget-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
+    )),
+    ...(server.keys.every((key) => key.saved)
+      ? [] : [text("Agents don't get this server until every key is saved.", "muted")]),
+  ];
+}
+
+function checked(server        , switched         )                  {
+  const check = server.check;
+  if (check === null) return [];
+  if (check.running) return [text("Checking: starting the server.", "muted")];
+  if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
+  if (switched) return [];
+  if (check.tools.length === 0) return [text("It started and has no tools.", "muted")];
+  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted")];
+}
+
+function card(server        , here               , name         , tools                  = [])       {
   if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
   const waiting = server.state === "needs_approval";
   const owned = here === null || server.project === here;
   const approve = waiting
     ? [button("Approve", `approve:${server.version}:${server.id}`, [], { look: "primary" })] : [];
+  const check = owned && !waiting && server.url === null && server.check?.running !== true
+    ? [button("Check", `check:${server.id}`, [], { look: "quiet" })] : [];
   const manage = owned ? [
     button("Change", `edit:${server.id}`, [], { look: "quiet" }),
     button("Remove", `remove:${server.id}`, [], { look: "quiet" }),
@@ -859,21 +981,63 @@ function card(server        , here               , name         )       {
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here, name),
+      ...keys(server, owned),
+      ...checked(server, tools.length > 0),
+      ...tools,
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")] : []),
+        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
-      row(...approve, ...toggle(server, here), ...manage),
+      row(...approve, ...check, ...toggle(server, here), ...manage),
     ),
   );
 }
 return { card };
 })();
 
+const __m6 = (() => {
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const BUILTIN = "crazyagent-team";
+
+function toggle(tool      , project         )       {
+  if (!actionable(tool.name)) return text(`${clean(tool.name)}: this name can't be switched.`, "muted");
+  const own = project && tool.here !== null;
+  return el({
+    kind: "switch",
+    id: `tool.${tool.server}.${tool.name}`,
+    label: own ? `${clean(tool.name)} (set for this project)` : clean(tool.name),
+    on: project ? tool.here ?? tool.on : tool.on,
+    change: { id: `tool:${tool.server}:${tool.name}`, inputs: [`tool.${tool.server}.${tool.name}`] },
+  });
+}
+
+function switches(tools                 , server        , project         )                  {
+  const own = tools.filter((tool) => tool.server === server);
+  if (own.length === 0) return [];
+  const set = own.some((tool) => (project ? tool.here !== null : !tool.on));
+  return [
+    ...own.map((tool) => toggle(tool, project)),
+    ...(set ? [row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }))] : []),
+  ];
+}
+
+function builtin(tools                 , project         )                  {
+  const rows = switches(tools, BUILTIN, project);
+  if (rows.length === 0) return [];
+  return [el({ kind: "card" }, stack(
+    heading("Built-in tools"),
+    text("ask lets an agent ask you a question. Off, it gets no way to ask and no rule about asking.", "muted"),
+    ...rows,
+  ))];
+}
+return { switches, builtin };
+})();
+
 const { button, clean, el, heading, reply, row, stack, text } = __m0;
-const { add, approve, change, remove, servers, setOn } = __m2;
+const { add, approve, change, check, forgetSecret, remove, restoreTools, saveSecret, servers, setOn, switchTool, tools } = __m2;
 const { list: projects } = __m3;
 const { drafted, formTree } = __m4;
 const { card } = __m5;
+const { builtin, switches } = __m6;
 
 const KINDS = ["mcp.McpChanged"];
 const NAME_PAGE = 32;
@@ -888,8 +1052,20 @@ const SENTENCES                                   = {
   mcp_command_invalid: "Enter the full path to the command, starting with /.",
   mcp_args_invalid: "Use up to 32 arguments of at most 1024 characters each, 4096 in all.",
   mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
+  mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
-  mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+  mcp_key_name_invalid: "A key name starts with a letter or _ and has letters, digits, _ or -, such as API_KEY.",
+  mcp_key_duplicate: "Each key needs its own name.",
+  mcp_key_limit: "A server can have up to 16 keys.",
+  mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_tool_limit: "You can switch up to 256 tools. Restore some defaults first.",
+  mcp_tool_invalid: "That tool can't be switched.",
+  mcp_check_running: "This server is being checked.",
+  mcp_check_command_only: "Only a server started by a command can be checked.",
+  mcp_key_missing: "This key was removed.",
+  owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
+  paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",
 };
 
@@ -926,9 +1102,9 @@ async function projectNames(host      , all                   )                 
   return names;
 }
 
-function listed(all                   , names                             )                  {
+function listed(all                   , names                             , known                 )                  {
   if (all.length === 0) return form === null ? [el({ kind: "empty", text: "No MCP servers yet" })] : [];
-  return all.map((server) => card(server, here, names.get(server.project ?? "")));
+  return all.map((server) => card(server, here, names.get(server.project ?? ""), switches(known, server.id, here !== null)));
 }
 
 async function render(host      , input             )                       {
@@ -941,12 +1117,15 @@ async function render(host      , input             )                       {
   if (!read.ok) {
     return reply(stack(...top, el({ kind: "load_error", text: "Couldn't load your MCP servers." }), row(button("Try again", "retry"))), KINDS);
   }
+  const offered = await tools(host, here);
+  const known = offered.ok ? offered.value : [];
   const refusal = problem === "" ? [] : [el({ kind: "notice", text: problem, tone: "danger" })];
   const opening = form === null ? [...refusal, row(button("Add MCP server", "add", [], { icon: "plus" }))] : [formTree(form, refusal)];
   return reply(stack(
     ...top,
     ...opening,
-    ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map()),
+    ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map(), known),
+    ...builtin(known, here !== null),
     ...(removing === null ? [] : [removal(removing)]),
   ), KINDS);
 }
@@ -962,7 +1141,7 @@ async function approving(host      , version        , id        )               
     problem = CHANGED;
     return;
   }
-  report(await approve(host, server.id, server.runs, server.url, server.project, server.version));
+  report(await approve(host, server.id, server.runs, server.url, server.keys.map((key) => key.name), server.project, server.version));
 }
 
 async function saving(host      , open      , inputs                                  )                {
@@ -973,6 +1152,15 @@ async function saving(host      , open      , inputs                            
   if (report(done)) form = null;
 }
 
+async function savingKey(host      , id        , name        )                {
+  const server = await found(host, id);
+  if (server?.runs === undefined || server.runs === null) {
+    problem = CHANGED;
+    return;
+  }
+  report(await saveSecret(host, id, name, server.runs.join(" ")));
+}
+
 function report(done              )          {
   if (!done.ok && !("code" in done.refusal && done.refusal.code === "owner_declined")) problem = sentence(done.refusal);
   return done.ok;
@@ -980,7 +1168,8 @@ function report(done              )          {
 
 async function act(host      , press                                                                             )                {
   const inputs = press.inputs ?? {};
-  const [verb, first = "", second = ""] = press.id.split(":");
+  const [verb, first = "", ...rest] = press.id.split(":");
+  const second = rest.join(":");
   problem = "";
   if (verb === "add") form = { server: null, kind: "command", typed: {} };
   if (verb === "cancel") form = null;
@@ -993,6 +1182,14 @@ async function act(host      , press                                            
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
   if (verb === "toggle") report(await setOn(host, first, here, inputs[`on.${first}`] === "true"));
+  if (verb === "tool") {
+    const state = inputs[`tool.${first}.${second}`] === "true" ? "on" : "off";
+    report(await switchTool(host, first, here, second, state));
+  }
+  if (verb === "restore") report(await restoreTools(host, first, here));
+  if (verb === "check") report(await check(host, first));
+  if (verb === "save-key") await savingKey(host, first, second);
+  if (verb === "forget-key") report(await forgetSecret(host, first, second));
   if (verb === "remove") removing = first;
   if (verb === "remove-no") removing = null;
   if (verb === "remove-yes") {

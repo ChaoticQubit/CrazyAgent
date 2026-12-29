@@ -4,15 +4,18 @@
 
 extern crate alloc;
 
+mod checks;
 mod launch;
 mod rules;
+mod secrets;
 mod servers;
+mod tools;
 
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::mcp::{Draft, McpChanged, Serve, Server, emit_mcp_changed};
+use sdk::generated::mcp::{Draft, McpChanged, Serve, Server, Tool, ToolState, emit_mcp_changed};
 use sdk::generated::storage;
 use sdk::launch::{Asked, Bundle};
 
@@ -28,6 +31,54 @@ pub static MCP: Mcp = Mcp;
 /// the launch. Output: the approved servers, or the store's refusal.
 pub fn launch(host: &dyn sdk::Host, asked: &Asked<'_>) -> Result<Bundle, Refusal> {
     launch::given(&Live(host), asked)
+}
+
+/// Whether no agent is given a port of this computer, as an address is judged when saved.
+pub fn port_kept(port: u16) -> bool {
+    rules::port_kept(port)
+}
+
+/// Records that a key's value was stored. Inputs: the host bound to this plugin, the server
+/// and the name the value is stored under. The caller tells the screens.
+pub fn key_stored(host: &dyn sdk::Host, id: &str, kept: &str) -> Result<(), Refusal> {
+    secrets::stored(&mut Live(host), id, kept)
+}
+
+/// Every name a server's values may be stored under, each with whether it is saved.
+pub fn kept(host: &dyn sdk::Host, id: &str) -> Vec<(String, bool)> {
+    secrets::kept(&Live(host), id)
+}
+
+/// A server waiting to be started once, as the owner approved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    pub runs: Vec<String>,
+    /// Each key's name and the name its value is stored under, none when not saved.
+    pub keys: Vec<(String, Option<String>)>,
+    pub version: u64,
+}
+
+/// The command server waiting to be started for its check. Inputs: the host bound to this
+/// plugin and the server. Output: it, or none when no check of it is waiting.
+pub fn taken(host: &dyn sdk::Host, id: &str) -> Option<Taken> {
+    checks::taken(&Live(host), id)
+}
+
+/// Records what a check found. Inputs: the host bound to this plugin, the server, the version
+/// that was started and the tools or the reason it could not start. The caller tells the
+/// screens.
+pub fn checked(
+    host: &dyn sdk::Host,
+    id: &str,
+    version: u64,
+    found: Result<Vec<String>, String>,
+) -> Result<(), Refusal> {
+    checks::finish(&mut Live(host), id, version, found)
+}
+
+/// Ends every check a stopped host left running. Input: the host bound to this plugin.
+pub fn abandon_checks(host: &dyn sdk::Host) -> Result<(), Refusal> {
+    checks::abandon(&mut Live(host))
 }
 
 struct Live<'a>(&'a dyn sdk::Host);
@@ -102,7 +153,11 @@ impl Serve for Mcp {
 
     /// Serves mcp.remove.
     fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
-        told(host, servers::remove(&mut Live(host), &id))
+        let removed = servers::remove(&mut Live(host), &id);
+        told(
+            host,
+            removed.and_then(|()| tools::forget(&mut Live(host), &id)),
+        )
     }
 
     /// Serves mcp.set_on.
@@ -128,13 +183,75 @@ impl Serve for Mcp {
         id: String,
         runs: Option<Vec<String>>,
         url: Option<String>,
+        keys: Vec<String>,
         project: Option<String>,
         version: u64,
     ) -> Result<(), Refusal> {
-        let shown = Form { runs, url };
+        let shown = Form { runs, url, keys };
         told(
             host,
             servers::approve(&mut Live(host), &id, shown, project.as_deref(), version),
         )
+    }
+
+    /// Serves mcp.tools.
+    fn tools(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: Option<String>,
+    ) -> Result<Vec<Tool>, Refusal> {
+        tools::list(&Live(host), project.as_deref())
+    }
+    /// Serves mcp.switch_tool.
+    fn switch_tool(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        server: String,
+        project: Option<String>,
+        tool: String,
+        state: ToolState,
+    ) -> Result<(), Refusal> {
+        let done = tools::switch(&mut Live(host), &server, project.as_deref(), &tool, state);
+        told(host, done)
+    }
+    /// Serves mcp.restore_tools.
+    fn restore_tools(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        server: String,
+        project: Option<String>,
+    ) -> Result<(), Refusal> {
+        let done = tools::restore(&mut Live(host), &server, project.as_deref());
+        told(host, done)
+    }
+    /// Serves mcp.check. The host starts the server once the mark is stored.
+    fn check(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
+        told(host, checks::begin(&mut Live(host), &id))
+    }
+    /// Serves mcp.save_secret. The value is the owner's paste, which the plugin never reads.
+    fn save_secret(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        name: String,
+        reaches: String,
+    ) -> Result<(), Refusal> {
+        let kept = secrets::begin(&mut Live(host), &id, &name, &reaches)?;
+        sdk::secrets::put_from_owner(host, kept).map(drop)
+    }
+
+    /// Serves mcp.forget_secret.
+    fn forget_secret(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        name: String,
+    ) -> Result<(), Refusal> {
+        told(host, secrets::forget(&mut Live(host), &id, &name))
     }
 }

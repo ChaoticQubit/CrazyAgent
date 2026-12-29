@@ -1,7 +1,11 @@
 events "Follow your MCP servers"
 enum ServerState { needs_approval, approved }
-type Draft { runs: option<list<text>>, url: option<text> }
-type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, on: bool, on_here: bool, state: ServerState, version: u64 }
+type Draft { runs: option<list<text>>, url: option<text>, keys: list<text> }
+type ServerKey { name: text, saved: bool }
+enum ToolState { on, off, inherit }
+type Tool { server: text, name: text, on: bool, here: option<bool> }
+type ServerCheck { running: bool, problem: option<text>, tools: list<text> }
+type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, keys: list<ServerKey>, on: bool, on_here: bool, state: ServerState, version: u64, check: option<ServerCheck> }
 capability mcp.servers(project: option<text>) -> list<Server>
   tier: t2
   needs: mcp.read
@@ -31,10 +35,45 @@ capability mcp.set_on(id: text, project: option<text>, on: bool) -> unit
   access: write
   words: "Turn an MCP server on or off"
   emits: McpChanged { changed: bool }
-capability mcp.approve(id: text, runs: option<list<text>>, url: option<text>, project: option<text>, version: u64) -> unit
+capability mcp.approve(id: text, runs: option<list<text>>, url: option<text>, keys: list<text>, project: option<text>, version: u64) -> unit
   tier: t2
   needs: mcp.confirm
   access: write
   confirm: owner
   words: "Approve the MCP server shown, so the agents you start get it"
+  emits: McpChanged { changed: bool }
+capability mcp.save_secret(id: text, name: text, reaches: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Keep a key you type for an MCP server"
+  emits: McpChanged { changed: bool }
+capability mcp.forget_secret(id: text, name: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Delete a key kept for an MCP server"
+  emits: McpChanged { changed: bool }
+capability mcp.check(id: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Start an approved MCP server once and list its tools"
+  emits: McpChanged { changed: bool }
+capability mcp.tools(project: option<text>) -> list<Tool>
+  tier: t2
+  needs: mcp.read
+  access: read
+  words: "See which tools agents may use"
+capability mcp.switch_tool(server: text, project: option<text>, tool: text, state: ToolState) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Switch one tool on or off"
+  emits: McpChanged { changed: bool }
+capability mcp.restore_tools(server: text, project: option<text>) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Restore the tool switches of one server"
   emits: McpChanged { changed: bool }

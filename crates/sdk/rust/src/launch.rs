@@ -26,13 +26,21 @@ pub enum Runs {
     Url(String),
 }
 
+/// A key a command server is given: the variable it is set in and the name its value is
+/// stored under, none when the owner has not saved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    pub name: String,
+    pub kept: Option<String>,
+}
+
 /// An MCP server. `secrets` holds names only, never a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Server {
     pub id: String,
     pub name: String,
     pub runs: Runs,
-    pub secrets: Vec<String>,
+    pub secrets: Vec<Key>,
 }
 
 /// A tool switched off on one server.

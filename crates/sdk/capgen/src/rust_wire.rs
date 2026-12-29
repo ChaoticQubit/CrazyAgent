@@ -537,6 +537,9 @@ fn mirror(text: &mut String, stem: &str, index: &Index<'_>, item: &crazyagent_ca
     }
 }
 
+/// The most inputs whose tuple the type complexity lint lets through.
+const PARTS_PLAIN_MAX: usize = 5;
+
 /// Writes a capability's input envelope, refusing unknown fields, and `into_parts`, which
 /// hands back the SDK inputs in `.cap` order. Inputs: the text, the stem, the index, the
 /// capability and its Pascal name. Output: the text grows.
@@ -581,6 +584,9 @@ fn input(text: &mut String, stem: &str, index: &Index<'_>, capability: &Capabili
         .map(|field| index.convert(&field.ty, &format!("self.{}", field.name), false, 0))
         .collect();
     let comma = if types.len() == 1 { "," } else { "" };
+    if types.len() > PARTS_PLAIN_MAX {
+        text.push_str("    #[allow(clippy::type_complexity)]\n");
+    }
     text.push_str(&format!(
         "    pub fn into_parts(self) -> ({}{comma}) {{\n        ({}{comma})\n    }}\n}}\n",
         types.join(", "),

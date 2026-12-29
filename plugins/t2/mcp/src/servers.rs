@@ -3,13 +3,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::mcp::{Draft, Server, ServerState};
+use sdk::generated::mcp::{Draft, Server, ServerCheck, ServerKey, ServerState};
 use sdk::json::{self, Json};
 
 use crate::rules::{self, refused};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Where each server's record is stored, before its name.
 const KEY: &str = "server.";
@@ -33,6 +33,32 @@ pub(crate) trait Store {
 pub(crate) struct Form {
     pub(crate) runs: Option<Vec<String>>,
     pub(crate) url: Option<String>,
+    /// The names of the keys a command server is given, each a variable it is run with.
+    pub(crate) keys: Vec<String>,
+}
+
+/// A key the owner began to save: its name, the number its value is stored under and
+/// whether that store ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Held {
+    pub(crate) name: String,
+    pub(crate) slot: u64,
+    pub(crate) saved: bool,
+}
+
+impl Held {
+    /// The name the key's value is stored under, which no later key takes.
+    pub(crate) fn kept(&self) -> String {
+        format!("key-{}", self.slot)
+    }
+}
+
+/// What the last check of a server found, or that one is running.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub(crate) running: bool,
+    pub(crate) problem: Option<String>,
+    pub(crate) tools: Vec<String>,
 }
 
 /// One server as stored.
@@ -45,10 +71,24 @@ pub(crate) struct Record {
     off_in: Vec<String>,
     /// Exactly what the owner last approved.
     approved: Option<Form>,
-    version: u64,
+    pub(crate) version: u64,
+    pub(crate) held: Vec<Held>,
+    /// The last check of the server as it is now.
+    pub(crate) check: Option<Checked>,
 }
 
 impl Record {
+    /// The name a key's value is stored under, when it is saved.
+    pub(crate) fn kept(&self, key: &str) -> Option<String> {
+        let held = self.held.iter().find(|held| held.saved && held.name == key);
+        held.map(Held::kept)
+    }
+
+    /// Whether a project's screens show the server.
+    pub(crate) fn project_is(&self, project: &str) -> bool {
+        self.project.as_deref().is_none_or(|only| only == project)
+    }
+
     /// Whether the server is on for a project.
     pub(crate) fn reaches(&self, project: &str) -> bool {
         self.on
@@ -62,17 +102,38 @@ impl Record {
 pub(crate) fn approved(record: &Record) -> bool {
     record.approved.as_ref() == Some(&record.form)
         && rules::form(record.form.runs.as_deref(), record.form.url.as_deref()).is_ok()
+        && rules::keys(&record.form.keys, record.form.url.is_some()).is_ok()
 }
 
 fn optional(text: Option<&str>) -> Json {
     text.map_or_else(Json::null, Json::text)
 }
 
+fn number(value: u64) -> Json {
+    Json::number(i64::try_from(value).unwrap_or(i64::MAX))
+}
+
 fn form_json(form: &Form) -> Json {
     let runs = form.runs.as_ref().map_or_else(Json::null, |words| {
         Json::list(words.iter().map(|word| Json::text(word)))
     });
-    Json::object([("runs", runs), ("url", optional(form.url.as_deref()))])
+    let keys = Json::list(form.keys.iter().map(|key| Json::text(key)));
+    Json::object([
+        ("runs", runs),
+        ("url", optional(form.url.as_deref())),
+        ("keys", keys),
+    ])
+}
+
+fn check_json(check: &Checked) -> Json {
+    Json::object([
+        ("running", Json::bool(check.running)),
+        ("problem", optional(check.problem.as_deref())),
+        (
+            "tools",
+            Json::list(check.tools.iter().map(|tool| Json::text(tool))),
+        ),
+    ])
 }
 
 fn written(record: &Record) -> Vec<u8> {
@@ -88,9 +149,20 @@ fn written(record: &Record) -> Vec<u8> {
             "approved",
             record.approved.as_ref().map_or_else(Json::null, form_json),
         ),
+        ("version", number(record.version)),
         (
-            "version",
-            Json::number(i64::try_from(record.version).unwrap_or(i64::MAX)),
+            "check",
+            record.check.as_ref().map_or_else(Json::null, check_json),
+        ),
+        (
+            "held",
+            Json::list(record.held.iter().map(|held| {
+                Json::object([
+                    ("name", Json::text(&held.name)),
+                    ("slot", number(held.slot)),
+                    ("saved", Json::bool(held.saved)),
+                ])
+            })),
         ),
     ])
     .write()
@@ -118,6 +190,23 @@ fn form_of(value: &Json) -> Option<Form> {
             false => Some(texts(runs)?),
         },
         url: text_or_none(value.field("url")?)?,
+        keys: value.field("keys").map_or(Some(Vec::new()), texts)?,
+    })
+}
+
+fn held_of(value: &Json) -> Option<Held> {
+    Some(Held {
+        name: value.field("name")?.as_text()?.into(),
+        slot: value.field("slot")?.as_unsigned()?,
+        saved: value.field("saved")?.as_bool()?,
+    })
+}
+
+fn check_of(value: &Json) -> Option<Checked> {
+    Some(Checked {
+        running: value.field("running")?.as_bool()?,
+        problem: text_or_none(value.field("problem")?)?,
+        tools: texts(value.field("tools")?)?,
     })
 }
 
@@ -134,6 +223,10 @@ fn read(bytes: &[u8]) -> Option<Record> {
             false => Some(form_of(approved)?),
         },
         version: value.field("version")?.as_unsigned()?,
+        held: value.field("held").map_or(Some(Vec::new()), |held| {
+            held.items()?.map(held_of).collect()
+        })?,
+        check: value.field("check").and_then(check_of),
     })
 }
 
@@ -156,7 +249,7 @@ pub(crate) fn records(store: &dyn Store) -> Result<Vec<(String, Record)>, Refusa
     Ok(found)
 }
 
-fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
+pub(crate) fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
     rules::name(id)?;
     store
         .get(&format!("{KEY}{id}"))?
@@ -164,7 +257,7 @@ fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
         .ok_or_else(|| refused("mcp_server_missing"))
 }
 
-fn save(store: &mut dyn Store, id: &str, record: &Record) -> Result<(), Refusal> {
+pub(crate) fn save(store: &mut dyn Store, id: &str, record: &Record) -> Result<(), Refusal> {
     store.put(&format!("{KEY}{id}"), written(record))
 }
 
@@ -194,6 +287,23 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
             runs: record.form.runs,
             url: record.form.url,
             version: record.version,
+            check: record.check.map(|check| ServerCheck {
+                running: check.running,
+                problem: check.problem,
+                tools: check.tools,
+            }),
+            keys: record
+                .form
+                .keys
+                .into_iter()
+                .map(|name| ServerKey {
+                    saved: record
+                        .held
+                        .iter()
+                        .any(|held| held.saved && held.name == name),
+                    name,
+                })
+                .collect(),
         })
         .collect())
 }
@@ -210,6 +320,7 @@ pub(crate) fn add(
         project_id(project)?;
     }
     rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
+    rules::keys(&draft.keys, draft.url.is_some())?;
     let key = format!("{KEY}{id}");
     if store.get(&key)?.is_some() {
         return Err(refused("mcp_name_taken"));
@@ -222,7 +333,10 @@ pub(crate) fn add(
         form: Form {
             runs: draft.runs,
             url: draft.url,
+            keys: draft.keys,
         },
+        held: Vec::new(),
+        check: None,
         on: true,
         off_in: Vec::new(),
         approved: None,
@@ -243,15 +357,19 @@ pub(crate) fn change(
         return Err(refused("mcp_server_changed"));
     }
     rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
+    rules::keys(&draft.keys, draft.url.is_some())?;
     let form = Form {
         runs: draft.runs,
         url: draft.url,
+        keys: draft.keys,
     };
     if form == record.form {
         return Ok(());
     }
+    record.held.retain(|held| form.keys.contains(&held.name));
     record.form = form;
     record.approved = None;
+    record.check = None;
     record.version = record.version.saturating_add(1);
     save(store, id, &record)
 }
@@ -314,6 +432,7 @@ pub(crate) fn approve(
         return Err(refused("mcp_server_changed"));
     }
     rules::form(shown.runs.as_deref(), shown.url.as_deref())?;
+    rules::keys(&shown.keys, shown.url.is_some())?;
     record.approved = Some(shown);
     save(store, id, &record)
 }

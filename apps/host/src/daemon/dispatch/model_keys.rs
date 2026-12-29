@@ -100,7 +100,7 @@ enum End {
 
 /// Deletes the key saved under a name. Inputs: the secrets, the plugin and the name. Output:
 /// whether no key is left under it.
-fn forgotten(secrets: &SecretsCaps<'_>, caller: &'static str, name: &str) -> bool {
+pub(super) fn forgotten(secrets: &SecretsCaps<'_>, caller: &'static str, name: &str) -> bool {
     let find = || secrets::Provide::find(secrets, caller, name.to_owned());
     match find() {
         Ok(None) => true,

@@ -37,6 +37,9 @@ pub(super) mod tool {
     /// Never added to a launch here, as no channel opens.
     pub(in super::super) const ASK_RULE: &str = "";
 
+    /// The one tool a switch can name, here as where a channel opens.
+    pub(in super::super) const ASK_TOOL: &str = "ask";
+
     /// The name no other server takes, here as where a channel opens.
     pub(in super::super) const SERVER_NAME: &str = "crazyagent-team";
 }

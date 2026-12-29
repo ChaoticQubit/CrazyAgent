@@ -60,6 +60,7 @@ mod reach;
 mod records;
 mod relay;
 mod repository;
+pub(crate) mod server_check;
 mod session;
 mod sign_in;
 pub(crate) use sign_in::{Browser, system_browser};
@@ -173,6 +174,8 @@ pub trait Accounts: Send + Sync {
 /// One started harness: its run, its files, the sandbox it runs in and the account it
 /// still holds.
 struct Live {
+    /// The files of the run that hold server keys, removed when the run ends.
+    key_files: Option<bundle::KeyFiles>,
     account: Option<u64>,
     run: RunId,
     /// How far into the run's output its end has been looked for.
@@ -428,6 +431,7 @@ impl AgentCaps {
             if let Some(live) = held.live.get_mut(&id) {
                 live.credential = None;
                 live.channel = None;
+                live.key_files = None;
             }
             if let Some(account) = held.live.get_mut(&id).and_then(|live| live.account.take()) {
                 self.accounts.release(account);

@@ -1277,8 +1277,82 @@ impl mcp::Serve for Unserved {
         _id: alloc::string::String,
         _runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         _url: core::option::Option<alloc::string::String>,
+        _keys: alloc::vec::Vec<alloc::string::String>,
         _project: core::option::Option<alloc::string::String>,
         _version: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_secret(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _name: alloc::string::String,
+        _reaches: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn forget_secret(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn check(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn tools(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::mcp::Tool>, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn switch_tool(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _server: alloc::string::String,
+        _project: core::option::Option<alloc::string::String>,
+        _tool: alloc::string::String,
+        _state: sdk::generated::mcp::ToolState,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn restore_tools(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _server: alloc::string::String,
+        _project: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -6076,16 +6150,17 @@ impl sdk::Host for Bound<'_, '_> {
         id: alloc::string::String,
         runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         url: core::option::Option<alloc::string::String>,
+        keys: alloc::vec::Vec<alloc::string::String>,
         project: core::option::Option<alloc::string::String>,
         version: u64,
     ) -> Result<(), Refusal> {
         self.caller.serve(
             &mcp::APPROVE,
-            (id, runs, url, project, version),
-            |(id, runs, url, project, version)| {
-                mcp::check_approve_input(id, runs, url, project, version)
+            (id, runs, url, keys, project, version),
+            |(id, runs, url, keys, project, version)| {
+                mcp::check_approve_input(id, runs, url, keys, project, version)
             },
-            |provider, (id, runs, url, project, version)| {
+            |provider, (id, runs, url, keys, project, version)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -6097,11 +6172,163 @@ impl sdk::Host for Bound<'_, '_> {
                     id,
                     runs,
                     url,
+                    keys,
                     project,
                     version,
                 )
             },
             mcp::check_approve_output,
+        )
+    }
+
+    /// Calls mcp.save_secret (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_save_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+        reaches: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::SAVE_SECRET,
+            (id, name, reaches),
+            |(id, name, reaches)| mcp::check_save_secret_input(id, name, reaches),
+            |provider, (id, name, reaches)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .mcp
+                    .save_secret(&host, self.caller.plugin(), id, name, reaches)
+            },
+            mcp::check_save_secret_output,
+        )
+    }
+
+    /// Calls mcp.forget_secret (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_forget_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::FORGET_SECRET,
+            (id, name),
+            |(id, name)| mcp::check_forget_secret_input(id, name),
+            |provider, (id, name)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .mcp
+                    .forget_secret(&host, self.caller.plugin(), id, name)
+            },
+            mcp::check_forget_secret_output,
+        )
+    }
+
+    /// Calls mcp.check (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_check(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::CHECK,
+            id,
+            |id| mcp::check_check_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.mcp.check(&host, self.caller.plugin(), id)
+            },
+            mcp::check_check_output,
+        )
+    }
+
+    /// Calls mcp.tools (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_tools(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<sdk::generated::mcp::Tool>, Refusal> {
+        self.caller.serve(
+            &mcp::TOOLS,
+            project,
+            mcp::check_tools_input,
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.mcp.tools(&host, self.caller.plugin(), project)
+            },
+            |output| mcp::check_tools_output(output),
+        )
+    }
+
+    /// Calls mcp.switch_tool (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_switch_tool(
+        &self,
+        server: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        tool: alloc::string::String,
+        state: sdk::generated::mcp::ToolState,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::SWITCH_TOOL,
+            (server, project, tool, state),
+            |(server, project, tool, state)| {
+                mcp::check_switch_tool_input(server, project, tool, state)
+            },
+            |provider, (server, project, tool, state)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.mcp.switch_tool(
+                    &host,
+                    self.caller.plugin(),
+                    server,
+                    project,
+                    tool,
+                    state,
+                )
+            },
+            mcp::check_switch_tool_output,
+        )
+    }
+
+    /// Calls mcp.restore_tools (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_restore_tools(
+        &self,
+        server: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::RESTORE_TOOLS,
+            (server, project),
+            |(server, project)| mcp::check_restore_tools_input(server, project),
+            |provider, (server, project)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .mcp
+                    .restore_tools(&host, self.caller.plugin(), server, project)
+            },
+            mcp::check_restore_tools_output,
         )
     }
 

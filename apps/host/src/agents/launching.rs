@@ -54,6 +54,7 @@ struct Spawned {
     memory: Option<(kept::Kind, Option<&'static str>)>,
     /// Whether a terminal run continues the kept conversation.
     continued: bool,
+    key_files: bundle::KeyFiles,
 }
 
 impl AgentCaps {
@@ -112,6 +113,7 @@ impl AgentCaps {
                 channel,
                 memory,
                 continued,
+                key_files,
             }) => {
                 if let Some((_, Some(lost))) = memory {
                     held.records.note_conversation(&record.id, Some(lost));
@@ -163,6 +165,7 @@ impl AgentCaps {
                 held.live.insert(
                     record.id.clone(),
                     Live {
+                        key_files: Some(key_files),
                         account: Some(picked.id),
                         run,
                         read_to: 0,
@@ -259,14 +262,6 @@ impl AgentCaps {
             )
             .map_err(failed)?,
         };
-        let channel = self
-            .desk
-            .as_ref()
-            .filter(|_| cfg!(target_os = "macos"))
-            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
-            .transpose()
-            .map_err(|_| failed("agents_channel_unavailable"))?;
-        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let asked = Asked {
             project: &record.project,
             harness: &record.harness,
@@ -278,8 +273,21 @@ impl AgentCaps {
             .map(|desk| desk.bundle(&asked))
             .transpose()?
             .unwrap_or_default();
+        let ask_off = added.off.iter().any(|off| {
+            off.server == channel::tool::SERVER_NAME && off.tool == channel::tool::ASK_TOOL
+        });
+        let channel = self
+            .desk
+            .as_ref()
+            .filter(|_| cfg!(target_os = "macos") && !ask_off)
+            .map(|desk| Channel::open(Arc::clone(desk), &record.id, &record.project))
+            .transpose()
+            .map_err(|_| failed("agents_channel_unavailable"))?;
+        let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
         let bounded = (access != AgentAccess::Full).then_some(choice);
-        let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers)
+        let saved = |id: &str, kept: &str| self.desk.as_deref()?.server_key(id, kept);
+        let ask = channel.as_ref().map(Channel::server);
+        let servers = bundle::Servers::of(ask, &added.servers, codex, saved)
             .reached(bounded)
             .switched(&added.off);
         let servers = match bounded {
@@ -315,7 +323,9 @@ impl AgentCaps {
         )
         .map_err(unapplied)?;
         let program = argv.first().expect("a launch has a program").clone();
-        let paths = paths.starting(servers.programs(&added.servers), [&record.root, &worktree]);
+        let opened = paths
+            .clone()
+            .starting(servers.programs(&added.servers), [&record.root, &worktree]);
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,
@@ -325,7 +335,7 @@ impl AgentCaps {
             reach.network,
             &leaves.profile,
             Some(Path::new(&program)),
-            &paths,
+            &opened,
             match record.own_branch {
                 true => Checkout::Own,
                 false => Checkout::Linked,
@@ -337,6 +347,9 @@ impl AgentCaps {
             eprintln!("agents_sandbox_refused {error}");
             failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
         })?;
+        let servers = servers.read_by(&added.servers, |folder| {
+            bundle::opens(&installed, [&record.root, &worktree], folder)
+        });
         let held_read_only = installed.sandbox().shared_held_read_only();
         let writable = !installed.sandbox().shared_writes().is_empty();
         let mut given = self
@@ -360,7 +373,7 @@ impl AgentCaps {
                 .hand_over(codex, &leaves.home, &mut argv)
                 .map_err(unwritten)?;
         }
-        packs
+        let key_files = packs
             .apply(codex, &leaves.home, &mut argv)
             .and_then(|()| servers.apply(codex, &worktree, &leaves.home, &mut argv))
             .map_err(unapplied)?;
@@ -439,6 +452,7 @@ impl AgentCaps {
                 proxy,
                 memory,
                 continued: resume,
+                key_files,
             });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
@@ -455,6 +469,7 @@ impl AgentCaps {
                 proxy: reach.proxy,
                 memory,
                 continued: resume,
+                key_files,
             }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);

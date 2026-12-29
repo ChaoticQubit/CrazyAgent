@@ -57,18 +57,28 @@ const CODEX: &str = "#!/bin/sh\n\
     /bin/mv seen.part seen\n\
     while read -r line; do :; done\n";
 
-struct Owner {
-    case: Case,
-    dispatch: Dispatch,
+pub(super) struct Owner {
+    pub(super) case: Case,
+    pub(super) dispatch: Dispatch,
 }
 
 impl Owner {
     fn new() -> Self {
+        Self::with([CLAUDE, CODEX], |desk, _| desk)
+    }
+
+    /// A host over stand-in harnesses. Inputs: Claude Code's and Codex's scripts, and what
+    /// is added to the desk, given the state folder.
+    pub(super) fn with(
+        [claude, codex]: [&str; 2],
+        desk_of: impl FnOnce(HostDesk, &Path) -> HostDesk,
+    ) -> Self {
         let mut case = Case::new();
-        case.fake("claude", CLAUDE);
-        case.fake("codex", CODEX);
+        case.fake("claude", claude);
+        case.fake("codex", codex);
         let serving = Arc::new(Serving::new());
         let desk = HostDesk::new(case.state_root(), Arc::clone(&serving));
+        let desk = desk_of(desk, &case.state_root());
         case.caps = case.restarted().with_desk(Arc::new(desk));
         let writer = store::open(&case.state_root()).expect("the store");
         let switches = HostSwitches::load(&writer);
@@ -82,7 +92,7 @@ impl Owner {
         Self { case, dispatch }
     }
 
-    fn call(
+    pub(super) fn call(
         &self,
         plugin: &'static str,
         capability: &str,
@@ -97,7 +107,7 @@ impl Owner {
         serde_json::from_slice(&reply).expect("a reply")
     }
 
-    fn page(&self, capability: &str, input: &Value) {
+    pub(super) fn page(&self, capability: &str, input: &Value) {
         let confirmed = capability == "mcp.approve";
         let reply = self.call("mcp-ui", capability, input, confirmed);
         assert!(reply.get("output").is_some(), "{capability}: {reply}");
@@ -105,8 +115,7 @@ impl Owner {
 
     fn approve(&self, arg: &str, version: &str) {
         let runs = json!([SERVER, "served", arg]);
-        let input =
-            json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": version });
+        let input = json!({ "id": "docs", "runs": runs, "url": null, "keys": [], "project": null, "version": version });
         self.page("mcp.approve", &input);
     }
 
@@ -152,7 +161,7 @@ impl Owner {
 #[test]
 fn an_approved_server_reaches_both_harnesses_and_a_waiting_or_changed_one_never_does() {
     let owner = Owner::new();
-    let draft = |arg: &str| json!({ "runs": [SERVER, "served", arg], "url": null });
+    let draft = |arg: &str| json!({ "runs": [SERVER, "served", arg], "url": null, "keys": [] });
     owner.page(
         "mcp.add",
         &json!({ "id": "docs", "project": null, "draft": draft("first") }),
@@ -165,7 +174,7 @@ fn an_approved_server_reaches_both_harnesses_and_a_waiting_or_changed_one_never_
         &json!({ "id": "docs", "draft": draft("second"), "version": "1" }),
     );
     owner.given(None, "changed");
-    let stale = json!({ "id": "docs", "runs": [SERVER, "served", "first"], "url": null, "project": null, "version": "1" });
+    let stale = json!({ "id": "docs", "runs": [SERVER, "served", "first"], "url": null, "keys": [], "project": null, "version": "1" });
     let refused = owner.call("mcp-ui", "mcp.approve", &stale, true);
     assert_eq!(
         refused["refusal"]["code"], "mcp_server_changed",
@@ -205,12 +214,12 @@ fn a_server_started_from_a_folder_outside_the_project_reads_that_folder_and_no_k
     .expect("written");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("set");
     let runs = json!([program, "served", "first"]);
-    let draft = json!({ "runs": runs, "url": null });
+    let draft = json!({ "runs": runs, "url": null, "keys": [] });
     owner.page(
         "mcp.add",
         &json!({ "id": "docs", "project": null, "draft": draft }),
     );
-    let input = json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": "1" });
+    let input = json!({ "id": "docs", "runs": runs, "url": null, "keys": [], "project": null, "version": "1" });
     owner.page("mcp.approve", &input);
     for &harness in HARNESSES {
         let (_, answered) = owner.started(harness);
@@ -229,12 +238,11 @@ fn only_the_owners_page_holds_a_way_to_change_servers_and_approving_needs_the_sh
         assert_eq!(holders, ["mcp-ui"], "{permission}");
     }
     let owner = Owner::new();
-    let add = json!({ "id": "docs", "project": null, "draft": { "runs": [SERVER], "url": null } });
+    let add = json!({ "id": "docs", "project": null, "draft": { "runs": [SERVER], "url": null, "keys": [] } });
     let other = owner.call("settings-ui", "mcp.add", &add, false);
     assert_eq!(other["refusal"]["kind"], "not_granted", "{other}");
     owner.page("mcp.add", &add);
-    let approve =
-        json!({ "id": "docs", "runs": [SERVER], "url": null, "project": null, "version": "1" });
+    let approve = json!({ "id": "docs", "runs": [SERVER], "url": null, "keys": [], "project": null, "version": "1" });
     let unasked = owner.call("mcp-ui", "mcp.approve", &approve, false);
     assert!(unasked.get("output").is_none(), "{unasked}");
     owner.given(None, "never approved");
@@ -251,7 +259,7 @@ fn every_character_the_bundle_refuses_is_refused_when_a_server_is_saved() {
         before != code.checked_sub(1) || after != Some(code + 1)
     });
     for (_, &c) in edges.chain([(0, &'\n'), (0, &'\t')].iter().copied()) {
-        let draft = json!({ "runs": [SERVER, format!("a{c}b")], "url": null });
+        let draft = json!({ "runs": [SERVER, format!("a{c}b")], "url": null, "keys": [] });
         let add = json!({ "id": "docs", "project": null, "draft": draft });
         let reply = owner.call("mcp-ui", "mcp.add", &add, false);
         assert!(
@@ -296,16 +304,129 @@ fn an_agent_on_an_open_network_reaches_an_approved_server_on_this_computer_and_n
     for harness in ["claude", "codex"] {
         owner.case.fake(harness, &ASKS.replace("OTHER", &other));
     }
-    let draft = json!({ "runs": null, "url": approved });
+    let draft = json!({ "runs": null, "url": approved, "keys": [] });
     owner.page(
         "mcp.add",
         &json!({ "id": "docs", "project": null, "draft": draft }),
     );
-    let input =
-        json!({ "id": "docs", "runs": null, "url": approved, "project": null, "version": "1" });
+    let input = json!({ "id": "docs", "runs": null, "url": approved, "keys": [], "project": null, "version": "1" });
     owner.page("mcp.approve", &input);
     for &harness in HARNESSES {
         let (_, answered) = owner.started(harness);
         assert_eq!(answered.as_deref(), Some("reached\n"), "{harness}");
     }
+}
+
+/// A stand-in program in a folder of its own outside the project, which says its words.
+fn tool_in(folder: &Path) -> std::path::PathBuf {
+    let program = folder.join("tool");
+    fs::write(&program, "#!/bin/sh\necho \"$@\"\n").expect("written");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("set");
+    program
+}
+
+/// Adds and approves `docs` as this program with two words.
+fn approved_tool(owner: &Owner, program: &Path) {
+    let runs = json!([program, "served", "first"]);
+    let draft = json!({ "runs": runs, "url": null, "keys": [] });
+    let add = json!({ "id": "docs", "project": null, "draft": draft });
+    owner.page("mcp.add", &add);
+    let input = json!({ "id": "docs", "runs": runs, "url": null, "keys": [], "project": null, "version": "1" });
+    owner.page("mcp.approve", &input);
+}
+
+#[test]
+fn a_saved_rule_that_changes_nothing_keeps_an_agent_with_an_outside_server_running() {
+    let owner = Owner::new();
+    let tools = tempfile::tempdir().expect("a folder");
+    let program = tool_in(&fs::canonicalize(tools.path()).expect("a path"));
+    approved_tool(&owner, &program);
+    for &harness in HARNESSES {
+        let caps = &owner.case.caps;
+        let agent = caps
+            .start(PLUGIN, "p1".into(), harness.into(), "do".into())
+            .expect("started");
+        let record = AgentCaps::record(&caps.held(), &agent.id).expect("a record");
+        let seen = AgentCaps::worktree(&record).join("seen");
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(poll_until(until, || seen.exists()), "nothing given");
+        caps.enforce_access();
+        assert!(caps.held().live.contains_key(&agent.id), "{harness}");
+        caps.stop(PLUGIN, agent.id).expect("stopped");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_whose_program_agents_cannot_read_is_left_out_and_the_owner_is_told_why() {
+    let owner = Owner::new();
+    let tools = tempfile::tempdir().expect("a folder");
+    let links = tempfile::tempdir().expect("a folder");
+    let real = fs::canonicalize(tools.path()).expect("a path");
+    tool_in(&real);
+    let linked = fs::canonicalize(links.path()).expect("a path").join("bin");
+    std::os::unix::fs::symlink(&real, &linked).expect("linked");
+    approved_tool(&owner, &linked.join("tool"));
+    for &harness in HARNESSES {
+        let caps = &owner.case.caps;
+        let agent = caps
+            .start(PLUGIN, "p1".into(), harness.into(), "do".into())
+            .expect("started");
+        let told = caps
+            .given(PLUGIN, agent.id.clone())
+            .expect("kept")
+            .chunks
+            .concat();
+        assert!(
+            told.contains("- docs: left out, agents can't read its program's folder"),
+            "{harness}: {told}"
+        );
+        let record = AgentCaps::record(&caps.held(), &agent.id).expect("a record");
+        let seen = AgentCaps::worktree(&record).join("seen");
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(poll_until(until, || seen.exists()), "nothing given");
+        let given = fs::read_to_string(seen).expect("seen");
+        assert!(!given.contains("docs"), "{harness}: {given}");
+        caps.stop(PLUGIN, agent.id).expect("stopped");
+    }
+}
+
+/// A server whose program folder comes past the most folders a sandbox adds is listed as
+/// left out.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_past_the_folder_limit_is_left_out_and_the_owner_is_told_why() {
+    const FOLDERS_MAX: usize = 24;
+    let owner = Owner::new();
+    let folders: Vec<_> = (0..=FOLDERS_MAX)
+        .map(|at| (at, tempfile::tempdir().expect("a folder")))
+        .collect();
+    for (at, folder) in &folders {
+        let program = tool_in(&fs::canonicalize(folder.path()).expect("a path"));
+        let id = format!("s{at:02}");
+        let runs = json!([program.to_str().expect("a path")]);
+        let draft = json!({ "runs": runs, "url": null, "keys": [] });
+        owner.page(
+            "mcp.add",
+            &json!({ "id": id, "project": null, "draft": draft }),
+        );
+        let input = json!({ "id": id, "runs": runs, "url": null, "keys": [], "project": null, "version": "1" });
+        owner.page("mcp.approve", &input);
+    }
+    let caps = &owner.case.caps;
+    let agent = caps
+        .start(PLUGIN, "p1".into(), "claude-code".into(), "do".into())
+        .expect("started");
+    let told = caps
+        .given(PLUGIN, agent.id.clone())
+        .expect("kept")
+        .chunks
+        .concat();
+    let last = format!(
+        "- s{:02}: left out, agents can't read its program's folder",
+        FOLDERS_MAX
+    );
+    assert!(told.contains(&last), "{told}");
+    assert!(!told.contains("- s00: left out"), "{told}");
+    caps.stop(PLUGIN, agent.id).expect("stopped");
 }

@@ -18,6 +18,23 @@ const ARG_BYTES_MAX: usize = 1024;
 const LINE_BYTES_MAX: usize = 4096;
 const URL_BYTES_MAX: usize = 2048;
 
+/// Ports of this computer that no agent is given: a sign-in's, a local model's, a debugger's,
+/// Docker's and the app's own model proxies and key relays.
+const KEPT_PORTS: [u16; 9] = [1455, 2345, 2375, 2376, 5005, 5678, 9222, 9229, 11434];
+/// The first of the 256 ports the app's proxies and relays take.
+const APP_PORTS_FROM: u16 = if cfg!(target_os = "linux") {
+    29_300
+} else {
+    41_300
+};
+
+/// Whether no agent is given a port of this computer.
+pub(crate) fn port_kept(port: u16) -> bool {
+    port == 0
+        || KEPT_PORTS.contains(&port)
+        || (APP_PORTS_FROM..APP_PORTS_FROM + 256).contains(&port)
+}
+
 /// Key prefixes of well known services, each with the bytes a whole key has at least.
 const KEYS: [(&str, usize); 15] = [
     ("sk-", 20),
@@ -38,7 +55,7 @@ const KEYS: [(&str, usize); 15] = [
 ];
 
 /// Endings of a setting's name whose value is a key.
-const SECRET_NAMES: [&str; 9] = [
+const SECRET_NAMES: [&str; 13] = [
     "apikey",
     "api_key",
     "api-key",
@@ -47,6 +64,10 @@ const SECRET_NAMES: [&str; 9] = [
     "token",
     "secret",
     "password",
+    "passwd",
+    "pwd",
+    "-pass",
+    "_pass",
     "authorization",
 ];
 
@@ -66,6 +87,42 @@ pub(crate) fn name(name: &str) -> Result<(), Refusal> {
             .is_some_and(|b| b.is_ascii_alphanumeric());
     if !shaped || RESERVED.contains(&name) {
         return Err(refused("mcp_name_invalid"));
+    }
+    Ok(())
+}
+
+/// The most keys one server is given.
+const KEYS_PER_SERVER: usize = 16;
+
+/// Checks one key's name, which is the variable a server is run with: 1 to 64 letters,
+/// digits, `_` or `-`, starting with a letter or `_`.
+fn key_name(name: &str) -> bool {
+    let word = |byte: u8| byte.is_ascii_alphabetic() || byte == b'_';
+    let mut bytes = name.bytes();
+    match bytes.next() {
+        Some(first) if word(first) && name.len() <= NAME_BYTES_MAX => {
+            bytes.all(|byte| word(byte) || byte.is_ascii_digit() || byte == b'-')
+        }
+        _ => false,
+    }
+}
+
+/// Checks the keys a server is added with. Inputs: the names and whether the server is
+/// reached by URL, which takes none yet. Output: Ok, or the refusal.
+pub(crate) fn keys(names: &[String], url: bool) -> Result<(), Refusal> {
+    if url && !names.is_empty() {
+        return Err(refused("mcp_url_keys"));
+    }
+    if names.len() > KEYS_PER_SERVER {
+        return Err(refused("mcp_key_limit"));
+    }
+    for (at, name) in names.iter().enumerate() {
+        if !key_name(name) {
+            return Err(refused("mcp_key_name_invalid"));
+        }
+        if names[..at].contains(name) {
+            return Err(refused("mcp_key_duplicate"));
+        }
     }
     Ok(())
 }
@@ -160,6 +217,13 @@ fn address(url: &str) -> Result<(), Refusal> {
     if !secure && !this_computer(host) {
         return Err(invalid());
     }
+    if this_computer(host)
+        && port
+            .and_then(|port| port.parse().ok())
+            .is_some_and(port_kept)
+    {
+        return Err(refused("mcp_port_reserved"));
+    }
     Ok(())
 }
 
@@ -245,7 +309,7 @@ fn known_key(token: &str) -> bool {
 
 fn secret_name(name: &str) -> bool {
     let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
-    name == "key" || SECRET_NAMES.iter().any(|end| name.ends_with(end))
+    name == "key" || name == "pass" || SECRET_NAMES.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether a value could be a key itself, not a path, a flag or a short word.

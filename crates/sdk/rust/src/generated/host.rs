@@ -997,8 +997,49 @@ pub trait Host {
         id: alloc::string::String,
         runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         url: core::option::Option<alloc::string::String>,
+        keys: alloc::vec::Vec<alloc::string::String>,
         project: core::option::Option<alloc::string::String>,
         version: u64,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.save_secret (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_save_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+        reaches: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.forget_secret (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_forget_secret(
+        &self,
+        id: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.check (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_check(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
+    /// Calls mcp.tools (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_tools(
+        &self,
+        project: core::option::Option<alloc::string::String>,
+    ) -> Result<alloc::vec::Vec<mcp::Tool>, Refusal>;
+
+    /// Calls mcp.switch_tool (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_switch_tool(
+        &self,
+        server: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
+        tool: alloc::string::String,
+        state: mcp::ToolState,
+    ) -> Result<(), Refusal>;
+
+    /// Calls mcp.restore_tools (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_restore_tools(
+        &self,
+        server: alloc::string::String,
+        project: core::option::Option<alloc::string::String>,
     ) -> Result<(), Refusal>;
 
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
