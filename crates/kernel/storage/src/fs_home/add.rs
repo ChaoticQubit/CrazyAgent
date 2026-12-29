@@ -1,0 +1,362 @@
+use super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress};
+use super::held::{self, Held};
+use super::platform::Tree;
+use super::refused;
+use super::walk::{self, Copying, Spot};
+use crate::StorageError;
+use rusqlite::{Connection, OptionalExtension};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+/// The most bytes of an added folder's name.
+const NAME_BYTES_MAX: usize = 255;
+
+/// The most folders kept where they are.
+pub const PLACES_MAX: usize = 256;
+
+/// The most bytes of a picked path.
+const PATH_BYTES_MAX: usize = 1_024;
+
+/// System folders: neither one of them nor anything in one is ever added.
+#[cfg(unix)]
+const SYSTEM: &[&str] = &[
+    "/System",
+    "/Library",
+    "/Applications",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/etc",
+    "/private/etc",
+    "/var/db",
+    "/private/var/db",
+    "/var/root",
+    "/private/var/root",
+    "/var/lib",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/boot",
+    "/lib",
+    "/lib64",
+    "/run",
+    "/cores",
+    "/opt",
+];
+
+/// A folder that passed every check, by its real path and the name its project takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+fn system(path: &Path) -> bool {
+    #[cfg(unix)]
+    return SYSTEM.iter().any(|root| path.starts_with(root));
+    #[cfg(windows)]
+    [
+        "SystemRoot",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+    ]
+    .iter()
+    .filter_map(|name| std::env::var_os(name))
+    .filter_map(|root| std::fs::canonicalize(root).ok())
+    .any(|root| path.starts_with(root))
+}
+
+fn owner_home() -> Result<PathBuf, StorageError> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable)
+        .and_then(|home| std::fs::canonicalize(home).ok())
+        .ok_or_else(|| refused("home_source_unsafe"))
+}
+
+/// Refuses the owner's private places: a hidden folder anywhere under the home folder, the
+/// library of applications' own data but for iCloud Drive, and Windows' application data.
+fn private(path: &Path, owner: &Path) -> Result<(), StorageError> {
+    let Ok(below) = path.strip_prefix(owner) else {
+        return Ok(());
+    };
+    let parts: Vec<String> = below
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+        .collect();
+    if parts.iter().any(|part| part.starts_with('.')) {
+        return Err(refused("home_source_hidden"));
+    }
+    match parts.first().map(String::as_str) {
+        Some("appdata") if cfg!(windows) => Err(refused("home_source_unsafe")),
+        Some("library")
+            if cfg!(target_os = "macos")
+                && parts.get(1).map(String::as_str) != Some("mobile documents") =>
+        {
+            Err(refused("home_source_unsafe"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The name a picked folder's project takes: one plain part that is no hidden name.
+fn named(path: &Path) -> Result<String, StorageError> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| refused("home_source_name"))?;
+    if name.starts_with('.') {
+        return Err(refused("home_source_hidden"));
+    }
+    let plain = name.len() <= NAME_BYTES_MAX
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(|mark| {
+            mark.is_control()
+                || matches!(mark, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        });
+    if plain {
+        Ok(name.to_owned())
+    } else {
+        Err(refused("home_source_name"))
+    }
+}
+
+/// Holds a picked folder that is this user's and reached through no link.
+fn owned(path: &Path) -> Result<Held, StorageError> {
+    held::hold(path).map_err(|refusal| match refusal.0.as_str() {
+        "fs_owner" => refused("home_source_owner"),
+        "fs_link" => refused("home_source_not_folder"),
+        _ => refused("home_source_missing"),
+    })
+}
+
+/// The folder above a checked one, opened to read; another user may own it.
+#[cfg(unix)]
+fn above(path: &Path) -> Result<Tree, StorageError> {
+    use rustix::fs::{Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    rustix::fs::open(path, flags, Mode::empty())
+        .map_err(std::io::Error::from)
+        .and_then(|folder| Tree::held(&folder, path))
+        .map_err(|_| refused("home_copy_failed"))
+}
+
+/// The folder above a checked one; Windows accepts a trusted owner of it.
+#[cfg(windows)]
+fn above(path: &Path) -> Result<Tree, StorageError> {
+    tree(&owned(path)?, path)
+}
+
+/// The walk's tree over a held folder.
+fn tree(held: &Held, path: &Path) -> Result<Tree, StorageError> {
+    #[cfg(unix)]
+    let handle = &held.fd;
+    #[cfg(windows)]
+    let handle = &held.handle;
+    Tree::held(handle, path).map_err(|_| refused("home_copy_failed"))
+}
+
+/// Checks a folder the owner picked to add from outside the projects folder. It is refused
+/// when it is a link or no folder, another user's, the home folder or one holding it, a
+/// system or private folder, or one that holds, or lies in, the projects folder or the
+/// app's own data, and when the projects folder already has its name.
+///
+/// Inputs: the projects folder, the app's data folder and the picked path.
+///
+/// # Errors
+///
+/// A `home_source_*` code, or `home_destination_exists`.
+pub fn check(home: &Path, data: &Path, picked: &str) -> Result<Source, StorageError> {
+    let given = Path::new(picked);
+    if !given.is_absolute() || picked.len() > PATH_BYTES_MAX || picked.contains('\0') {
+        return Err(refused("home_source_invalid"));
+    }
+    let found = std::fs::symlink_metadata(given).map_err(|_| refused("home_source_missing"))?;
+    if !found.is_dir() {
+        return Err(refused("home_source_not_folder"));
+    }
+    let path = std::fs::canonicalize(given).map_err(|_| refused("home_source_missing"))?;
+    let home = std::fs::canonicalize(home).map_err(|_| refused("projects_home_missing"))?;
+    let data = std::fs::canonicalize(data).map_err(|_| refused("home_source_unsafe"))?;
+    if path.starts_with(&home) {
+        return Err(refused("home_source_in_home"));
+    }
+    let owner = owner_home()?;
+    if path.parent().is_none()
+        || owner.starts_with(&path)
+        || home.starts_with(&path)
+        || path.starts_with(&data)
+        || data.starts_with(&path)
+        || system(&path)
+    {
+        return Err(refused("home_source_unsafe"));
+    }
+    private(&path, &owner)?;
+    let name = named(&path)?;
+    owned(&path)?;
+    if std::fs::symlink_metadata(home.join(&name)).is_ok() {
+        return Err(refused("home_destination_exists"));
+    }
+    Ok(Source { path, name })
+}
+
+/// Copies a checked folder into the projects folder under its own name, through a staging
+/// folder that is checked against the original before it takes that name. The original is
+/// only read. A checkout linked to a repository elsewhere is refused, as its copy would
+/// still share that repository.
+///
+/// Inputs: the projects folder and the checked folder.
+///
+/// # Errors
+///
+/// `home_copy_linked_checkout`, `home_destination_exists`, or a `home_copy_*` code.
+pub fn copy_in(home: &Path, source: &Source) -> Result<(), StorageError> {
+    if std::fs::symlink_metadata(source.path.join(".git")).is_ok_and(|found| found.is_file()) {
+        return Err(refused("home_copy_linked_checkout"));
+    }
+    let parent = source
+        .path
+        .parent()
+        .ok_or_else(|| refused("home_source_unsafe"))?;
+    let entry = source
+        .path
+        .file_name()
+        .ok_or_else(|| refused("home_source_name"))?;
+    let from = above(parent)?;
+    let home = std::fs::canonicalize(home).map_err(|_| refused("projects_home_missing"))?;
+    let into = tree(&owned(&home)?, &home)?;
+    let skip = |_: &Path, _: bool| false;
+    let left = RefCell::new(Vec::new());
+    walk::copy_into(
+        Spot {
+            folder: &from,
+            name: entry,
+        },
+        Spot {
+            folder: &into,
+            name: std::ffi::OsStr::new(&source.name),
+        },
+        ADD_STAGING,
+        Copying::Exact,
+        COPY_BOUNDS,
+        &CopyProgress::default(),
+        &skip,
+        &left,
+    )?;
+    Ok(())
+}
+
+fn unread(_: rusqlite::Error) -> StorageError {
+    refused("home_places_unreadable")
+}
+
+/// Every folder kept where it is, as saved, by name.
+fn saved(db: &Connection) -> Result<Vec<(String, PathBuf)>, StorageError> {
+    let mut read = db
+        .prepare("SELECT name, path FROM fs_home_places ORDER BY name LIMIT 256")
+        .map_err(unread)?;
+    let rows = read
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                PathBuf::from(row.get::<_, String>(1)?),
+            ))
+        })
+        .map_err(unread)?;
+    rows.collect::<Result<_, _>>().map_err(unread)
+}
+
+/// Whether a saved folder is still the same real folder of this user, reached through no
+/// link.
+fn stands(path: &Path) -> Result<(), StorageError> {
+    if std::fs::canonicalize(path).map_err(|_| refused("home_source_missing"))? != path {
+        return Err(refused("home_source_not_folder"));
+    }
+    owned(path).map(|_| ())
+}
+
+/// Refuses a checked folder whose name is taken by a folder kept where it is, or that
+/// holds or lies in one.
+///
+/// # Errors
+///
+/// `home_destination_exists`, `home_source_added`, `home_places_full` or
+/// `home_places_unreadable`.
+pub fn free(db: &Connection, source: &Source) -> Result<(), StorageError> {
+    let held = saved(db)?;
+    if held.len() >= PLACES_MAX {
+        return Err(refused("home_places_full"));
+    }
+    if held
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case(&source.name))
+    {
+        return Err(refused("home_destination_exists"));
+    }
+    if held
+        .iter()
+        .any(|(_, path)| path.starts_with(&source.path) || source.path.starts_with(path))
+    {
+        return Err(refused("home_source_added"));
+    }
+    Ok(())
+}
+
+/// Keeps a checked folder where it is, under its own name. Nothing on disk changes.
+///
+/// # Errors
+///
+/// As [`free`], or `home_places_unreadable`.
+pub fn keep(db: &Connection, source: &Source) -> Result<(), StorageError> {
+    free(db, source)?;
+    let path = source
+        .path
+        .to_str()
+        .ok_or_else(|| refused("home_source_name"))?;
+    db.execute(
+        "INSERT INTO fs_home_places (name, path) VALUES (?1, ?2)",
+        [source.name.as_str(), path],
+    )
+    .map_err(unread)?;
+    Ok(())
+}
+
+/// The folder kept under a name, checked again as it stands now; none when the name is not
+/// one kept where it is.
+///
+/// # Errors
+///
+/// `home_source_missing`, `home_source_not_folder`, `home_source_owner` or
+/// `home_places_unreadable`.
+pub fn place(db: &Connection, name: &str) -> Result<Option<PathBuf>, StorageError> {
+    let found = db
+        .query_row(
+            "SELECT path FROM fs_home_places WHERE name = ?1 COLLATE BINARY",
+            [name],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(unread)?;
+    found
+        .map(|path| {
+            let path = PathBuf::from(path);
+            stands(&path).map(|()| path)
+        })
+        .transpose()
+}
+
+/// The names of the folders kept where they are that still stand.
+///
+/// # Errors
+///
+/// `home_places_unreadable`.
+pub fn places(db: &Connection) -> Result<Vec<String>, StorageError> {
+    Ok(saved(db)?
+        .into_iter()
+        .filter(|(_, path)| stands(path).is_ok())
+        .map(|(name, _)| name)
+        .collect())
+}
+
+#[cfg(test)]
+mod tests;

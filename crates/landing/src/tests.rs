@@ -767,3 +767,53 @@ fn a_caller_value_spelled_like_a_git_word_builds() {
     );
     assert_eq!(forced, Err(OPTION_SHAPED));
 }
+
+/// Carrying an agent's commits over names one branch and the commit it leaves out, reads
+/// only the leased repository, and checks every object it adds; no ref is written.
+#[test]
+fn packing_and_adding_an_agents_commits_builds_exact_words() {
+    let pack = Verb::Bundle {
+        lease: lease(),
+        file: at("/w/import.bundle"),
+        base: OID.to_owned(),
+        branch: "agent/ag-1".to_owned(),
+    };
+    let built = words(&prefix(), &pack).unwrap();
+    let tail = [
+        "bundle".to_owned(),
+        "create".to_owned(),
+        native("/w/import.bundle"),
+        "refs/heads/agent/ag-1".to_owned(),
+        format!("^{OID}"),
+    ];
+    assert_eq!(built[built.len() - tail.len()..], tail);
+    let add = Verb::Unbundle {
+        lease: None,
+        file: at("/w/import.bundle"),
+    };
+    let built = words(&prefix(), &add).unwrap();
+    assert_eq!(built.last(), Some(&native("/w/import.bundle")));
+    let check = Verb::CheckPack {
+        lease: lease(),
+        pack: at("/w/p.pack"),
+        index: at("/w/p.idx"),
+    };
+    let built = words(&prefix(), &check).unwrap();
+    let tail = [
+        "index-pack".to_owned(),
+        "--strict".to_owned(),
+        "-o".to_owned(),
+        native("/w/p.idx"),
+        native("/w/p.pack"),
+    ];
+    assert_eq!(built[built.len() - tail.len()..], tail);
+    for bad in ["-x", "a..b"] {
+        let pack = Verb::Bundle {
+            lease: lease(),
+            file: at("/w/import.bundle"),
+            base: OID.to_owned(),
+            branch: bad.to_owned(),
+        };
+        assert!(words(&prefix(), &pack).is_err(), "{bad}");
+    }
+}

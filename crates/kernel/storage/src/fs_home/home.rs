@@ -65,6 +65,11 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
              origin TEXT NOT NULL CHECK (length(CAST(origin AS BLOB)) BETWEEN 1 AND 1024),
              target TEXT NOT NULL CHECK (length(CAST(target AS BLOB)) BETWEEN 1 AND 1024),
              mode TEXT NOT NULL CHECK (mode IN ('move', 'copy'))
+         );
+         CREATE TABLE IF NOT EXISTS fs_home_places (
+             name TEXT PRIMARY KEY COLLATE NOCASE
+                 CHECK (length(CAST(name AS BLOB)) BETWEEN 1 AND 255),
+             path TEXT NOT NULL UNIQUE CHECK (length(CAST(path AS BLOB)) BETWEEN 1 AND 1024)
          );",
     )
     .map_err(error)

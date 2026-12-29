@@ -1,0 +1,199 @@
+//! Where accepted work lands: the branch and the kind of commit, chosen per project.
+
+use std::collections::BTreeMap;
+use std::fs;
+
+use landing::{Lease, Verb};
+use sdk::Refusal;
+use sdk::generated::agents::{Landing, LandingMode};
+use serde::{Deserialize, Serialize};
+
+use super::git::Git;
+use super::own_branch;
+use super::records::Record;
+use super::{AgentCaps, Held, failed, rejected};
+
+const LANDING_FILE: &str = "landing";
+const PROJECTS_MAX: usize = 4_096;
+
+#[derive(Deserialize, Serialize)]
+struct Saved {
+    branch: Option<String>,
+    merge: bool,
+}
+
+fn saved(held: &Held) -> BTreeMap<String, Saved> {
+    fs::read(held.records.folder().join(LANDING_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+impl AgentCaps {
+    /// The saved choice of a project; 2.4.4's default, a squash commit on the branch the
+    /// agent started from, when none is saved or readable.
+    pub(super) fn landing_of(held: &Held, project: &str) -> Landing {
+        let found = saved(held).remove(project);
+        let merge = found.as_ref().is_some_and(|choice| choice.merge);
+        Landing {
+            branch: found.and_then(|choice| choice.branch),
+            mode: if merge {
+                LandingMode::Merge
+            } else {
+                LandingMode::Squash
+            },
+        }
+    }
+
+    /// Saves a project's choice. A named branch must be a local branch of the project that
+    /// is no agent's own; no branch, or an empty name, keeps the default.
+    pub(super) fn keep_landing(
+        held: &Held,
+        git: &Git<'_>,
+        project: String,
+        landing: Landing,
+    ) -> Result<(), Refusal> {
+        let branch = landing.branch.filter(|name| !name.is_empty());
+        if let Some(name) = &branch {
+            let found = git.run(&Verb::BranchCommit {
+                branch: name.clone(),
+            });
+            if name.starts_with("agent/") || !found.is_ok_and(|ran| ran.code == 0) {
+                return Err(rejected("agents_landing_branch_invalid"));
+            }
+        }
+        let mut all = saved(held);
+        let merge = landing.mode == LandingMode::Merge;
+        all.insert(project, Saved { branch, merge });
+        if all.len() > PROJECTS_MAX {
+            return Err(rejected("agents_landing_branch_invalid"));
+        }
+        let bytes = serde_json::to_vec(&all).map_err(|_| failed("agents_record_write_failed"))?;
+        fs::write(held.records.folder().join(LANDING_FILE), bytes)
+            .map_err(|_| failed("agents_record_write_failed"))
+    }
+
+    /// Unpacks the agent's commits into a quarantine the host wrote and has git check every
+    /// object strictly, so a malformed one never reaches the project's store.
+    fn checked(
+        git: &Git<'_>,
+        record: &Record,
+        worktree: &std::path::Path,
+        quarantine: &std::path::Path,
+        file: &std::path::Path,
+    ) -> Result<(), &'static str> {
+        own_branch::quarantine(quarantine, &record.root)?;
+        let lease = Lease {
+            gitdir: quarantine.to_path_buf(),
+            path: worktree.to_path_buf(),
+        };
+        git.output(&Verb::Unbundle {
+            lease: Some(lease.clone()),
+            file: file.to_path_buf(),
+        })?;
+        let held = fs::read_dir(quarantine.join("objects/pack"))
+            .map_err(|_| "agents_own_branch_failed")?;
+        let mut packs = 0;
+        for entry in held {
+            let pack = entry.map_err(|_| "agents_own_branch_failed")?.path();
+            if pack.extension().is_none_or(|end| end != "pack") {
+                continue;
+            }
+            git.output(&Verb::CheckPack {
+                lease: lease.clone(),
+                index: quarantine.join("checked.idx"),
+                pack,
+            })?;
+            packs += 1;
+        }
+        if packs == 1 {
+            Ok(())
+        } else {
+            Err("agents_own_branch_failed")
+        }
+    }
+
+    /// The agent's last commit, brought into the project's repository first when the agent
+    /// keeps its commits in a git folder of its own.
+    fn agent_head(git: &Git<'_>, record: &Record, started: &str) -> Result<String, &'static str> {
+        if !record.own_branch {
+            return git.id(&Verb::BranchCommit {
+                branch: record.branch.clone(),
+            });
+        }
+        let worktree = Self::worktree(record);
+        let head = own_branch::head(&worktree, &record.branch)?;
+        if head == started {
+            return Ok(head);
+        }
+        let admin = Self::lease(record).gitdir;
+        let (folder, file) = (admin.join("import.git"), admin.join("import.bundle"));
+        let brought = own_branch::staging(&folder, &record.root, &worktree, &record.branch, &head)
+            .and_then(|()| {
+                git.output(&Verb::Bundle {
+                    lease: Lease {
+                        gitdir: folder.clone(),
+                        path: worktree.clone(),
+                    },
+                    file: file.clone(),
+                    base: started.to_owned(),
+                    branch: record.branch.clone(),
+                })
+            })
+            .and_then(|_| Self::checked(git, record, &worktree, &admin.join("check.git"), &file))
+            .and_then(|()| {
+                git.output(&Verb::Unbundle {
+                    lease: None,
+                    file: file.clone(),
+                })
+            });
+        let cleared = (fs::remove_dir_all(&folder), fs::remove_file(&file));
+        let checked = admin.join("check.git");
+        let cleared = (
+            cleared,
+            fs::symlink_metadata(&checked).is_err() || fs::remove_dir_all(&checked).is_ok(),
+        );
+        brought?;
+        if cleared.0.0.is_err() || cleared.0.1.is_err() || !cleared.1 {
+            return Err("agents_own_branch_failed");
+        }
+        Ok(head)
+    }
+
+    /// The commit a merge commit takes as its second parent: the agent's own last commit,
+    /// or one over it holding what the agent left uncommitted. Refused unless both that
+    /// commit and the target descend from where the agent started, so no history the
+    /// owner's diff left out comes in.
+    pub(super) fn own_commits(
+        git: &Git<'_>,
+        record: &Record,
+        old: &str,
+        snapshot: &str,
+        tree: String,
+    ) -> Result<String, &'static str> {
+        let started = record.started_from.as_ref().unwrap_or(&record.base);
+        let head = Self::agent_head(git, record, started)?;
+        for newer in [head.as_str(), old] {
+            let ran = git.run(&Verb::IsAncestor {
+                older: started.clone(),
+                newer: newer.to_owned(),
+            })?;
+            if ran.code != 0 {
+                return Err("agents_merge_needs_shared_history");
+            }
+        }
+        let left = git.output(&Verb::Patch {
+            from: head.clone(),
+            to: snapshot.to_owned(),
+        })?;
+        if left.is_empty() {
+            return Ok(head);
+        }
+        git.id(&Verb::Commit {
+            tree,
+            parents: vec![head],
+            identity: git.owner_identity()?,
+            message: super::land::subject(&record.task),
+        })
+    }
+}

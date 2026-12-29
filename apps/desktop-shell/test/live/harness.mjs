@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,17 +14,76 @@ const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ROOT = resolve(HERE, "../../../..");
 const OWNER = userInfo().homedir;
 const STEP_MS = 30_000;
+const QUIET_READS = 7;
 export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8" });
 run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell"]);
-const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
+export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
 
 export const home = mkdtempSync("/private/tmp/ca-live-");
 const library = join(home, "drive.dylib");
 run("clang", ["-dynamiclib", "-fobjc-arc", join(HERE, "drive.m"), "-framework", "AppKit", "-framework", "WebKit", "-o", library]);
 
+/** Reads until the answer is truthy. Inputs: what is awaited and the read. Output: the answer. */
 export const until = (what, read) => waitUntil(what, read, Boolean, STEP_MS);
 
+/** Waits until the window's size, theme and content read the same several times in a row.
+ * Input: the app. Output: nothing, or a failure when the page never stops changing. */
+export async function settled(app) {
+  let last = null;
+  let same = 0;
+  await until("the page to settle", async () => {
+    const now = await app.page(`
+    return JSON.stringify([innerWidth, innerHeight, document.documentElement.dataset.theme, document.body.innerHTML])`);
+    same = now === last ? same + 1 : 0;
+    last = now;
+    return same >= QUIET_READS;
+  });
+}
+
+/** The one keychain of the throwaway home, so a typed key never reaches the owner's. */
+function keychain() {
+  const file = join(home, "Library", "Keychains", "ca-live.keychain-db");
+  mkdirSync(join(home, "Library", "Keychains"), { recursive: true });
+  mkdirSync(join(home, "Library", "Preferences"), { recursive: true });
+  const security = (...args) => execFileSync("/usr/bin/security", args, { env: { PATH: "/usr/bin:/bin", HOME: home }, encoding: "utf8" });
+  security("create-keychain", "-p", "", file);
+  security("set-keychain-settings", file);
+  security("unlock-keychain", "-p", "", file);
+  security("list-keychains", "-d", "user", "-s", file);
+  security("default-keychain", "-d", "user", "-s", file);
+  assert.equal(security("default-keychain", "-d", "user").trim(), `"${file}"`, "the throwaway home has its own keychain");
+}
+keychain();
+
+/** The hosts this run started, by process id. A host outlives its window. */
 const hosts = new Set();
+
+const homeOf = (pid) => / HOME=(\S+)/u.exec(run("ps", ["-Eww", "-o", "command=", "-p", String(pid)]))?.[1];
+
+const runningHosts = () => run("ps", ["-axo", "pid=,command="]).split("\n")
+  .filter((line) => line.includes(`${built}/crazyagent-host `))
+  .map((line) => Number(line.trim().split(" ", 1)[0]))
+  .filter((pid) => homeOf(pid) === home);
+
+/** What still runs on the throwaway home, such as a process its parent left behind. */
+const strays = () => run("ps", ["-axo", "pid=,uid="]).split("\n").map((line) => line.trim().split(/\s+/u).map(Number))
+  .filter(([pid, uid]) => uid === userInfo().uid && pid !== process.pid)
+  .map(([pid]) => pid)
+  .filter((pid) => {
+    try {
+      return homeOf(pid) === home;
+    } catch {
+      return false;
+    }
+  });
+
+/** A process and everything started under it. */
+function tree(root) {
+  const table = run("ps", ["-axo", "pid=,ppid="]).split("\n").map((line) => line.trim().split(/\s+/u).map(Number));
+  const found = [root];
+  for (const parent of found) found.push(...table.filter(([, from]) => from === parent).map(([pid]) => pid));
+  return found;
+}
 
 const alive = (pid) => {
   try {
@@ -41,15 +100,18 @@ const frontPid = () => Number(/"pid"=(\d+)/u.exec(run("lsappinfo", ["info", "-on
 
 /** Starts the shell and its host on the throwaway home, snapshots into a folder when one is
  * given. Input: the folder or null. Output: the running app's handle. */
-export async function start(shots = null) {
+export async function start(shots = null, extra = {}) {
   const drive = mkdtempSync(join(home, "drive-"));
   mkdirSync(join(home, "tmp"), { recursive: true });
   const env = {
     HOME: home, CFFIXED_USER_HOME: home, TMPDIR: join(home, "tmp"), XDG_DATA_HOME: home,
     CRAZYAGENT_HOME: join(home, "legacy"), CLAUDE_CONFIG_DIR: join(home, ".claude"), CODEX_HOME: join(home, ".codex"),
     PATH: "/usr/bin:/bin:/usr/sbin:/sbin", SHELL: "/bin/sh", CA_DRIVE: drive, DYLD_INSERT_LIBRARIES: library,
+    ...extra,
   };
-  const shell = spawn(join(built, "crazyagent-desktop-shell"), [], { cwd: home, env, stdio: ["ignore", "inherit", "inherit"] });
+  const log = openSync(join(home, "shell.log"), "a");
+  const shell = spawn(join(built, "crazyagent-desktop-shell"), [], { cwd: home, env, stdio: ["ignore", log, log] });
+  closeSync(log);
   try {
     return await ready(shell, drive, shots);
   } catch (error) {
@@ -93,22 +155,31 @@ async function ready(shell, drive, shots) {
     },
   };
   const helpers = (await until("the page", () => existsSync(join(drive, "ready")) && readFileSync(join(drive, "ready"), "utf8"))).split(" ").map(Number);
-  const host = Number(await until("the host process", () => run("ps", ["-axo", "pid=,ppid="]).split("\n")
-    .map((line) => line.trim().split(/\s+/u)).find(([, parent]) => Number(parent) === shell.pid)?.[0]));
-  for (const pid of [shell.pid, host, ...helpers]) {
-    const theirs = openFiles(pid).filter((path) => path.startsWith(`${OWNER}/`) && !path.startsWith(`${built}/`));
-    assert.deepEqual(theirs, [], `process ${pid} opens the owner's files`);
-  }
-  assert.notEqual(frontPid(), shell.pid, "the app took the front");
-  app.host = host;
+  const host = await until("the host process", () => runningHosts()[0]);
   hosts.add(host);
+  assert.equal(runningHosts().length, 1, "one host serves the throwaway home");
+  app.host = host;
+  app.pids = () => [shell.pid, ...tree(host), ...helpers];
+  app.helpers = helpers;
+  app.assertThrowaway = () => {
+    for (const pid of app.pids()) {
+      if (!alive(pid)) continue;
+      const theirs = openFiles(pid).filter((path) => path.startsWith(`${OWNER}/`) && !path.startsWith(`${built}/`));
+      assert.deepEqual(theirs, [], `process ${pid} opens the owner's files`);
+    }
+  };
+  app.assertThrowaway();
+  assert.notEqual(frontPid(), shell.pid, "the app took the front");
   return app;
 }
 
-/** Closes the window and waits for the app and its host to end. Input: the app. */
+/** Closes the window and waits for the app to end. Its host stays, so agents keep running.
+ * Input: the app. */
 export async function close(app) {
   await app.send("close", "");
-  await until("the app and its host to end", () => app.shell.exitCode !== null && !alive(app.host));
+  await until("the app to end", () => app.shell.exitCode !== null || app.shell.signalCode !== null);
+  assert.equal(app.shell.exitCode, 0, `the app ended on ${app.shell.signalCode ?? "an error"}`);
+  assert.ok(alive(app.host), "the host outlives the window");
 }
 
 /** Ends every process a run left and removes the throwaway home. Input: the app still open,
@@ -118,6 +189,12 @@ export async function dispose(app) {
     app.shell.kill();
     await until("the app to stop", () => app.shell.exitCode !== null || app.shell.signalCode !== null);
   }
-  for (const pid of hosts) if (alive(pid)) process.kill(pid);
+  for (const host of hosts) {
+    if (!alive(host)) continue;
+    const started = tree(host);
+    for (const pid of started) if (alive(pid)) process.kill(pid);
+    await until("the host and what it started to end", () => !started.some(alive));
+  }
+  for (const pid of strays()) process.kill(pid);
   rmSync(home, { recursive: true, force: true });
 }

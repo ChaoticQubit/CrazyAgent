@@ -30,7 +30,8 @@ export async function gitStep(host: Host, project: string, action: string): Prom
   return [
     heading("Before agents can start"),
     text(`Agents work from a git commit, and this project needs ${missing}. Nothing in your folder changes until you confirm.`),
-    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")] : listed("Goes into the first commit", held.commit)),
+    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")]
+      : [text(`A first commit would hold ${held.files === 1 ? "1 file" : `${held.files} files`}.`), ...listed("Goes into the first commit", held.commit)]),
     ...listed("Stays out", held.left_out.map(why)),
     text("Files your .gitignore lists stay out too.", "muted"),
     row(button("Make the first commit", action)),

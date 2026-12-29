@@ -1,4 +1,5 @@
 mod link;
+mod notify;
 mod terminal_commands;
 mod terminals;
 mod updates;
@@ -21,7 +22,7 @@ use updates::{Updates, dialog, host_version};
 const PLUGIN_WORKER_CSP: &str =
     "default-src 'none'; script-src 'self'; connect-src 'none'; worker-src 'none'; base-uri 'none'";
 
-/// The host daemon the shell owns, taken out and stopped when the app exits.
+/// The host daemon the shell reaches, taken out and dropped when the app exits.
 struct Host(Arc<Mutex<Option<link::Sidecar>>>);
 
 /// Probes the host and reports the link to the page: `state`, `connected` and `failure`.
@@ -141,8 +142,8 @@ fn secure(_request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u8]>
     );
 }
 
-/// Starts the host daemon as a sidecar, then opens the window, and stops the host when the app
-/// exits. A host that does not start does not end the shell: the window opens and its page shows
+/// Starts the host daemon as a sidecar, then opens the window. On exit the sidecar is dropped,
+/// which stops the host only where it cannot outlive the window. A host that does not start does not end the shell: the window opens and its page shows
 /// the reason through the status command.
 /// Output: the process exit code.
 fn main() {
@@ -180,6 +181,7 @@ fn main() {
             app.manage(Host(host));
             app.manage(Feed::default());
             app.manage(Arc::new(terminals::Terminals::default()));
+            notify::follow(app.handle().clone());
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)
@@ -190,7 +192,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("the shell builds");
     app.run(|handle, event| {
-        if let (RunEvent::Exit, Some(host)) = (event, handle.try_state::<Host>()) {
+        if !matches!(event, RunEvent::Exit) {
+            return;
+        }
+        native_terminal::host::leave();
+        if let Some(host) = handle.try_state::<Host>() {
             drop(host.0.lock().expect("the host slot is not poisoned").take());
         }
     });

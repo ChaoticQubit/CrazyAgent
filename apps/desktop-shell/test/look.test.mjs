@@ -56,8 +56,25 @@ test("every motion either takes its time from a duration token or waits for no p
 
 test("a button in a column, a card or a dialog keeps its own width, and forms stay readable", () => {
   assert.match(css, /\.ui-column > \.btn, \.frame-view > \.btn \{ align-self: flex-start; \}/u);
+  assert.match(css, /\.ui-row > \.badge \{ align-self: center; \}/u, "a state word in a row of buttons sits on their middle line");
   assert.match(css, /\.ui-card > \.btn,[^{]*\.dialog-body > \.btn \{ justify-self: start; \}/u);
   assert.match(css, /\.ui-form \{[^}]*max-width: 560px;/u);
   assert.match(css, /\.frame-main :is\(\.ui-card,[^{]*\{ max-width: 760px; \}/u);
   assert.doesNotMatch(css, /\.frame-main > \* \{[^}]*max-width/u, "tables, charts and diffs keep the page width");
+});
+
+test("hidden words stay inside the scrolling page, so they cannot make the window itself scroll", () => {
+  assert.match(css, /\.visually-hidden \{[^}]*position: absolute/u);
+  assert.match(css, /\.frame-main \{[^}]*position: relative/u, "the page holds what is placed inside it");
+});
+
+test("a narrow window wraps the tab bar and the settings areas instead of cutting them off", () => {
+  const narrow = css.slice(css.indexOf("@media (max-width: 760px)"), css.indexOf(".settings-theme, .settings-later"));
+  assert.match(narrow, /\.frame-tabs \{ flex-wrap: wrap; \}/u);
+  assert.match(narrow, /\.settings-nav \{[^}]*flex-wrap: wrap;/u);
+  assert.match(narrow, /\.settings-nav > div \{[^}]*flex-wrap: wrap;/u);
+});
+
+test("a long project name is cut with an ellipsis instead of widening the sidebar", () => {
+  assert.match(css, /\.frame-nav-pages \.ui-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/u);
 });

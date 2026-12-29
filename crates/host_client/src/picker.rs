@@ -13,6 +13,8 @@ const FAILED: &str = "folder_dialog_failed";
 pub enum Title {
     SetHome,
     MoveHome,
+    CopyIn,
+    KeepPlace,
 }
 
 #[cfg(target_os = "macos")]
@@ -23,6 +25,12 @@ fn dialog(title: Title) -> Option<Command> {
         }
         Title::MoveHome => {
             "POSIX path of (choose folder with prompt \"Choose the new folder for your projects.\")"
+        }
+        Title::CopyIn => {
+            "POSIX path of (choose folder with prompt \"Choose the folder to copy into your projects.\")"
+        }
+        Title::KeepPlace => {
+            "POSIX path of (choose folder with prompt \"Choose the folder to add as a project.\")"
         }
     };
     let mut command = Command::new("/usr/bin/osascript");
@@ -35,6 +43,8 @@ fn dialog(title: Title) -> Option<Command> {
     let title = match title {
         Title::SetHome => "--title=Choose the folder that holds your projects.",
         Title::MoveHome => "--title=Choose the new folder for your projects.",
+        Title::CopyIn => "--title=Choose the folder to copy into your projects.",
+        Title::KeepPlace => "--title=Choose the folder to add as a project.",
     };
     let program = ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]
         .iter()
@@ -51,6 +61,8 @@ fn dialog(title: Title) -> Option<Command> {
     let title = match title {
         Title::SetHome => "Choose the folder that holds your projects.",
         Title::MoveHome => "Choose the new folder for your projects.",
+        Title::CopyIn => "Choose the folder to copy into your projects.",
+        Title::KeepPlace => "Choose the folder to add as a project.",
     };
     let script = format!(
         "Add-Type -AssemblyName System.Windows.Forms; \
@@ -83,13 +95,32 @@ fn path_of(written: Vec<u8>) -> Result<Option<String>, &'static str> {
     Ok((!path.is_empty()).then(|| path.to_owned()))
 }
 
-/// Shows the OS folder dialog and waits for the owner. Input: what the folder is for. Output:
+/// The environment name a debug build's test sets to a file that holds the dialog's answer.
+#[cfg(debug_assertions)]
+const SCRIPTED: &str = "CRAZYAGENT_TEST_FOLDER_ANSWER";
+
+/// A test's answer in the dialog's place. Input: the answer file. Output: as [`choose`].
+///
+/// # Errors
+///
+/// `folder_dialog_failed` when the file cannot be read or holds no UTF-8 path.
+#[cfg(debug_assertions)]
+fn scripted(file: &std::path::Path) -> Result<Option<String>, &'static str> {
+    path_of(std::fs::read(file).map_err(|_| FAILED)?)
+}
+
+/// Shows the OS folder dialog and waits for the owner. A debug build whose environment names
+/// an answer file reads that instead of showing a dialog. Input: what the folder is for. Output:
 /// the picked path, or none when the owner cancelled or the dialog was left open too long.
 ///
 /// # Errors
 ///
 /// `folder_dialog_failed` when this computer shows no dialog.
 pub fn choose(title: Title) -> Result<Option<String>, &'static str> {
+    #[cfg(debug_assertions)]
+    if let Some(file) = std::env::var_os(SCRIPTED) {
+        return scripted(std::path::Path::new(&file));
+    }
     let mut child = dialog(title)
         .ok_or(FAILED)?
         .stdin(Stdio::null())
@@ -126,6 +157,20 @@ pub fn choose(title: Title) -> Result<Option<String>, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_scripted_answer_is_read_like_a_dialog_answer() {
+        let folder = std::env::temp_dir().join(format!("ca-picker-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("answer");
+        std::fs::write(&file, "/a/b/\n").unwrap();
+        assert_eq!(scripted(&file), Ok(Some("/a/b".to_owned())));
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(scripted(&file), Ok(None), "an empty answer is a cancel");
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(scripted(&file), Err(FAILED));
+    }
 
     #[test]
     fn a_dialog_answer_is_one_path_or_nothing() {

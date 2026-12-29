@@ -1,16 +1,3 @@
-const DESKTOP_SHORTCUTS                                         = [
-  ["Cmd+K", "Go to anything"],
-  ["Cmd+/", "Keyboard shortcuts"],
-  ["Cmd+N", "New project"],
-  ["Cmd+,", "Settings"],
-  ["Cmd+[  Cmd+]", "Back, forward"],
-  ["Cmd+1  Cmd+2  ...", "Project tabs, in the order shown"],
-  ["Enter", "Send a message or prompt"],
-  ["Shift+Enter", "New line in a message or prompt"],
-  ["Esc", "Close a dialog or panel"],
-  ["Arrow keys", "Move a focused box in the team graph"],
-];
-
 const TUI_NOTE = "Letter keys work outside fields. In tmux, use Ctrl-J for a new line.";
 
 function invariant(condition         , belief        )                    {
@@ -22,12 +9,9 @@ function hints(pairs                                        )            {
 }
 
 function desktopPage(input             )         {
-  const named = DESKTOP_SHORTCUTS.map(([keys, meaning]) =>
-    [keys.replace(/\bCmd\b/g, input.modifier), meaning]         );
-  invariant(named.length === DESKTOP_SHORTCUTS.length, "every shortcut is listed");
   return [
     { component: { kind: "dialog", title: "Keyboard shortcuts" }, children: [1] },
-    { component: { kind: "key_list", title: "", rows: hints(named) } },
+    { component: { kind: "key_list", title: "", rows: [...input.keys] } },
   ];
 }
 
@@ -35,7 +19,7 @@ function tuiPage(input             )         {
   const { left, right, up, down } = input.arrows;
   const ctrl = (key        )         => `${input.modifier}-${key}`;
   const everywhere = hints([
-    [ctrl("K"), "Go to anything"], ["Esc", "Back or cancel"], ["Tab", "Next field or panel"],
+    [ctrl("K"), "Go to anything"], ["Esc", "Close or cancel"], ["Tab", "Next field or panel"],
     ["Shift-Tab", "Previous"], [`Shift-${left}${right}`, "Next tab"], ["?", "This help"],
     [ctrl("Q"), "Quit"],
   ]);
@@ -45,8 +29,7 @@ function tuiPage(input             )         {
     ["Shift-Enter", "New line, if supported"],
   ]);
   const lists = hints([
-    [`${up}${down}`, "Move"], ["PgUp PgDn", "Page"], ["Home End", "First, last"],
-    ["/", "Filter"], ["Space", "Select"], ["Enter", "Open"],
+    [`${up}${down}`, "Move"], ["PgUp PgDn", "Page"], ["Space", "Select"], ["Enter", "Open"],
   ]);
   const list = (title        , rows           , key_width        )       =>
     ({ component: { kind: "key_list", title, rows, key_width } });

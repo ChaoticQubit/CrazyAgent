@@ -1,0 +1,176 @@
+use super::{check, copy_in, keep, place, places};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+struct Case {
+    _dir: tempfile::TempDir,
+    base: PathBuf,
+    home: PathBuf,
+    data: PathBuf,
+}
+
+fn case() -> Case {
+    let dir = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(dir.path()).unwrap();
+    let (home, data) = (base.join("Projects"), base.join("data"));
+    fs::create_dir(&home).unwrap();
+    fs::create_dir(&data).unwrap();
+    Case {
+        _dir: dir,
+        base,
+        home,
+        data,
+    }
+}
+
+impl Case {
+    fn folder(&self, name: &str) -> PathBuf {
+        let folder = self.base.join(name);
+        fs::create_dir_all(folder.join("src")).unwrap();
+        fs::write(folder.join("src/main.rs"), "fn main() {}\n").unwrap();
+        folder
+    }
+
+    fn refused(&self, picked: &Path) -> String {
+        check(&self.home, &self.data, picked.to_str().unwrap())
+            .expect_err("refused")
+            .0
+    }
+
+    fn staging_left(&self) -> usize {
+        fs::read_dir(&self.home)
+            .unwrap()
+            .filter(|entry| {
+                let name = entry.as_ref().unwrap().file_name();
+                name.to_string_lossy().starts_with(".crazyagent-adding-")
+            })
+            .count()
+    }
+}
+
+/// Every entry below a folder with its bytes and change time.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut held = BTreeMap::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(folder) = left.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let found = fs::symlink_metadata(&path).unwrap();
+            let bytes = if found.is_dir() {
+                left.push(path.clone());
+                Vec::new()
+            } else {
+                fs::read(&path).unwrap_or_default()
+            };
+            held.insert(path, (bytes, found.modified().unwrap()));
+        }
+    }
+    held
+}
+
+#[test]
+fn a_copy_lands_under_its_name_and_leaves_the_original_as_it_was() {
+    let case = case();
+    let source = case.folder("elsewhere/Ledger");
+    let before = snapshot(&source);
+    let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+    assert_eq!(checked.name, "Ledger");
+    copy_in(&case.home, &checked).unwrap();
+    assert_eq!(
+        fs::read(case.home.join("Ledger/src/main.rs")).unwrap(),
+        b"fn main() {}\n"
+    );
+    assert_eq!(snapshot(&source), before);
+    assert_eq!(case.staging_left(), 0);
+    assert_eq!(case.refused(&source), "home_destination_exists");
+}
+
+#[test]
+fn a_folder_that_may_not_be_added_is_refused() {
+    let case = case();
+    let plain = case.folder("elsewhere/App");
+    fs::write(case.base.join("file"), "x").unwrap();
+    for (picked, code) in [
+        (PathBuf::from("relative"), "home_source_invalid"),
+        (case.base.join("gone"), "home_source_missing"),
+        (case.base.join("file"), "home_source_not_folder"),
+        (case.home.clone(), "home_source_in_home"),
+        (case.base.clone(), "home_source_unsafe"),
+        (case.data.clone(), "home_source_unsafe"),
+        (case.folder(".secret"), "home_source_hidden"),
+    ] {
+        assert_eq!(case.refused(&picked), code, "{}", picked.display());
+    }
+    let owner = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+    assert_eq!(case.refused(Path::new(&owner)), "home_source_unsafe");
+    #[cfg(unix)]
+    {
+        assert_eq!(case.refused(Path::new("/")), "home_source_unsafe");
+        assert_eq!(case.refused(Path::new("/usr/bin")), "home_source_unsafe");
+        std::os::unix::fs::symlink(&plain, case.base.join("link")).unwrap();
+        assert_eq!(
+            case.refused(&case.base.join("link")),
+            "home_source_not_folder"
+        );
+    }
+    assert!(plain.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn another_users_folder_is_refused() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let case = case();
+    let theirs = if cfg!(target_os = "macos") {
+        "/private/tmp"
+    } else {
+        "/tmp"
+    };
+    assert_eq!(case.refused(Path::new(theirs)), "home_source_owner");
+}
+
+#[test]
+fn a_linked_checkout_is_not_copied() {
+    let case = case();
+    let source = case.folder("elsewhere/Tree");
+    fs::write(source.join(".git"), "gitdir: /somewhere\n").unwrap();
+    let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+    let refusal = copy_in(&case.home, &checked).unwrap_err();
+    assert_eq!(refusal.0, "home_copy_linked_checkout");
+    assert!(!case.home.join("Tree").exists());
+}
+
+#[test]
+fn a_folder_kept_where_it_is_stands_only_while_it_is_that_folder() {
+    let case = case();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::fs_home::home::initialize(&db).unwrap();
+    let source = case.folder("elsewhere/Ledger");
+    let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+    keep(&db, &checked).unwrap();
+    assert_eq!(place(&db, "Ledger").unwrap(), Some(source.clone()));
+    assert_eq!(place(&db, "ledger").unwrap(), None);
+    assert_eq!(places(&db).unwrap(), ["Ledger"]);
+    assert_eq!(
+        keep(&db, &checked).unwrap_err().0,
+        "home_destination_exists"
+    );
+    let inner = check(&case.home, &case.data, source.join("src").to_str().unwrap()).unwrap();
+    assert_eq!(keep(&db, &inner).unwrap_err().0, "home_source_added");
+    let moved = case.base.join("elsewhere/Moved");
+    fs::rename(&source, &moved).unwrap();
+    assert_eq!(place(&db, "Ledger").unwrap_err().0, "home_source_missing");
+    assert!(places(&db).unwrap().is_empty());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&moved, &source).unwrap();
+        assert_eq!(
+            place(&db, "Ledger").unwrap_err().0,
+            "home_source_not_folder"
+        );
+    }
+}

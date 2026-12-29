@@ -185,7 +185,8 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 /** Records how a write ended: its sentence when refused, and a harness the host does not serve.
  * Inputs: the result and the harness the write started, if any. Output: whether it passed. */
 function settled(result: Result<unknown>, harness = ""): boolean {
-  page.problem = result.ok ? "" : words(result.refusal);
+  const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
+  page.problem = result.ok || declined ? "" : words(result.refusal);
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }

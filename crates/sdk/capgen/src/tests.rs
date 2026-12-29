@@ -373,7 +373,7 @@ fn bound_checks_are_written_for_every_capability_in_both_directions() -> Checked
         .find(|(path, _)| path == "settings.rs")
         .expect("settings.rs")
         .1;
-    assert_eq!(settings.matches("pub fn check_").count(), 4, "{settings}");
+    assert_eq!(settings.matches("pub fn check_").count(), 8, "{settings}");
     assert!(!settings.contains("alloc::"), "{settings}");
     Ok(())
 }
@@ -1087,7 +1087,7 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 228] = [
+const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.branches", Access::Read),
     ("agent_desk.changes", Access::Read),
@@ -1099,6 +1099,7 @@ const SHIPPED_ACCESS: [(&str, Access); 228] = [
     ("agent_desk.finished", Access::Read),
     ("agent_desk.given", Access::Read),
     ("agent_desk.interrupt", Access::Write),
+    ("agent_desk.landing", Access::Read),
     ("agent_desk.leftovers", Access::Read),
     ("agent_desk.list", Access::Read),
     ("agent_desk.output", Access::Read),
@@ -1108,6 +1109,7 @@ const SHIPPED_ACCESS: [(&str, Access); 228] = [
     ("agent_desk.restart", Access::Write),
     ("agent_desk.restore", Access::Write),
     ("agent_desk.save_cleanup", Access::Write),
+    ("agent_desk.save_landing", Access::Write),
     ("agent_desk.send", Access::Write),
     ("agent_desk.start", Access::Write),
     ("agent_desk.stop", Access::Write),
@@ -1124,6 +1126,7 @@ const SHIPPED_ACCESS: [(&str, Access); 228] = [
     ("agents.finished", Access::Read),
     ("agents.given", Access::Read),
     ("agents.interrupt", Access::Write),
+    ("agents.landing", Access::Read),
     ("agents.leftovers", Access::Read),
     ("agents.list", Access::Read),
     ("agents.output", Access::Read),
@@ -1133,6 +1136,7 @@ const SHIPPED_ACCESS: [(&str, Access); 228] = [
     ("agents.restart", Access::Write),
     ("agents.restore", Access::Write),
     ("agents.save_cleanup", Access::Write),
+    ("agents.save_landing", Access::Write),
     ("agents.send", Access::Write),
     ("agents.sign_in", Access::Write),
     ("agents.sign_in_cancel", Access::Write),
@@ -1144,6 +1148,7 @@ const SHIPPED_ACCESS: [(&str, Access); 228] = [
     ("agents.undo", Access::Write),
     ("agents.update", Access::Write),
     ("app_settings.check_update", Access::Write),
+    ("app_settings.save_notify", Access::Write),
     ("app_settings.save_quit", Access::Write),
     ("app_settings.set_channel", Access::Write),
     ("context.add_item", Access::Write),
@@ -1289,7 +1294,9 @@ const SHIPPED_ACCESS: [(&str, Access); 228] = [
     ("service.repair", Access::Write),
     ("service.status", Access::Read),
     ("service.uninstall", Access::Write),
+    ("settings.notify", Access::Read),
     ("settings.quit", Access::Read),
+    ("settings.save_notify", Access::Write),
     ("settings.save_quit", Access::Write),
     ("setup.run", Access::Write),
     ("setup.skip", Access::Write),

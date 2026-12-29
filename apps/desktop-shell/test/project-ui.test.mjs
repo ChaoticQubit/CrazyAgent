@@ -88,7 +88,7 @@ test("a proposal is accepted or rejected with the versions that were shown", asy
 const SETTINGS = { page: "settings", target: { kind: "project", id: "p1" } };
 const POLICY = ok({ policy: '{"access":"sandboxed"}', read_paths: ["/srv/docs"], hidden_paths: [], version: "3" });
 const NO_CHOICES = ok({ access: "sandboxed", network: "open", levels: [{ id: "sandboxed", unavailable: "" }], toolchains: [] });
-const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES, ...fixtures });
+const settings = (fixtures = {}) => open({ "project_policy.get": POLICY, "project_policy.choices": NO_CHOICES, "model.pools": ok({ pools: [] }), "agent_desk.landing": ok({ branch: null, mode: "squash" }), ...fixtures });
 const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
 const fieldId = (page, prefix) => page.nodes.map((node) => node.component.id).find((id) => id?.startsWith(prefix));
 
@@ -215,6 +215,29 @@ test("the project name is found past the first page of the host's page limit", a
   assert.ok(texts((await plugin.render(AT)).page).includes("Alpha"));
 });
 
+const pool = (id, name, projects = []) => ({ id, name, members: ["1"], projects, strategy: null, fallback_allowed: false });
+
+test("settings offers the pools and Save pool moves the project to the chosen one", async () => {
+  const plugin = await settings({
+    "model.pools": ok({ pools: [pool("pool-1", "Main", ["p1", "p2"]), pool("pool-2", "Spare", ["p3"])] }),
+    "model.save_pool": ok(null),
+  });
+  const { page } = await plugin.render(SETTINGS);
+  const chooser = page.nodes.map((node) => node.component).find((component) => component.id === "project-pool");
+  assert.deepEqual(chooser.choices.map((choice) => choice.label), ["No pool", "Main", "Spare"]);
+  assert.equal(chooser.selected, 1);
+  await plugin.act("save-pool", { "project-pool": "pool-2" });
+  assert.deepEqual(sent(plugin, "model.save_pool").map(({ pool: saved }) => [saved.id, saved.projects]), [
+    ["pool-1", ["p2"]], ["pool-2", ["p3", "p1"]],
+  ]);
+});
+
+test("a project with no pool is told its agents cannot start", async () => {
+  const plugin = await settings({ "model.pools": ok({ pools: [pool("pool-1", "Main")] }) });
+  const shown = texts((await plugin.render(SETTINGS)).page);
+  assert.ok(shown.includes("No pool. Agents in this project can't start until you pick one."));
+});
+
 test("full access is offered with its warning and is never preselected", async () => {
   const levels = ["sandboxed", "own_branch", "full"].map((id) => ({ id, unavailable: "" }));
   const plugin = await settings({ "project_policy.choices": choicesOf({ levels }) });
@@ -259,4 +282,40 @@ test("a roadmap proposal replaced under the review is said, and a refused read o
   assert.ok(texts((await stale.render(AT)).page).includes("A newer proposal replaced the one you opened. Look it over and choose again."));
   const down = await open({ "projects.roadmap": refused("offline") });
   assert.ok(texts((await down.render(AT)).page).includes("Couldn't load the roadmap. (offline)"));
+});
+
+const LANDS = { page: "settings", target: { kind: "project", id: "p1" } };
+
+test("settings shows the saved branch and kind of commit and saves what the owner picks", async () => {
+  const plugin = await settings({
+    "agent_desk.landing": ok({ branch: "stage", mode: "merge" }),
+    "agent_desk.save_landing": refused("agents_landing_branch_invalid"),
+  });
+  const { desktop } = await plugin.renderBoth(LANDS);
+  const nodes = desktop.page.nodes.map((node) => node.component);
+  assert.equal(nodes.find((node) => node.id === "land-on").value, "stage");
+  assert.equal(nodes.find((node) => node.id === "landing-mode").selected, 1);
+  await plugin.act("save-landing", { "land-on": "  ", "landing-mode": "squash" });
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.save_landing", { project: "p1", landing: { branch: null, mode: "squash" } }]);
+  assert.ok(texts((await plugin.render(LANDS)).page).includes("Choose a branch your project has, not an agent's own."));
+});
+
+test("a refused read of where work lands says so and offers to try again", async () => {
+  const plugin = await settings({ "agent_desk.landing": refused("agents_record_write_failed") });
+  const { desktop } = await plugin.renderBoth(LANDS);
+  assert.ok(desktop.page.nodes.some((node) => node.component.kind === "load_error" && node.component.text.startsWith("Couldn't load where accepted work lands.")));
+});
+
+test("moving the folder to the Trash removes the project only after the move", async () => {
+  const plugin = await settings({ "owner.trash_project": refused("projects_trash_agents") });
+  await plugin.render(LANDS);
+  await plugin.act("trash");
+  assert.ok(!plugin.calls.some(([name]) => name === "projects.remove"));
+  assert.ok(texts((await plugin.render(LANDS)).page).includes("An agent works in this project, or its work isn't accepted yet. Accept or discard it first."));
+  const moved = await settings({ "owner.trash_project": ok({}), "projects.remove": ok(true) });
+  await moved.render(LANDS);
+  await moved.act("trash");
+  assert.deepEqual(moved.calls.filter(([name]) => name === "owner.trash_project" || name === "projects.remove"),
+    [["owner.trash_project", { project: "p1" }], ["projects.remove", { project: "p1" }]]);
+  assert.ok(texts((await moved.render(LANDS)).page).includes("Project removed. Its folder is in the Trash."));
 });

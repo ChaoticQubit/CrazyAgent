@@ -1,6 +1,17 @@
 enum OnQuit { keep_running, stop }
 enum LeftRunning { after_hours, never }
 type QuitSettings { on_quit: OnQuit, left_running: LeftRunning, hours: u16 }
+type NotifySettings { questions: bool, finished: bool }
+capability settings.save_notify(settings: NotifySettings) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Change when the app sends a system notification"
+capability settings.notify() -> NotifySettings
+  tier: kernel
+  needs: settings.read
+  access: read
+  words: "Read when the app sends a system notification"
 capability settings.save_quit(settings: QuitSettings) -> unit
   tier: kernel
   needs: settings.write

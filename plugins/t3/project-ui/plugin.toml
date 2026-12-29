@@ -3,6 +3,10 @@ tier = "t3"
 kind = "ui"
 version = 1
 permissions = [
+  "agent_desk.confirm",
+  "agent_desk.read",
+  "model.read",
+  "model.write",
   "project_policy.read",
   "project_policy.write",
   "projects.events",

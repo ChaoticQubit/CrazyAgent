@@ -1,5 +1,5 @@
 use super::FsCaps;
-use kernel_storage::fs_home::{home, ticket::TICKETS, watch::HomeWatch};
+use kernel_storage::fs_home::{add, home, ticket::TICKETS, watch::HomeWatch};
 use rusqlite::Connection;
 use sdk::generated::fs;
 use std::fs as disk;
@@ -49,4 +49,36 @@ fn watch_home_pages_the_saved_homes_live_snapshot() {
     assert!(!second.more);
     assert!(second.readable);
     assert_eq!(second.generation, advanced);
+}
+
+#[test]
+fn a_folder_kept_where_it_is_is_listed_with_the_homes_own_while_it_stands() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = disk::canonicalize(temp.path()).unwrap();
+    let (home_dir, data, outside) = (root.join("home"), root.join("data"), root.join("Ledger"));
+    for folder in [
+        &home_dir,
+        &data,
+        &outside,
+        &home_dir.join("alpha"),
+        &outside.join(".git"),
+    ] {
+        disk::create_dir(folder).unwrap();
+    }
+    let mut state = Connection::open_in_memory().unwrap();
+    home::initialize(&state).unwrap();
+    let tx = state.transaction().unwrap();
+    home::set_home(&tx, &home_dir).unwrap();
+    tx.commit().unwrap();
+    let source = add::check(&home_dir, &data, outside.to_str().unwrap()).unwrap();
+    add::keep(&state, &source).unwrap();
+
+    let provider = FsCaps::new(&state, None, &TICKETS);
+    let page = fs::Provide::watch_home(&provider, "projects", None, 10).unwrap();
+    assert_eq!(page.folders, ["Ledger", "alpha"]);
+    assert_eq!(page.repositories, ["Ledger"]);
+
+    disk::remove_dir_all(&outside).unwrap();
+    let page = fs::Provide::watch_home(&provider, "projects", None, 10).unwrap();
+    assert_eq!(page.folders, ["alpha"]);
 }

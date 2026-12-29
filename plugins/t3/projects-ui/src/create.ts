@@ -3,6 +3,7 @@ import { pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { adopt, home, saveSetup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { assignPool } from "../../project-ui/src/pool.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
@@ -152,6 +153,10 @@ async function create(host: Host, draft: Draft, made: string | null): Promise<Fl
   if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
   const saved = await saveSetup(host, added.value.id, fields(draft));
   if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
+  if (draft.pool !== "") {
+    const pooled = await assignPool(host, added.value.id, draft.pool);
+    if (!pooled.ok) return back(problem("The project was added, but its pool wasn't saved.", pooled.refusal), draft.name);
+  }
   return { step: "created", id: added.value.id, name: added.value.name, note: "" };
 }
 

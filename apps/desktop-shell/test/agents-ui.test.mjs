@@ -249,17 +249,44 @@ test("Show instructions draws what the host kept for the agent, and hides again"
 
 test("a project with no commit shows what goes in and why the rest stays out, then asks", async () => {
   const held = { state: "no_repository", files: 3, commit: ["src/ (2 files)", "a\u202eb"], left_out: [".env", "vendor/lib/", "and 2 more"], digest: "d1" };
+  let found = held;
   const plugin = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.repository": ok(held),
-    "agent_desk.create_repository": ok({ done: true }),
+    "agent_desk.repository": () => ok(found),
+    "agent_desk.create_repository": () => {
+      found = { state: "ready", files: 0, commit: [], left_out: [], digest: "" };
+      return ok({ done: true });
+    },
   }));
   const page = await draw(plugin);
-  for (const want of ["src/ (2 files)", "a b", ".env (looks like it holds a secret)", "vendor/lib/ (a git repository of its own)",
-    "and 2 more", "Files your .gitignore lists stay out too."]) assert.ok(texts(page).includes(want), want);
+  for (const want of ["A first commit would hold 3 files.", "src/ (2 files)", "a b", ".env (looks like it holds a secret)",
+    "vendor/lib/ (a git repository of its own)", "and 2 more", "Files your .gitignore lists stay out too."]) assert.ok(texts(page).includes(want), want);
   assert.ok(actions(page).includes("git"));
   assert.ok(!actions(page).includes("start"), "nothing can start yet");
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.create_repository"));
   await plugin.act("git");
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.create_repository",
     { project: "p1", commit: held.commit, left_out: held.left_out, digest: "d1" }]);
+  assert.ok((await draw(plugin)).nodes.some((node) => node.component.kind === "form" && node.component.id === "start"));
+});
+
+test("a repository with no commit says so, and a declined first commit leaves the offer quietly", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.repository": ok({ state: "no_commit", files: 1, commit: ["README.md"], left_out: [], digest: "d2" }),
+    "agent_desk.create_repository": refused("owner_declined"),
+  }));
+  const before = texts(await draw(plugin));
+  assert.ok(before.some((line) => line.includes("this project needs a first commit.")));
+  assert.ok(before.includes("A first commit would hold 1 file."));
+  await plugin.act("git");
+  const after = await draw(plugin);
+  assert.ok(actions(after).includes("git"));
+  assert.ok(!texts(after).some((each) => each.includes("owner_declined")));
+});
+
+test("a declined removal is not reported as a problem", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.remove": refused("owner_declined") }));
+  await draw(plugin);
+  await plugin.act("remove:ag-3");
+  assert.deepEqual(plugin.calls.at(-1), ["agent_desk.remove", { id: "ag-3" }]);
+  assert.ok(!texts(await draw(plugin)).some((line) => line.includes("owner_declined")));
 });

@@ -1207,48 +1207,1205 @@ return { forgetAccess, accessSection, accessAct };
 })();
 
 const __m9 = (() => {
-const { remove } = __m2;
-const { button, clean, el, heading, stack, text } = __m0;
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeAgentOutput(value             )       {
+  return {
+    data: encodeBytes(value.data),
+    next: encodeU64(value.next),
+    ended: value.ended,
+    dropped: encodeU64(value.dropped),
+  };
+}
+
+function decodeAgentOutput(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_output");
+  }
+  const record = value                                    ;
+  return {
+    data: decodeBytes(record.data),
+    next: decodeU64(record.next),
+    ended: record.ended           ,
+    dropped: decodeU64(record.dropped),
+  };
+}
+
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
+    pages: value.pages,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
+  };
+}
+
+function decodeDiff(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_diff");
+  }
+  const record = value                                    ;
+  return {
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
+  };
+}
+
+const START             = {
+  name: "agent_desk.start",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function start(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, START, { project, harness, task }, (value) => value         );
+}
+
+const LIST             = {
+  name: "agent_desk.list",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, (value) => value             );
+}
+
+const GIVEN             = {
+  name: "agent_desk.given",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function given(host      , id        )                             {
+  return call(host, GIVEN, { id }, (value) => value             );
+}
+
+const OUTPUT             = {
+  name: "agent_desk.output",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function output(host      , id        , from        )                               {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
+}
+
+const SEND             = {
+  name: "agent_desk.send",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function send(host      , id        , text        )                        {
+  return call(host, SEND, { id, text }, () => null);
+}
+
+const STOP             = {
+  name: "agent_desk.stop",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function stop(host      , id        )                        {
+  return call(host, STOP, { id }, () => null);
+}
+
+const INTERRUPT             = {
+  name: "agent_desk.interrupt",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function interrupt(host      , id        )                        {
+  return call(host, INTERRUPT, { id }, () => null);
+}
+
+const RESTART             = {
+  name: "agent_desk.restart",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restart(host      , id        )                        {
+  return call(host, RESTART, { id }, () => null);
+}
+
+const CHANGES             = {
+  name: "agent_desk.changes",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function changes(host      , id        , after        )                              {
+  return call(host, CHANGES, { id, after }, (value) => value              );
+}
+
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
+const ACCEPT             = {
+  name: "agent_desk.accept",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function accept(host      , id        , tree        )                            {
+  return call(host, ACCEPT, { id, tree }, (value) => value            );
+}
+
+const DISCARD             = {
+  name: "agent_desk.discard",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discard(host      , id        )                        {
+  return call(host, DISCARD, { id }, () => null);
+}
+
+const RESTORE             = {
+  name: "agent_desk.restore",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restore(host      , id        )                        {
+  return call(host, RESTORE, { id }, () => null);
+}
+
+const UNDO             = {
+  name: "agent_desk.undo",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function undo(host      , id        )                        {
+  return call(host, UNDO, { id }, () => null);
+}
+
+const UPDATE             = {
+  name: "agent_desk.update",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function update(host      , id        )                        {
+  return call(host, UPDATE, { id }, () => null);
+}
+
+const BRANCHES             = {
+  name: "agent_desk.branches",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function branches(host      , project        )                              {
+  return call(host, BRANCHES, { project }, (value) => value              );
+}
+
+const REPOSITORY             = {
+  name: "agent_desk.repository",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function repository(host      , project        )                              {
+  return call(host, REPOSITORY, { project }, (value) => value              );
+}
+
+const CREATE_REPOSITORY             = {
+  name: "agent_desk.create_repository",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function createRepository(
+  host      ,
+  project        ,
+  commit                   ,
+  left_out                   ,
+  digest        ,
+)                            {
+  return call(
+    host,
+    CREATE_REPOSITORY,
+    {
+      project,
+      commit,
+      left_out,
+      digest,
+    },
+    (value) => value            ,
+  );
+}
+
+const COMMIT_OWNER_FILES             = {
+  name: "agent_desk.commit_owner_files",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function commitOwnerFiles(
+  host      ,
+  project        ,
+  message        ,
+)                            {
+  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
+}
+
+const FINISHED             = {
+  name: "agent_desk.finished",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, (value) => value             );
+}
+
+const REMOVE             = {
+  name: "agent_desk.remove",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
+const LANDING             = {
+  name: "agent_desk.landing",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function landing(host      , project        )                           {
+  return call(host, LANDING, { project }, (value) => value           );
+}
+
+const SAVE_LANDING             = {
+  name: "agent_desk.save_landing",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function saveLanding(host      , project        , landing         )                        {
+  return call(host, SAVE_LANDING, { project, landing }, () => null);
+}
+
+const CLEANUP             = {
+  name: "agent_desk.cleanup",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function cleanup(host      )                                   {
+  return call(host, CLEANUP, {}, (value) => value                   );
+}
+
+const SAVE_CLEANUP             = {
+  name: "agent_desk.save_cleanup",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveCleanup(host      , settings                 )                        {
+  return call(host, SAVE_CLEANUP, { settings }, () => null);
+}
+
+const LEFTOVERS             = {
+  name: "agent_desk.leftovers",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function leftovers(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
+}
+
+const REMOVE_LEFTOVER             = {
+  name: "agent_desk.remove_leftover",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function removeLeftover(host      , project        , name        )                        {
+  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
+}
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+})();
+
+const __m10 = (() => {
+const { button, el, stack, text } = __m0;
+const WORDS                                      = {
+  agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
+  agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
+  agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
+  agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
+  agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
+  agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
+  agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_account_key_missing: "This account has no saved key. Add it again on Models.",
+  agents_account_key_refused: "The saved key can't be sent to this account's address. Add the account again.",
+  agents_key_relay_unavailable: "A saved key can't be used on this computer right now, so the agent didn't start.",
+  agents_account_key_unserved: "Agents can't run on this account with this tool.",
+  agents_endpoint_refused: "The model's address isn't one an agent may reach.",
+  agents_repository_changed: "The files changed since you were asked. Check the list and confirm again.",
+  agents_repository_exists: "This project already has a repository with a commit.",
+  agents_repository_failed: "The repository couldn't be made.",
+  agents_repository_name_unsupported: "A file name in this folder has a line break or isn't text. Rename it and try again.",
+  agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
+  agents_harness_unserved: "This build can't run that harness yet.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
+  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
+  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  agents_project_missing: "The project folder is missing.",
+  agents_project_unknown: "This project is no longer listed.",
+  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_unknown: "That agent is no longer listed.",
+  agents_not_running: "That agent is not running.",
+  agents_already_closed: "Those changes were already accepted or discarded.",
+  agents_still_open: "Accept or discard this agent's changes first.",
+  agents_leftover_unknown: "That copy is no longer there.",
+  agents_nothing_to_accept: "This agent changed nothing.",
+  agents_still_running: "Stop the agent first.",
+  agents_nothing_to_commit: "You have no uncommitted files.",
+  agents_nothing_to_restore: "There is nothing to restore.",
+  agents_nothing_to_undo: "There is nothing to undo.",
+  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
+  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
+  capability_needs_owner: "Nothing was done. This needs your confirmation.",
+};
+
+function words(refusal         )         {
+  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
+  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
+  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+function failed(what        , refusal         )       {
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
+    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
+}
+return { words, failed };
+})();
+
+const __m11 = (() => {
+const { landing, saveLanding } = __m9;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { words } = __m10;
+const MODES                                                                     = [
+  { value: "squash", label: "Squash" },
+  { value: "merge", label: "Merge commit" },
+];
+
+let note = "";
+
+function forgetLanding()       {
+  note = "";
+}
+
+async function landingSection(host      , project        )                {
+  const read = await landing(host, project);
+  if (!read.ok) {
+    return stack(
+      heading("Accepted work"),
+      el({ kind: "load_error", text: `Couldn't load where accepted work lands. ${words(read.refusal)}` }),
+      button("Try again", "retry"),
+    );
+  }
+  const branch = read.value.branch ?? "";
+  return stack(
+    heading("Accepted work"),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    el({ kind: "field", id: "land-on", label: "Land on", value: clean(branch), multiline: false }),
+    text("Empty lands on the branch each agent started from. A named branch can be one that is checked out nowhere: then your project folder's files stay as they are. New agents start from its tip.", "muted"),
+    el({
+      kind: "segmented", id: "landing-mode", label: "Landing",
+      choices: MODES.map(({ value, label }) => ({ value, label })),
+      selected: Math.max(0, MODES.findIndex((each) => each.value === read.value.mode)),
+    }),
+    text("Squash lands each accepted change set as one commit. Merge commit keeps every agent commit in your history.", "muted"),
+    row(button("Save", "save-landing", ["land-on", "landing-mode"])),
+  );
+}
+
+async function landingAct(host      , project        , id        , inputs                                    )                {
+  if (id !== "save-landing") return;
+  const mode = MODES.find((each) => each.value === inputs["landing-mode"])?.value;
+  if (mode === undefined) return;
+  const branch = (inputs["land-on"] ?? "").trim();
+  const saved = await saveLanding(host, project, { branch: branch === "" ? null : branch, mode });
+  note = saved.ok ? "" : words(saved.refusal);
+}
+return { forgetLanding, landingSection, landingAct };
+})();
+
+const __m12 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeAccount(value         )       {
+  return {
+    id: encodeU64(value.id),
+    provider: value.provider,
+    label: value.label,
+    limited: value.limited,
+    signed_in: value.signed_in,
+  };
+}
+
+function decodeAccount(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    provider: record.provider          ,
+    label: record.label          ,
+    limited: record.limited           ,
+    signed_in: record.signed_in           ,
+  };
+}
+
+function encodeAccountPage(value             )       {
+  return {
+    items: value.items.map(encodeAccount),
+    more: value.more,
+  };
+}
+
+function decodeAccountPage(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAccount),
+    more: record.more           ,
+  };
+}
+
+function encodePick(value      )       {
+  return {
+    account: encodeU64(value.account),
+    model: value.model,
+  };
+}
+
+function decodePick(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pick");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    model: record.model          ,
+  };
+}
+
+function encodeUsage(value       )       {
+  return {
+    account: encodeU64(value.account),
+    input_tokens: encodeU64(value.input_tokens),
+    output_tokens: encodeU64(value.output_tokens),
+    cents: encodeU64(value.cents),
+  };
+}
+
+function decodeUsage(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_usage");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    input_tokens: decodeU64(record.input_tokens),
+    output_tokens: decodeU64(record.output_tokens),
+    cents: decodeU64(record.cents),
+  };
+}
+
+function encodeAccountProfile(value                )       {
+  return {
+    account: encodeU64(value.account),
+    provider: value.provider,
+    provider_name: value.provider_name,
+    method: value.method,
+    method_label: value.method_label,
+    name: value.name,
+    url: value.url,
+    model: value.model,
+    keyed: value.keyed,
+    signed_in: value.signed_in,
+  };
+}
+
+function decodeAccountProfile(value      )                 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_profile");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    provider: record.provider          ,
+    provider_name: record.provider_name          ,
+    method: record.method          ,
+    method_label: record.method_label          ,
+    name: record.name          ,
+    url: record.url                 ,
+    model: record.model          ,
+    keyed: record.keyed           ,
+    signed_in: record.signed_in           ,
+  };
+}
+
+function encodePool(value      )       {
+  return {
+    id: value.id,
+    name: value.name,
+    members: value.members.map(encodeU64),
+    projects: value.projects,
+    strategy: value.strategy,
+    fallback_allowed: value.fallback_allowed,
+  };
+}
+
+function decodePool(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    name: record.name          ,
+    members: (record.members                   ).map(decodeU64),
+    projects: record.projects                     ,
+    strategy: record.strategy                 ,
+    fallback_allowed: record.fallback_allowed           ,
+  };
+}
+
+function encodePoolList(value          )       {
+  return {
+    pools: value.pools.map(encodePool),
+  };
+}
+
+function decodePoolList(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool_list");
+  }
+  const record = value                                    ;
+  return {
+    pools: (record.pools                   ).map(decodePool),
+  };
+}
+
+function encodeAccountPlan(value             )       {
+  return {
+    account: encodeU64(value.account),
+    rank: value.rank,
+    reserve_percent: value.reserve_percent,
+    pin: value.pin,
+  };
+}
+
+function decodeAccountPlan(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_plan");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    rank: record.rank                 ,
+    reserve_percent: record.reserve_percent          ,
+    pin: record.pin                 ,
+  };
+}
+
+function encodeScheduleView(value              )       {
+  return {
+    strategy: value.strategy,
+    live_master: value.live_master,
+    projects: value.projects,
+    accounts: value.accounts.map(encodeAccountPlan),
+  };
+}
+
+function decodeScheduleView(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_schedule_view");
+  }
+  const record = value                                    ;
+  return {
+    strategy: record.strategy          ,
+    live_master: record.live_master          ,
+    projects: record.projects                              ,
+    accounts: (record.accounts                   ).map(decodeAccountPlan),
+  };
+}
+
+function encodeHeld(value      )       {
+  return {
+    account: encodeU64(value.account),
+    reason: value.reason,
+    resets_at_ms: value.resets_at_ms === null ? null : encodeU64(value.resets_at_ms),
+  };
+}
+
+function decodeHeld(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_held");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    reason: record.reason          ,
+    resets_at_ms: record.resets_at_ms === null ? null : decodeU64(record.resets_at_ms),
+  };
+}
+
+function encodePoolRanking(value             )       {
+  return {
+    pool: value.pool,
+    strategy: value.strategy,
+    ready: value.ready.map(encodeU64),
+    held: value.held.map(encodeHeld),
+  };
+}
+
+function decodePoolRanking(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_pool_ranking");
+  }
+  const record = value                                    ;
+  return {
+    pool: record.pool          ,
+    strategy: record.strategy          ,
+    ready: (record.ready                   ).map(decodeU64),
+    held: (record.held                   ).map(decodeHeld),
+  };
+}
+
+function encodeRankings(value          )       {
+  return {
+    pools: value.pools.map(encodePoolRanking),
+  };
+}
+
+function decodeRankings(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_rankings");
+  }
+  const record = value                                    ;
+  return {
+    pools: (record.pools                   ).map(decodePoolRanking),
+  };
+}
+
+function encodeModelUsage(value            )       {
+  return {
+    account: encodeU64(value.account),
+    model: value.model,
+    input_tokens: encodeU64(value.input_tokens),
+    output_tokens: encodeU64(value.output_tokens),
+    cents: encodeU64(value.cents),
+  };
+}
+
+function decodeModelUsage(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_model_usage");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    model: record.model          ,
+    input_tokens: decodeU64(record.input_tokens),
+    output_tokens: decodeU64(record.output_tokens),
+    cents: decodeU64(record.cents),
+  };
+}
+
+function encodeUsageTable(value            )       {
+  return {
+    rows: value.rows.map(encodeModelUsage),
+    more: value.more,
+  };
+}
+
+function decodeUsageTable(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_usage_table");
+  }
+  const record = value                                    ;
+  return {
+    rows: (record.rows                   ).map(decodeModelUsage),
+    more: record.more           ,
+  };
+}
+
+const ACCOUNTS             = {
+  name: "model.accounts",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function accounts(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(
+    host,
+    ACCOUNTS,
+    {
+      after: after === null ? null : encodeU64(after),
+      limit,
+    },
+    decodeAccountPage,
+  );
+}
+
+const PICK             = {
+  name: "model.pick",
+  tier: "t1",
+  needs: "model.pick",
+};
+
+function pick(
+  host      ,
+  harness        ,
+  role               ,
+  project               ,
+  task        ,
+)                        {
+  return call(host, PICK, { harness, role, project, task }, decodePick);
+}
+
+const USAGE             = {
+  name: "model.usage",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function usage(host      , account        , since_ms        )                         {
+  return call(
+    host,
+    USAGE,
+    {
+      account: encodeU64(account),
+      since_ms: encodeU64(since_ms),
+    },
+    decodeUsage,
+  );
+}
+
+const CATALOG             = {
+  name: "model.catalog",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function catalog(host      )                           {
+  return call(host, CATALOG, {}, (value) => value           );
+}
+
+const PROFILE             = {
+  name: "model.profile",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function profile(host      , account        )                                  {
+  return call(host, PROFILE, { account: encodeU64(account) }, decodeAccountProfile);
+}
+
+const ADD             = {
+  name: "model.add",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function add(host      , draft              )                          {
+  return call(host, ADD, { draft }, decodeU64);
+}
+
+const RENAME             = {
+  name: "model.rename",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function rename(host      , account        , name        )                        {
+  return call(host, RENAME, { account: encodeU64(account), name }, () => null);
+}
+
+const REMOVE             = {
+  name: "model.remove",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function remove(host      , account        )                        {
+  return call(host, REMOVE, { account: encodeU64(account) }, () => null);
+}
+
+const CHECK             = {
+  name: "model.check",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function check(host      , account        )                               {
+  return call(host, CHECK, { account: encodeU64(account) }, (value) => value               );
+}
+
+const LOCAL_MODELS             = {
+  name: "model.local_models",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function localModels(host      , url        )                              {
+  return call(host, LOCAL_MODELS, { url }, (value) => value              );
+}
+
+const POOLS             = {
+  name: "model.pools",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function pools(host      )                            {
+  return call(host, POOLS, {}, decodePoolList);
+}
+
+const SAVE_POOL             = {
+  name: "model.save_pool",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function savePool(host      , pool      )                        {
+  return call(host, SAVE_POOL, { pool: encodePool(pool) }, () => null);
+}
+
+const REMOVE_POOL             = {
+  name: "model.remove_pool",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function removePool(host      , id        )                        {
+  return call(host, REMOVE_POOL, { id }, () => null);
+}
+
+const SCHEDULE             = {
+  name: "model.schedule",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function schedule(host      )                                {
+  return call(host, SCHEDULE, {}, decodeScheduleView);
+}
+
+const SET_STRATEGY             = {
+  name: "model.set_strategy",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setStrategy(
+  host      ,
+  project               ,
+  strategy               ,
+)                        {
+  return call(host, SET_STRATEGY, { project, strategy }, () => null);
+}
+
+const SET_LIVE_MASTER             = {
+  name: "model.set_live_master",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setLiveMaster(host      , choice        )                        {
+  return call(host, SET_LIVE_MASTER, { choice }, () => null);
+}
+
+const SET_PLAN             = {
+  name: "model.set_plan",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setPlan(host      , plan             )                        {
+  return call(host, SET_PLAN, { plan: encodeAccountPlan(plan) }, () => null);
+}
+
+const RANKING             = {
+  name: "model.ranking",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function ranking(host      )                            {
+  return call(host, RANKING, {}, decodeRankings);
+}
+
+const PROVIDER_RETRY             = {
+  name: "model.provider_retry",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function providerRetry(host      )                          {
+  return call(host, PROVIDER_RETRY, {}, (value) => value          );
+}
+
+const SET_PROVIDER_RETRY             = {
+  name: "model.set_provider_retry",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setProviderRetry(host      , choice        )                        {
+  return call(host, SET_PROVIDER_RETRY, { choice }, () => null);
+}
+
+const MONEY             = {
+  name: "model.money",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function money(host      )                                 {
+  return call(host, MONEY, {}, (value) => value                 );
+}
+
+const SET_MONEY             = {
+  name: "model.set_money",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setMoney(host      , field        , value        )                        {
+  return call(host, SET_MONEY, { field, value }, () => null);
+}
+
+const USAGE_TABLE             = {
+  name: "model.usage_table",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function usageTable(host      , since_ms        )                              {
+  return call(host, USAGE_TABLE, { since_ms: encodeU64(since_ms) }, decodeUsageTable);
+}
+
+const SET_RESET             = {
+  name: "model.set_reset",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function setReset(
+  host      ,
+  account        ,
+  window        ,
+  at_ms               ,
+)                        {
+  return call(
+    host,
+    SET_RESET,
+    {
+      account: encodeU64(account),
+      window,
+      at_ms: at_ms === null ? null : encodeU64(at_ms),
+    },
+    () => null,
+  );
+}
+
+const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
+
+function decodeModelEvent(kind        , body      )                    {
+  switch (kind) {
+    case "ModelChanged":
+      return { kind: "ModelChanged", body: body                 };
+    default:
+      return null;
+  }
+}
+return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+})();
+
+const __m13 = (() => {
+const { pools, savePool } = __m12;
+const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
+const NONE = ":none";
+
+async function poolSection(host      , project        )                {
+  const listed = await pools(host);
+  if (!listed.ok) {
+    return stack(heading("Account pool"), el({ kind: "load_error", text: `Couldn't load your pools. (${clean(codeOf(listed.refusal))})` }), button("Try again", "retry"));
+  }
+  const offered = listed.value.pools.filter((pool) => actionable(pool.id));
+  if (offered.length === 0) {
+    return stack(heading("Account pool"), text("No pools yet. Make one under Settings, Pools. Agents can't start without one.", "muted"));
+  }
+  const choices = [{ value: NONE, label: "No pool" }, ...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) }))];
+  const held = offered.find((pool) => pool.projects.includes(project));
+  return stack(
+    heading("Account pool"),
+    ...(held === undefined ? [text("No pool. Agents in this project can't start until you pick one.", "muted")] : []),
+    el({ kind: "select", id: "project-pool", label: "Pool", choices, selected: held === undefined ? 0 : offered.indexOf(held) + 1 }),
+    button("Save pool", "save-pool", ["project-pool"]),
+  );
+}
+
+async function assignPool(host      , project        , chosen               )                           {
+  const listed = await pools(host);
+  if (!listed.ok) return listed;
+  const left = listed.value.pools.filter((pool) => pool.id !== chosen && pool.projects.includes(project));
+  const joined = listed.value.pools.filter((pool) => pool.id === chosen && !pool.projects.includes(project));
+  let last                  = listed;
+  for (const pool of left) {
+    last = await savePool(host, { ...pool, projects: pool.projects.filter((each) => each !== project) });
+    if (!last.ok) return last;
+  }
+  for (const pool of joined) {
+    last = await savePool(host, { ...pool, projects: [...pool.projects, project] });
+    if (!last.ok) return last;
+  }
+  return last;
+}
+
+async function savePoolChoice(host      , project        , inputs                                    )                  {
+  const chosen = inputs["project-pool"];
+  if (chosen === undefined) return "";
+  const saved = await assignPool(host, project, chosen === NONE ? null : chosen);
+  return saved.ok ? "" : `The pool wasn't saved (${clean(codeOf(saved.refusal))}). Try again.`;
+}
+return { poolSection, assignPool, savePoolChoice };
+})();
+
+const __m14 = (() => {
+const { remove } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf } = __m3;
+const TRASH                                   = {
+  projects_trash_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
+  projects_trash_outside: "This folder is outside your projects folder, so CrazyAgent leaves it where it is.",
+  projects_trash_not_folder: "The project's folder is a link or a file, so it stays where it is.",
+  projects_trash_missing: "The project's folder isn't there anymore.",
+  projects_trash_owner: "This folder belongs to another user, so it stays where it is.",
+  projects_trash_unsupported: "Moving a folder to the Trash isn't available on this computer. Remove the project and delete the folder yourself.",
+  projects_trash_changed: "The folder changed since you were asked. Nothing was moved.",
+  projects_trash_failed: "The folder couldn't be moved to the Trash. It is still where it was.",
+};
+
 let removed = false;
+let trashed = false;
 let note = "";
 
 function forgetRemove()       {
   removed = false;
+  trashed = false;
   note = "";
 }
 
 function removedPage()              {
   if (!removed) return null;
-  return stack(el({ kind: "empty", text: "Project removed. Its folder stays on disk." }), button("Back to Home", "go:home"));
+  const left = trashed ? "Its folder is in the Trash." : "Its folder stays on disk.";
+  return stack(el({ kind: "empty", text: `Project removed. ${left}` }), button("Back to Home", "go:home"));
 }
 
 function removeSection()       {
   return stack(
     heading("Remove project"),
     text("CrazyAgent forgets this project, its setup and its Overview tabs.", "muted"),
-    text("The project folder stays on disk, with every file in it.", "muted"),
+    text("Removing keeps the project folder on disk, with every file in it. Moving it to the Trash takes the folder too; you can put it back from the Trash.", "muted"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    button("Remove from dashboard (keep files)", "remove"),
+    row(button("Remove from dashboard (keep files)", "remove"), button("Move folder to Trash", "trash")),
   );
 }
 
 async function removeAct(host      , project        , id        )                {
-  if (id !== "remove" || removed) return;
+  if ((id !== "remove" && id !== "trash") || removed) return;
   note = "";
+  if (id === "trash") {
+    const answer = await host.call("owner.trash_project", { project });
+    if (!("ok" in answer)) {
+      const code = codeOf(answer.refused);
+      if (code !== "owner_declined") note = Object.hasOwn(TRASH, code) ? TRASH[code]  : `The folder wasn't moved (${clean(code)}).`;
+      return;
+    }
+    trashed = true;
+  }
   const done = await remove(host, project);
   if (done.ok) removed = true;
-  else note = `The project wasn't removed (${clean(codeOf(done.refusal))}).`;
+  else {
+    const moved = trashed ? "The folder is in the Trash, but the" : "The";
+    note = `${moved} project wasn't removed (${clean(codeOf(done.refusal))}).`;
+  }
 }
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m10 = (() => {
+const __m15 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m2;
 const { button, clean, el, heading, stack, text } = __m0;
 const { accessAct, accessSection, forgetAccess } = __m8;
+const { forgetLanding, landingAct, landingSection } = __m11;
 const { PLATFORMS, codeOf, projectName, prose } = __m3;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m9;
+const { poolSection, savePoolChoice } = __m13;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m14;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -1313,6 +2470,7 @@ async function settingsPage(host      , id        , mac         )               
     note = "";
     forgetAccess();
     forgetRemove();
+    forgetLanding();
   }
   const gone = removedPage();
   if (gone !== null) return gone;
@@ -1323,8 +2481,10 @@ async function settingsPage(host      , id        , mac         )               
     heading(name === null ? "Project settings" : clean(name)),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     fields.ok ? general(id, fields.value) : unread("project details", fields),
+    await poolSection(host, id),
     ...(read.ok ? [refreshing(read.value.refresh)] : []),
     await accessSection(host, id, mac),
+    await landingSection(host, id),
     removeSection(),
   );
 }
@@ -1362,7 +2522,9 @@ async function settingsAct(host      , id        , inputs                       
   note = "";
   if (id === "save-setup") await saveGeneral(host, project, inputs);
   if (id === "save-refresh") await saveOverviewSettings(host, project, inputs);
+  if (id === "save-pool") note = await savePoolChoice(host, project, inputs);
   await accessAct(host, project, id, inputs);
+  await landingAct(host, project, id, inputs);
   await removeAct(host, project, id);
 }
 return { settingsPage, settingsAct };
@@ -1370,7 +2532,7 @@ return { settingsPage, settingsAct };
 
 const { el, reply } = __m0;
 const { overviewAct, overviewPage } = __m5;
-const { settingsAct, settingsPage } = __m10;
+const { settingsAct, settingsPage } = __m15;
 
 const KINDS = ["projects.ProjectsChanged"];
 

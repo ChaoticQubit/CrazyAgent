@@ -298,6 +298,29 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn landing(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Landing, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_landing(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _landing: sdk::generated::agent_desk::Landing,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn cleanup(
         &self,
         _host: &dyn sdk::Host,
@@ -345,6 +368,17 @@ impl agent_desk::Serve for Unserved {
 }
 
 impl app_settings::Serve for Unserved {
+    fn save_notify(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _settings: sdk::generated::app_settings::NotifyChoice,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn save_quit(
         &self,
         _host: &dyn sdk::Host,
@@ -1924,6 +1958,55 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agent_desk.landing (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_landing(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Landing, Refusal> {
+        self.caller.serve(
+            &agent_desk::LANDING,
+            project,
+            |project| agent_desk::check_landing_input(project),
+            |provider, project| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .landing(&host, self.caller.plugin(), project)
+            },
+            agent_desk::check_landing_output,
+        )
+    }
+
+    /// Calls agent_desk.save_landing (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_save_landing(
+        &self,
+        project: alloc::string::String,
+        landing: sdk::generated::agent_desk::Landing,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &agent_desk::SAVE_LANDING,
+            (project, landing),
+            |(project, landing)| agent_desk::check_save_landing_input(project, landing),
+            |provider, (project, landing)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .save_landing(&host, self.caller.plugin(), project, landing)
+            },
+            agent_desk::check_save_landing_output,
+        )
+    }
+
     /// Calls agent_desk.cleanup (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_cleanup(&self) -> Result<sdk::generated::agent_desk::CleanupSettings, Refusal> {
@@ -2359,6 +2442,41 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls agents.landing (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_landing(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Landing, Refusal> {
+        self.caller.call(
+            &agents::LANDING,
+            project,
+            |project| agents::check_landing_input(project),
+            |project| self.providers.agents.landing(self.caller.plugin(), project),
+            agents::check_landing_output,
+        )
+    }
+
+    /// Calls agents.save_landing (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_save_landing(
+        &self,
+        project: alloc::string::String,
+        landing: sdk::generated::agents::Landing,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &agents::SAVE_LANDING,
+            (project, landing),
+            |(project, landing)| agents::check_save_landing_input(project, landing),
+            |(project, landing)| {
+                self.providers
+                    .agents
+                    .save_landing(self.caller.plugin(), project, landing)
+            },
+            agents::check_save_landing_output,
+        )
+    }
+
     /// Calls agents.cleanup (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_cleanup(&self) -> Result<sdk::generated::agents::CleanupSettings, Refusal> {
@@ -2527,6 +2645,30 @@ impl sdk::Host for Bound<'_, '_> {
                     .sign_out(self.caller.plugin(), harness, account)
             },
             agents::check_sign_out_output,
+        )
+    }
+
+    /// Calls app_settings.save_notify (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_notify(
+        &self,
+        settings: sdk::generated::app_settings::NotifyChoice,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::SAVE_NOTIFY,
+            settings,
+            app_settings::check_save_notify_input,
+            |provider, settings| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .save_notify(&host, self.caller.plugin(), settings)
+            },
+            app_settings::check_save_notify_output,
         )
     }
 
@@ -5780,6 +5922,37 @@ impl sdk::Host for Bound<'_, '_> {
             |_| service::check_uninstall_input(),
             |_| self.providers.service.uninstall(self.caller.plugin()),
             service::check_uninstall_output,
+        )
+    }
+
+    /// Calls settings.save_notify (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_notify(
+        &self,
+        settings: sdk::generated::settings::NotifySettings,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::SAVE_NOTIFY,
+            settings,
+            settings::check_save_notify_input,
+            |settings| {
+                self.providers
+                    .settings
+                    .save_notify(self.caller.plugin(), settings)
+            },
+            settings::check_save_notify_output,
+        )
+    }
+
+    /// Calls settings.notify (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_notify(&self) -> Result<sdk::generated::settings::NotifySettings, Refusal> {
+        self.caller.call(
+            &settings::NOTIFY,
+            (),
+            |_| settings::check_notify_input(),
+            |_| self.providers.settings.notify(self.caller.plugin()),
+            settings::check_notify_output,
         )
     }
 

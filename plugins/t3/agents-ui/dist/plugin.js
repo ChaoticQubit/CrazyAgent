@@ -435,6 +435,26 @@ function remove(host      , id        )                        {
   return call(host, REMOVE, { id }, () => null);
 }
 
+const LANDING             = {
+  name: "agent_desk.landing",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function landing(host      , project        )                           {
+  return call(host, LANDING, { project }, (value) => value           );
+}
+
+const SAVE_LANDING             = {
+  name: "agent_desk.save_landing",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function saveLanding(host      , project        , landing         )                        {
+  return call(host, SAVE_LANDING, { project, landing }, () => null);
+}
+
 const CLEANUP             = {
   name: "agent_desk.cleanup",
   tier: "t2",
@@ -478,7 +498,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m2 = (() => {
@@ -545,7 +565,8 @@ async function gitStep(host      , project        , action        )             
   return [
     heading("Before agents can start"),
     text(`Agents work from a git commit, and this project needs ${missing}. Nothing in your folder changes until you confirm.`),
-    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")] : listed("Goes into the first commit", held.commit)),
+    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")]
+      : [text(`A first commit would hold ${held.files === 1 ? "1 file" : `${held.files} files`}.`), ...listed("Goes into the first commit", held.commit)]),
     ...listed("Stays out", held.left_out.map(why)),
     text("Files your .gitignore lists stay out too.", "muted"),
     row(button("Make the first commit", action)),
@@ -569,6 +590,10 @@ const WORDS                                      = {
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
   agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
+  agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
+  agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
+  agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
@@ -956,7 +981,8 @@ async function render(host      , input             )                       {
 }
 
 function settled(result                 , harness = "")          {
-  page.problem = result.ok ? "" : words(result.refusal);
+  const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
+  page.problem = result.ok || declined ? "" : words(result.refusal);
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }

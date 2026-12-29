@@ -25,6 +25,19 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         .map(drop),
     );
     seen(sdk::generated::agents::Provide::diff(none.agents, "plugin", String::new(), 0).map(drop));
+    seen(sdk::generated::agents::Provide::landing(none.agents, "plugin", String::new()).map(drop));
+    seen(
+        sdk::generated::agents::Provide::save_landing(
+            none.agents,
+            "plugin",
+            String::new(),
+            sdk::generated::agents::Landing {
+                branch: None,
+                mode: sdk::generated::agents::LandingMode::Squash,
+            },
+        )
+        .map(drop),
+    );
     seen(
         sdk::generated::agents::Provide::accept(
             none.agents,

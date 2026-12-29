@@ -5,7 +5,7 @@ use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, LeftoverList,
+    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -168,6 +168,16 @@ impl agents::Provide for Seen {
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("remove {id}"))
     }
+    fn landing(&self, _: &'static str, p: String) -> Result<Landing, Refusal> {
+        self.note(format!("landing {p}"));
+        Ok(Landing {
+            branch: Some("stage".to_owned()),
+            mode: LandingMode::Merge,
+        })
+    }
+    fn save_landing(&self, _: &'static str, p: String, l: Landing) -> Result<(), Refusal> {
+        self.unit(format!("save_landing {p} {:?} {:?}", l.branch, l.mode))
+    }
     fn cleanup(&self, _: &'static str) -> Result<CleanupSettings, Refusal> {
         self.note("cleanup".to_owned());
         Ok(CleanupSettings {
@@ -284,6 +294,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
         let _ = agent_desk::update(h, id());
         let _ = agent_desk::branches(h, p());
         let _ = agent_desk::finished(h, p(), 2);
+        let _ = agent_desk::landing(h, p()).expect("reads");
         let saved = agent_desk::cleanup(h).expect("reads");
         assert_eq!(saved.days, 3);
         let _ = agent_desk::save_cleanup(h, saved);
@@ -308,6 +319,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
             "update ag-1",
             "branches p1",
             "finished p1 2",
+            "landing p1",
             "cleanup",
             "save_cleanup Manual 3",
             "leftovers p1 5",
@@ -328,6 +340,13 @@ fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
         "agent_desk.commit_owner_files" => {
             agent_desk::commit_owner_files(h, text("p1"), text("wip")).map(drop)
         }
+        "agent_desk.save_landing" => {
+            let squash = agent_desk::Landing {
+                branch: None,
+                mode: agent_desk::LandingMode::Squash,
+            };
+            agent_desk::save_landing(h, text("p1"), squash)
+        }
         other => panic!("not a destroying verb: {other}"),
     }
 }
@@ -341,6 +360,7 @@ fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
         ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
         ("agent_desk.create_repository", "create_repository p1 1 0 d"),
         ("agent_desk.commit_owner_files", "commit_owner_files p1 wip"),
+        ("agent_desk.save_landing", "save_landing p1 None Squash"),
     ];
     for (name, reached) in rows {
         call(&seen, None, |h| {

@@ -44,16 +44,47 @@ fn settings_cap_parses_to_its_ast() {
                     variants: vec!["after_hours".to_owned(), "never".to_owned()],
                 },
             ],
-            types: vec![Type {
-                name: "QuitSettings".to_owned(),
-                fields: vec![
-                    field("on_quit", named("OnQuit")),
-                    field("left_running", named("LeftRunning")),
-                    field("hours", TypeRef::U16),
-                ],
-            }],
+            types: vec![
+                Type {
+                    name: "QuitSettings".to_owned(),
+                    fields: vec![
+                        field("on_quit", named("OnQuit")),
+                        field("left_running", named("LeftRunning")),
+                        field("hours", TypeRef::U16),
+                    ],
+                },
+                Type {
+                    name: "NotifySettings".to_owned(),
+                    fields: vec![
+                        field("questions", TypeRef::Bool),
+                        field("finished", TypeRef::Bool),
+                    ],
+                }
+            ],
             handles: vec![],
             capabilities: vec![
+                Capability {
+                    name: "settings.save_notify".to_owned(),
+                    inputs: vec![field("settings", named("NotifySettings"))],
+                    output: None,
+                    tier: Tier::Kernel,
+                    needs: "settings.write".to_owned(),
+                    access: Access::Write,
+                    confirm: false,
+                    words: "Change when the app sends a system notification".to_owned(),
+                    emits: vec![],
+                },
+                Capability {
+                    name: "settings.notify".to_owned(),
+                    inputs: vec![],
+                    output: Some(named("NotifySettings")),
+                    tier: Tier::Kernel,
+                    needs: "settings.read".to_owned(),
+                    access: Access::Read,
+                    confirm: false,
+                    words: "Read when the app sends a system notification".to_owned(),
+                    emits: vec![],
+                },
                 Capability {
                     name: "settings.save_quit".to_owned(),
                     inputs: vec![quit()],

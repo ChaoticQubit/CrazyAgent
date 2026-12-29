@@ -249,3 +249,22 @@ fn no_bundled_plugin_can_name_the_hosts_namespace() {
         kernel_storage::namespace::HOST
     ));
 }
+
+#[test]
+fn both_notifications_are_on_until_saved_and_a_saved_choice_reads_back() {
+    let (_temp, mut db) = store();
+    let read = |db: &mut Connection| call(db, |host| sdk::settings::notify(host)).unwrap();
+    assert_eq!(
+        read(&mut db),
+        sdk::settings::NotifySettings {
+            questions: true,
+            finished: true,
+        }
+    );
+    let chosen = sdk::settings::NotifySettings {
+        questions: false,
+        finished: true,
+    };
+    call(&mut db, |host| sdk::settings::save_notify(host, chosen)).unwrap();
+    assert_eq!(read(&mut db), chosen);
+}

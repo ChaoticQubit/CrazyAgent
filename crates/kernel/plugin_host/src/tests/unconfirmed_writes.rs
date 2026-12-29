@@ -22,8 +22,12 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 4] = [
     ),
     (
         "app_settings.write",
-        &["app_settings.check_update", "app_settings.save_quit"],
-        "a preference and a read of the newest version; changing the channel asks",
+        &[
+            "app_settings.check_update",
+            "app_settings.save_notify",
+            "app_settings.save_quit",
+        ],
+        "two preferences and a read of the newest version; changing the channel asks",
     ),
     (
         "harness.write",

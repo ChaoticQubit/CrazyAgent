@@ -22,6 +22,11 @@ interface agent-desk-types {
     manual,
   }
 
+  enum landing-mode {
+    squash,
+    merge,
+  }
+
   enum diff-status {
     added,
     deleted,
@@ -78,6 +83,11 @@ interface agent-desk-types {
     days: u16,
   }
 
+  record landing {
+    branch: option<string>,
+    mode: landing-mode,
+  }
+
   record leftover-list {
     items: list<string>,
     more: bool,
@@ -129,6 +139,7 @@ interface agent-desk {
     cleanup-settings,
     diff as agent-desk-diff,
     given-text,
+    landing as agent-desk-landing,
     leftover-list,
     repository as agent-desk-repository,
   };
@@ -180,6 +191,10 @@ interface agent-desk {
 
   remove: func(id: string) -> result<_, refusal>;
 
+  landing: func(project: string) -> result<agent-desk-landing, refusal>;
+
+  save-landing: func(project: string, landing: agent-desk-landing) -> result<_, refusal>;
+
   cleanup: func() -> result<cleanup-settings, refusal>;
 
   save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
@@ -194,6 +209,11 @@ interface agents-types {
     after-days,
     once-landed,
     manual,
+  }
+
+  enum landing-mode {
+    squash,
+    merge,
   }
 
   enum diff-status {
@@ -250,6 +270,11 @@ interface agents-types {
   record cleanup-settings {
     mode: cleanup-mode,
     days: u16,
+  }
+
+  record landing {
+    branch: option<string>,
+    mode: landing-mode,
   }
 
   record leftover-list {
@@ -319,6 +344,7 @@ interface agents {
     cleanup-settings,
     diff as agents-diff,
     given-text,
+    landing as agents-landing,
     leftover-list,
     repository as agents-repository,
     sign-in as agents-sign-in,
@@ -371,6 +397,10 @@ interface agents {
 
   remove: func(id: string) -> result<_, refusal>;
 
+  landing: func(project: string) -> result<agents-landing, refusal>;
+
+  save-landing: func(project: string, landing: agents-landing) -> result<_, refusal>;
+
   cleanup: func() -> result<cleanup-settings, refusal>;
 
   save-cleanup: func(settings: cleanup-settings) -> result<_, refusal>;
@@ -416,6 +446,11 @@ interface app-settings-types {
     hours: u16,
   }
 
+  record notify-choice {
+    questions: bool,
+    finished: bool,
+  }
+
   record found-update {
     version: string,
     current-version: string,
@@ -425,7 +460,9 @@ interface app-settings-types {
 
 interface app-settings {
   use sdk-types.{refusal};
-  use app-settings-types.{found-update, quit-choice, update-channel};
+  use app-settings-types.{found-update, notify-choice, quit-choice, update-channel};
+
+  save-notify: func(settings: notify-choice) -> result<_, refusal>;
 
   save-quit: func(settings: quit-choice) -> result<_, refusal>;
 
@@ -2071,6 +2108,11 @@ interface settings-types {
     hours: u16,
   }
 
+  record notify-settings {
+    questions: bool,
+    finished: bool,
+  }
+
   record agent-quit-saved {
     settings: quit-settings,
   }
@@ -2078,7 +2120,11 @@ interface settings-types {
 
 interface settings {
   use sdk-types.{refusal};
-  use settings-types.{quit-settings};
+  use settings-types.{notify-settings, quit-settings};
+
+  save-notify: func(settings: notify-settings) -> result<_, refusal>;
+
+  notify: func() -> result<notify-settings, refusal>;
 
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
 

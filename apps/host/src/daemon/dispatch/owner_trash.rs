@@ -1,0 +1,169 @@
+use super::Dispatch;
+use crate::daemon::requests::refused;
+use crate::sdk_storage::{HostLog, StorageCaps};
+use kernel_storage::fs_home::{held, home};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::PoisonError;
+
+/// The system's own command that moves a path to its Trash, none where this system has no
+/// command that can only ever move there.
+fn trasher() -> Option<Command> {
+    if cfg!(target_os = "macos") {
+        let program = Path::new("/usr/bin/trash");
+        return program.is_file().then(|| Command::new(program));
+    }
+    if cfg!(target_os = "linux") {
+        let program = Path::new("/usr/bin/gio");
+        return program.is_file().then(|| {
+            let mut command = Command::new(program);
+            command.args(["trash", "--"]);
+            command
+        });
+    }
+    None
+}
+
+fn to_trash(folder: &Path) -> bool {
+    trasher().is_some_and(|mut command| {
+        command
+            .arg(folder)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+/// A project's folder that may go to the Trash: a real folder of this user directly inside
+/// the projects folder, with no agent's work waiting. Inputs: the projects folder, the
+/// project's folder and whether an agent holds work there.
+fn trashable(home: &Path, folder: &Path, busy: bool) -> Result<PathBuf, &'static str> {
+    if busy {
+        return Err("projects_trash_agents");
+    }
+    let found = std::fs::symlink_metadata(folder).map_err(|_| "projects_trash_missing")?;
+    if !found.is_dir() {
+        return Err("projects_trash_not_folder");
+    }
+    let real = folder
+        .canonicalize()
+        .map_err(|_| "projects_trash_missing")?;
+    let home = home.canonicalize().map_err(|_| "projects_home_missing")?;
+    if real.parent() != Some(home.as_path()) {
+        return Err("projects_trash_outside");
+    }
+    held::hold(&real).map_err(|_| "projects_trash_owner")?;
+    Ok(real)
+}
+
+/// Moves the folder with `run` and checks it is gone from its place; nothing is ever
+/// deleted here.
+fn moved(folder: &Path, run: impl FnOnce(&Path) -> bool) -> Result<(), &'static str> {
+    let ran = run(folder);
+    match std::fs::symlink_metadata(folder) {
+        Err(error) if ran && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => Err("projects_trash_failed"),
+    }
+}
+
+impl Dispatch {
+    fn trash_target(&self, project: &str) -> Result<PathBuf, &'static str> {
+        if trasher().is_none() {
+            return Err("projects_trash_unsupported");
+        }
+        let agents = self
+            .agents
+            .as_ref()
+            .ok_or("projects_trash_agents_unknown")?;
+        let busy = agents.holds(project);
+        let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = db.transaction().map_err(|_| crate::session::STORE_FAILED)?;
+        let log = HostLog::reading(&tx);
+        let folder =
+            crate::project_policy::project_folder(&StorageCaps::new(&log, 0), &tx, project)
+                .map_err(|_| "projects_trash_missing")?;
+        let home = home::home(&tx)
+            .map_err(|_| crate::session::STORE_FAILED)?
+            .ok_or("projects_home_unset")?;
+        trashable(&home, &folder, busy)
+    }
+
+    /// The path the owner is shown before a project's folder goes to the Trash. Input: the
+    /// project id. Output: `{"path":".."}`, or the refusal.
+    pub(super) fn plan_trash(&self, project: &str) -> Vec<u8> {
+        match self.trash_target(project) {
+            Ok(path) => serde_json::json!({ "path": path }).to_string().into_bytes(),
+            Err(code) => refused(code),
+        }
+    }
+
+    /// Moves a project's folder to the Trash once the owner confirmed its path, checked again
+    /// as it stands now. Input: the JSON pair of project id and shown path. Output:
+    /// `{"done":true}`, or the refusal.
+    pub(super) fn trash(&self, value: &str) -> Vec<u8> {
+        let done = serde_json::from_str::<(String, String)>(value)
+            .map_err(|_| "projects_trash_missing")
+            .and_then(|(project, shown)| {
+                let path = self.trash_target(&project)?;
+                if path != Path::new(&shown) {
+                    return Err("projects_trash_changed");
+                }
+                moved(&path, to_trash)
+            });
+        match done {
+            Ok(()) => br#"{"done":true}"#.to_vec(),
+            Err(code) => refused(code),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{moved, trashable};
+    use std::fs;
+
+    #[test]
+    fn only_a_folder_directly_in_the_projects_folder_with_no_waiting_work_may_go() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(temp.path()).unwrap();
+        let home = base.join("home");
+        for folder in ["home/app/inner", "outside"] {
+            fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        assert_eq!(
+            trashable(&home, &home.join("app"), false),
+            Ok(home.join("app"))
+        );
+        for (folder, busy, code) in [
+            (home.join("app"), true, "projects_trash_agents"),
+            (home.join("gone"), false, "projects_trash_missing"),
+            (home.clone(), false, "projects_trash_outside"),
+            (home.join("app/inner"), false, "projects_trash_outside"),
+            (base.join("outside"), false, "projects_trash_outside"),
+        ] {
+            assert_eq!(trashable(&home, &folder, busy), Err(code), "{folder:?}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("outside"), home.join("link")).unwrap();
+            assert_eq!(
+                trashable(&home, &home.join("link"), false),
+                Err("projects_trash_not_folder")
+            );
+        }
+    }
+
+    #[test]
+    fn a_folder_still_in_its_place_is_a_failure_and_is_left_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("app");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(moved(&folder, |_| false), Err("projects_trash_failed"));
+        assert_eq!(moved(&folder, |_| true), Err("projects_trash_failed"));
+        assert!(folder.is_dir());
+        let gone = temp.path().join("trash");
+        assert_eq!(moved(&folder, |at| fs::rename(at, &gone).is_ok()), Ok(()));
+        assert!(gone.is_dir());
+    }
+}

@@ -7,7 +7,8 @@ use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::agent_desk::{
     Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, ChangedFile, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, LeftoverList, Repository, Serve,
+    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode, LeftoverList,
+    Repository, Serve,
 };
 use sdk::generated::agents;
 
@@ -307,6 +308,48 @@ impl Serve for AgentDesk {
     fn remove(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
         check::agent(&id)?;
         agents::remove(host, id)
+    }
+
+    fn landing(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+    ) -> Result<Landing, Refusal> {
+        check::project(&project)?;
+        let saved = agents::landing(host, project)?;
+        Ok(Landing {
+            branch: saved.branch,
+            mode: match saved.mode {
+                agents::LandingMode::Squash => LandingMode::Squash,
+                agents::LandingMode::Merge => LandingMode::Merge,
+            },
+        })
+    }
+
+    fn save_landing(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        project: String,
+        landing: Landing,
+    ) -> Result<(), Refusal> {
+        check::project(&project)?;
+        if let Some(branch) = &landing.branch {
+            check::branch(branch)?;
+        }
+        let mode = match landing.mode {
+            LandingMode::Squash => agents::LandingMode::Squash,
+            LandingMode::Merge => agents::LandingMode::Merge,
+        };
+        agents::save_landing(
+            host,
+            project,
+            agents::Landing {
+                branch: landing.branch,
+                mode,
+            },
+        )
     }
 
     fn cleanup(&self, host: &dyn sdk::Host, _: &'static str) -> Result<CleanupSettings, Refusal> {

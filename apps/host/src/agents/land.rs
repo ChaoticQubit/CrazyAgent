@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use landing::diff::{FileStatus, patch};
 use landing::{Lease, RefKind, Verb, Why};
-use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode};
+use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
 use super::git::{Git, OwnerIndex};
@@ -30,7 +30,7 @@ fn change_id(id: &str) -> String {
 }
 
 /// The commit message of an agent's changes: the first line of its task, cut.
-fn subject(task: &str) -> String {
+pub(super) fn subject(task: &str) -> String {
     let line = task.trim().lines().next().unwrap_or_default();
     let mut end = line.len().min(SUBJECT_BYTES_MAX);
     while !line.is_char_boundary(end) {
@@ -175,6 +175,53 @@ impl AgentCaps {
         owner.install()
     }
 
+    /// Moves a branch's files and ref from `old` to `new` when the project has it checked
+    /// out, else only the ref, which leaves every file as it is. A branch another working
+    /// copy has checked out is not moved.
+    fn place(
+        git: &Git<'_>,
+        branch: &str,
+        old: &str,
+        new: &str,
+        why: Why,
+        id: &str,
+    ) -> Result<(), &'static str> {
+        if git.current_branch().ok().as_deref() == Some(branch) {
+            return Self::land(git, branch, old, new, why, id);
+        }
+        let copies = landing::listing(&git.output(&Verb::List)?)?;
+        if copies
+            .iter()
+            .any(|copy| copy.branch.as_deref() == Some(branch))
+        {
+            return Err("agents_target_checked_out_elsewhere");
+        }
+        let moved = git.run(&Verb::MoveBranch {
+            branch: branch.to_owned(),
+            new: new.to_owned(),
+            old: old.to_owned(),
+            why,
+            id: change_id(id),
+            identity: git.owner_identity()?,
+        })?;
+        if moved.code != 0 {
+            return Err("agents_branch_moved");
+        }
+        Ok(())
+    }
+
+    /// The commit a branch is on. A chosen branch need not be checked out; the branch the
+    /// agent started from must be.
+    fn tip(git: &Git<'_>, branch: &str, chosen: bool) -> Result<String, &'static str> {
+        if !chosen {
+            return Self::checked_out(git, branch);
+        }
+        git.id(&Verb::BranchCommit {
+            branch: branch.to_owned(),
+        })
+        .map_err(|_| "agents_landing_branch_gone")
+    }
+
     /// The owner's index under a name no other change of this host has.
     fn owner_index(git: &Git<'_>, branch: &str) -> Result<OwnerIndex, &'static str> {
         let name = format!(
@@ -205,8 +252,9 @@ impl AgentCaps {
         Ok(merged.tree.to_owned())
     }
 
-    /// Stops an agent and puts its changes on its target branch as one commit, refused unless
-    /// they are the tree `shown`, the one the owner's diff was read at.
+    /// Stops an agent and puts its changes on the project's chosen branch, else the one it
+    /// started from, as the chosen kind of commit, refused unless they are the tree `shown`,
+    /// the one the owner's diff was read at.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
@@ -229,7 +277,11 @@ impl AgentCaps {
         if unchanged {
             return Err(rejected("agents_nothing_to_accept"));
         }
-        let old = Self::checked_out(&git, &record.target).map_err(failed)?;
+        let landing = Self::landing_of(held, &record.project);
+        let chosen = landing.branch.is_some();
+        let target = landing.branch.unwrap_or_else(|| record.target.clone());
+        let old = Self::tip(&git, &target, chosen).map_err(failed)?;
+        let agent_tree = tree.clone();
         let tree = if old == record.base {
             tree
         } else {
@@ -242,17 +294,24 @@ impl AgentCaps {
             )
             .map_err(failed)?
         };
+        let mut parents = vec![old.clone()];
+        let mut kept = snapshot.clone();
+        if landing.mode == LandingMode::Merge {
+            kept = Self::own_commits(&git, &record, &old, &snapshot, agent_tree).map_err(failed)?;
+            parents.push(kept.clone());
+        }
         let new = git
             .id(&Verb::Commit {
                 tree,
-                parents: vec![old.clone()],
+                parents,
                 identity: git.owner_identity().map_err(failed)?,
                 message: subject(&record.task),
             })
             .map_err(failed)?;
-        Self::land(&git, &record.target, &old, &new, Why::Accept, id).map_err(failed)?;
+        Self::place(&git, &target, &old, &new, Why::Accept, id).map_err(failed)?;
         record.state = State::Accepted;
-        record.kept = Some(snapshot);
+        record.kept = Some(kept);
+        record.landed_on = chosen.then_some(target);
         record.accepted = Some((old, new.clone()));
         record.accepted_at_ms = now_ms();
         Self::put(held, record.clone())?;
@@ -270,12 +329,15 @@ impl AgentCaps {
             return Err(rejected("agents_nothing_to_undo"));
         };
         let git = self.git(&record.root);
-        let now = Self::checked_out(&git, &record.target).map_err(failed)?;
+        let chosen = record.landed_on.is_some();
+        let target = record.landed_on.clone().unwrap_or(record.target.clone());
+        let now = Self::tip(&git, &target, chosen).map_err(failed)?;
         if now != new {
             return Err(failed("agents_branch_moved"));
         }
-        Self::land(&git, &record.target, &new, &old, Why::Undo, id).map_err(failed)?;
+        Self::place(&git, &target, &new, &old, Why::Undo, id).map_err(failed)?;
         record.accepted = None;
+        record.landed_on = None;
         if Self::worktree(&record).exists() {
             record.kept = None;
             record.state = State::Stopped;
@@ -373,11 +435,10 @@ impl AgentCaps {
             return Err(rejected("agents_still_running"));
         }
         let git = self.git(&record.root);
-        let target = git
-            .id(&Verb::BranchCommit {
-                branch: record.target.clone(),
-            })
-            .map_err(failed)?;
+        let branch = Self::landing_of(held, &record.project)
+            .branch
+            .unwrap_or_else(|| record.target.clone());
+        let target = git.id(&Verb::BranchCommit { branch }).map_err(failed)?;
         if target == record.base {
             return Ok(());
         }

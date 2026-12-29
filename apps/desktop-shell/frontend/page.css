@@ -243,6 +243,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .notice.info { background: var(--accent-soft); color: var(--accent-text); }
 .notice.ok { background: var(--ok-soft); color: var(--ok); }
 .notice.danger { background: var(--danger-soft); color: var(--danger); }
+.go-to-list { display: grid; gap: 2px; margin-top: var(--space-3); }
+.go-to-row { display: flex; justify-content: space-between; gap: var(--space-3); padding: 6px 10px; border: 0; border-radius: var(--radius-control); background: none; text-align: left; }
+.go-to-row[aria-selected="true"], .go-to-row:hover { background: var(--surface-2); }
 .shortcuts { display: grid; gap: var(--space-2); margin: 0; }
 .shortcut { display: grid; grid-template-columns: 160px 1fr; gap: var(--space-3); align-items: baseline; }
 .shortcut dd { margin: 0; color: var(--text-2); }
@@ -292,6 +295,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .btn:disabled:hover { background: var(--surface); }
 .btn.primary:disabled:hover { background: var(--primary); }
 .ui-column > .btn, .frame-view > .btn { align-self: flex-start; }
+.ui-row > .badge { align-self: center; }
 .ui-card > .btn, .ui-grid > .btn, .ui-tabs > .btn, .dialog-body > .btn { justify-self: start; }
 .ui-form > .field, .ui-column > .field { width: 100%; max-width: 560px; }
 .ui-card { align-content: start; min-width: 0; }
@@ -368,13 +372,13 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-tabs .tab:focus-visible, .frame-nav-pages button:focus-visible { outline-offset: -2px; }
 .frame-nav-pages .ui-stack { gap: 2px; }
 .frame-nav-pages .ui-text { padding: var(--space-1) 10px; font-family: var(--mono); font-size: var(--font-secondary); line-height: var(--leading-secondary); color: var(--text-3); }
-.frame-nav-pages .ui-list { gap: 2px; }
+.frame-nav-pages .ui-list { gap: 2px; grid-template-columns: minmax(0, 1fr); }
 .frame-nav-pages .ui-list-row { display: block; width: 100%; min-height: 32px; padding: 6px 10px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-weight: var(--weight-ui); text-align: left; }
 .frame-nav-pages .ui-list-row .ui-text { padding: 0; font: inherit; color: inherit; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .frame-nav-pages button.ui-list-row:hover { background: var(--surface-2); color: var(--text); }
 .frame-nav-pages .ui-list-row[aria-current] { background: var(--surface-3); color: var(--text); }
 .frame-tabs:empty { display: none; }
-.frame-main { flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
+.frame-main { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--space-5) var(--space-6) var(--space-10); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); align-content: start; }
 .frame-main > * { min-width: 0; }
 .frame-main :is(.ui-card, .ui-list, .empty-state, .notice, .ui-text, .frame-notice) { max-width: 760px; }
 .frame-main .ui-grid .ui-card { max-width: none; }
@@ -417,8 +421,9 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 @media (max-width: 760px) {
   .frame { grid-template-columns: 176px minmax(0, 1fr); }
   .frame-body.with-areas { display: flex; flex-direction: column; }
-  .settings-nav { flex: none; flex-direction: row; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-right: 0; border-bottom: 1px solid var(--border); }
-  .settings-nav > div { display: flex; flex: none; gap: var(--space-1); }
+  .frame-tabs { flex-wrap: wrap; }
+  .settings-nav { flex: none; flex-direction: row; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-right: 0; border-bottom: 1px solid var(--border); }
+  .settings-nav > div { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .settings-nav-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   .settings-nav-item { flex: none; white-space: nowrap; }
   .frame-main { padding: var(--space-4) var(--space-4) var(--space-6); }

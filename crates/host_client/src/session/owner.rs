@@ -36,6 +36,9 @@ pub(super) enum Folder {
     SetHome,
     New,
     MoveHome,
+    CopyIn,
+    KeepPlace,
+    Trash,
 }
 
 /// The move capability, whose target only the owner's dialog fills in.
@@ -47,6 +50,9 @@ impl Folder {
         match capability {
             "owner.set_projects_folder" => Some(Self::SetHome),
             "owner.new_project_folder" => Some(Self::New),
+            "owner.copy_folder_in" => Some(Self::CopyIn),
+            "owner.add_folder_in_place" => Some(Self::KeepPlace),
+            "owner.trash_project" => Some(Self::Trash),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -57,6 +63,9 @@ impl Folder {
             Self::SetHome => "Choose the folder that holds your projects",
             Self::New => "Make a new folder in your projects folder",
             Self::MoveHome => "Move your projects and your projects folder to a folder you pick",
+            Self::CopyIn => "Copy a folder you pick into your projects folder",
+            Self::KeepPlace => "Add a folder you pick as a project where it is",
+            Self::Trash => "Move this project's folder to the Trash",
         }
     }
 
@@ -64,7 +73,9 @@ impl Folder {
         match self {
             Self::SetHome => Some(Title::SetHome),
             Self::MoveHome => Some(Title::MoveHome),
-            Self::New => None,
+            Self::CopyIn => Some(Title::CopyIn),
+            Self::KeepPlace => Some(Title::KeepPlace),
+            Self::New | Self::Trash => None,
         }
     }
 }
@@ -215,7 +226,10 @@ impl Session {
                 Some(name) => name.to_owned(),
                 None => return answered(failed("sdk_input_invalid")),
             },
-            Folder::SetHome | Folder::MoveHome => String::new(),
+            Folder::SetHome | Folder::MoveHome | Folder::CopyIn | Folder::KeepPlace => {
+                String::new()
+            }
+            Folder::Trash => return answered(failed("sdk_input_invalid")),
         };
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
@@ -245,6 +259,64 @@ impl Session {
             want: Want::Folder {
                 folder,
                 chosen: None,
+            },
+        };
+        asks.held.insert(ticket, held);
+        let mut answer = answered(failed("capability_needs_owner"));
+        answer["ask"] = ask;
+        answer
+    }
+
+    /// Asks the host for the folder a project would put in the Trash and holds the call
+    /// until the owner confirms that exact path. Inputs: the plugin and the call's input.
+    /// Output: the page's answer with its ask, or the host's refusal.
+    pub(super) async fn ask_trash(&self, plugin: &str, input: &Value) -> Value {
+        let Some(project) = input["project"].as_str() else {
+            return answered(failed("sdk_input_invalid"));
+        };
+        let Ok(slot) = self.slot(plugin) else {
+            return answered(failed("sdk_input_invalid"));
+        };
+        let generation = slot.generation.load(Ordering::SeqCst);
+        let named = Value::from(project).to_string();
+        let planned = self
+            .on_session(plugin, Phase::Act, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"pick","session":"{id}","picking":"plan_trash","value":{named}}}"#
+                ))
+            })
+            .await;
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(lost) => return answered(failed(lost.code())),
+        };
+        let Some(path) = planned["path"].as_str() else {
+            return answered(failed(code_of(&planned["refused"]).code()));
+        };
+        let mut asks = lock(&self.asks);
+        if asks.held.len() >= ASKS_MAX {
+            return answered(failed("owner_asks_full"));
+        }
+        asks.last += 1;
+        let ticket = asks.last;
+        let ask = json!({
+            "ticket": ticket,
+            "kind": "confirm",
+            "plugin": plugin,
+            "capability": "owner.trash_project",
+            "words": Folder::Trash.words(),
+            "detail": path,
+        });
+        let held = Held {
+            plugin: plugin.to_owned(),
+            generation,
+            slot,
+            session: Zeroizing::default(),
+            capability: "owner.trash_project".to_owned(),
+            input: String::new(),
+            want: Want::Folder {
+                folder: Folder::Trash,
+                chosen: Some(json!([project, path]).to_string()),
             },
         };
         asks.held.insert(ticket, held);
@@ -335,7 +407,11 @@ impl Session {
             Want::Folder { folder, chosen } => {
                 let value = match folder {
                     Folder::New => Some(held.input),
-                    Folder::SetHome | Folder::MoveHome => chosen,
+                    Folder::SetHome
+                    | Folder::MoveHome
+                    | Folder::CopyIn
+                    | Folder::KeepPlace
+                    | Folder::Trash => chosen,
                 };
                 match value {
                     Some(value) => {
@@ -362,6 +438,9 @@ impl Session {
             Folder::SetHome => "set_home",
             Folder::New => "new_folder",
             Folder::MoveHome => "move_home",
+            Folder::CopyIn => "copy_in",
+            Folder::KeepPlace => "keep_place",
+            Folder::Trash => "trash",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));
@@ -378,7 +457,13 @@ impl Session {
             Err(lost) => return answered(failed(lost.code())),
         };
         if picked["done"] == true {
-            return answered(json!({ "ok": {} }));
+            let mut added = serde_json::Map::new();
+            for key in ["folder", "copying"] {
+                if let Some(value) = picked.get(key) {
+                    added.insert(key.to_owned(), value.clone());
+                }
+            }
+            return answered(json!({ "ok": added }));
         }
         let Some(pick) = picked["pick"].as_str() else {
             return answered(failed(code_of(&picked["refused"]).code()));
