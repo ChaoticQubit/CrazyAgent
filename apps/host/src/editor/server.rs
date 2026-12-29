@@ -17,6 +17,7 @@ use kernel_sandbox::profile::env::{LINEAGE_VARIABLE, LineageToken};
 use kernel_sandbox::profile::warden::{self, FIRE_TIME, Warden};
 use rustix::process::{Pid, Signal};
 
+use super::bridge::{self, Bridge};
 use super::workspace::Section;
 use super::{env, lock, private, proxy, replace, token, workspace};
 
@@ -126,6 +127,7 @@ struct Running {
     warden: Option<Warden>,
     lineage: Option<LineageToken>,
     proxy: Option<Proxy>,
+    bridge: Option<Bridge>,
     policy: Policy,
     root: PathBuf,
     info: Info,
@@ -148,6 +150,7 @@ pub struct Servers {
     unconfirmed: Mutex<HashSet<String>>,
     watching: AtomicBool,
     closed: AtomicBool,
+    bridge: Option<Arc<dyn bridge::Agents>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -171,7 +174,16 @@ impl Servers {
             unconfirmed: Mutex::default(),
             watching: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            bridge: None,
         }
+    }
+
+    /// The same editors, each started with a bridge to these agents. Without it a server is
+    /// told of no socket and no capability.
+    #[must_use]
+    pub fn with_bridge(mut self, agents: Arc<dyn bridge::Agents>) -> Self {
+        self.bridge = Some(agents);
+        self
     }
 
     fn folder(&self, project: &str) -> Result<PathBuf, &'static str> {
@@ -394,6 +406,7 @@ impl Servers {
         let tmp = kernel_sandbox::toolchains::make_tmp(self.hooks.toolchain, &server_data)
             .map_err(|_| STATE)?;
 
+        let bridge = self.bridged(launch, folder, &tmp)?;
         let access = launch.policy.access;
         let confined = access != AgentAccess::Full;
         let user_data = lock::user_data(&server_data);
@@ -407,6 +420,11 @@ impl Servers {
         );
         replace(folder, &git_config, text.as_bytes()).map_err(|_| STATE)?;
         let launcher = build.join(LAUNCHER);
+        let mut readable = vec![&token_file, &workspace, &written.locked, &git_config]
+            .into_iter()
+            .map(PathBuf::as_path)
+            .collect::<Vec<_>>();
+        readable.extend(bridge.as_ref().map(Bridge::capability));
         let mut command = if confined {
             let machine = lock::machine_folder(&server_data);
             let grants = Grants {
@@ -417,7 +435,7 @@ impl Servers {
                 tmp: &tmp,
                 writable: &[],
                 read_only: &[extensions.as_path()],
-                readable: &[&token_file, &workspace, &written.locked, &git_config],
+                readable: &readable,
                 locked: &[machine.as_path()],
             };
             let network = kernel_sandbox::policy::ide_network(access, launch.policy.network);
@@ -474,6 +492,11 @@ impl Servers {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
+        if let Some(bridge) = &bridge {
+            command
+                .env(bridge::SOCKET_VARIABLE, bridge.socket())
+                .env(bridge::CAPABILITY_VARIABLE, bridge.capability());
+        }
         let lineage = if confined {
             None
         } else {
@@ -496,6 +519,7 @@ impl Servers {
             warden,
             lineage,
             proxy: None,
+            bridge,
             policy: launch.policy,
             root: launch.root.clone(),
             info,
@@ -524,6 +548,23 @@ impl Servers {
                 Err(code)
             }
         }
+    }
+
+    /// The launch's bridge, when these editors have one.
+    fn bridged(
+        &self,
+        launch: &Launch,
+        folder: &Path,
+        tmp: &Path,
+    ) -> Result<Option<Bridge>, &'static str> {
+        self.bridge
+            .as_ref()
+            .map(|agents| {
+                let agents = Arc::clone(agents);
+                Bridge::open(folder, tmp, &launch.project, &launch.root, agents)
+                    .map_err(|_| "editor_bridge_unavailable")
+            })
+            .transpose()
     }
 }
 
@@ -609,6 +650,7 @@ impl Running {
     /// in its sandbox, sessions of their own included. At Full access, which has no sandbox,
     /// a process that left the group is named, never signalled.
     fn stop(mut self) -> Result<(), &'static str> {
+        drop(self.bridge.take());
         if let Some(proxy) = self.proxy.take() {
             let _ = proxy.stop.send(());
             let _ = proxy.thread.join();

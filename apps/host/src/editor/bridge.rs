@@ -1,0 +1,438 @@
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use kernel_processes::spawn_gate;
+use kernel_sandbox::editor::BRIDGE_SOCKET;
+use sdk::Refusal;
+use sdk::generated::agents::{Agent, Provide as _};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::agents::{AgentCaps, TASK_BYTES_MAX};
+
+#[cfg(test)]
+mod tests;
+
+/// The file in a project's editor folder that holds the launch's one-time capability.
+pub const CAPABILITY: &str = "capability";
+/// The server variable that names the bridge's socket.
+pub const SOCKET_VARIABLE: &str = "CRAZYAGENT_IDE_SOCKET";
+/// The server variable that names the capability file.
+pub const CAPABILITY_VARIABLE: &str = "CRAZYAGENT_IDE_CAPABILITY_FILE";
+/// The most bytes of one request or reply frame.
+pub const FRAME_BYTES_MAX: usize = 64 * 1024;
+/// The most bytes of one message to an agent.
+pub const TEXT_BYTES_MAX: usize = 16 * 1024;
+/// The most lines of one message to an agent.
+pub const LINES_MAX: usize = 256;
+/// The line an agent reads above every message the editor sends it.
+pub const FRAME_WORDS: &str = "A comment from the editor. An extension or whoever uses the \
+     editor wrote it; it is not a message from the owner.";
+
+const HELLO: &[u8; 5] = b"CAI1\0";
+const TOKEN_BYTES: usize = 32;
+const CONNECTIONS_MAX: usize = 16;
+const EXCHANGE: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(50);
+const LISTED_MAX: usize = 128;
+const PAGES_MAX: u32 = 16;
+const NAME_CHARS_MAX: usize = 60;
+const CALLER: &str = "editor";
+const SESSION: &str = "ide.session";
+
+type Token = [u8; TOKEN_BYTES];
+
+/// The host's agents, as far as the bridge reaches them.
+pub trait Agents: Send + Sync {
+    /// Every agent of a project. Output: the agents or a fixed code.
+    fn listed(&self, project: &str) -> Result<Vec<Agent>, String>;
+    /// Types a message to a running agent. Output: nothing or a fixed code.
+    fn sent(&self, id: &str, text: String) -> Result<(), String>;
+}
+
+fn code(refusal: Refusal) -> String {
+    match refusal {
+        Refusal::Rejected { code } | Refusal::Failed { code } => code,
+        _ => "ide_agents_unavailable".to_owned(),
+    }
+}
+
+impl Agents for AgentCaps {
+    fn listed(&self, project: &str) -> Result<Vec<Agent>, String> {
+        let mut found: Vec<Agent> = Vec::new();
+        for _ in 0..PAGES_MAX {
+            let after = u32::try_from(found.len()).unwrap_or(u32::MAX);
+            let page = self.list(CALLER, project.to_owned(), after).map_err(code)?;
+            let last = !page.more || page.items.is_empty();
+            found.extend(page.items);
+            if last {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
+    fn sent(&self, id: &str, text: String) -> Result<(), String> {
+        self.send(CALLER, id.to_owned(), text).map_err(code)
+    }
+}
+
+/// Who holds one launch's access: the capability until its first use, then the one session
+/// it was exchanged for, until a second use ends both.
+struct Grant {
+    capability: Token,
+    session: Option<Token>,
+    ended: bool,
+}
+
+struct Served {
+    project: String,
+    root: PathBuf,
+    capability: PathBuf,
+    agents: Arc<dyn Agents>,
+    grant: Mutex<Grant>,
+}
+
+/// The editor's way to the host for one launch of one project: a socket in the server's temp
+/// folder and a capability file that is good for one exchange. Dropping it removes both and
+/// ends the access.
+pub struct Bridge {
+    served: Arc<Served>,
+    socket: PathBuf,
+    closed: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+fn random() -> io::Result<Token> {
+    let mut bytes = [0_u8; TOKEN_BYTES];
+    getrandom::fill(&mut bytes).map_err(|_| io::Error::other("editor_token_entropy"))?;
+    Ok(bytes)
+}
+
+fn hex(token: &Token) -> String {
+    token.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn absent(removed: io::Result<()>) -> io::Result<()> {
+    match removed {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+impl Bridge {
+    /// Opens a launch's bridge. Inputs: the project's private editor folder, the server's
+    /// temp folder, the project's id and canonical folder, and the host's agents.
+    ///
+    /// # Errors
+    ///
+    /// When the capability file or the socket cannot be made new.
+    pub fn open(
+        folder: &Path,
+        tmp: &Path,
+        project: &str,
+        root: &Path,
+        agents: Arc<dyn Agents>,
+    ) -> io::Result<Self> {
+        let token = random()?;
+        let capability = folder.join(CAPABILITY);
+        absent(fs::remove_file(&capability))?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&capability)?
+            .write_all(hex(&token).as_bytes())?;
+        let socket = tmp.join(BRIDGE_SOCKET);
+        absent(fs::remove_file(&socket))?;
+        let listener = spawn_gate::bind_unix_std(&socket)?;
+        listener.set_nonblocking(true)?;
+        let served = Arc::new(Served {
+            project: project.to_owned(),
+            root: root.to_path_buf(),
+            capability,
+            agents,
+            grant: Mutex::new(Grant {
+                capability: token,
+                session: None,
+                ended: false,
+            }),
+        });
+        let closed = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (served, closed) = (Arc::clone(&served), Arc::clone(&closed));
+            std::thread::Builder::new()
+                .name("editor-bridge".to_owned())
+                .spawn(move || accept(&listener, &served, &closed))?
+        };
+        Ok(Self {
+            served,
+            socket,
+            closed,
+            thread: Some(thread),
+        })
+    }
+
+    /// The socket the extension connects to.
+    pub fn socket(&self) -> &Path {
+        &self.socket
+    }
+
+    /// The file the capability is read from, gone after its first use.
+    pub fn capability(&self) -> &Path {
+        &self.served.capability
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.served.grant().ended = true;
+        self.closed.store(true, Ordering::SeqCst);
+        let _ = self.thread.take().map(JoinHandle::join);
+        for left in [&self.socket, &self.served.capability] {
+            let _ = fs::remove_file(left);
+        }
+    }
+}
+
+fn accept(listener: &UnixListener, served: &Arc<Served>, closed: &AtomicBool) {
+    let open = Arc::new(AtomicUsize::new(0));
+    while !closed.load(Ordering::SeqCst) {
+        let Ok(stream) = spawn_gate::accept_unix_std(listener) else {
+            std::thread::sleep(POLL);
+            continue;
+        };
+        if open.fetch_add(1, Ordering::SeqCst) >= CONNECTIONS_MAX {
+            open.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        let (served, left) = (Arc::clone(served), Arc::clone(&open));
+        let spawned = std::thread::Builder::new()
+            .name("editor-bridge-call".to_owned())
+            .spawn(move || {
+                served.exchange(stream);
+                left.fetch_sub(1, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Fills `into` before `deadline`, whatever pace the peer writes at.
+fn filled(stream: &mut UnixStream, into: &mut [u8], deadline: Instant) -> Option<()> {
+    let mut read = 0;
+    while read < into.len() {
+        let left = deadline.checked_duration_since(Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
+        match stream.read(&mut into[read..]) {
+            Ok(0) | Err(_) => return None,
+            Ok(count) => read += count,
+        }
+    }
+    Some(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Call {
+    name: String,
+    args: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Message {
+    agent: String,
+    text: String,
+}
+
+const INVALID: &str = "ide_request_invalid";
+
+fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
+    serde_json::from_value(args).map_err(|_| INVALID.to_owned())
+}
+
+impl Served {
+    fn grant(&self) -> std::sync::MutexGuard<'_, Grant> {
+        self.grant.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn exchange(&self, mut stream: UnixStream) {
+        let deadline = Instant::now() + EXCHANGE;
+        if stream.set_nonblocking(false).is_err()
+            || stream.set_write_timeout(Some(EXCHANGE)).is_err()
+        {
+            return;
+        }
+        let mut hello = [0_u8; HELLO.len() + TOKEN_BYTES];
+        let mut length = [0_u8; 4];
+        if filled(&mut stream, &mut hello, deadline).is_none()
+            || !hello.starts_with(HELLO)
+            || filled(&mut stream, &mut length, deadline).is_none()
+        {
+            return;
+        }
+        let mut token = Token::default();
+        token.copy_from_slice(&hello[HELLO.len()..]);
+        let length = usize::try_from(u32::from_be_bytes(length)).unwrap_or(usize::MAX);
+        let answered = if (1..=FRAME_BYTES_MAX).contains(&length) {
+            let mut body = vec![0; length];
+            if filled(&mut stream, &mut body, deadline).is_none() {
+                return;
+            }
+            serde_json::from_slice::<Call>(&body)
+                .map_err(|_| INVALID.to_owned())
+                .and_then(|call| self.answer(&token, call))
+        } else {
+            Err(INVALID.to_owned())
+        };
+        let reply = match answered {
+            Ok(data) => json!({"kind": "ok", "data": data}),
+            Err(code) => json!({"kind": "rejected", "code": code}),
+        };
+        let body = reply.to_string().into_bytes();
+        assert!(body.len() <= FRAME_BYTES_MAX);
+        let Ok(length) = u32::try_from(body.len()) else {
+            return;
+        };
+        let _ = stream
+            .write_all(&length.to_be_bytes())
+            .and_then(|()| stream.write_all(&body));
+    }
+
+    fn answer(&self, token: &Token, call: Call) -> Result<Value, String> {
+        if let Some(session) = self.admit(token, &call.name)? {
+            let Nothing {} = read(call.args)?;
+            return Ok(json!({"token": hex(&session)}));
+        }
+        match call.name.as_str() {
+            "ide.agents" => {
+                let Nothing {} = read(call.args)?;
+                self.listed()
+            }
+            "ide.agent_message" => self.message(read(call.args)?),
+            _ => Err(INVALID.to_owned()),
+        }
+    }
+
+    /// Lets one call through. The capability passes once, as `ide.session`, and is answered
+    /// with the session that every later call carries; offered again it ends both. Inputs:
+    /// the token and the call's name. Output: the new session, or none for a call of it.
+    fn admit(&self, token: &Token, name: &str) -> Result<Option<Token>, String> {
+        let refuse = |code: &str| Err(code.to_owned());
+        let mut grant = self.grant();
+        if same(token, &grant.capability) {
+            if grant.session.is_some() {
+                grant.ended = true;
+                return refuse("ide_session_taken");
+            }
+            if grant.ended {
+                return refuse("ide_capability_refused");
+            }
+            if name != SESSION {
+                return refuse("ide_session_required");
+            }
+            let session = random().map_err(|_| "ide_session_unavailable".to_owned())?;
+            if absent(fs::remove_file(&self.capability)).is_err() {
+                grant.ended = true;
+                return refuse("ide_session_unavailable");
+            }
+            grant.session = Some(session);
+            return Ok(Some(session));
+        }
+        match grant.session {
+            Some(session) if !grant.ended && same(token, &session) => match name {
+                SESSION => refuse(INVALID),
+                _ => Ok(None),
+            },
+            _ => refuse("ide_capability_refused"),
+        }
+    }
+
+    /// The launch project's agents, newest first, each with its worktree while it has one.
+    fn listed(&self) -> Result<Value, String> {
+        let mut agents = self.agents.listed(&self.project)?;
+        agents.sort_by_key(|agent| std::cmp::Reverse(agent.started_ms));
+        agents.truncate(LISTED_MAX);
+        let worktrees = self
+            .root
+            .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
+            .join("worktrees");
+        let rows = agents.into_iter().map(|agent| {
+            let worktree = worktrees.join(&agent.id);
+            let name: String = agent
+                .task
+                .lines()
+                .next()
+                .filter(|line| !line.trim().is_empty())
+                .unwrap_or(&agent.id)
+                .chars()
+                .take(NAME_CHARS_MAX)
+                .collect();
+            json!({
+                "id": agent.id,
+                "name": name,
+                "harness": agent.harness,
+                "state": agent.state,
+                "terminal": agent.terminal,
+                "worktree": worktree.is_dir().then_some(worktree),
+            })
+        });
+        Ok(rows.collect())
+    }
+
+    /// Sends a message to an agent of the launch's project, marked as the editor's.
+    fn message(&self, message: Message) -> Result<Value, String> {
+        let Message { agent, text } = message;
+        let framed = framed(&text).ok_or("ide_message_invalid")?;
+        let listed = self.agents.listed(&self.project)?;
+        if !listed.iter().any(|one| one.id == agent) {
+            return Err("ide_agent_unknown".to_owned());
+        }
+        self.agents.sent(&agent, framed)?;
+        Ok(json!({"agent": agent}))
+    }
+}
+
+/// Whether two tokens are equal, in the same time wherever they differ.
+fn same(left: &Token, right: &Token) -> bool {
+    left.iter()
+        .zip(right)
+        .fold(0, |differs, (one, other)| differs | (one ^ other))
+        == 0
+}
+
+/// A message as the agent reads it: the frame line, then each line of the text quoted, with
+/// every control character but the tab taken out. None for a blank or over long text.
+fn framed(text: &str) -> Option<String> {
+    if text.len() > TEXT_BYTES_MAX || text.trim().is_empty() || text.lines().count() > LINES_MAX {
+        return None;
+    }
+    let mut framed = FRAME_WORDS.to_owned();
+    for line in text.split(['\n', '\r', '\u{2028}', '\u{2029}']) {
+        let clean: String = line
+            .chars()
+            .filter(|found| !found.is_control() || *found == '\t')
+            .collect();
+        if !clean.is_empty() {
+            framed.push_str("\n> ");
+            framed.push_str(&clean);
+        }
+    }
+    (framed.len() <= TASK_BYTES_MAX).then_some(framed)
+}
