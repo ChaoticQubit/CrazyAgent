@@ -4,7 +4,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -50,11 +50,61 @@ const SESSION: &str = "ide.session";
 
 type Token = [u8; TOKEN_BYTES];
 
+/// How often one launch may ask for something: so many at once, and one more after each time.
+#[derive(Clone, Copy)]
+struct Limit {
+    most: u32,
+    back: Duration,
+}
+
+/// Each message can be a paid turn of the agent.
+const MESSAGES: Limit = Limit {
+    most: 10,
+    back: Duration::from_secs(30),
+};
+const LISTS: Limit = Limit {
+    most: 30,
+    back: Duration::from_secs(1),
+};
+
+/// What is left of a limit. `since` is when the last one came back, or when it was full.
+struct Allowance {
+    limit: Limit,
+    left: u32,
+    since: Instant,
+}
+
+impl Allowance {
+    fn full(limit: Limit, now: Instant) -> Self {
+        assert!(limit.most > 0 && !limit.back.is_zero());
+        Self {
+            limit,
+            left: limit.most,
+            since: now,
+        }
+    }
+
+    /// Takes one, if one is left at this time.
+    fn take(&mut self, now: Instant) -> bool {
+        while self.left < self.limit.most && now >= self.since + self.limit.back {
+            self.since += self.limit.back;
+            self.left += 1;
+        }
+        if self.left == self.limit.most {
+            self.since = now;
+        }
+        let one = self.left > 0;
+        self.left -= u32::from(one);
+        one
+    }
+}
+
 /// The host's agents, as far as the bridge reaches them.
 pub trait Agents: Send + Sync {
     /// Every agent of a project. Output: the agents or a fixed code.
     fn listed(&self, project: &str) -> Result<Vec<Agent>, String>;
-    /// Types a message to a running agent. Output: nothing or a fixed code.
+    /// Gives a running agent a message, on a terminal or not, and waits until it is in.
+    /// Output: nothing or a fixed code.
     fn sent(&self, id: &str, text: String) -> Result<(), String>;
 }
 
@@ -81,7 +131,7 @@ impl Agents for AgentCaps {
     }
 
     fn sent(&self, id: &str, text: String) -> Result<(), String> {
-        self.send(CALLER, id.to_owned(), text).map_err(code)
+        self.message_from_editor(id, text).map_err(code)
     }
 }
 
@@ -99,6 +149,13 @@ struct Served {
     capability: PathBuf,
     agents: Arc<dyn Agents>,
     grant: Mutex<Grant>,
+    messages: Mutex<Allowance>,
+    lists: Mutex<Allowance>,
+    /// Held while a message goes in, so two never mix in one terminal.
+    sending: Mutex<()>,
+    /// Whether the editor holds unsaved files, as its own side last said. It decides only
+    /// what the owner is asked before the editor closes.
+    unsaved: Mutex<Option<bool>>,
 }
 
 /// The editor's way to the host for one launch of one project: a socket in the server's temp
@@ -165,6 +222,10 @@ impl Bridge {
                 session: None,
                 ended: false,
             }),
+            messages: Mutex::new(Allowance::full(MESSAGES, Instant::now())),
+            lists: Mutex::new(Allowance::full(LISTS, Instant::now())),
+            sending: Mutex::default(),
+            unsaved: Mutex::default(),
         });
         let closed = Arc::new(AtomicBool::new(false));
         let thread = {
@@ -184,6 +245,11 @@ impl Bridge {
     /// The socket the extension connects to.
     pub fn socket(&self) -> &Path {
         &self.socket
+    }
+
+    /// Whether the editor says it holds unsaved files. Output: none while it has said nothing.
+    pub fn unsaved(&self) -> Option<bool> {
+        *locked(&self.served.unsaved)
     }
 
     /// The file the capability is read from, gone after its first use.
@@ -261,6 +327,12 @@ struct Message {
     text: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unsaved {
+    unsaved: bool,
+}
+
 const INVALID: &str = "ide_request_invalid";
 
 fn read<T: DeserializeOwned>(args: Value) -> Result<T, String> {
@@ -276,9 +348,13 @@ fn reply(answered: Result<Value, String>) -> Vec<u8> {
     reply.to_string().into_bytes()
 }
 
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Served {
-    fn grant(&self) -> std::sync::MutexGuard<'_, Grant> {
-        self.grant.lock().unwrap_or_else(PoisonError::into_inner)
+    fn grant(&self) -> MutexGuard<'_, Grant> {
+        locked(&self.grant)
     }
 
     fn exchange(&self, mut stream: UnixStream) {
@@ -330,9 +406,17 @@ impl Served {
         match call.name.as_str() {
             "ide.agents" => {
                 let Nothing {} = read(call.args)?;
+                if !locked(&self.lists).take(Instant::now()) {
+                    return Err("ide_lists_too_many".to_owned());
+                }
                 self.listed()
             }
             "ide.agent_message" => self.message(read(call.args)?),
+            "ide.unsaved" => {
+                let Unsaved { unsaved } = read(call.args)?;
+                *locked(&self.unsaved) = Some(unsaved);
+                Ok(Value::Null)
+            }
             _ => Err(INVALID.to_owned()),
         }
     }
@@ -371,10 +455,15 @@ impl Served {
         }
     }
 
-    /// The launch project's agents, newest first, each with its worktree while it has one.
+    /// The launch project's agents, those not ended first and the newest first within each,
+    /// each with its worktree while it has one.
     fn listed(&self) -> Result<Value, String> {
         let mut agents = self.agents.listed(&self.project)?;
-        agents.sort_by_key(|agent| std::cmp::Reverse(agent.started_ms));
+        let open = |agent: &Agent| ["running", "stopped"].contains(&agent.state.as_str());
+        agents.sort_by_key(|agent| {
+            let running = agent.state == "running";
+            std::cmp::Reverse((running, open(agent), agent.started_ms))
+        });
         agents.truncate(LISTED_MAX);
         let worktrees = self
             .root
@@ -407,6 +496,10 @@ impl Served {
     fn message(&self, message: Message) -> Result<Value, String> {
         let Message { agent, text } = message;
         let framed = framed(&text).ok_or("ide_message_invalid")?;
+        if !locked(&self.messages).take(Instant::now()) {
+            return Err("ide_messages_too_many".to_owned());
+        }
+        let _one = locked(&self.sending);
         let listed = self.agents.listed(&self.project)?;
         if !listed.iter().any(|one| one.id == agent) {
             return Err("ide_agent_unknown".to_owned());

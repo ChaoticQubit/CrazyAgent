@@ -33,42 +33,47 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.holdSettings = holdSettings;
+exports.keepSettings = keepSettings;
 const node_fs_1 = require("node:fs");
 const node_util_1 = require("node:util");
 const vscode = __importStar(require("vscode"));
 const LOCKED_FILE = "CRAZYAGENT_IDE_LOCKED_FILE";
 const BYTES_MAX = 64 * 1024;
-function lockedIn(file) {
-    if (!file)
-        return [];
+function namedIn(file) {
+    const none = new Map();
+    if (file === undefined || file === "")
+        return none;
     try {
         if ((0, node_fs_1.statSync)(file).size > BYTES_MAX)
-            return [];
-        const read = JSON.parse((0, node_fs_1.readFileSync)(file, "utf8"));
-        return typeof read === "object" && read !== null && !Array.isArray(read) ? Object.entries(read) : [];
+            return none;
+        const named = JSON.parse((0, node_fs_1.readFileSync)(file, "utf8"));
+        if (named === null || typeof named !== "object" || Array.isArray(named))
+            return none;
+        return new Map(Object.entries(named));
     }
     catch {
-        return [];
+        return none;
     }
 }
-function holdSettings(env) {
-    const locked = lockedIn(env[LOCKED_FILE]);
-    if (locked.length === 0)
+function restore(key, value) {
+    const settings = vscode.workspace.getConfiguration();
+    const set = settings.inspect(key);
+    const holds = set?.globalValue === undefined ? settings.get(key) : set.globalValue;
+    if ((0, node_util_1.isDeepStrictEqual)(holds, value))
+        return;
+    settings.update(key, value, vscode.ConfigurationTarget.Global).then(undefined, () => undefined);
+}
+function keepSettings(env) {
+    const named = namedIn(env[LOCKED_FILE]);
+    named.forEach((value, key) => restore(key, value));
+    if (named.size === 0)
         return [];
-    const apply = () => {
-        const config = vscode.workspace.getConfiguration();
-        for (const [key, value] of locked) {
-            const own = config.inspect(key)?.globalValue;
-            if ((0, node_util_1.isDeepStrictEqual)(own === undefined ? config.get(key) : own, value))
-                continue;
-            void config.update(key, value, vscode.ConfigurationTarget.Global).then(undefined, () => undefined);
-        }
-    };
-    apply();
-    const changed = vscode.workspace.onDidChangeConfiguration((event) => {
-        if (locked.some(([key]) => event.affectsConfiguration(key)))
-            apply();
-    });
-    return [changed];
+    return [
+        vscode.workspace.onDidChangeConfiguration((change) => {
+            named.forEach((value, key) => {
+                if (change.affectsConfiguration(key))
+                    restore(key, value);
+            });
+        }),
+    ];
 }

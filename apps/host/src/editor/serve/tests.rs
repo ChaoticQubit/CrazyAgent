@@ -192,10 +192,10 @@ fn the_owner_opens_touches_and_stops_a_projects_editor() {
         json!(folder.join("crazyagent.code-workspace"))
     );
     assert_eq!(opened.as_object().unwrap().len(), 4);
-    assert_eq!(rig.ask("touch"), json!({"running": true}));
+    assert_eq!(rig.ask("touch"), json!({"running": true, "unsaved": null}));
     assert_eq!(rig.ask("state")["running"], json!(true));
     assert_eq!(rig.ask("stop"), json!({"running": false}));
-    assert_eq!(rig.ask("touch"), json!({"running": false}));
+    assert_eq!(rig.ask("touch")["running"], false);
     assert!(!folder.join("token").exists());
 }
 
@@ -237,7 +237,7 @@ fn a_save_during_a_start_answers_at_once_and_the_editor_comes_up_at_the_new_leve
         assert!(second, "the start went on at the old level");
         assert!(opened["address"].is_string(), "{opened}");
     });
-    assert_eq!(rig.ask("touch"), json!({"running": true}));
+    assert_eq!(rig.ask("touch")["running"], true);
 }
 
 #[test]
@@ -398,7 +398,7 @@ fn a_stop_right_after_an_open_leaves_no_server_and_says_why() {
         assert_eq!(stopped, Some(json!({"running": false})));
     });
     assert_eq!(rig.ask("progress"), json!({"refused": "editor_stopped"}));
-    assert_eq!(rig.ask("touch"), json!({"running": false}));
+    assert_eq!(rig.ask("touch")["running"], false);
     assert!(!rig.folder().join("token").exists());
 }
 
@@ -419,6 +419,6 @@ fn a_project_removed_during_a_start_leaves_no_server() {
     assert!(removed["output"].is_boolean(), "{removed}");
     let ended = rig.followed();
     fs::remove_file(hold).unwrap();
-    assert_eq!(ended, json!({"refused": "editor_project_unreadable"}));
+    assert_eq!(ended, json!({"refused": "project_unknown"}));
     assert!(!rig.folder().join("token").exists());
 }

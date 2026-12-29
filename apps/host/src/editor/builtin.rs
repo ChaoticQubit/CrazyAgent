@@ -30,7 +30,9 @@ const FILES: &[(&str, &[u8])] = shipped_files!(
     "out/panel.js",
     "out/session.js",
     "out/settings.js",
+    "out/unsaved.js",
     "out/wire.js",
+    "out/words.js",
     "themes/dark.json",
     "themes/light.json",
 );

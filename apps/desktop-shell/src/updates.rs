@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::editor_commands::before_end;
 use kernel_processes::host_root::host_data_root_from;
 use kernel_processes::update::read_channel;
 use serde_json::{Value, json};
@@ -246,10 +247,23 @@ impl Updates {
     /// build that still runs work.
     pub fn over<R: Runtime>(app: AppHandle<R>) -> Self {
         Self::new(Box::new(move |order, tracker| match order {
-            Order::Restart => app.request_restart(),
+            Order::Restart => {
+                let ending = app.clone();
+                before_end(&app, move |may| {
+                    if may {
+                        ending.request_restart();
+                    }
+                });
+            }
             Order::RestartEngine => {
-                let app = app.clone();
-                std::thread::spawn(move || engine::restarted(&app, &tracker));
+                let ending = app.clone();
+                before_end(&app, move |may| {
+                    if may {
+                        engine::restarted(&ending, &tracker);
+                    } else {
+                        tracker.stays();
+                    }
+                });
             }
             Order::StartEngine => {
                 let app = app.clone();

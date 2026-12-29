@@ -84,8 +84,8 @@ impl Policy {
 }
 
 /// Reads a project's policy and canonical folder from the host's records as they are when it
-/// is called. Output: none for a project that is gone or cannot be read.
-pub type Saved<'a> = &'a dyn Fn() -> Option<(Policy, PathBuf)>;
+/// is called. Output: a fixed code for a project that is gone or cannot be read.
+pub type Saved<'a> = &'a dyn Fn() -> Result<(Policy, PathBuf), &'static str>;
 
 /// What one editor is started from, all of it the host's own records.
 #[derive(Debug, Clone)]
@@ -322,7 +322,7 @@ impl Opening {
             Asked::Nothing => None,
             Asked::Stop => Some(self.servers.stop_code()),
             Asked::Reread => {
-                let same = saved().is_some_and(|(policy, root)| {
+                let same = saved().is_ok_and(|(policy, root)| {
                     root == launch.root && policy.binding() == launch.policy.binding()
                 });
                 (!same).then_some(CHANGED)
@@ -370,7 +370,7 @@ impl Opening {
         for _ in 0..CHANGES_MAX {
             let now = match self.asked() {
                 Asked::Stop => Err(self.servers.stop_code()),
-                Asked::Nothing | Asked::Reread => saved().ok_or("editor_project_unreadable"),
+                Asked::Nothing | Asked::Reread => saved(),
             };
             if let Ok((policy, root)) = &now {
                 (launch.policy, launch.root) = (*policy, root.clone());
@@ -533,7 +533,7 @@ impl Servers {
     pub fn begin(
         self: &Arc<Self>,
         launch: Launch,
-        saved: impl Fn() -> Option<(Policy, PathBuf)> + Send + 'static,
+        saved: impl Fn() -> Result<(Policy, PathBuf), &'static str> + Send + 'static,
     ) -> Result<Answer, &'static str> {
         let (folder, slot) = self.place(&launch.project)?;
         if self.is_closed() {
@@ -617,6 +617,15 @@ impl Servers {
                 }
                 self.end(project, &slot, stage).map(|()| false)
             }
+        }
+    }
+
+    /// Whether a project's running editor says it holds unsaved files. Output: none when no
+    /// editor runs or it has said nothing.
+    pub fn unsaved(&self, project: &str) -> Option<bool> {
+        match &*locked(&self.known(project)?.stage) {
+            Stage::Running(running) => running.bridge.as_ref()?.unsaved(),
+            _ => None,
         }
     }
 

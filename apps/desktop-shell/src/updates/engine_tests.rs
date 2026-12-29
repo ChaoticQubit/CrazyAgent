@@ -119,3 +119,14 @@ fn an_engine_that_came_back_by_itself_is_told_as_running() {
     assert_eq!(told(&updates, CONNECTED), CONNECTED);
     assert_eq!(told(&updates, "host_silent"), "host_silent");
 }
+
+#[test]
+fn an_owner_who_keeps_the_engine_to_save_files_sees_it_run_and_can_press_again() {
+    let (updates, orders) = recording();
+    press(&updates);
+    updates.tracker.stays();
+    assert_eq!(updates.link(of(CONNECTED)), of(CONNECTED));
+    assert_eq!(failure(&updates), Value::Null);
+    assert_eq!(press(&updates), json!({ "ok": null }));
+    assert_eq!(orders.lock().unwrap().len(), 2);
+}

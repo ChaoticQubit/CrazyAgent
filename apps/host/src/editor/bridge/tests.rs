@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use super::*;
 
+mod real;
+
 /// The agents of two projects, and what was sent to any of them.
 #[derive(Default)]
 struct StandIn {
@@ -19,7 +21,7 @@ fn agent(id: &str, project: &str, task: &str, started_ms: u64) -> Agent {
         project: project.into(),
         harness: "claude".into(),
         task: task.into(),
-        state: "working".into(),
+        state: "running".into(),
         branch: String::new(),
         base: String::new(),
         target: String::new(),
@@ -55,6 +57,17 @@ struct Place {
     bridge: Bridge,
 }
 
+/// A bridge of project `p1` over other agents, with the folder it is in.
+fn over(agents: Arc<dyn Agents>) -> (tempfile::TempDir, Bridge) {
+    let held = tempfile::Builder::new()
+        .prefix("ca-br-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let top = std::fs::canonicalize(held.path()).unwrap();
+    let bridge = Bridge::open(&top, &top, "p1", &top, agents).unwrap();
+    (held, bridge)
+}
+
 fn place() -> Place {
     let held = tempfile::Builder::new()
         .prefix("ca-br-")
@@ -81,35 +94,49 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// Sends one frame as it is under a token. Output: the reply, or null when none came.
+fn raw(bridge: &Bridge, token: &[u8], frame: &[u8]) -> Value {
+    let mut stream = kernel_processes::spawn_gate::connect_unix_std(bridge.socket()).unwrap();
+    let mut sent = b"CAI1\0".to_vec();
+    sent.extend_from_slice(token);
+    sent.extend_from_slice(frame);
+    let _ = stream.write_all(&sent);
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).unwrap();
+    reply
+        .get(4..)
+        .map_or(Value::Null, |body| serde_json::from_slice(body).unwrap())
+}
+
+fn ask(bridge: &Bridge, token: &[u8], name: &str, args: Value) -> Value {
+    let body = serde_json::to_vec(&json!({"name": name, "args": args})).unwrap();
+    let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+    frame.extend(body);
+    raw(bridge, token, &frame)
+}
+
+/// Trades a bridge's capability for its session. Output: the session's token.
+fn session(bridge: &Bridge) -> Vec<u8> {
+    let capability = hex(&std::fs::read_to_string(bridge.capability()).unwrap());
+    let reply = ask(bridge, &capability, "ide.session", json!({}));
+    hex(reply["data"]["token"].as_str().expect("a session token"))
+}
+
 impl Place {
     fn capability(&self) -> Vec<u8> {
         hex(&std::fs::read_to_string(self.bridge.capability()).unwrap())
     }
 
     fn raw(&self, token: &[u8], frame: &[u8]) -> Value {
-        let mut stream =
-            kernel_processes::spawn_gate::connect_unix_std(self.bridge.socket()).unwrap();
-        let mut sent = b"CAI1\0".to_vec();
-        sent.extend_from_slice(token);
-        sent.extend_from_slice(frame);
-        let _ = stream.write_all(&sent);
-        let mut reply = Vec::new();
-        stream.read_to_end(&mut reply).unwrap();
-        reply
-            .get(4..)
-            .map_or(Value::Null, |body| serde_json::from_slice(body).unwrap())
+        raw(&self.bridge, token, frame)
     }
 
     fn ask(&self, token: &[u8], name: &str, args: Value) -> Value {
-        let body = serde_json::to_vec(&json!({"name": name, "args": args})).unwrap();
-        let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
-        frame.extend(body);
-        self.raw(token, &frame)
+        ask(&self.bridge, token, name, args)
     }
 
     fn session(&self) -> Vec<u8> {
-        let reply = self.ask(&self.capability(), "ide.session", json!({}));
-        hex(reply["data"]["token"].as_str().expect("a session token"))
+        session(&self.bridge)
     }
 }
 
@@ -161,9 +188,9 @@ fn the_agents_listed_are_the_launch_projects_newest_first() {
     assert_eq!(
         reply["data"],
         json!([
-            {"id": "a2", "name": "Write docs", "harness": "claude", "state": "working",
+            {"id": "a2", "name": "Write docs", "harness": "claude", "state": "running",
              "terminal": true, "worktree": null},
-            {"id": "a1", "name": "Fix the parser", "harness": "claude", "state": "working",
+            {"id": "a1", "name": "Fix the parser", "harness": "claude", "state": "running",
              "terminal": true, "worktree": worktree},
         ])
     );
@@ -259,16 +286,9 @@ impl Agents for Huge {
 
 #[test]
 fn a_reply_past_one_frame_is_refused_and_not_sent() {
-    let mut place = place();
-    let (folder, tmp) = (
-        place.root.with_file_name("folder"),
-        place.root.with_file_name("tmp"),
-    );
-    drop(place.bridge);
-    place.bridge = Bridge::open(&folder, &tmp, "p1", &place.root, Arc::new(Huge)).unwrap();
-    let session = place.session();
+    let (_held, bridge) = over(Arc::new(Huge));
     assert_eq!(
-        place.ask(&session, "ide.agents", json!({})),
+        ask(&bridge, &session(&bridge), "ide.agents", json!({})),
         refused("ide_reply_too_large")
     );
 }
@@ -283,4 +303,97 @@ fn a_dropped_bridge_leaves_no_socket_and_no_capability() {
     assert!(socket.exists() && capability.exists());
     drop(place.bridge);
     assert!(!socket.exists() && !capability.exists());
+}
+
+#[test]
+fn messages_and_lists_are_limited_for_one_launch() {
+    let place = place();
+    let session = place.session();
+    let message = json!({"agent": "a1", "text": "hello"});
+    let asked = |name: &str, args: &Value, times: u32| -> Vec<Value> {
+        (0..times)
+            .map(|_| place.ask(&session, name, args.clone()))
+            .collect()
+    };
+    let replies = asked("ide.agent_message", &message, MESSAGES.most + 1);
+    let (refusal, sent) = replies.split_last().unwrap();
+    assert!(sent.iter().all(|reply| reply["kind"] == "ok"), "{sent:?}");
+    assert_eq!(*refusal, refused("ide_messages_too_many"));
+    assert_eq!(place.agents.sent.lock().unwrap().len(), sent.len());
+    let replies = asked("ide.agents", &json!({}), LISTS.most * 3);
+    assert_eq!(replies[0]["kind"], "ok");
+    assert!(replies.contains(&refused("ide_lists_too_many")));
+}
+
+#[test]
+fn a_limit_gives_one_back_at_a_time_and_never_more_than_its_most() {
+    let limit = Limit {
+        most: 2,
+        back: Duration::from_secs(30),
+    };
+    let start = Instant::now();
+    let at = |seconds: u64| start + Duration::from_secs(seconds);
+    let mut left = Allowance::full(limit, start);
+    let mut taken = |seconds: u64| left.take(at(seconds));
+    assert!(taken(0) && taken(0) && !taken(0));
+    assert!(!taken(29));
+    assert!(taken(30) && !taken(59));
+    assert!(taken(60));
+    assert!(taken(600) && taken(600) && !taken(600));
+}
+
+/// One running agent that began long ago, and more ended ones than a reply lists.
+struct Many;
+
+impl Agents for Many {
+    fn listed(&self, project: &str) -> Result<Vec<Agent>, String> {
+        let ended = (0..LISTED_MAX as u64 + 5).map(|at| {
+            let mut one = agent(&format!("e{at}"), project, "ended", 100 + at);
+            one.state = "finished".into();
+            one
+        });
+        let mut stopped = agent("s1", project, "stopped", 50);
+        stopped.state = "stopped".into();
+        Ok(ended
+            .chain([agent("a1", project, "long", 1), stopped])
+            .collect())
+    }
+
+    fn sent(&self, _: &str, _: String) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_long_running_agent_stays_in_a_list_that_is_cut() {
+    let place = over(Arc::new(Many));
+    let reply = ask(&place.1, &session(&place.1), "ide.agents", json!({}));
+    let rows = reply["data"].as_array().unwrap();
+    assert_eq!(rows.len(), LISTED_MAX);
+    let ids: Vec<&str> = rows.iter().map(|row| row["id"].as_str().unwrap()).collect();
+    assert_eq!(ids[..2], ["a1", "s1"]);
+    assert_eq!(ids[2], format!("e{}", LISTED_MAX + 4));
+}
+
+#[test]
+fn whether_files_are_unsaved_is_unknown_until_the_editor_says_it() {
+    let place = place();
+    let session = place.session();
+    assert_eq!(place.bridge.unsaved(), None);
+    for unsaved in [true, false] {
+        let reply = place.ask(&session, "ide.unsaved", json!({"unsaved": unsaved}));
+        assert_eq!(reply["kind"], "ok", "{reply}");
+        assert_eq!(place.bridge.unsaved(), Some(unsaved));
+    }
+    for args in [
+        json!({}),
+        json!({"unsaved": "no"}),
+        json!({"unsaved": true, "why": "x"}),
+    ] {
+        assert_eq!(
+            place.ask(&session, "ide.unsaved", args),
+            refused("ide_request_invalid")
+        );
+    }
+    assert_eq!(place.bridge.unsaved(), Some(false));
 }

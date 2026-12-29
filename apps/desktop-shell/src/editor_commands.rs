@@ -1,12 +1,11 @@
 //! The page's commands for the project editor. The page names a project and where its box is;
 //! the address, the token and the host's file paths stay in the shell.
 
-#[cfg(target_os = "macos")]
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use host_client::session::{Lost, Phase, Session, State as Link};
 use serde_json::{Map, Value, json};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, Runtime, State};
 use zeroize::Zeroizing;
 
 /// The plugin the editor's host session is opened as.
@@ -18,13 +17,10 @@ const PROJECT_BYTES_MAX: usize = 128;
 /// The fields of the host's state reply the page is given.
 const SHOWN: [&str; 6] = ["state", "bytes", "total", "version", "code", "running"];
 
-/// Whether a text has the shape of a fixed code or state word.
+/// Whether a text of the host is a plain code or state word, which may be handed on.
 fn word(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= CODE_BYTES_MAX
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    let allowed = |each| matches!(each, 'a'..='z' | '0'..='9' | '_');
+    (1..=CODE_BYTES_MAX).contains(&text.len()) && text.chars().all(allowed)
 }
 
 /// The host's refusal in a reply, if it has one.
@@ -76,20 +72,24 @@ fn named(project: &str) -> Result<&str, String> {
 }
 
 /// What the page's editor commands share: a host session of their own, so that a question
-/// about a start marks no other call's host silent, and the one kept view.
+/// about a start marks no other call's host silent, and the kept views.
 pub struct Editor {
     host: Session,
     #[cfg(target_os = "macos")]
-    views: Mutex<view::Views>,
+    keeper: keeper::Keeper<view::Shell>,
+    ending: AtomicBool,
 }
 
 impl Editor {
     /// The commands over a host session that nothing else uses.
-    pub fn new(host: Session) -> Self {
+    pub fn new(app: &AppHandle, host: Session) -> Self {
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
         Self {
             host,
             #[cfg(target_os = "macos")]
-            views: Mutex::default(),
+            keeper: keeper::Keeper::new(view::Shell(app.clone())),
+            ending: AtomicBool::new(false),
         }
     }
 
@@ -116,19 +116,18 @@ pub enum Action {
     State,
     /// Downloads the build unless it is there.
     Fetch,
-    /// Says the shown editor is in use.
-    Touch,
+    /// Closes the project's editor, after asking when files may be unsaved.
+    Close,
 }
 
-/// Where the build stands, a fetch of it, or the news that the editor is in use. Output: the
-/// host's reply without any address or path.
+/// Where the build stands, a fetch of it, or the end of the project's editor. Output: the
+/// host's reply without any address or path; `running` stays true when the owner keeps it.
 ///
 /// # Errors
 ///
 /// A fixed `editor_*` code, or the code of the lost host.
 #[tauri::command]
 pub async fn editor_ask(
-    app: AppHandle,
     editor: State<'_, Editor>,
     action: Action,
     project: String,
@@ -140,20 +139,13 @@ pub async fn editor_ask(
     let (phase, body) = match action {
         Action::State => (Phase::Render, json!({ "do": "state", "project": project })),
         Action::Fetch => (Phase::Act, json!({ "do": "fetch" })),
-        Action::Touch => (Phase::Render, json!({ "do": "touch", "project": project })),
+        #[cfg(target_os = "macos")]
+        Action::Close => return public(editor.close(project).await?),
+        #[cfg(not(target_os = "macos"))]
+        Action::Close => return Err("editor_platform_unqualified".to_owned()),
     };
-    let reply = editor
-        .ask(phase, body)
-        .await
-        .map_err(|lost| lost.code().to_owned())?;
-    let shown = public(reply)?;
-    #[cfg(target_os = "macos")]
-    if matches!(action, Action::Touch) && shown["running"] != true {
-        editor.drop_view(&app, project);
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
-    Ok(shown)
+    let reply = editor.ask(phase, body).await;
+    public(reply.map_err(|lost| lost.code().to_owned())?)
 }
 
 /// Opens a project's editor in a hidden view, or keeps the one already open for it.
@@ -162,42 +154,38 @@ pub async fn editor_ask(
 ///
 /// A fixed `editor_*` code, or the code of the lost host.
 #[tauri::command]
-pub async fn editor_open(
-    app: AppHandle,
-    editor: State<'_, Editor>,
-    project: String,
-) -> Result<(), String> {
+pub async fn editor_open(editor: State<'_, Editor>, project: String) -> Result<(), String> {
     let project = named(&project)?;
     #[cfg(target_os = "macos")]
-    return editor.open(&app, project).await;
+    return editor.open(project).await;
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, editor, project);
+        let _ = (editor, project);
         Err("editor_platform_unqualified".to_owned())
     }
 }
 
 /// Puts the editor over its box, or hides it while something covers the box. Inputs: the
-/// project, the box in page pixels, the page's `innerHeight` and whether it is covered.
+/// project, the box in page pixels, the page's `innerHeight` and whether it is covered. Output:
+/// true once after the editor ended by itself, when text that was not saved may be gone.
 ///
 /// # Errors
 ///
-/// `editor_view_missing` when no editor of the project is open, `editor_rect_invalid` or
-/// `editor_view_failed`.
+/// `editor_view_missing` when no editor of the project is open or the owner left its tab,
+/// `editor_view_crashed`, `editor_rect_invalid` or `editor_view_failed`.
 #[tauri::command]
 pub async fn editor_place(
-    app: AppHandle,
     editor: State<'_, Editor>,
     project: String,
     rect: [f64; 4],
     viewport: f64,
     covered: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
-    return editor.place(&app, &project, rect, viewport, covered);
+    return Ok(editor.keeper.place(&project, rect, viewport, covered)?);
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (app, editor, project, rect, viewport, covered);
+        let _ = (editor, project, rect, viewport, covered);
         Err("editor_platform_unqualified".to_owned())
     }
 }
@@ -208,21 +196,91 @@ pub async fn editor_place(
 ///
 /// None.
 #[tauri::command]
-pub async fn editor_leave(app: AppHandle, editor: State<'_, Editor>) -> Result<(), String> {
-    editor.leave(&app);
+pub async fn editor_leave(editor: State<'_, Editor>) -> Result<(), String> {
+    editor.leave();
     Ok(())
 }
 
 impl Editor {
-    /// Hides the editor and forgets that any project's was wanted.
-    pub fn leave(&self, app: &AppHandle) {
+    /// Hides the editor, kept loaded, and lets no late start show it.
+    pub fn leave(&self) {
         #[cfg(target_os = "macos")]
-        self.hide(app);
+        self.keeper.leave();
+    }
+
+    /// Whether no editor is loaded, so that the app may end with no question. It never waits.
+    pub fn none_loaded(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.keeper.loaded().is_some_and(|each| each.is_empty());
         #[cfg(not(target_os = "macos"))]
-        let _ = app;
+        true
+    }
+
+    /// Whether every editor may close, asking the owner about unsaved files. While one such
+    /// question is open, a second one is answered with no.
+    fn may_all_end(&self) -> bool {
+        if self.none_loaded() {
+            return true;
+        }
+        if self.ending.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        let may = self.may_all_close();
+        #[cfg(not(target_os = "macos"))]
+        let may = true;
+        self.ending.store(false, Ordering::Release);
+        may
     }
 }
 
+/// Runs `then` on a thread of its own with whether every editor may close, which the owner is
+/// asked when one holds unsaved files or cannot say. Inputs: the app and what follows.
+pub fn before_end<R: Runtime>(app: &AppHandle<R>, then: impl FnOnce(bool) + Send + 'static) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let may = app
+            .try_state::<Editor>()
+            .is_none_or(|editor| editor.may_all_end());
+        then(may);
+    });
+}
+
+/// Starts what runs beside the editors for as long as the app does: their servers are kept
+/// from idling, and a quit asks about unsaved files. Call it on the main thread.
+#[cfg(target_os = "macos")]
+pub fn follow(app: &AppHandle) {
+    let kept = app.clone();
+    tauri::async_runtime::spawn(async move { kept.state::<Editor>().keep().await });
+    let quitting = app.clone();
+    let held = native_terminal::quit::hold(move || {
+        let now = quitting.state::<Editor>().none_loaded();
+        if !now {
+            let app = quitting.clone();
+            before_end(&quitting, move |may| {
+                let _ = app.run_on_main_thread(move || native_terminal::quit::answer(may));
+            });
+        }
+        now
+    });
+    if let Err(code) = held {
+        eprintln!("{code}");
+    }
+}
+
+/// Notes that the web process of a view ended. Input: the view's label.
+#[cfg(target_os = "macos")]
+pub fn view_ended(app: &AppHandle, label: &str) {
+    let (app, label) = (app.clone(), label.to_owned());
+    tauri::async_runtime::spawn(async move {
+        if let Some(editor) = app.try_state::<Editor>() {
+            editor.keeper.ended(&label);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+mod keeper;
 #[cfg(target_os = "macos")]
 mod view;
 

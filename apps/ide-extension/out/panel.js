@@ -39,7 +39,7 @@ const vscode = __importStar(require("vscode"));
 const CHARS_MAX = 80;
 const HIDDEN = /[\p{Cc}\p{Cf}\u{2028}\u{2029}]+/gu;
 function plain(text) {
-    const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").trim();
+    const line = text.replace(HIDDEN, " ").replace(/\s+/g, " ").replaceAll("](", "] (").trim();
     return [...line].slice(0, CHARS_MAX).join("");
 }
 function item(node) {

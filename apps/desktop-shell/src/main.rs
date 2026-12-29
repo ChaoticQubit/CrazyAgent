@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::Value;
 use tauri::http::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use tauri::http::{HeaderValue, Request, Response};
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use host_client::feed::Feed;
 use host_client::session::{Phase, Session, Timing};
@@ -173,7 +173,7 @@ fn secure(_request: Request<Vec<u8>>, response: &mut Response<Cow<'static, [u8]>
 /// the reason through the status command.
 /// Output: the process exit code.
 fn main() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             shell_status,
@@ -211,7 +211,7 @@ fn main() {
                     forget_pages(app.clone());
                     tauri::async_runtime::spawn(async move {
                         if let Some(editor) = app.try_state::<editor_commands::Editor>() {
-                            editor.leave(&app);
+                            editor.leave();
                         }
                     });
                 }
@@ -227,10 +227,12 @@ fn main() {
             if matches!(link, link::Link::Failed(_)) {
                 updates::offer_without_host(app.handle().clone());
             }
-            app.manage(editor_commands::Editor::new(session_over(
-                &link,
-                Arc::clone(&host),
-            )));
+            app.manage(editor_commands::Editor::new(
+                app.handle(),
+                session_over(&link, Arc::clone(&host)),
+            ));
+            #[cfg(target_os = "macos")]
+            editor_commands::follow(app.handle());
             app.manage(session_over(&link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());
@@ -245,10 +247,31 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.get_webview("main").ok_or("page_missing")?.set_focus()?;
             Ok(())
-        })
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(|view| {
+        editor_commands::view_ended(view.app_handle(), view.label());
+    });
+    let app = builder
         .build(tauri::generate_context!())
         .expect("the shell builds");
     app.run(|handle, event| {
+        if let RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } = &event
+            && label == "main"
+            && !handle.state::<editor_commands::Editor>().none_loaded()
+        {
+            api.prevent_close();
+            let app = handle.clone();
+            editor_commands::before_end(handle, move |may| {
+                if may {
+                    app.exit(0);
+                }
+            });
+        }
         if !matches!(event, RunEvent::Exit) {
             return;
         }

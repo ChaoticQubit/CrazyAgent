@@ -5,36 +5,42 @@ import * as vscode from "vscode";
 const LOCKED_FILE = "CRAZYAGENT_IDE_LOCKED_FILE";
 const BYTES_MAX = 64 * 1024;
 
-function lockedIn(file: string | undefined): [string, unknown][] {
-  if (!file) return [];
+/** The settings the host's file names, none when it is absent, too large or no object. */
+function namedIn(file: string | undefined): Map<string, unknown> {
+  const none = new Map<string, unknown>();
+  if (file === undefined || file === "") return none;
   try {
-    if (statSync(file).size > BYTES_MAX) return [];
-    const read: unknown = JSON.parse(readFileSync(file, "utf8"));
-    return typeof read === "object" && read !== null && !Array.isArray(read) ? Object.entries(read) : [];
+    if (statSync(file).size > BYTES_MAX) return none;
+    const named: unknown = JSON.parse(readFileSync(file, "utf8"));
+    if (named === null || typeof named !== "object" || Array.isArray(named)) return none;
+    return new Map(Object.entries(named));
   } catch {
-    return [];
+    return none;
   }
 }
 
+/** Writes one setting into the owner's own when what holds there is something else. */
+function restore(key: string, value: unknown): void {
+  const settings = vscode.workspace.getConfiguration();
+  const set = settings.inspect(key);
+  const holds = set?.globalValue === undefined ? settings.get(key) : set.globalValue;
+  if (isDeepStrictEqual(holds, value)) return;
+  settings.update(key, value, vscode.ConfigurationTarget.Global).then(undefined, () => undefined);
+}
+
 /**
- * Holds the host's locked settings against the owner's own: the ones only those settings
- * apply are written back at start and on every change. Input: the editor's environment.
- * Output: what to dispose.
+ * Keeps the settings the host locks as the host wrote them: a change of one is undone, at the
+ * start and later. Input: the editor's environment. Output: what to dispose.
  */
-export function holdSettings(env: Record<string, string | undefined>): vscode.Disposable[] {
-  const locked = lockedIn(env[LOCKED_FILE]);
-  if (locked.length === 0) return [];
-  const apply = (): void => {
-    const config = vscode.workspace.getConfiguration();
-    for (const [key, value] of locked) {
-      const own = config.inspect(key)?.globalValue;
-      if (isDeepStrictEqual(own === undefined ? config.get(key) : own, value)) continue;
-      void config.update(key, value, vscode.ConfigurationTarget.Global).then(undefined, () => undefined);
-    }
-  };
-  apply();
-  const changed = vscode.workspace.onDidChangeConfiguration((event) => {
-    if (locked.some(([key]) => event.affectsConfiguration(key))) apply();
-  });
-  return [changed];
+export function keepSettings(env: Record<string, string | undefined>): vscode.Disposable[] {
+  const named = namedIn(env[LOCKED_FILE]);
+  named.forEach((value, key) => restore(key, value));
+  if (named.size === 0) return [];
+  return [
+    vscode.workspace.onDidChangeConfiguration((change) => {
+      named.forEach((value, key) => {
+        if (change.affectsConfiguration(key)) restore(key, value);
+      });
+    }),
+  ];
 }

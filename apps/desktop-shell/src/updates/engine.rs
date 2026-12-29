@@ -63,6 +63,11 @@ impl Tracker {
         state.changes += 1;
     }
 
+    /// The owner kept the engine to save files first, so it is as it was before the press.
+    pub(super) fn stays(&self) {
+        self.move_engine(Engine::Settled);
+    }
+
     /// The old engine serves on, which the Updates page tells. Input: the code of why.
     fn kept(&self, code: String) {
         let mut state = self.lock();

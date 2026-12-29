@@ -142,7 +142,7 @@ impl Place {
 
 /// Opens an editor whose records say what its launch says.
 fn open(servers: &Arc<Servers>, launch: &Launch) -> Result<Info, &'static str> {
-    servers.open(launch, &|| Some((launch.policy, launch.root.clone())))
+    servers.open(launch, &|| Ok((launch.policy, launch.root.clone())))
 }
 
 /// Ends a process a failed row would leave.
@@ -314,14 +314,14 @@ fn an_open_starts_at_the_level_saved_once_it_holds_the_project() {
     let held = Cell::new(false);
     let opened = servers.open(&place.launch, &|| {
         held.set(servers.running() == ["p1"]);
-        Some((lowered, root.clone()))
+        Ok((lowered, root.clone()))
     });
     assert!(opened.is_ok());
     assert_eq!(place.data("level"), "sandboxed");
     assert!(held.get(), "the level was read before the project was held");
     assert_eq!(
-        servers.open(&place.launch, &|| None),
-        Err("editor_project_unreadable")
+        servers.open(&place.launch, &|| Err("project_unknown")),
+        Err("project_unknown")
     );
     assert!(servers.running().is_empty());
 }
@@ -370,7 +370,7 @@ fn a_removed_project_or_another_folder_stops_the_editor() {
 /// Asks for a launch's editor without waiting for it. Inputs: the editors and the launch.
 fn begin(servers: &Arc<Servers>, launch: &Launch) -> Result<Answer, &'static str> {
     let (policy, root) = (launch.policy, launch.root.clone());
-    servers.begin(launch.clone(), move || Some((policy, root.clone())))
+    servers.begin(launch.clone(), move || Ok((policy, root.clone())))
 }
 
 /// Waits until a start has ended with a running editor, and names its refusal otherwise.

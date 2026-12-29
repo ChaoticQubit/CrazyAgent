@@ -167,7 +167,7 @@ fn no_command_takes_a_type_that_stops_working_beside_an_editor() {
 fn the_editor_loads_only_its_server_and_its_webview_hosts() {
     let server = url("http://127.0.0.1:41000/?workspace=x");
     let host = "0".repeat(51) + "v";
-    let allowed = |next: &str| navigation_allowed(&url(next), &server, 41001);
+    let allowed = |next: &str| may_load(&url(next), &server, 41001);
     assert!(allowed("http://127.0.0.1:41000/stable/out/x.js"));
     assert!(allowed(&format!(
         "http://{host}.localhost:41001/index.html"

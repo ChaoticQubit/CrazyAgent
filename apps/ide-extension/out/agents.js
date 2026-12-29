@@ -36,15 +36,18 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.agentsView = agentsView;
 const vscode = __importStar(require("vscode"));
 const panel_js_1 = require("./panel.js");
+const words_js_1 = require("./words.js");
 const POLL_MS = 5_000;
 const TEXT_BYTES_MAX = 16 * 1024;
 const UNREACHABLE = "CrazyAgent is not reachable.";
 const UNCONFIRMED = "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again.";
+const NOT_LISTED = "This agent's folder is not in the editor yet. Go to another tab of the project and come back to add it.";
+const shownName = (agent) => (0, panel_js_1.plain)(agent.name) || agent.id;
 function row(agent) {
-    const messaged = agent.state === "running" && agent.terminal;
+    const messaged = agent.state === "running";
     return {
         id: agent.id,
-        label: (0, panel_js_1.plain)(agent.name) || agent.id,
+        label: shownName(agent),
         detail: (0, panel_js_1.plain)(`${agent.harness}, ${agent.state}`),
         icon: new vscode.ThemeIcon(agent.state === "running" ? "sync" : "circle-outline"),
         menu: ["agent", messaged ? "message" : "", agent.worktree ? "worktree" : ""].filter(Boolean).join(" "),
@@ -65,7 +68,7 @@ async function list(call) {
         const reply = await call("ide.agents", {});
         if (reply.kind !== "ok" || !Array.isArray(reply.data)) {
             const code = reply.kind === "ok" ? "host_reply_unreadable" : reply.code;
-            return { nodes: [], message: `CrazyAgent could not list the agents (${(0, panel_js_1.plain)(code)}).` };
+            return { nodes: [], message: `The agents could not be listed. ${(0, words_js_1.refusal)(code)}` };
         }
         const agents = reply.data;
         return { nodes: grouped(agents), message: agents.length === 0 ? "No agents yet." : undefined };
@@ -74,42 +77,45 @@ async function list(call) {
         return { nodes: [], message: UNREACHABLE };
     }
 }
-function refusedText(value) {
-    if (value.trim() === "")
+function problem(text) {
+    if (text.trim().length === 0)
         return "Type a message.";
-    return Buffer.byteLength(value, "utf8") > TEXT_BYTES_MAX ? "The message is too long." : undefined;
+    if (Buffer.byteLength(text) > TEXT_BYTES_MAX)
+        return "The message is too long.";
+    return undefined;
 }
-async function message(call, node) {
-    const text = await vscode.window.showInputBox({
-        title: `Message ${node.label}`,
-        prompt: "Typed into the agent's terminal, marked as written in the editor.",
-        validateInput: refusedText,
-    });
-    if (text === undefined || refusedText(text) !== undefined)
-        return;
+async function delivered(call, agent, text) {
+    let answer;
     try {
-        const reply = await call("ide.agent_message", { agent: node.id, text });
-        if (reply.kind === "ok")
-            void vscode.window.showInformationMessage(`Sent to ${node.label}.`);
-        else
-            void vscode.window.showWarningMessage(`CrazyAgent did not send the message (${(0, panel_js_1.plain)(reply.code)}).`);
+        answer = await call("ide.agent_message", { agent: agent.id, text });
     }
     catch (error) {
-        const unsure = error.message === "host_unanswered";
-        void vscode.window.showWarningMessage(unsure ? UNCONFIRMED : UNREACHABLE);
+        return [false, error instanceof Error && error.message === "host_unanswered" ? UNCONFIRMED : UNREACHABLE];
     }
+    if (answer.kind === "ok")
+        return [true, `Sent to ${shownName(agent)}.`];
+    if (answer.code === "agents_message_unconfirmed")
+        return [false, UNCONFIRMED];
+    return [false, `Not sent. ${(0, words_js_1.refusal)(answer.code)}`];
 }
-async function reveal(node) {
-    const path = node.subject?.worktree;
-    if (!path)
+async function writeTo(call, agent) {
+    const written = await vscode.window.showInputBox({
+        title: `Message to ${shownName(agent)}`,
+        prompt: "The agent reads it as a comment from the editor, not as your own words.",
+        validateInput: problem,
+    });
+    if (written === undefined || problem(written))
         return;
-    const folder = vscode.Uri.file(path);
-    if (vscode.workspace.getWorkspaceFolder(folder)) {
-        await vscode.commands.executeCommand("revealInExplorer", folder);
-    }
-    else {
-        void vscode.window.showInformationMessage("This worktree is outside this workspace.");
-    }
+    const [went, line] = await delivered(call, agent, written);
+    const { showInformationMessage, showWarningMessage } = vscode.window;
+    await (went ? showInformationMessage(line) : showWarningMessage(line));
+}
+async function selectFolder({ worktree }) {
+    if (worktree === null)
+        return;
+    const target = vscode.Uri.file(worktree);
+    const listed = vscode.workspace.getWorkspaceFolder(target) !== undefined;
+    await (listed ? vscode.commands.executeCommand("revealInExplorer", target) : vscode.window.showInformationMessage(NOT_LISTED));
 }
 function agentsView(call) {
     const { view, refresh, disposables } = (0, panel_js_1.panel)("crazyagent.agents", () => list(call));
@@ -128,11 +134,11 @@ function agentsView(call) {
         vscode.commands.registerCommand("crazyagent.agents.refresh", refresh),
         vscode.commands.registerCommand("crazyagent.agents.message", async (node) => {
             if (call && node?.subject)
-                await message(call, node);
+                await writeTo(call, node.subject);
         }),
         vscode.commands.registerCommand("crazyagent.agents.worktree", async (node) => {
-            if (node)
-                await reveal(node);
+            if (node?.subject)
+                await selectFolder(node.subject);
         }),
     ];
 }

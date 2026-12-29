@@ -61,6 +61,9 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
   const configured = emitter();
   const moved = emitter();
   const watched = emitter();
+  const edited = emitter();
+  const tabs = [];
+  const documents = [];
   const user = new Map(Object.entries(settings));
   const workspaceFolders = folders.map(([name, path]) => ({ name, uri: uri(path) }));
   function uri(path) {
@@ -92,6 +95,7 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
     },
     Uri: { file: uri, joinPath: (from, ...parts) => uri(join(from.fsPath, ...parts)) },
     window: {
+      tabGroups: { get all() { return [{ tabs }]; }, onDidChangeTabs: edited.event, onDidChangeTabGroups: edited.event },
       createTreeView(id, { treeDataProvider }) {
         const made = view();
         made.provider = treeDataProvider;
@@ -116,6 +120,10 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
     },
     workspace: {
       workspaceFolders,
+      textDocuments: documents,
+      onDidChangeTextDocument: edited.event,
+      onDidSaveTextDocument: edited.event,
+      onDidCloseTextDocument: edited.event,
       getWorkspaceFolder: (of) =>
         workspaceFolders.find(({ uri: { fsPath } }) => of.fsPath === fsPath || of.fsPath.startsWith(`${fsPath}/`)),
       onDidChangeWorkspaceFolders: moved.event,
@@ -143,7 +151,7 @@ export function editor({ folders = [], settings = {}, typed } = {}) {
     user.set(key, value);
     configured.fire({ affectsConfiguration: (asked) => asked === key });
   };
-  return { vscode, views, commands, said, ran, asked, written, change, watched };
+  return { vscode, views, commands, said, ran, asked, written, change, watched, edited, tabs, documents };
 }
 
 /** Loads a fresh copy of the built extension over a stand-in. Input: the stand-in. */
@@ -161,3 +169,6 @@ export function load(stand) {
     Module._load = before;
   }
 }
+
+/** One built file that needs no editor. Input: its name. */
+export const part = (name) => require(join(OUT, name));

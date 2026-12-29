@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const LAUNCHER = `#!/bin/sh
@@ -33,8 +33,24 @@ const tell = () => {
 };
 field.addEventListener("input", tell);
 window.addEventListener("focus", () => field.focus());
+field.addEventListener("keydown", (event) => {
+  if (event.key === "@") window.open("https://pressed.example.invalid/");
+});
 field.focus();
 tell();
+const note = (what) => fetch("/probe?tkn=" + token + "&v=" + encodeURIComponent(what)).catch(() => {});
+if (PROBE) {
+  window.open("https://window.example.invalid/");
+  const link = Object.assign(document.createElement("a"), { href: "https://link.example.invalid/", target: "_blank" });
+  document.body.append(link);
+  link.click();
+  field.addEventListener("paste", (event) => note("pasted " + event.clipboardData.getData("text")));
+  const command = document.execCommand("paste");
+  const read = navigator.clipboard?.readText?.() ?? Promise.reject(new Error("none"));
+  const late = new Promise((_, no) => AbortSignal.timeout(3000).addEventListener("abort", () => no(new Error("late"))));
+  Promise.race([read, late]).then((text) => "read " + text, () => "refused")
+    .then((clipboard) => note("done " + command + " " + clipboard + " " + field.value));
+}
 </script></body></html>
 PAGE
 my $server = IO::Socket::INET->new(LocalAddr => "127.0.0.1", LocalPort => $arg{"--port"}, Listen => 32, ReuseAddr => 1) or die;
@@ -49,11 +65,18 @@ while (my $client = $server->accept) {
     my ($type, $body) = ("text/plain", "ok");
     if (defined $target && $target =~ m{^/\\?}) {
         ($type, $body) = ("text/html", $page);
+        (my $here = $0) =~ s{[^/]*$}{};
+        my $probe = -e "$here/probe" ? "true" : "false";
+        $body =~ s/PROBE/$probe/;
         put("loads", ++$loads);
     } elsif (defined $target && $target =~ m{^/typed\\?.*&v=([^ &]*)}) {
         my $value = $1;
         $value =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
         put("typed", $value);
+    } elsif (defined $target && $target =~ m{^/probe\\?.*&v=([^ &]*)}) {
+        my $value = $1;
+        $value =~ s/%([0-9A-Fa-f]{2})/chr hex $1/ge;
+        put($value =~ /^done/ ? "probed" : "pasted", $value);
     }
     printf $client "HTTP/1.1 200 OK\\r\\nContent-Type: %s\\r\\nSet-Cookie: vscode-tkn=%s; Path=/\\r\\nContent-Length: %d\\r\\nConnection: close\\r\\n\\r\\n%s",
         $type, $token, length $body, $body;
@@ -67,7 +90,8 @@ const FILES = Object.freeze([["bin/codium-server", LAUNCHER], ["node", ""], ["ou
  * installed and downloads nothing: a launcher that starts a small page server as the `mode`
  * file says, `fast`, `slow` (25 s) or `fail` (after 15 s). Inputs: the throwaway home and the
  * repository. Output: `build`, its folder, and `mode`, which sets how the next start goes.
- * Each start adds its mode to `starts` in the server's data folder. */
+ * Each start adds its mode to `starts` in the server's data folder. `probe` sets whether a page
+ * loaded from then on tries, with no press, to open links and to read the clipboard. */
 export function installStandIn(home, repository) {
   const read = (path) => readFileSync(join(repository, path), "utf8");
   const { version } = JSON.parse(read("apps/host/src/editor/builds.json"));
@@ -81,5 +105,6 @@ export function installStandIn(home, repository) {
   chmodSync(join(build, "bin/codium-server"), 0o755);
   const mode = (name) => writeFileSync(join(build, "mode"), `${name}\n`);
   mode("fast");
-  return { ide, build, mode };
+  const probe = (on) => (on ? writeFileSync(join(build, "probe"), "") : rmSync(join(build, "probe")));
+  return { ide, build, mode, probe };
 }

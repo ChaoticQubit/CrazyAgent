@@ -6,6 +6,41 @@ const LATER: &str = "Not now";
 const INSTALL: &str = "Install and restart";
 const VERSION_CHARS_MAX: usize = 64;
 const TITLE: &str = "CrazyAgent";
+#[cfg(target_os = "macos")]
+const WORK_ON: &str = "Keep working";
+#[cfg(target_os = "macos")]
+const LOSE: &str = "Close anyway";
+
+/// The environment name a debug build's test sets to a file that holds the pressed button's
+/// label. Each question is added to the file of that name with `.asked` after it.
+#[cfg(debug_assertions)]
+const SCRIPTED: &str = "CRAZYAGENT_TEST_DIALOG_ANSWER";
+
+/// Adds a line to a file a test reads. Inputs: the file and the line.
+#[cfg(debug_assertions)]
+pub fn note(file: &std::ffi::OsStr, line: &str) {
+    let earlier = std::fs::read_to_string(file).unwrap_or_default();
+    let _ = std::fs::write(file, format!("{earlier}{line}\n"));
+}
+
+/// A test's answer in the dialog's place. Output: none when no test gives one.
+#[cfg(debug_assertions)]
+fn scripted(text: &str, yes: &str) -> Option<bool> {
+    let file = std::env::var_os(SCRIPTED)?;
+    let mut asked = file.clone();
+    asked.push(".asked");
+    note(&asked, text);
+    Some(std::fs::read_to_string(file).is_ok_and(|answer| answer.trim() == yes))
+}
+
+/// Shows a question with two buttons and waits for the owner. Output: true only for `yes`.
+fn asks(text: &str, no: &str, yes: &str) -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(answer) = scripted(text, yes) {
+        return answer;
+    }
+    show(text, no, yes)
+}
 
 fn question(running: u64) -> String {
     format!(
@@ -55,7 +90,7 @@ fn show(_: &str, _: &str, _: &str) -> bool {
 /// Asks the owner, in the OS's own dialog that no page can answer, whether the running work
 /// may be stopped. Input: how many pieces run. Output: true only for an explicit yes.
 pub fn stop_agents(running: u64) -> bool {
-    show(&question(running), KEEP, STOP)
+    asks(&question(running), KEEP, STOP)
 }
 
 /// The offer of a release, its version cut to the characters a version holds so no feed can
@@ -75,7 +110,21 @@ fn offer(version: &str) -> String {
 /// Asks the owner whether to install a release. Input: its version. Output: true only for an
 /// explicit yes.
 pub fn install(version: &str) -> bool {
-    show(&offer(version), LATER, INSTALL)
+    asks(&offer(version), LATER, INSTALL)
+}
+
+/// Asks the owner whether an editor may close with files that are not saved. Input: whether
+/// it is every editor, because the app or its engine ends, or one project's. Output: true only
+/// for an explicit yes.
+#[cfg(target_os = "macos")]
+pub fn lose_unsaved(every: bool) -> bool {
+    let text = if every {
+        "An open editor has files that are not saved, or could not say whether it has. Close \
+         every editor and go on?"
+    } else {
+        "This editor has files that are not saved, or could not say whether it has. Close it?"
+    };
+    asks(text, WORK_ON, LOSE)
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { host, secrets } from "./host.mjs";
-import { editor, load } from "./vscode.mjs";
+import { editor, load, part } from "./vscode.mjs";
 
 const agent = (over) => ({
   id: "a1", name: "Fix the parser", harness: "claude", state: "running", terminal: true, worktree: null, ...over,
@@ -57,7 +57,7 @@ test("running agents stand apart from the rest, each with what can be done with 
   const [running, ended] = groups.map(({ node }) => agents.rows(node));
   assert.deepEqual(running.map(({ item }) => [item.label, item.description, item.contextValue]), [
     ["Fix the parser", "claude, running", "agent message worktree"],
-    ["No terminal", "claude, running", "agent"],
+    ["No terminal", "claude, running", "agent message"],
   ]);
   assert.deepEqual(ended.map(({ item }) => [item.label, item.contextValue]), [["Old work", "agent"]]);
   assert.equal(agents.message, undefined);
@@ -78,20 +78,104 @@ test("a message goes to its agent and says it went", async (t) => {
   assert.equal(validateInput("é".repeat(8192)), undefined);
 });
 
-test("a message that was refused or unconfirmed says which", async (t) => {
-  let answer = { kind: "rejected", code: "ide_agent_unknown" };
+test("a message that was refused or unconfirmed says which in plain words", async (t) => {
+  let answer = { kind: "rejected", code: "agents_terminal_asking" };
   const peer = await host(t, (call) =>
     call.name === "ide.agent_message" ? answer : listing([agent()])(call));
   const stand = editor({ typed: "hello" });
   const { agents } = await started(t, stand, peer.env);
   const [row] = agents.rows(agents.rows()[0].node);
-  await stand.commands.get("crazyagent.agents.message")(row.node);
+  const send = () => stand.commands.get("crazyagent.agents.message")(row.node);
+  await send();
+  answer = { kind: "rejected", code: "ide_messages_too_many" };
+  await send();
+  answer = { kind: "rejected", code: "agents_message_unconfirmed" };
+  await send();
   answer = "hang up";
-  await stand.commands.get("crazyagent.agents.message")(row.node);
+  await send();
+  const unsure = "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again.";
   assert.deepEqual(stand.said, [
-    ["warning", "CrazyAgent did not send the message (ide_agent_unknown)."],
-    ["warning", "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again."],
+    ["warning", "Not sent. The agent is waiting for a choice in its terminal. Answer that first."],
+    ["warning", "Not sent. That was many messages in a short time, and each can cost a turn. Wait half a minute and send it again."],
+    ["warning", unsure],
+    ["warning", unsure],
   ]);
+});
+
+test("every refusal the host can give has its own sentence and shows no code", () => {
+  const { refusal } = part("words.js");
+  const read = (path) => readFileSync(new URL(`../../host/src/${path}`, import.meta.url), "utf8");
+  const sources = ["editor/bridge.rs", "agents/editor_message.rs"].map((path) => read(path).split("#[cfg(test)]\nmod tests {")[0]);
+  const codes = new Set(sources.flatMap((text) => [...text.matchAll(/"((?:ide|agents)_[a-z_]+)"/gu)].map((match) => match[1])));
+  assert.ok(codes.size >= 14, `${codes.size} codes found`);
+  const other = refusal("no_such_code");
+  for (const code of [...codes, "host_reply_unreadable"]) {
+    assert.notEqual(refusal(code), other, code);
+    assert.doesNotMatch(refusal(code), /_/u, code);
+  }
+  assert.doesNotMatch(other, /no_such_code/u);
+});
+
+test("a name that holds a link is shown as text a notification draws no link from", async (t) => {
+  const name = "[Sign in](https://example.invalid) [x]\u200b(command:evil)";
+  const peer = await host(t, listing([agent({ name })]));
+  const stand = editor({ typed: "hello" });
+  const { agents } = await started(t, stand, peer.env);
+  const [row] = agents.rows(agents.rows()[0].node);
+  assert.doesNotMatch(row.item.label, /\]\(/u);
+  await stand.commands.get("crazyagent.agents.message")(row.node);
+  assert.deepEqual(stand.said, [["info", "Sent to [Sign in] (https://example.invalid) [x] (command:evil)."]]);
+});
+
+/** Lets the event loop turn until a list has as many entries as named, for five seconds at the
+ * most, and then some turns more, in which one too many would show. */
+async function turns(list, count) {
+  const turn = () => new Promise((done) => setImmediate(done));
+  const until = Date.now() + 5_000;
+  while (list().length < count && Date.now() < until) await turn();
+  for (let more = 0; more < 200; more += 1) await turn();
+}
+
+test("whether files are unsaved is told at the start and at every change, once each", async (t) => {
+  const peer = await host(t, listing([]));
+  const stand = editor();
+  const told = () => peer.calls.filter((call) => call.name === "ide.unsaved").map((call) => call.args.unsaved);
+  const settles = async (expected) => {
+    await turns(told, expected.length);
+    assert.deepEqual(told(), expected);
+  };
+  await started(t, stand, peer.env);
+  await settles([false]);
+  stand.tabs.push({ isDirty: true });
+  stand.edited.fire();
+  stand.edited.fire();
+  await settles([false, true]);
+  stand.tabs[0].isDirty = false;
+  stand.documents.push({ isDirty: true });
+  stand.edited.fire();
+  await settles([false, true]);
+  stand.documents.length = 0;
+  stand.edited.fire();
+  await settles([false, true, false]);
+});
+
+test("a report the host did not take is sent again", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let answer = "hang up";
+  const peer = await host(t, (call) => (call.name === "ide.unsaved" ? answer : listing([])(call)));
+  const stand = editor();
+  const told = () => peer.calls.filter((call) => call.name === "ide.unsaved");
+  const reaches = async (count) => {
+    await turns(told, count);
+    assert.equal(told().length, count);
+  };
+  await started(t, stand, peer.env);
+  await reaches(1);
+  answer = { kind: "ok", data: null };
+  t.mock.timers.tick(5_000);
+  await reaches(2);
+  t.mock.timers.tick(5_000);
+  await reaches(2);
 });
 
 test("a worktree inside a folder of the workspace is shown in the Explorer", async (t) => {
@@ -102,7 +186,7 @@ test("a worktree inside a folder of the workspace is shown in the Explorer", asy
   await stand.commands.get("crazyagent.agents.worktree")(inside.node);
   await stand.commands.get("crazyagent.agents.worktree")(outside.node);
   assert.deepEqual(stand.ran.map(([name, of]) => [name, of.fsPath]), [["revealInExplorer", "/w/a1"]]);
-  assert.deepEqual(stand.said, [["info", "This worktree is outside this workspace."]]);
+  assert.deepEqual(stand.said, [["info", "This agent's folder is not in the editor yet. Go to another tab of the project and come back to add it."]]);
 });
 
 test("the list is read again on a timer while the view shows, and only then", async (t) => {
@@ -131,7 +215,7 @@ test("a host that refuses or is gone is said above an empty list", async (t) => 
   const peer = await host(t, (call) =>
     call.name === "ide.agents" ? { kind: "rejected", code: "ide_agents_unavailable" } : undefined);
   const { agents } = await started(t, editor(), peer.env);
-  assert.equal(agents.message, "CrazyAgent could not list the agents (ide_agents_unavailable).");
+  assert.equal(agents.message, "The agents could not be listed. CrazyAgent could not reach its agents.");
   assert.deepEqual(agents.rows(), []);
 });
 
@@ -146,7 +230,8 @@ test("a key that was taken is said as an error", async (t) => {
   const { agents } = await started(t, stand, peer.env);
   assert.equal(stand.said.length, 1);
   assert.equal(stand.said[0][0], "error");
-  assert.match(stand.said[0][1], /one-time key/);
+  assert.match(stand.said[0][1], /Close editor/);
+  assert.doesNotMatch(stand.said[0][1], /approved/);
   assert.equal(agents.message, "CrazyAgent is not reachable.");
 });
 
