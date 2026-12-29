@@ -5,11 +5,12 @@ export const TERMINAL_AREA = "terminal";
 
 const SIZES = Object.freeze([11, 12, 13, 14, 15, 16, 18, 20, 24]);
 const COLOURS = Object.freeze([["dark", "Dark"], ["light", "Light"], ["app", "Follow the app"]]);
+const INPUTS = Object.freeze([["terminal", "Terminal only"], ["box", "Message box only"], ["both", "Both"]]);
 const NOT_KEPT = "CrazyAgent couldn't keep this choice, so the next start uses the one before.";
 const NOT_TAKEN = "The terminal didn't take this choice. Try another one.";
 
 /** The kept terminal choices, each one of its list and else the default. Input: the client's
- * storage. Output: `font`, `size` and `colours`. */
+ * storage. Output: `font`, `size`, `colours` and `input`, where the owner types. */
 export function readTerminal(storage) {
   let kept = null;
   try {
@@ -20,12 +21,14 @@ export function readTerminal(storage) {
   const font = typeof kept?.font === "string" && kept.font !== "" ? kept.font : "JetBrains Mono";
   const size = SIZES.includes(kept?.size) ? kept.size : 13;
   const colours = COLOURS.some(([value]) => value === kept?.colours) ? kept.colours : "dark";
-  return { font, size, colours };
+  const input = INPUTS.some(([value]) => value === kept?.input) ? kept.input : "terminal";
+  return { font, size, colours, input };
 }
 
 /** The terminal choices: kept in the client's storage, told to the shell and drawn as the
  * Terminal page of Settings. Inputs: the document, the storage, the shell's `invoke` and the
- * query that matches a dark system. Output: `send` and `section`. */
+ * query that matches a dark system. Output: `send`, `section` and `input`, where the owner
+ * types. */
 export function createTerminalSettings({ doc, storage, invoke, media }) {
   const kept = readTerminal(storage);
   let page = null;
@@ -50,7 +53,10 @@ export function createTerminalSettings({ doc, storage, invoke, media }) {
     if (colours === "light") doc.documentElement?.setAttribute("data-terminal", colours);
     else doc.documentElement?.removeAttribute("data-terminal");
     try {
-      await invoke("terminal_style", { font: kept.font, size: kept.size, colours });
+      await Promise.all([
+        invoke("terminal_input", { typing: kept.input !== "box" }),
+        invoke("terminal_style", { font: kept.font, size: kept.size, colours }),
+      ]);
     } catch {
       notice.textContent = NOT_TAKEN;
     }
@@ -87,10 +93,11 @@ export function createTerminalSettings({ doc, storage, invoke, media }) {
       card("Font", fonts),
       card("Size", choice("size", "Size", SIZES.map((size) => [size, String(size)]))),
       card("Colours", choice("colours", "Colours", COLOURS)),
+      card("Typing", choice("input", "Typing", INPUTS)),
       notice,
     );
     return page;
   }
 
-  return Object.freeze({ send, section });
+  return Object.freeze({ send, section, input: () => kept.input });
 }

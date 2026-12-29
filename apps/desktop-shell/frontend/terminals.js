@@ -111,10 +111,17 @@ function refusal(code, agent) {
   return { message, fix: Object.hasOwn(FIXES, code) ? FIXES[code] : RETRY };
 }
 
+/** What is said for a message that did not go. */
+const UNSENT = Object.freeze({
+  native_terminal_keys_off: "The program ended, so nothing was sent.",
+  terminal_message_invalid: "That message is too long. Send it in parts.",
+});
+const NOT_SENT = "The message wasn't sent. Try again.";
+
 /** The open terminals and which one is in front. It asks the shell for everything and never
  * sees a terminal's bytes. `measure` answers the box's place as {rect, viewport, covered} or
  * null when no box is on screen; `draw` is told the new state after each change. */
-export function createTerminals({ invoke, channel, measure, draw, reveal, typing = () => false, go = () => {} }) {
+export function createTerminals({ invoke, channel, measure, draw, reveal, typing = () => false, go = () => {}, input = () => "terminal" }) {
   const items = new Map();
   let selected = null;
   let pending = null;
@@ -124,6 +131,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
   let wanted = null;
   let round = 0;
   let reviewing = false;
+  const keys = () => input() !== "box";
 
   const here = () => [...items.values()].filter((item) => wanted === null || item.project === wanted.project);
 
@@ -132,6 +140,8 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const current = items.get(selected);
     const again = current?.ended ? { label: "Start again", start: current.terminal } : null;
     return {
+      box: input() !== "terminal" && current !== undefined && current.view !== null && !current.ended,
+      paste: keys(),
       items: listed,
       selected,
       message: current?.note || message,
@@ -273,7 +283,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     const shown = view !== null && mine === round;
     if (shown && !typing()) reveal();
     place();
-    if (shown && selected === item.terminal && !typing()) await invoke("terminal_ask", { view, ask: "focus" }).catch(() => {});
+    if (shown && selected === item.terminal && keys() && !typing()) await invoke("terminal_ask", { view, ask: "focus" }).catch(() => {});
     await launch();
   }
 
@@ -358,7 +368,7 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     changed();
     place();
     if (item.view === null) launch();
-    else if (!typing()) invoke("terminal_ask", { view: item.view, ask: "focus" }).catch(() => {});
+    else if (keys() && !typing()) invoke("terminal_ask", { view: item.view, ask: "focus" }).catch(() => {});
   }
 
   /** Obeys the press on the button a refusal offers. */
@@ -442,6 +452,23 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
       const item = items.get(selected);
       if (item === undefined || item.view === null) return;
       await invoke("terminal_ask", { view: item.view, ask: what }).catch(() => {});
+    },
+    /** Sends the owner's message to the program of the terminal in front. Input: the text.
+     * Output: whether it went. */
+    async send(text) {
+      const item = items.get(selected);
+      if (item === undefined || item.view === null || text.trim() === "") return false;
+      try {
+        await invoke("terminal_send", { view: item.view, text });
+      } catch (error) {
+        const code = String(error);
+        message = Object.hasOwn(UNSENT, code) ? UNSENT[code] : NOT_SENT;
+        changed();
+        return false;
+      }
+      message = "";
+      changed();
+      return true;
     },
     /** Reads the shell's list, as after the page loaded again. */
     async list() {

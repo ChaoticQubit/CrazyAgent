@@ -50,6 +50,45 @@ function projectPage(hash) {
   }
 }
 
+/** The box a message is typed in, sent by Enter or its button, keeping what was typed for
+ * each terminal until it has gone. Inputs: the element maker, the button maker and what sends
+ * a text, answering whether it went. Output: `form` and `turn`, told the terminal in front. */
+function message(make, press, send) {
+  const form = make("div", "terminal-composer");
+  const field = make("textarea", "textarea");
+  field.setAttribute("aria-label", "Message to the terminal");
+  field.setAttribute("placeholder", "Message. Enter sends, Shift-Enter adds a line.");
+  field.setAttribute("rows", "2");
+  const drafts = new Map();
+  let front = null;
+  let busy = false;
+  const submit = async () => {
+    if (busy) return;
+    busy = true;
+    const at = front;
+    const text = field.value;
+    if (await send(text)) {
+      if (front !== at) drafts.delete(at);
+      else if (field.value === text) field.value = "";
+    }
+    busy = false;
+  };
+  field.addEventListener("keydown", (event) => {
+    if (event.isTrusted !== true || event.key !== "Enter") return;
+    if (event.shiftKey || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    submit();
+  });
+  form.append(field, press("Send", submit));
+  const turn = (terminal) => {
+    if (terminal === front) return;
+    drafts.set(front, field.value);
+    field.value = drafts.get(terminal) ?? "";
+    front = terminal;
+  };
+  return { form, turn };
+}
+
 function chrome(document, box, terminals) {
   const make = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -72,21 +111,23 @@ function chrome(document, box, terminals) {
   const close = press("Close terminal", () => terminals.close());
   const jump = press("Jump to latest", () => terminals.ask("jump"));
   jump.hidden = true;
+  const paste = press("Paste", () => terminals.ask("paste"));
   tools.append(
     press("Copy", () => terminals.ask("copy")),
     press("Copy output", () => terminals.ask("output")),
-    press("Paste", () => terminals.ask("paste")),
+    paste,
     jump,
     close,
   );
   const status = make("p", "terminal-status muted");
   status.setAttribute("role", "status");
   const fix = make("div", "terminal-fix");
+  const composer = message(make, press, (text) => terminals.send(text));
   const screen = make("div", "terminal-screen");
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Terminal");
-  box.append(tabs, tools, status, fix, screen);
-  return { box, tabs, tools, close, jump, status, fix, screen, press };
+  box.append(tabs, tools, status, fix, screen, composer.form);
+  return { box, tabs, tools, close, jump, paste, status, fix, screen, press, composer };
 }
 
 function fill(parts, state) {
@@ -100,6 +141,9 @@ function fill(parts, state) {
   parts.close.hidden = state.named;
   parts.tools.hidden = state.selected === null;
   parts.jump.hidden = !state.behind;
+  parts.paste.hidden = !state.paste;
+  parts.composer.turn(state.selected);
+  parts.composer.form.hidden = !state.box;
   parts.screen.hidden = !state.used;
   const idle = state.opening ? "Opening the terminal." : "No terminal is open.";
   parts.status.textContent = state.message || (state.selected === null ? idle : "");
@@ -111,7 +155,7 @@ function fill(parts, state) {
  * through every change, scroll and resize, so the native view stays over its box and hides
  * under anything else. Inputs: the window, its document and the shell's `invoke` and
  * `Channel`. Output: the terminals. */
-export function createTerminalBox({ window, document, invoke, Channel }) {
+export function createTerminalBox({ window, document, invoke, Channel, input }) {
   let parts = null;
   let queued = false;
   let listed = false;
@@ -136,6 +180,7 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
   const terminals = createTerminals({
     invoke,
     channel: () => new Channel(),
+    input,
     measure,
     draw: (state) => {
       if (parts !== null) fill(parts, state);
@@ -154,7 +199,9 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
     if (parts === null || !parts.box.isConnected) return;
     const scrolled = document.querySelector(".frame-main")?.scrollTop ?? 0;
     const top = parts.screen.getBoundingClientRect().top + scrolled;
-    const height = `${screenHeight(window.innerHeight, top)}px`;
+    const { form } = parts.composer;
+    const under = form.hidden ? 0 : form.offsetHeight + SCREEN_GAP_PX;
+    const height = `${screenHeight(window.innerHeight - under, top)}px`;
     if (parts.screen.style.height !== height) parts.screen.style.height = height;
   }
 

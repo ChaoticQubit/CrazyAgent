@@ -21,6 +21,7 @@ const settle = () => new Promise((done) => setImmediate(done));
 function rig(kept = {}, { dark = false, refuse = false } = {}) {
   const held = new Map(Object.entries(kept));
   const calls = [];
+  const typing = [];
   const media = { matches: dark };
   const doc = { documentElement: element(), createElement: element };
   const storage = {
@@ -30,12 +31,13 @@ function rig(kept = {}, { dark = false, refuse = false } = {}) {
   };
   const invoke = async (command, args) => {
     if (command === "terminal_fonts") return ["JetBrains Mono", "Menlo"];
-    calls.push([command, args]);
+    if (command === "terminal_input") typing.push(args.typing);
+    else calls.push([command, args]);
     if (refuse) throw new Error("native_terminal_style_invalid");
     return null;
   };
   const terminal = createTerminalSettings({ doc, storage, invoke, media });
-  return { terminal, doc, storage, held, calls, media };
+  return { terminal, doc, storage, held, calls, typing, media };
 }
 
 const all = (node) => [node, ...node.childNodes.flatMap(all)];
@@ -105,4 +107,19 @@ test("a choice the shell refuses says so", async () => {
   press(section, "Size", "14");
   await settle();
   assert.ok(all(section).some((node) => /didn't take/u.test(node.textContent)));
+});
+
+test("Message box only is kept and tells the shell that typing stays out of the view", async () => {
+  const { terminal, held, typing } = rig();
+  await terminal.send();
+  assert.equal(terminal.input(), "terminal");
+  const section = terminal.section();
+  await settle();
+  press(section, "Typing", "Message box only");
+  await settle();
+  assert.equal(JSON.parse(held.get(TERMINAL_KEY)).input, "box");
+  assert.equal(terminal.input(), "box");
+  press(section, "Typing", "Both");
+  await settle();
+  assert.deepEqual(typing, [true, false, true]);
 });

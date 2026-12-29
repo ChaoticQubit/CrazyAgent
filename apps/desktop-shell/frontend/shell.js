@@ -50,7 +50,7 @@ async function main() {
   const terminal = createTerminalSettings({ doc: document, storage, invoke, media });
   await terminal.send();
   media.addEventListener("change", () => terminal.send());
-  const terminals = createTerminalBox({ window, document, invoke, Channel });
+  const terminals = createTerminalBox({ window, document, invoke, Channel, input: terminal.input });
   const frame = createFrame({
     terminals,
     document,
