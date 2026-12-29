@@ -2,6 +2,7 @@ import { button, clean, el, heading, reply, row, stack, text } from "../../../..
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { add, approve, change, remove, servers, setOn } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
+import { list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { Host, Refusal, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { drafted, formTree } from "./form.ts";
@@ -9,6 +10,8 @@ import type { Form } from "./form.ts";
 import { card } from "./servers.ts";
 
 const KINDS = ["mcp.McpChanged"];
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
 const CHANGED = "This server changed. Check it again.";
 const SENTENCES: Readonly<Record<string, string>> = {
   mcp_name_invalid: "Use 1 to 64 lowercase letters, digits, - or _ for the name. The app keeps a few names for itself.",
@@ -42,9 +45,26 @@ function removal(id: string): Tree {
   );
 }
 
-function listed(all: readonly Server[]): readonly Tree[] {
+/** The names of the projects servers are for, as far as sixteen pages of the project list
+ * hold them. */
+async function projectNames(host: Host, all: readonly Server[]): Promise<ReadonlyMap<string, string>> {
+  const names = new Map<string, string>();
+  const wanted = new Set(all.flatMap((server) => server.project ?? []));
+  let after: string | null = null;
+  for (let page = 0; page < NAME_PAGES && [...wanted].some((id) => !names.has(id)); page += 1) {
+    const read = await projects(host, after, NAME_PAGE);
+    if (!read.ok) break;
+    for (const item of read.value.items) names.set(item.id, item.name);
+    const last = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return names;
+}
+
+function listed(all: readonly Server[], names: ReadonlyMap<string, string>): readonly Tree[] {
   if (all.length === 0) return form === null ? [el({ kind: "empty", text: "No MCP servers yet" })] : [];
-  return all.map((server) => card(server, here));
+  return all.map((server) => card(server, here, names.get(server.project ?? "")));
 }
 
 /** Draws the owner's MCP servers, for every project in Settings and for one project on its
@@ -64,7 +84,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   return reply(stack(
     ...top,
     ...opening,
-    ...listed(read.value),
+    ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map()),
     ...(removing === null ? [] : [removal(removing)]),
   ), KINDS);
 }

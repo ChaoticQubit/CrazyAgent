@@ -320,6 +320,427 @@ return { encodeServer, decodeServer, SERVERS, servers, ADD, add, CHANGE, change,
 })();
 
 const __m3 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeOverviewTab(value             )       {
+  return {
+    tab: value.tab,
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeOverviewTab(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview_tab");
+  }
+  const record = value                                    ;
+  return {
+    tab: record.tab                 ,
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeOverview(value          )       {
+  return {
+    tabs: value.tabs.map(encodeOverviewTab),
+    refresh: value.refresh,
+  };
+}
+
+function decodeOverview(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview");
+  }
+  const record = value                                    ;
+  return {
+    tabs: (record.tabs                   ).map(decodeOverviewTab),
+    refresh: record.refresh                   ,
+  };
+}
+
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
+const LIST             = {
+  name: "projects.list",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function list(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(host, LIST, { after, limit }, (value) => value               );
+}
+
+const CARDS             = {
+  name: "projects.cards",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function cards(host      , after               , limit        )                            {
+  return call(host, CARDS, { after, limit }, (value) => value            );
+}
+
+const FOUND             = {
+  name: "projects.found",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function found(host      , after               , limit        )                             {
+  return call(host, FOUND, { after, limit }, (value) => value             );
+}
+
+const HOME             = {
+  name: "projects.home",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function home(host      )                              {
+  return call(host, HOME, {}, (value) => value              );
+}
+
+const SETUP             = {
+  name: "projects.setup",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function setup(host      , project        )                               {
+  return call(host, SETUP, { project }, (value) => value               );
+}
+
+const SAVE_SETUP             = {
+  name: "projects.save_setup",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveSetup(host      , project        , setup             )                        {
+  return call(host, SAVE_SETUP, { project, setup }, () => null);
+}
+
+const ADOPT             = {
+  name: "projects.adopt",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function adopt(host      , folder        )                               {
+  return call(host, ADOPT, { folder }, (value) => value               );
+}
+
+const REMOVE             = {
+  name: "projects.remove",
+  tier: "t1",
+  needs: "projects.remove",
+};
+
+function remove(host      , project        )                           {
+  return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const MOVE_PROJECT             = {
+  name: "projects.move_project",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveProject(
+  host      ,
+  project        ,
+  name        ,
+)                                {
+  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+}
+
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
+const MOVE_HOME             = {
+  name: "projects.move_home",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveHome(host      , target          )                                     {
+  return call(host, MOVE_HOME, { target }, (value) => value                     );
+}
+
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW             = {
+  name: "projects.overview",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function overview(host      , project        )                            {
+  return call(host, OVERVIEW, { project }, decodeOverview);
+}
+
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
+const OVERVIEW_SAVE             = {
+  name: "projects.overview_save",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewSave(
+  host      ,
+  project        ,
+  tab               ,
+  text            ,
+  version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_SAVE,
+    {
+      project,
+      tab,
+      text: encodeBytes(text),
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_ACCEPT             = {
+  name: "projects.overview_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewAccept(
+  host      ,
+  project        ,
+  tab               ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_ACCEPT,
+    {
+      project,
+      tab,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_REJECT             = {
+  name: "projects.overview_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewReject(
+  host      ,
+  project        ,
+  tab               ,
+)                        {
+  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
+}
+
+const SAVE_REFRESH             = {
+  name: "projects.save_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveRefresh(
+  host      ,
+  project        ,
+  settings                 ,
+)                        {
+  return call(host, SAVE_REFRESH, { project, settings }, () => null);
+}
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+})();
+
+const __m4 = (() => {
 const { button, el, heading, row, stack, text } = __m0;
 const KINDS = [{ value: "command", label: "Command on this computer" }, { value: "url", label: "URL" }];
 
@@ -364,15 +785,15 @@ function formTree({ server, kind, typed: kept }      , said                 )   
 return { drafted, formTree };
 })();
 
-const __m4 = (() => {
+const __m5 = (() => {
 const { actionable, button, clean, el, heading, icon, row, stack, text } = __m0;
 const whole = (value        )         => (value.match(/.{1,200}/gsu) ?? []).map((part) => clean(part)).join("");
 
-function facts(server        , here               )       {
+function facts(server        , here               , name                    )       {
   const runs = server.runs ?? [];
   const what                                         = server.url !== null ? [["Address", server.url]]
     : runs.map((word, at) => [at === 0 ? "Command" : "Argument", word]         );
-  const place = server.project === null ? "Every project" : here === null ? "One project" : "This project";
+  const place = server.project === null ? "Every project" : here === null ? name ?? "One project" : "This project";
   return el({
     kind: "kv",
     rows: [...what, ["For", place]         ].map(([key, value]) => ({ key, value: whole(value), tone: "normal"          })),
@@ -399,7 +820,7 @@ function toggle(server        , here               )                  {
   })];
 }
 
-function card(server        , here               )       {
+function card(server        , here               , name         )       {
   if (!actionable(server.id)) return text("A server with an unreadable name is stored.", "warning");
   const waiting = server.state === "needs_approval";
   const owned = here === null || server.project === here;
@@ -413,7 +834,7 @@ function card(server        , here               )       {
     { kind: "card" },
     stack(
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
-      facts(server, here),
+      facts(server, here, name),
       ...(LOOPBACK.test(server.url ?? "")
         ? [text("On this computer: agents reach it when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
@@ -426,10 +847,13 @@ return { card };
 
 const { button, clean, el, heading, reply, row, stack, text } = __m0;
 const { add, approve, change, remove, servers, setOn } = __m2;
-const { drafted, formTree } = __m3;
-const { card } = __m4;
+const { list: projects } = __m3;
+const { drafted, formTree } = __m4;
+const { card } = __m5;
 
 const KINDS = ["mcp.McpChanged"];
+const NAME_PAGE = 32;
+const NAME_PAGES = 16;
 const CHANGED = "This server changed. Check it again.";
 const SENTENCES                                   = {
   mcp_name_invalid: "Use 1 to 64 lowercase letters, digits, - or _ for the name. The app keeps a few names for itself.",
@@ -463,9 +887,24 @@ function removal(id        )       {
   );
 }
 
-function listed(all                   )                  {
+async function projectNames(host      , all                   )                                       {
+  const names = new Map                ();
+  const wanted = new Set(all.flatMap((server) => server.project ?? []));
+  let after                = null;
+  for (let page = 0; page < NAME_PAGES && [...wanted].some((id) => !names.has(id)); page += 1) {
+    const read = await projects(host, after, NAME_PAGE);
+    if (!read.ok) break;
+    for (const item of read.value.items) names.set(item.id, item.name);
+    const last = read.value.items.at(-1);
+    if (!read.value.more || last === undefined) break;
+    after = last.id;
+  }
+  return names;
+}
+
+function listed(all                   , names                             )                  {
   if (all.length === 0) return form === null ? [el({ kind: "empty", text: "No MCP servers yet" })] : [];
-  return all.map((server) => card(server, here));
+  return all.map((server) => card(server, here, names.get(server.project ?? "")));
 }
 
 async function render(host      , input             )                       {
@@ -483,7 +922,7 @@ async function render(host      , input             )                       {
   return reply(stack(
     ...top,
     ...opening,
-    ...listed(read.value),
+    ...listed(read.value, here === null ? await projectNames(host, read.value) : new Map()),
     ...(removing === null ? [] : [removal(removing)]),
   ), KINDS);
 }

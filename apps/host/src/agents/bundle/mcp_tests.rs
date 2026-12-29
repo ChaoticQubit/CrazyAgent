@@ -18,6 +18,12 @@ use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
 
+/// The harnesses tried: Claude Code's stand-in reads its servers with a tool only macOS has.
+const HARNESSES: &[&str] = match cfg!(target_os = "macos") {
+    true => &["claude-code", "codex"],
+    false => &["codex"],
+};
+
 /// The stand-in server: a program of the system, which every agent's sandbox can read.
 const SERVER: &str = "/bin/echo";
 
@@ -124,7 +130,7 @@ impl Owner {
     /// What both harnesses are given now: whether they hold `docs` with this argument, and
     /// that the server ran exactly when they do.
     fn given(&self, arg: Option<&str>, when: &str) {
-        for harness in ["claude-code", "codex"] {
+        for &harness in HARNESSES {
             let (given, answered) = self.started(harness);
             let Some(arg) = arg else {
                 assert!(!given.contains("docs"), "{when}, {harness}: {given}");

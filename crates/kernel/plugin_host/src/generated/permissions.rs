@@ -3102,7 +3102,13 @@ pub const BUNDLED_GRANTS: [BundledGrant; 28] = [
     BundledGrant {
         plugin: "mcp-ui",
         tier: Tier::T3,
-        permissions: &["mcp.confirm", "mcp.events", "mcp.read", "mcp.write"],
+        permissions: &[
+            "mcp.confirm",
+            "mcp.events",
+            "mcp.read",
+            "mcp.write",
+            "projects.read",
+        ],
         essential: false,
         capabilities: &[],
         subscribes: &[],

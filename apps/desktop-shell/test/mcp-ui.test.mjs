@@ -204,3 +204,11 @@ test("a waiting server shows a long argument and address whole", async () => {
     assert.ok(texts(reply.page).includes(over.url ?? long));
   }
 });
+
+test("Settings names the project a server is for", async () => {
+  const projects = ok({ items: [{ id: "p1", name: "Website" }], more: false });
+  const plugin = await served([command({ project: "p1" })], { "projects.list": projects });
+  assert.ok(texts((await plugin.render(settings)).page).includes("Website"));
+  const unread = await served([command({ project: "p1" })], { "projects.list": refused("offline") });
+  assert.ok(texts((await unread.render(settings)).page).includes("One project"));
+});

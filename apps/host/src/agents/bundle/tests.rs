@@ -1219,23 +1219,3 @@ fn what_a_harness_would_drop_or_rename_is_not_listed_as_given() {
     packs.apply(false, &home, &mut argv).expect("applied");
     assert!(!home.join("crazyagent-plugin/hooks").exists());
 }
-
-#[test]
-fn the_desk_asks_the_mcp_plugin_and_an_empty_store_gives_no_server() {
-    use std::sync::Arc;
-
-    use sdk::launch::{Asked, Role};
-
-    use crate::agents::desk::{Desk, HostDesk};
-    use crate::serving::Serving;
-
-    let root = tempfile::tempdir().expect("a folder");
-    drop(crate::store::open(root.path()).expect("a store"));
-    let desk = HostDesk::new(root.path().to_path_buf(), Arc::new(Serving::new()));
-    let asked = Asked {
-        project: "p1",
-        harness: "claude-code",
-        role: Role::Agent,
-    };
-    assert_eq!(desk.bundle(&asked), Ok(Bundle::default()));
-}

@@ -2,6 +2,6 @@ plugin = "mcp-ui"
 tier = "t3"
 kind = "ui"
 version = 1
-permissions = ["mcp.confirm", "mcp.events", "mcp.read", "mcp.write"]
+permissions = ["mcp.confirm", "mcp.events", "mcp.read", "mcp.write", "projects.read"]
 module = "dist/plugin.js"
 files = ["dist/plugin.js"]
