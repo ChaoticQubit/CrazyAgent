@@ -1,32 +1,167 @@
+use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
-use kernel_sandbox::error::SandboxError;
+use kernel_sandbox::access::AccessHooks;
+use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::paths;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::ProjectSandbox;
+use kernel_sandbox::shared_folders::{
+    NEEDS_MACOS, REFUSED, SharedFolders, SharedScope, TOO_MANY, UNLISTED, plan,
+};
 
-use super::LaunchPaths;
+use super::{LaunchPaths, tracked_git};
+
+/// The refusal of a chosen folder that is gone, is no folder or is spelled another way.
+const MISSING: &str = "shared_folders_missing";
+
+/// The refusal of a chosen folder that is a link.
+const LINKED: &str = "shared_folders_link";
+
+/// The most bytes of git's untracked listing.
+const LISTING_BYTES_MAX: u64 = 4 * 1024 * 1024;
+
+/// The longest git may take to list the untracked paths.
+const LISTING_TIME: Duration = Duration::from_secs(20);
+
+const LISTING_POLL: Duration = Duration::from_millis(5);
+
+/// Who a sandbox is built for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reader {
+    /// An agent, which works in a checkout of its own.
+    Agent,
+    /// The owner's shell confined to the project, which writes the whole project folder.
+    ProjectShell,
+}
+
+/// The shared folders refusal code a sandbox error carries. Input: the error. Output: the
+/// code, or none for another error.
+pub(crate) fn refusal(error: &SandboxError) -> Option<&'static str> {
+    let SandboxError::Invalid(reason) = error else {
+        return None;
+    };
+    [MISSING, LINKED, UNLISTED, TOO_MANY, REFUSED, NEEDS_MACOS]
+        .into_iter()
+        .find(|code| reason == code)
+}
+
+/// Every path below `root` git does not track, ignored or not, a wholly untracked folder
+/// once with a closing `/`. Input: the project folder. Output: the paths, or `None` when the
+/// folder holds no repository, git fails, runs over its bounds or names a path that is not
+/// UTF-8, so no unanswered listing reads as nothing to keep out.
+pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
+    let mut command = tracked_git(root).ok()??;
+    command
+        .args(["ls-files", "-z", "--others", "--directory"])
+        .stdout(Stdio::piped());
+    let mut child = kernel_processes::spawn_gate::spawn(&mut command).ok()?;
+    let stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut source = stdout.take(LISTING_BYTES_MAX + 1);
+        let read = source.read_to_end(&mut bytes);
+        let _ = std::io::copy(&mut source.into_inner(), &mut std::io::sink());
+        read.map(|_| bytes)
+    });
+    let deadline = Instant::now() + LISTING_TIME;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(LISTING_POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let bytes = reader.join().ok()?.ok()?;
+    if !status?.success() || bytes.len() as u64 > LISTING_BYTES_MAX {
+        return None;
+    }
+    match bytes.split_last() {
+        None => Some(Vec::new()),
+        Some((0, body)) => body
+            .split(|byte| *byte == 0)
+            .map(|name| String::from_utf8(name.to_vec()).ok())
+            .collect(),
+        Some(_) => None,
+    }
+}
+
+/// Checks that each folder picked under Chosen folders is still a real folder under that
+/// exact name. Inputs: the canonical project folder and the choice. Output: nothing, or the
+/// refusal code.
+fn chosen_present(root: &Path, shared: &SharedFolders) -> Result<(), &'static str> {
+    if shared.scope != SharedScope::Chosen {
+        return Ok(());
+    }
+    for name in &shared.chosen {
+        let folder = root.join(name);
+        let found = fs::symlink_metadata(&folder).map_err(|_| MISSING)?;
+        if found.file_type().is_symlink() {
+            return Err(LINKED);
+        }
+        if !found.is_dir() || paths::canonical(&folder).map_err(|_| MISSING)? != folder {
+            return Err(MISSING);
+        }
+    }
+    Ok(())
+}
 
 impl LaunchPaths {
-    /// Keeps the project folder's secret files closed to an agent, open again only those the
-    /// owner shared back inside a folder the saved choice shares. Full access keeps none.
-    /// Inputs: the agent's sandbox and the project root. Output: the sandbox, or the refusal.
-    pub(crate) fn secrets_closed(
+    /// Gives a sandbox the project's shared folders choice: the folders it does not share are
+    /// kept out, the shared untracked folders open to writes under Read-write, and the
+    /// project's secret files stay closed, open again only those the owner shared back inside
+    /// a shared folder. Full access keeps nothing out. A project shell is left as it is under
+    /// All, and never gains a writable folder. Inputs: the hooks, the sandbox, the project
+    /// root and who it is for. Output: the sandbox, or the refusal.
+    pub(super) fn shared(
         &self,
+        hooks: &AccessHooks,
         sandbox: ProjectSandbox,
         project_root: &Path,
+        reader: Reader,
     ) -> Result<ProjectSandbox, SandboxError> {
-        if self.policy.access == AgentAccess::Full {
+        let shared = &self.policy.shared_folders;
+        let unchanged = reader == Reader::ProjectShell && shared.scope == SharedScope::All;
+        if self.policy.access == AgentAccess::Full || unchanged {
             return Ok(sandbox);
         }
+        if cfg!(not(target_os = "macos")) && !shared.plain_reach() {
+            return Err(invalid(NEEDS_MACOS));
+        }
         let root = paths::canonical(project_root)?;
-        let shared = &self.policy.shared_folders;
-        let revealed: Vec<PathBuf> = shared
-            .secrets
-            .iter()
-            .filter(|path| shared.shares(path.split('/').next().unwrap_or_default()))
-            .map(|path| root.join(path))
+        chosen_present(&root, shared).map_err(invalid)?;
+        let plan = plan(hooks, &root, shared).map_err(invalid)?;
+        let revealed: Vec<PathBuf> = plan
+            .revealed
+            .into_iter()
+            .filter(|path| {
+                let top = path
+                    .strip_prefix(&root)
+                    .ok()
+                    .and_then(|below| below.components().next()?.as_os_str().to_str());
+                top.is_some_and(|top| shared.shares(top))
+            })
             .collect();
-        sandbox.keep_project_secrets(&root, &revealed)
+        let refused = |_| invalid(REFUSED);
+        let mut sandbox = sandbox.keep_project_secrets(&root, &revealed)?;
+        for path in &plan.kept_out {
+            sandbox = sandbox.keep_out(path).map_err(refused)?;
+        }
+        if let Some(open) = &plan.open_tops {
+            sandbox = sandbox.open_only_tops(open).map_err(refused)?;
+        }
+        if reader == Reader::Agent {
+            for folder in &plan.writes {
+                sandbox = sandbox.allow_shared_write(folder).map_err(refused)?;
+            }
+        }
+        Ok(sandbox)
     }
 }

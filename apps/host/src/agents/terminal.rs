@@ -463,7 +463,9 @@ impl AgentCaps {
             project_shell(&self.layout, project, &root, &shell, &paths, reach.network).map_err(
                 |error| {
                     eprintln!("terminal_shell_refused {error}");
-                    failed("terminal_shell_refused")
+                    failed(
+                        crate::project_policy::refusal(&error).unwrap_or("terminal_shell_refused"),
+                    )
                 },
             )?;
         if let Some(proxy) = &reach.proxy {

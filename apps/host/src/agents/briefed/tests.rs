@@ -10,6 +10,14 @@ use sdk::generated::context_rows::Edits;
 use super::*;
 use crate::agents::desk::{Briefing, Desk, Outcome};
 use crate::agents::tests::Case;
+#[cfg(target_os = "macos")]
+use crate::agents::tests::policy::under;
+#[cfg(target_os = "macos")]
+use crate::project_policy::new_project_policy;
+#[cfg(target_os = "macos")]
+use kernel_sandbox::policy::AgentPolicy;
+#[cfg(target_os = "macos")]
+use kernel_sandbox::shared_folders::{SharedFolders, SharedScope};
 
 const PLUGIN: &str = "agents";
 
@@ -143,4 +151,52 @@ fn a_codex_launch_gets_the_set_as_developer_instructions_and_the_owners_text_as_
     let owner = fs::read_to_string(home.join("AGENTS.md")).expect("owner");
     assert_eq!(owner, "# Owner\n\nSay \"hi\" \u{7f}\\ once.\n");
     assert_eq!(kept(&case, &agent.id), format!("{set}\n{owner}"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_agent_reaches_and_is_told_the_shared_folders_saved_when_it_starts() {
+    let shared = |scope, name: &str| AgentPolicy {
+        shared_folders: SharedFolders {
+            scope,
+            chosen: vec![name.to_owned()],
+            ..SharedFolders::default()
+        },
+        ..new_project_policy()
+    };
+    let (mut case, saved) = under(shared(SharedScope::None, "data"));
+    let mut caps = case.restarted().with_desk(Arc::new(Words::of("")));
+    std::mem::swap(&mut caps.projects, &mut case.caps.projects);
+    case.caps = caps;
+    fs::create_dir(case.project.join("data")).expect("a folder");
+    fs::write(case.project.join("data/x"), "held\n").expect("a file");
+    let file = case.project.join("data/x");
+    let script = CLAUDE.replace(
+        "while read",
+        &format!(
+            "/bin/cat '{}'\necho tried-$((1+1))\nwhile read",
+            file.display()
+        ),
+    );
+    case.fake("claude", &script);
+    let printed = |case: &Case| {
+        let agent = case.start().expect("started");
+        case.printed(&agent, "tried-2");
+        let page = case.caps.output(PLUGIN, agent.id, 0).expect("output");
+        String::from_utf8_lossy(&page.data).into_owned()
+    };
+
+    let kept_out = printed(&case);
+    assert!(!kept_out.contains("held"), "{kept_out}");
+    assert!(kept_out.contains("are not shared with you"), "{kept_out}");
+
+    *saved.lock().expect("policy") = shared(SharedScope::Chosen, "data");
+    let chosen = printed(&case);
+    assert!(chosen.contains("held"), "{chosen}");
+    assert!(chosen.contains("shared with you: `data`"), "{chosen}");
+
+    *saved.lock().expect("policy") = shared(SharedScope::Chosen, "gone");
+    let refused = case.start().expect_err("a folder that is gone");
+    let code = "shared_folders_missing".into();
+    assert_eq!(refused, Refusal::Failed { code });
 }
