@@ -309,6 +309,10 @@ fn markdown_lines(text: &str, budget: usize, theme: &Theme, glyphs: &Glyphs) -> 
         parsed
             .iter()
             .map(|line| markdown_line(line, theme))
+            .map(|line| match line.width() > budget {
+                true => pad(line, budget, glyphs),
+                false => line,
+            })
             .collect()
     };
     assert!(drawn.iter().all(|line| line.width() <= budget));
