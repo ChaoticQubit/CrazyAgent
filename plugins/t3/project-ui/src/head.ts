@@ -131,7 +131,10 @@ function fact(icon: string, value: string, section: string, id: string): Tree {
 
 async function accessFact(host: Host, id: string): Promise<Tree> {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
+  if (!read.ok) {
+    const words = codeOf(read.refusal) === "projects_moving" ? "Move or copy not finished" : "Access unavailable";
+    return fact("shield-check", words, "settings-access", id);
+  }
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
   return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);

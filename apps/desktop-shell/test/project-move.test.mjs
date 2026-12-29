@@ -13,6 +13,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "owner.copy_project": ok({}),
   ...fixtures,
 });
+const moving = refused("projects_moving");
 const page = async (plugin) => (await plugin.renderBoth(AT)).desktop.page;
 const owner = (plugin) => plugin.calls.filter(([name]) => name.startsWith("owner."));
 
@@ -28,6 +29,28 @@ test("a project inside it offers neither", async () => {
     const drawn = await page(await open({ "project_policy.placed_outside": placed }));
     assert.ok(!actions(drawn).includes("move-project"));
     assert.ok(!actions(drawn).includes("copy-project"));
+  }
+});
+
+test("with the projects folder away a project says why it offers no Move", async () => {
+  const away = "Your projects folder can't be found, so nothing can be moved into it now. If it is on a disk, connect that disk.";
+  const drawn = await page(await open({ "project_policy.placed_outside": refused("fs_home_unset") }));
+  assert.ok(texts(drawn).includes(away));
+  for (const placed of [ok(true), ok(false), moving]) {
+    assert.ok(!texts(await page(await open({ "project_policy.placed_outside": placed }))).includes(away));
+  }
+});
+
+test("a refused Copy says that nothing was copied", async () => {
+  for (const code of ["projects_move_exists", "projects_move_changed", "projects_move_agents_unknown"]) {
+    const plugin = await open({ "owner.copy_project": refused(code), "owner.move_project": refused(code) });
+    await page(plugin);
+    await plugin.act("copy-project");
+    const copied = texts(await page(plugin)).join("\n");
+    assert.match(copied, /nothing was copied/i);
+    assert.doesNotMatch(copied, /nothing was moved/i);
+    await plugin.act("move-project");
+    assert.match(texts(await page(plugin)).join("\n"), /nothing was moved/i);
   }
 });
 
@@ -50,8 +73,6 @@ test("a refused move says why, and a declined one says nothing", async () => {
   await declined.act("move-project");
   assert.deepEqual(texts(await page(declined)), before);
 });
-
-const moving = refused("projects_moving");
 
 test("a copy that goes on says so, and how it ended once it has", async () => {
   let state = "projects_move_copying";

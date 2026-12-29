@@ -2643,7 +2643,10 @@ function fact(icon        , value        , section        , id        )       {
 
 async function accessFact(host      , id        )                {
   const read = await choices(host, id);
-  if (!read.ok) return fact("shield-check", "Access unavailable", "settings-access", id);
+  if (!read.ok) {
+    const words = codeOf(read.refusal) === "projects_moving" ? "Move or copy not finished" : "Access unavailable";
+    return fact("shield-check", words, "settings-access", id);
+  }
   const level = LEVELS[read.value.access] ?? clean(read.value.access);
   const tools = read.value.toolchains.filter((row) => row.allowed).map((row) => clean(row.label));
   return fact("shield-check", `${level} · ${tools.length > 0 ? tools.join(", ") : "no toolchains"}`, "settings-access", id);
@@ -4055,6 +4058,12 @@ const WORDS                                   = {
   home_permission_denied: "CrazyAgent may not read or write part of the folder, so it wasn't copied. The project stays where it was.",
   home_icloud_not_downloaded: "Part of the folder is only in iCloud. Download it first, then copy again.",
 };
+const COPIED                                   = {
+  projects_move_exists: "Your projects folder already has a folder with this name. Nothing was copied.",
+  projects_move_changed: "The folders changed since you were asked. Nothing was copied.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was copied.",
+};
+const NO_HOME = "Your projects folder can't be found, so nothing can be moved into it now. If it is on a disk, connect that disk.";
 
 const UNSEEN                    = ["projects_move_lost", "projects_move_disk_away", "projects_copy_disk_away"];
 const CHOSEN                                   = {
@@ -4074,7 +4083,8 @@ const CHOSEN                                   = {
 let note                                               = null;
 
 function said(code        , asked                               )       {
-  const own = asked === "chosen" && Object.hasOwn(CHOSEN, code) ? CHOSEN[code] : undefined;
+  const table = asked === "chosen" ? CHOSEN : asked === "copied" ? COPIED : {};
+  const own = Object.hasOwn(table, code) ? table[code] : undefined;
   const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]  : `The folder wasn't ${asked} (${clean(code)}).`);
   return { words, tone: words === DONE ? "success" : "warning" };
 }
@@ -4085,6 +4095,9 @@ async function moveSection(host      , project        )                {
   const code = state.ok ? state.value : null;
   const line = note?.project === project ? note : code === null ? null : said(code, "copied");
   const unfinished = code === UNFINISHED;
+  if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
+    return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
+  }
   if (!outside && line === null) return stack();
   return stack(
     heading("Move into your projects folder"),

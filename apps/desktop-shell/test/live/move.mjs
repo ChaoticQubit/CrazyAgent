@@ -265,7 +265,7 @@ try {
   same("delta's original after the stopped copy", manifest(join(work, "delta")), deltaBefore);
   await settled(app);
   await app.tap("Copy", ".frame-main");
-  await shown("Your projects folder already has a folder with this name. Nothing was moved.");
+  await shown("Your projects folder already has a folder with this name. Nothing was copied.");
   await shot("foreign-at-target");
   same("the foreign folder after Copy was tried", manifest(join(projects, "delta")), theirs);
 

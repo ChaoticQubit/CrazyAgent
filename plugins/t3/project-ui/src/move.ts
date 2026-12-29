@@ -44,6 +44,12 @@ const WORDS: Readonly<Record<string, string>> = {
   home_permission_denied: "CrazyAgent may not read or write part of the folder, so it wasn't copied. The project stays where it was.",
   home_icloud_not_downloaded: "Part of the folder is only in iCloud. Download it first, then copy again.",
 };
+const COPIED: Readonly<Record<string, string>> = {
+  projects_move_exists: "Your projects folder already has a folder with this name. Nothing was copied.",
+  projects_move_changed: "The folders changed since you were asked. Nothing was copied.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was copied.",
+};
+const NO_HOME = "Your projects folder can't be found, so nothing can be moved into it now. If it is on a disk, connect that disk.";
 
 /** The states a move can stay in for good, where the owner may say which folder is the project. */
 const UNSEEN: readonly string[] = ["projects_move_lost", "projects_move_disk_away", "projects_copy_disk_away"];
@@ -66,7 +72,8 @@ let note: (Said & { readonly project: string }) | null = null;
 
 /** What a code of a move, a copy or a choice says. Inputs: the code and what was asked for. */
 function said(code: string, asked: "moved" | "copied" | "chosen"): Said {
-  const own = asked === "chosen" && Object.hasOwn(CHOSEN, code) ? CHOSEN[code] : undefined;
+  const table = asked === "chosen" ? CHOSEN : asked === "copied" ? COPIED : {};
+  const own = Object.hasOwn(table, code) ? table[code] : undefined;
   const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]! : `The folder wasn't ${asked} (${clean(code)}).`);
   return { words, tone: words === DONE ? "success" : "warning" };
 }
@@ -80,6 +87,9 @@ export async function moveSection(host: Host, project: string): Promise<Tree> {
   const code = state.ok ? state.value : null;
   const line = note?.project === project ? note : code === null ? null : said(code, "copied");
   const unfinished = code === UNFINISHED;
+  if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
+    return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
+  }
   if (!outside && line === null) return stack();
   return stack(
     heading("Move into your projects folder"),
