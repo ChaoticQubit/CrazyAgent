@@ -28,7 +28,7 @@ export function formTree({ server, kind }: Form): Tree {
     ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer.", "muted")]
     : [
       field("command", "Command", runs[0] ?? ""),
-      text("The full path, such as /opt/homebrew/bin/npx.", "muted"),
+      text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),
       field("args", "Arguments", runs.slice(1).join("\n"), true),
       text("One per line. Agents run it exactly as written, inside their sandbox.", "muted"),
     ];
