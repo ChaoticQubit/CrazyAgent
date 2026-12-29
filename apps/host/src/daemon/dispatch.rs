@@ -393,7 +393,11 @@ impl Dispatch {
             switches: &self.switches,
             graphs: &Graphs,
         };
-        let questions = QuestionsCaps::new(log, at_ms, runs);
+        #[cfg(unix)]
+        let tasks = |project: &str, agent: &str| self.agents.as_deref()?.task_of(project, agent);
+        #[cfg(not(unix))]
+        let tasks = |_: &str, _: &str| None;
+        let questions = QuestionsCaps::new(log, at_ms, runs).naming(&tasks);
         let models = ModelRows::new(log.tx(), at_ms);
         let context_rows = ContextRows(&storage);
         let policy = PolicyCaps {

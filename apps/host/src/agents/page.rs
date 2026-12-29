@@ -24,6 +24,16 @@ pub(super) fn paged<T>(items: Vec<T>, after: u32) -> (Vec<T>, bool) {
 }
 
 impl AgentCaps {
+    /// The task one of a project's agents was started with. Inputs: the project's id and
+    /// the agent's. Output: it, none when the project has no record of that agent.
+    pub(crate) fn task_of(&self, project: &str, agent: &str) -> Option<String> {
+        self.held()
+            .records
+            .get(agent)
+            .filter(|record| record.project == project)
+            .map(|record| record.task.clone())
+    }
+
     /// One page of a project's agents, those at work first and the newest first within each.
     /// Inputs: what is held, the project, how many to skip and which to keep. Output: the page.
     pub(super) fn listed(

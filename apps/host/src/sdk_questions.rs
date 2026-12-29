@@ -26,6 +26,12 @@ const EVENTS: &str = "questions";
 /// The most bytes of the workflow name in an asker's name.
 const WORKFLOW_NAME_BYTES_MAX: usize = 43;
 
+/// The most bytes of the asker's task a question carries.
+const ASKER_TASK_BYTES_MAX: usize = 256;
+
+/// The host's record of one agent's task, by the project's id and the agent's.
+pub type Tasks<'r> = &'r dyn Fn(&str, &str) -> Option<String>;
+
 /// The most bytes of the owner's comment beside a picked option.
 const COMMENT_BYTES_MAX: usize = 2048;
 
@@ -73,13 +79,42 @@ pub struct QuestionsCaps<'l, 'a, 'c, 'r> {
     log: &'l HostLog<'a, 'c>,
     at_ms: u64,
     runs: Runs<'r>,
+    tasks: Option<Tasks<'r>>,
 }
 
 impl<'l, 'a, 'c, 'r> QuestionsCaps<'l, 'a, 'c, 'r> {
     /// A provider over a request's log. Inputs: the log, the time its writes carry and
     /// what finishing a run's block needs. Output: the provider.
     pub fn new(log: &'l HostLog<'a, 'c>, at_ms: u64, runs: Runs<'r>) -> Self {
-        Self { log, at_ms, runs }
+        Self {
+            log,
+            at_ms,
+            runs,
+            tasks: None,
+        }
+    }
+
+    /// The provider with the agent records its listed questions are named from. Input: the
+    /// lookup. Output: the provider.
+    #[must_use]
+    pub fn naming(mut self, tasks: Tasks<'r>) -> Self {
+        self.tasks = Some(tasks);
+        self
+    }
+
+    /// The first line of the recorded task of a question's agent, cut to what a question
+    /// carries. Input: the question. Output: it, empty for another asker or no record.
+    fn asker_task(&self, question: &store::Question) -> String {
+        let recorded = question
+            .asker
+            .strip_prefix(store::AGENT_ASKER_PREFIX)
+            .zip(self.tasks)
+            .and_then(|(agent, tasks)| tasks(&question.project, agent))
+            .unwrap_or_default();
+        let line = recorded.trim_start().lines().next().unwrap_or_default();
+        line[..line.floor_char_boundary(ASKER_TASK_BYTES_MAX)]
+            .trim_end()
+            .to_owned()
     }
 
     /// Runs one write on the request's log, or refuses `questions_read_only`. Input: the
@@ -402,11 +437,12 @@ pub(crate) fn agent_close<'a, 'c>(
 }
 
 /// The store's question as the capability's. Input: the store's. Output: the SDK's.
-fn shown(question: store::Question) -> questions::Question {
+fn shown(question: store::Question, asker_task: String) -> questions::Question {
     questions::Question {
         id: question.id,
         project: question.project,
         asker: question.asker,
+        asker_task,
         question: question.question,
         kind: match question.kind {
             store::Kind::Single => questions::QuestionKind::Single,
@@ -498,7 +534,14 @@ impl questions::Provide for QuestionsCaps<'_, '_, '_, '_> {
     ) -> Result<questions::QuestionPage, Refusal> {
         let page = store::page(self.log.tx(), &project, after).map_err(refusal)?;
         Ok(questions::QuestionPage {
-            items: page.items.into_iter().map(shown).collect(),
+            items: page
+                .items
+                .into_iter()
+                .map(|question| {
+                    let task = self.asker_task(&question);
+                    shown(question, task)
+                })
+                .collect(),
             next: page.next,
         })
     }

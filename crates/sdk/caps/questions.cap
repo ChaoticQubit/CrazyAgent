@@ -5,7 +5,7 @@ enum QuestionStatus { pending, answered, dismissed, answered_in_terminal }
 enum ClosedBy { asker, replaced, run_ended }
 enum Settlement { settled, stale }
 type NewQuestion { project: text, key: text, run: u64, workflow: text, question: text, kind: QuestionKind, options: list<text>, recommended: option<text>, context: option<text> }
-type Question { id: u64, project: text, asker: text, question: text, kind: QuestionKind, options: list<text>, recommended: option<text>, context: option<text>, status: QuestionStatus, version: u64, answer: option<text>, created: u64, settled: option<u64>, closed_by: option<ClosedBy> }
+type Question { id: u64, project: text, asker: text, asker_task: text, question: text, kind: QuestionKind, options: list<text>, recommended: option<text>, context: option<text>, status: QuestionStatus, version: u64, answer: option<text>, created: u64, settled: option<u64>, closed_by: option<ClosedBy> }
 type QuestionPage { items: list<Question>, next: option<u64> }
 type PendingCount { project: text, pending: u32 }
 type CountPage { counts: list<PendingCount>, next: option<text> }

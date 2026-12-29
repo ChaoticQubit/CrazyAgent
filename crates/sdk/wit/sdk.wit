@@ -2481,6 +2481,7 @@ interface questions-types {
     id: u64,
     project: string,
     asker: string,
+    asker-task: string,
     question: string,
     kind: question-kind,
     options: list<string>,
