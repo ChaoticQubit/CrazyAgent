@@ -1320,9 +1320,13 @@ const doneWith = (account        , name        , line        )       =>
   ({ kind: "done", account, name, line, pool: { kind: "offer" } });
 
 async function pooled(host      , at                                 )                           {
-  if (at.pool.kind === "offer") return [row(button("Add to a pool", "add-pool-open"))];
   if (at.pool.kind === "added") return [text(`Added to ${clean(at.pool.name)}.`, "success")];
   const read = await pools(host);
+  if (at.pool.kind === "offer") {
+    const held = read.ok ? read.value.pools.find((pool) => pool.members.includes(at.account)) : undefined;
+    return held === undefined ? [row(button("Add to a pool", "add-pool-open"))]
+      : [text(`Added to ${clean(held.name)}.`, "success")];
+  }
   if (!read.ok) return [el({ kind: "notice", text: "Couldn't load pools.", tone: "danger" })];
   const open = read.value.pools
     .filter((pool) => pool.members.length < MEMBERS_MAX && !pool.members.includes(at.account));
@@ -1994,6 +1998,8 @@ const { allAccounts, andList, failed, field, form, hint, note, picker, pickRefus
 const { retrySection, saveRetry } = __m12;
 const { ELSEWHERE } = __m5;
 const MEMBERS_MAX = 15;
+const FIRST_POOL = "first-pool";
+const MADE = "CrazyAgent made this pool when you had one account, and you can rename it, change its accounts or delete it.";
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
 let selected                = null;
@@ -2127,6 +2133,7 @@ function detail(
   return stack(
     heading(clean(pool.name)),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
+    ...(pool.id === FIRST_POOL ? [hint(MADE)] : []),
     ...(confirming === pool.id ? [confirmDelete(pool)] : []),
     form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
     ...order,

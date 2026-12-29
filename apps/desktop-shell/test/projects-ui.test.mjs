@@ -116,7 +116,7 @@ const FILLED = {
   "research-market_research": "true", "research-competitor_research": "true", "research-design_research": "true",
   pool: "pool-1",
 };
-const STEPS = ["owner.new_project_folder", "projects.adopt", "projects.save_setup", "model.save_pool", "agent_desk.create_repository", "workflow.start"];
+const STEPS = ["owner.new_project_folder", "projects.adopt", "model.save_pool", "projects.save_setup", "agent_desk.create_repository", "workflow.start"];
 const writes = (plugin) => plugin.calls.map(([name]) => name).filter((name) => STEPS.includes(name));
 const OPEN = "go:project:overview:site-1";
 const opened = async (more, filled = FILLED) => {
@@ -165,6 +165,16 @@ test("research left off, or no pool chosen, starts nothing that spends tokens", 
   assert.ok(!writes(later.plugin).includes("workflow.start") && !writes(later.plugin).includes("model.save_pool"));
   assert.ok(texts(later.drawn.page).includes("Did not run: research."));
   assert.equal(later.drawn.go, OPEN);
+});
+
+test("Choose later takes the project out of the pool the app put it in, before anything else can go wrong", async () => {
+  const mine = { id: "first-pool", name: "Main pool", members: ["1"], projects: ["p1", "site-1"], strategy: null, fallback_allowed: false };
+  const more = { "model.pools": ok({ pools: [mine] }), "projects.save_setup": refused("tech_stack_too_long") };
+  const later = await opened(more, { ...FILLED, pool: ":default" });
+  assert.deepEqual(writes(later.plugin), ["owner.new_project_folder", "projects.adopt", "model.save_pool", "projects.save_setup"]);
+  assert.deepEqual(later.plugin.calls.find(([name]) => name === "model.save_pool")[1].pool, { ...mine, projects: ["p1"] });
+  const kept = await opened({ "model.pools": ok({ pools: [mine] }) }, { ...FILLED, pool: "first-pool" });
+  assert.deepEqual(writes(kept.plugin), STEPS.filter((name) => name !== "model.save_pool"), "it is in the pool already, and research starts");
 });
 
 test("a declined or failed later step still opens the project and says what did not run", async () => {

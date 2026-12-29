@@ -9,6 +9,8 @@ import { retrySection, saveRetry } from "./retry.ts";
 import { ELSEWHERE } from "../../../../crates/sdk/ts/src/picks.ts";
 
 const MEMBERS_MAX = 15;
+const FIRST_POOL = "first-pool";
+const MADE = "CrazyAgent made this pool when you had one account, and you can rename it, change its accounts or delete it.";
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
 let selected: string | null = null;
@@ -144,6 +146,7 @@ function detail(
   return stack(
     heading(clean(pool.name)),
     hint(`${used(pool.projects.length)}. ${size(pool.members.length)}. Shown on each project's pool picker.`),
+    ...(pool.id === FIRST_POOL ? [hint(MADE)] : []),
     ...(confirming === pool.id ? [confirmDelete(pool)] : []),
     form("form-rename", "Rename pool", "rename-save", [rename], field(rename, "Pool name", pool.name)),
     ...order,

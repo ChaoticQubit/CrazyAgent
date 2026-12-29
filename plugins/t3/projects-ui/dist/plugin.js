@@ -2541,13 +2541,11 @@ async function firstCommit(host      , project        )                   {
   return state === "ready" || (await createRepository(host, project, commit, left_out, digest)).ok;
 }
 
-async function finish(host      , draft       , project       )                {
-  const pool = chosenPool(draft);
-  const pooled = pool === null ? null : await assignPool(host, project.id, pool);
+async function finish(host      , draft       , project       , pooled                        )                {
   const note = pooled === null || pooled.ok ? "" : problem("The project was added, but its pool wasn't saved.", pooled.refusal);
   const committed = await firstCommit(host, project.id);
   const wanted = draft.research.length > 0;
-  const researched = wanted && committed && pooled !== null && pooled.ok
+  const researched = wanted && committed && chosenPool(draft) !== null && pooled?.ok === true
     && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
   return { step: "created", id: project.id, name: project.name, missed, note, open: true };
@@ -2567,12 +2565,13 @@ async function create(host      , draft       , made               , added      
     if (!adopted.ok) return back(problem("Couldn't add the project.", adopted.refusal), draft.name, null);
     project = { id: adopted.value.id, name: adopted.value.name };
   }
+  const pooled = draft.pool === "" ? null : await assignPool(host, project.id, chosenPool(draft));
   const saved = await saveSetup(host, project.id, fields(draft));
   if (!saved.ok) {
     const why = problem("", saved.refusal);
     return back(clean(`${project.name} was added, but its details weren't saved. ${why}`.trim()), made, project);
   }
-  return finish(host, draft, project);
+  return finish(host, draft, project, pooled);
 }
 
 async function createAct(host      , id        , inputs                                  )                {
