@@ -1,5 +1,8 @@
 export const ROWS_MAX = 8;
 export const QUERY_MAX = 100;
+const AGENTS_MAX = 5;
+const OPEN_AGENT = /^open:agent:([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)$/u;
+const OPEN_FILE = /^open:file:[0-9]+$/u;
 
 function rank(query, label) {
   const wanted = query.trim().toLowerCase();
@@ -29,6 +32,33 @@ export function matchTargets(targets, query) {
   const ranks = [[], [], []];
   for (const target of targets) ranks[rank(asked, target.label)]?.push(target);
   return ranks.flat().slice(0, ROWS_MAX);
+}
+
+/** What the hidden Go to page found: the typed words it answers, the running agents, the
+ * files and whether more match. Input: the page. Output: them, or null for no such page. */
+export function liveRows(page) {
+  const nodes = page?.nodes ?? [];
+  const field = nodes.find((node) => node.component.kind === "field" && node.component.id === "find.query");
+  if (field === undefined) return null;
+  const found = { query: field.component.value, agents: [], files: [], cut: false };
+  for (const node of nodes) {
+    const { component } = node;
+    if (component.kind === "text" && component.text.startsWith("More files match")) found.cut = true;
+    if (component.kind === "text" && component.text.includes(" left out: ")) found.left = component.text;
+    const id = component.action?.id;
+    const name = (node.children ?? []).map((at) => nodes[at]?.component.text).find((text) => typeof text === "string");
+    if (typeof id !== "string" || name === undefined) continue;
+    const agent = OPEN_AGENT.exec(id);
+    if (agent !== null) found.agents.push({ project: agent[1], id: agent[2], name });
+    else if (OPEN_FILE.test(id)) found.files.push(name);
+  }
+  return found;
+}
+
+/** The rows Go to adds under its places: the running agents that match what is typed, then
+ * the files the page found for it. Inputs: what was found and the query. Output: targets. */
+export function liveTargets({ agents = [], files = [] }, query) {
+  return [...matchTargets(agents, query).slice(0, AGENTS_MAX), ...files];
 }
 
 /** The projects a drawn sidebar page lists, read from its navigation rows. Input: the page,
@@ -67,7 +97,7 @@ export function goToTargets(projects, tabs, groups) {
  * click to go. Only trusted events act. Inputs: the document, the element to draw in, pick,
  * which runs the chosen target, and changed, called when the dialog opens or closes.
  * Output: open with the targets, close, and active. */
-export function createGoTo({ document: doc, root, pick, changed }) {
+export function createGoTo({ document: doc, root, pick, changed, typed = () => {} }) {
   let shown = null;
 
   function el(tag, cls, text = null) {
@@ -95,7 +125,7 @@ export function createGoTo({ document: doc, root, pick, changed }) {
 
   function draw() {
     const { list, field, targets } = shown;
-    shown.matches = matchTargets(targets, field.value);
+    shown.matches = [...matchTargets(targets, field.value), ...liveTargets(shown.extra, field.value)];
     shown.at = Math.min(shown.at, Math.max(0, shown.matches.length - 1));
     list.textContent = "";
     list.append(...shown.matches.map((target, index) => {
@@ -109,6 +139,7 @@ export function createGoTo({ document: doc, root, pick, changed }) {
       return row;
     }));
     if (shown.matches.length === 0) list.append(el("p", "muted", "No match"));
+    if (shown.extra.note) list.append(el("p", "muted", shown.extra.note));
   }
 
   function step(event) {
@@ -131,7 +162,7 @@ export function createGoTo({ document: doc, root, pick, changed }) {
     }
     const opener = doc.activeElement ?? null;
     const backdrop = el("div", "overlay-backdrop");
-    const panel = el("div", "overlay-panel");
+    const panel = el("div", "overlay-panel go-to");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Go to");
     const field = el("input", "input");
@@ -142,17 +173,25 @@ export function createGoTo({ document: doc, root, pick, changed }) {
     field.addEventListener("input", () => {
       shown.at = 0;
       draw();
+      typed(field.value);
     });
     field.addEventListener("keydown", step);
     panel.append(field, list);
     backdrop.append(panel);
     root.append(backdrop);
-    shown = { backdrop, field, list, targets, matches: [], at: 0, opener };
+    shown = { backdrop, field, list, targets, extra: {}, matches: [], at: 0, opener };
     draw();
     changed();
     field.focus();
     return true;
   }
 
-  return { open, close, active: () => shown !== null };
+  /** Adds or replaces what the hidden page found, while Go to is open. */
+  function extend(extra) {
+    if (shown === null) return;
+    shown.extra = extra;
+    draw();
+  }
+
+  return { open, close, extend, active: () => shown !== null };
 }

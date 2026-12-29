@@ -3112,6 +3112,15 @@ return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SI
 const __m12 = (() => {
 const { button, el, stack, text } = __m4;
 const WORDS                                      = {
+  project_files_no_git: "Files can be found once the project has a first commit.",
+  project_files_unavailable: "Files can't be listed in this project.",
+  project_files_query_invalid: "Type a shorter search on one line.",
+  hidden_path_missing: "A hidden folder of this project is gone. Fix the list in the project's settings.",
+  hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
+  project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
@@ -3195,7 +3204,11 @@ function failed(what        , refusal         )       {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
-return { words, failed };
+
+const leftOutWords = (count        )         => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
+return { words, failed, leftOutWords };
 })();
 
 const __m13 = (() => {
@@ -4029,6 +4042,260 @@ return { adding, existingPage, existingAct };
 })();
 
 const __m21 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeStoredPolicy(value              )       {
+  return {
+    policy: value.policy,
+    read_paths: value.read_paths,
+    hidden_paths: value.hidden_paths,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredPolicy(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_policy");
+  }
+  const record = value                                    ;
+  return {
+    policy: record.policy                 ,
+    read_paths: record.read_paths                     ,
+    hidden_paths: record.hidden_paths                     ,
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
+  };
+}
+
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
+}
+
+const GET             = {
+  name: "project_policy.get",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function get(host      , project        )                                {
+  return call(host, GET, { project }, decodeStoredPolicy);
+}
+
+const SAVE             = {
+  name: "project_policy.save",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function save(
+  host      ,
+  project        ,
+  policy               ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE,
+    {
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const SAVE_FULL_ACCESS             = {
+  name: "project_policy.save_full_access",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function saveFullAccess(
+  host      ,
+  access_warning        ,
+  project        ,
+  policy        ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE_FULL_ACCESS,
+    {
+      access_warning,
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const INSTRUCTION_FILE             = {
+  name: "project_policy.instruction_file",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function instructionFile(
+  host      ,
+  project        ,
+  name        ,
+)                                   {
+  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
+}
+
+const SHELL             = {
+  name: "project_policy.shell",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function shell(host      , project        )                                 {
+  return call(host, SHELL, { project }, (value) => value                 );
+}
+
+const PLACED_OUTSIDE             = {
+  name: "project_policy.placed_outside",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function placedOutside(host      , project        )                           {
+  return call(host, PLACED_OUTSIDE, { project }, (value) => value           );
+}
+
+const MOVE_STATE             = {
+  name: "project_policy.move_state",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function moveState(host      , project        )                                 {
+  return call(host, MOVE_STATE, { project }, (value) => value                 );
+}
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+
+const FILES             = {
+  name: "project_policy.files",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function files(host      , project        , query        )                            {
+  return call(host, FILES, { project, query }, (value) => value            );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+})();
+
+const __m22 = (() => {
+const { counts, list } = __m5;
+const { files } = __m21;
+const { actionable, clean, el, list: rowList, stack, text } = __m4;
+const { leftOutWords } = __m12;
+const QUERY_MIN = 2;
+const FILES_SHOWN = 8;
+const NAME_MAX = 80;
+
+const searched = { project: "", query: "" };
+
+function search(query        )       {
+  searched.query = query;
+}
+
+const line = (id        , label        )       =>
+  el({ kind: "list_row", action: { id, inputs: [] } }, text(label));
+
+const firstLine = (task        )         => [...(task.trim().split("\n")[0] ?? "")].slice(0, NAME_MAX).join("") || "Agent with no task";
+
+async function agents(host      )                  {
+  const read = await counts(host);
+  if (!read.ok) return [];
+  const rows         = [];
+  const busy = [...read.value.items, ...read.value.places].filter(({ running }) => running > 0);
+  for (const project of new Set(busy.map((count) => count.project))) {
+    if (!actionable(project)) continue;
+    const listed = await list(host, project, 0);
+    if (!listed.ok) continue;
+    for (const agent of listed.value.items) {
+      if (agent.state !== "running" || !actionable(agent.id)) continue;
+      rows.push(line(`open:agent:${project}:${agent.id}`, clean(firstLine(agent.task))));
+    }
+  }
+  return rows;
+}
+
+async function found(host      , project        )                                                                                      {
+  const read = searched.query.length < QUERY_MIN ? null : await files(host, project, searched.query);
+  if (read === null || !read.ok) return { rows: [], cut: false, leftOut: 0 };
+  const rows = read.value.paths.slice(0, FILES_SHOWN).map((path, at) => line(`open:file:${at}`, path));
+  return { rows, cut: read.value.more || read.value.paths.length > FILES_SHOWN, leftOut: read.value.left_out };
+}
+
+async function gotoPage(host      , project               )                {
+  if ((project ?? "") !== searched.project) {
+    searched.project = project ?? "";
+    searched.query = "";
+  }
+  const form = el(
+    { kind: "form", id: "find", label: "Find", submit: { id: "find", inputs: ["find.query"] } },
+    el({ kind: "field", id: "find.query", label: "Search", value: searched.query, multiline: false }),
+  );
+  const running = await agents(host);
+  const matching = project === null ? { rows: [], cut: false, leftOut: 0 } : await found(host, project);
+  const rows = [...running, ...matching.rows];
+  return stack(
+    form,
+    ...(rows.length === 0 ? [] : [rowList(...rows)]),
+    ...(matching.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+    ...(matching.leftOut === 0 ? [] : [text(leftOutWords(matching.leftOut), "muted")]),
+  );
+}
+return { search, gotoPage };
+})();
+
+const __m23 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeNewQuestion(value             )       {
   return {
@@ -4332,10 +4599,10 @@ function decodeQuestionsEvent(kind        , body      )                        {
 return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
 })();
 
-const __m22 = (() => {
+const __m24 = (() => {
 const { counts: running } = __m5;
 const { list } = __m3;
-const { counts: waiting } = __m21;
+const { counts: waiting } = __m23;
 const { actionable, clean, el, stack, text } = __m4;
 const NAV_KINDS = [
   "projects.ProjectsChanged",
@@ -4438,7 +4705,8 @@ const { found, home } = __m3;
 const { actionable, button, clean, el, heading, icon, reply, row, stack, text } = __m4;
 const { createAct, createPage, creating } = __m19;
 const { adding, existingAct, existingPage } = __m20;
-const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m22;
+const { gotoPage, search } = __m22;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m24;
 const { sentence } = __m13;
 const { runAct, runsSection, title } = __m15;
 
@@ -4539,6 +4807,10 @@ async function grid(host      )                {
 
 async function render(host      , input             )                       {
   if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
+  if (input.page === "goto") {
+    const project = input.target.kind === "project" ? input.target.id : null;
+    return reply(await gotoPage(host, project), ["agent_desk.AgentsChanged"]);
+  }
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
   if (creating()) {
     const { tree, go } = await createPage(host);
@@ -4549,6 +4821,7 @@ async function render(host      , input             )                       {
 }
 
 async function act(host      , action                                                                             )                {
+  if (action.id === "find") return search(action.inputs?.["find.query"] ?? "");
   cloning = action.id === "clone:open";
   if (cloning) await reposLoad(host, 1);
   else if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});

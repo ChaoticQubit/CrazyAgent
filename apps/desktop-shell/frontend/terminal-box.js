@@ -1,5 +1,7 @@
 import { TERMINAL_PLUGINS, createTerminals } from "./terminals.js";
 
+/** The most tags that wait for a terminal. */
+const TAGS_MAX = 8;
 const BOX = TERMINAL_PLUGINS.map((name) => `[data-plugin="${name}"] section.terminal-box`).join(", ");
 const MODAL = "dialog[open], [aria-modal='true'], [role='alertdialog']";
 const FLOATING = "[role='dialog'], [role='menu']";
@@ -91,7 +93,12 @@ function message(make, press, send, held) {
     field.value = held.drafts.get(terminal) ?? "";
     held.front = terminal;
   };
-  return { form, turn };
+  const add = (words) => {
+    const typed = field.value;
+    field.value = `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}${words} `;
+    held.drafts.set(held.front, field.value);
+  };
+  return { form, turn, add };
 }
 
 function chrome(document, box, terminals, held) {
@@ -165,7 +172,7 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
   let queued = false;
   let listed = false;
   const pages = new WeakMap();
-  const held = { drafts: new Map(), sending: new Set(), front: null, field: null };
+  const held = { drafts: new Map(), sending: new Set(), front: null, field: null, tags: null };
 
   function measure() {
     if (parts === null || !parts.box.isConnected) return null;
@@ -175,6 +182,36 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
       viewport: window.innerHeight,
       covered: document.hidden === true || isCovered(document, parts.screen),
     };
+  }
+
+  /** Puts the waiting tags into the message box once the terminal of their project is in
+   * front of it, and drops them when another page is shown. */
+  function deliver() {
+    if (held.tags === null || parts === null || !parts.box.isConnected) return;
+    if (pages.get(parts.box)?.project !== held.tags.project) {
+      if (pages.has(parts.box)) held.tags = null;
+      return;
+    }
+    if (terminals.inShell(held.tags.project)) {
+      held.tags = null;
+      return;
+    }
+    const at = terminals.front(held.tags.project);
+    if (at === null || parts.composer.form.hidden) return;
+    parts.composer.turn(at);
+    for (const words of held.tags.words) parts.composer.add(words);
+    held.tags = null;
+  }
+
+  /** Adds a tag to the message of a project's terminal, at once or when it is up. Inputs: the
+   * project and the words. Output: false where the terminal is typed into with no box. */
+  function tag(project, words) {
+    const shown = parts !== null && parts.box.isConnected && terminals.front(project) !== null;
+    if (input?.() === "terminal" || (shown && (parts.composer.form.hidden || terminals.inShell(project)))) return false;
+    const waiting = held.tags?.project === project ? held.tags.words : [];
+    held.tags = { project, words: [...waiting, words].slice(-TAGS_MAX) };
+    deliver();
+    return true;
   }
 
   function reveal() {
@@ -191,6 +228,7 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
     measure,
     draw: (state) => {
       if (parts !== null) fill(parts, state);
+      deliver();
     },
     reveal,
     typing: () => {
@@ -227,6 +265,9 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
       terminals.appear(page === null ? null : { ...page, handle: box.getAttribute("data-run") ?? "", title: box.getAttribute("aria-label") });
     }
     fit();
+    const now = projectPage(window.location.hash);
+    if (held.tags !== null && (now?.project !== held.tags.project || now.tab !== "agents")) held.tags = null;
+    deliver();
     terminals.moved();
   }
 
@@ -245,5 +286,5 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
     soon();
   });
   soon();
-  return terminals;
+  return Object.freeze({ ...terminals, tag });
 }

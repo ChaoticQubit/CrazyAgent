@@ -412,6 +412,17 @@ export function createTerminals({ invoke, channel, measure, draw, reveal, typing
     name(run) {
       if (run !== selected && items.has(run)) show(run);
     },
+    /** The terminal of a project that is in front of the box and running, or null. */
+    /** Whether the terminal chosen for a project is a plain shell. */
+    inShell(project) {
+      const item = items.get(selected);
+      return item?.project === project && item.shell === true;
+    },
+    front(project) {
+      const item = items.get(selected);
+      const shown = wanted?.project === project && item?.project === project && item.view !== null && !item.ended;
+      return shown ? selected : null;
+    },
     /** Takes a terminal action id. Output: whether it was one. */
     open(id) {
       const asked = targetForAction(id);

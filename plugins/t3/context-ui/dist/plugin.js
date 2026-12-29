@@ -939,7 +939,17 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme };
+
+const FILES             = {
+  name: "project_policy.files",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function files(host      , project        , query        )                            {
+  return call(host, FILES, { project, query }, (value) => value            );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
 })();
 
 const __m7 = (() => {

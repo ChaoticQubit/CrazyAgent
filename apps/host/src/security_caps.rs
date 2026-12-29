@@ -517,6 +517,15 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn files(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+    ) -> Result<project_policy::FileList, Refusal> {
+        Err(absent())
+    }
+
     fn readme(
         &self,
         _: &'static str,

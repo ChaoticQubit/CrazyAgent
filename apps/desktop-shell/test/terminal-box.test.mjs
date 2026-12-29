@@ -36,7 +36,7 @@ const all = (node) => [node, ...node.kids.flatMap(all)];
 
 /** A window, a document with at most one terminal box, and the box's terminals. `answer` gives
  * each `terminal_open` its reply, and `listed` what the shell already holds. */
-function rig({ hash = "#/project/p1/agents", answer = null, listed = [], typing = null } = {}) {
+function rig({ hash = "#/project/p1/agents", answer = null, listed = [], typing = null, input = undefined } = {}) {
   const calls = [];
   const channels = [];
   let box = null;
@@ -84,7 +84,7 @@ function rig({ hash = "#/project/p1/agents", answer = null, listed = [], typing 
     if (label !== null) node.setAttribute("aria-label", label);
     box = { node, plugin };
   };
-  const terminals = createTerminalBox({ window, document, invoke, Channel });
+  const terminals = createTerminalBox({ window, document, invoke, Channel, input });
   const pass = async (times = 1) => {
     for (let count = 0; count < times; count += 1) {
       tick();
@@ -485,4 +485,69 @@ test("each of two terminals keeps its own words, and Send takes the one in front
   await front("One");
   assert.equal(fieldOf(page).value, "");
   assert.deepEqual(page.sent("terminal_send").map((args) => args.text), ["for one"]);
+});
+
+test("a tagged file goes into the box after what was typed, and is not sent", async () => {
+  const page = rig({ input: () => "box" });
+  page.show("session");
+  await page.pass(3);
+  fieldOf(page).value = "Look at";
+  assert.equal(page.terminals.tag("p1", "@src/a.rs"), true);
+  assert.equal(fieldOf(page).value, "Look at @src/a.rs ");
+  assert.equal(page.terminals.tag("p1", "@b.rs"), true);
+  assert.equal(fieldOf(page).value, "Look at @src/a.rs @b.rs ");
+});
+
+test("a tag waits for the project's terminal, and another project's box never gets it", async () => {
+  const page = rig({ input: () => "box" });
+  assert.equal(page.terminals.tag("p1", "@a.rs"), true);
+  page.show("session");
+  await page.pass(3);
+  assert.equal(fieldOf(page).value, "@a.rs ");
+  fieldOf(page).value = "";
+  page.terminals.tag("p2", "@other.rs");
+  await page.pass(2);
+  assert.equal(fieldOf(page).value, "");
+  page.go("#/project/p2/agents");
+  page.drop();
+  page.show("session");
+  await page.pass(3);
+  assert.equal(fieldOf(page).value, "");
+});
+
+test("with no message box a tag is refused", async () => {
+  const page = rig({ input: () => "terminal" });
+  page.show("session");
+  await page.pass(3);
+  assert.equal(page.terminals.tag("p1", "@a.rs"), false);
+  assert.equal(fieldOf(page).value, "");
+});
+
+test("a tag still waiting is dropped once the owner leaves the Agents tab", async () => {
+  for (const elsewhere of ["#/home", "#/project/p1/terminals"]) {
+    const page = rig({ input: () => "box" });
+    page.terminals.tag("p1", "@a.rs");
+    page.go(elsewhere);
+    await page.pass(2);
+    page.go("#/project/p1/agents");
+    page.show("session");
+    await page.pass(3);
+    assert.equal(fieldOf(page).value, "", elsewhere);
+  }
+});
+
+test("typing in the terminal only refuses a tag at once, also before the terminal is up", async () => {
+  const page = rig({ input: () => "terminal" });
+  assert.equal(page.terminals.tag("p1", "@a.rs"), false);
+  page.show("session");
+  await page.pass(3);
+  assert.equal(fieldOf(page).value, "");
+});
+
+test("a tag is never put into the box of a plain shell, where a file name could run", async () => {
+  const page = rig({ input: () => "box" });
+  page.show("shell", "terminals-ui");
+  await page.pass(3);
+  assert.equal(page.terminals.tag("p1", "@a.rs"), false);
+  assert.equal(fieldOf(page).value, "");
 });

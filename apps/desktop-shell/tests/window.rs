@@ -362,6 +362,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./route.js"]
         } else if name == "copy.js" {
             &["./go.js"]
+        } else if name == "goto-live.js" {
+            &["./go.js", "./goto.js", "./tag.js"]
         } else if name == "mount.js" {
             &["./icons.js", "./match.js", "./view-inputs.js"]
         } else if name == "view-rich.js" {
@@ -388,6 +390,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "context-menu.js"
             || name == "ask.js"
             || name == "terminals.js"
+            || name == "tag.js"
         {
             &[]
         } else if name == "switched.js" {
@@ -401,6 +404,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./copy.js",
                 "./go.js",
                 "./goto.js",
+                "./goto-live.js",
                 "./keep.js",
                 "./keys.js",
                 "./mount.js",
@@ -411,6 +415,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./sections.js",
                 "./settings.js",
                 "./switched.js",
+                "./tag.js",
                 "./terminal-settings.js",
                 "./theme.js",
                 "./terminals.js",

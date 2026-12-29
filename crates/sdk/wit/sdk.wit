@@ -2429,11 +2429,18 @@ interface project-policy-types {
     text: list<u8>,
     cut: bool,
   }
+
+  record file-list {
+    paths: list<string>,
+    more: bool,
+    left-out: u32,
+  }
 }
 
 interface project-policy {
   use sdk-types.{refusal};
   use project-policy-types.{
+    file-list,
     instruction-file as project-policy-instruction-file,
     policy-choices,
     readme as project-policy-readme,
@@ -2473,6 +2480,8 @@ interface project-policy {
   move-state: func(project: string) -> result<option<string>, refusal>;
 
   readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
+
+  files: func(project: string, query: string) -> result<file-list, refusal>;
 }
 
 interface project-rows-types {

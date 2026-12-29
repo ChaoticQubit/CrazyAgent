@@ -13,7 +13,9 @@ import type { Transcript } from "./output.ts";
 export type Shown = {
   readonly agent: Agent | undefined; readonly session: boolean; readonly block: Tree | null;
   readonly desktop: boolean; readonly full: boolean; readonly unserved: ReadonlySet<string>; readonly turn: number;
+  readonly draft: string;
 };
+import type { Message } from "./files.ts";
 
 const CLOSED: { readonly [state: string]: string } = {
   accepted: "Its changes were accepted.",
@@ -39,6 +41,20 @@ function head(agent: Agent | undefined, full: boolean, now: number): Tree {
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
 }
 
+const messageField = (id: string, turn: number): string => `message.${id}.turn${turn}`;
+
+/** Where a tagged file goes as a message to what `placeOf` shows: the box under the terminal,
+ * the field of an agent with no screen, or nowhere. */
+export function messageTo(place: Shown): Message | null {
+  const { agent } = place;
+  if (agent !== undefined && CLOSED[agent.state] !== undefined) return null;
+  if (agent !== undefined && !agent.terminal) {
+    return agent.state === "running" && actionable(agent.id)
+      ? { terminal: false, agent: agent.id, field: messageField(agent.id, place.turn) } : null;
+  }
+  return !place.desktop || (agent?.state !== "running" && place.block !== null) ? null : { terminal: true };
+}
+
 /** The transcript of an agent with no screen, read on while it runs, and the way to write to
  * it. Inputs: the host, the agent, what is shown and the transcripts read so far. */
 async function printed(host: Host, agent: Agent, place: Shown, read: Map<string, Transcript>): Promise<Tree[]> {
@@ -50,10 +66,10 @@ async function printed(host: Host, agent: Agent, place: Shown, read: Map<string,
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${agent.id}.turn${place.turn}`;
+  const field = messageField(agent.id, place.turn);
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
-    el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
+    el({ kind: "field", id: field, label: "Message to the agent", value: place.draft, multiline: true }),
   )];
 }
 

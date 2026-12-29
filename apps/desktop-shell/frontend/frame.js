@@ -1,9 +1,10 @@
-import { createAnswers } from "./answers.js";
+import { FROZEN, UNCERTAIN, UNSENT, createAnswers } from "./answers.js";
 import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
 import { copyPressed } from "./copy.js";
 import { hashForAction } from "./go.js";
 import { createGoTo, goToTargets, listedProjects } from "./goto.js";
+import { createGoToLive } from "./goto-live.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
@@ -16,14 +17,12 @@ import { openArea, shownGroups } from "./settings.js";
 import { TERMINAL_AREA } from "./terminal-settings.js";
 import { THEME_AREA } from "./theme.js";
 import { view } from "./view.js";
+import { tagPressed } from "./tag.js";
 import { TERMINAL_PLUGINS } from "./terminals.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
 export const PULL_MS = 500;
 export const ACT_DWELL_MS = 300;
-const FROZEN = "This page will not update by itself.";
-const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
-const UNSENT = "That press wasn't sent: the page took too long. Press again if you still want it.";
 const PROJECT_ID_MAX = 256;
 /** Throws when a frame belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
@@ -76,7 +75,7 @@ export function createFrame(env) {
   shell.append(nav, body);
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
-  const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => refreshInert() });
+  const goTo = createGoTo({ document: doc, root: env.root, pick: (target) => run(target), changed: () => { refreshInert(); live.sync(); }, typed: (text) => live.typed(text) });
   const presses = createPresses({ document: doc, timers: env.timers, plugins: () => plugins.values(), show, now, unsent: (plugin) => doubt(plugin, UNSENT) });
   const answers = createAnswers({ ask, session: env.session, places, at: () => formatRoute(route), now, changed: () => refreshInert() });
 
@@ -86,6 +85,7 @@ export function createFrame(env) {
       entry.mount.update(view(shown, entry.scope));
       entry.note.textContent = entry.plugin.frozen ? FROZEN : "";
       if (entry.place.slot === "nav") markOpen(entry.wrap);
+      entry.read?.(shown);
     } catch (error) {
       entry.note.textContent = `page error ${error.message}`;
     }
@@ -177,6 +177,7 @@ export function createFrame(env) {
     presses.send(plugin);
     flush(plugin);
     startNewProject();
+    live.drawn(plugin);
     if (from !== null) follow(state.reply.go, from);
   }
 
@@ -322,6 +323,7 @@ export function createFrame(env) {
           return true;
         }
         if (copyPressed(place.plugin, id, pressed, doc, entry.note)) return true;
+        if (tagPressed(place.plugin, id, pressed, env.terminals, route, entry.note)) return true;
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         if (env.terminals?.run(place.plugin, id, {
           ask: (plan) => ask.open(plan, entry.plugin),
@@ -420,7 +422,7 @@ export function createFrame(env) {
     sections.drawMain(route, main);
     if (route.name !== "home") wantsNewProject = false;
     else startNewProject();
-    markOpen(navPages);
+    markOpen(navPages); live.moved();
     if (canonical !== before) main.scrollTop = 0;
     if (redrawn || (inside && !within(held, shell))) main.focus();
   }
@@ -498,8 +500,10 @@ export function createFrame(env) {
 
   function run(target) {
     if (target.action === "new-project") newProject();
-    else env.location.hash = formatRoute(target.route);
+    else if (!live.choose(target)) env.location.hash = formatRoute(target.route);
   }
+
+  const live = createGoToLive({ document: doc, places, plugins, route: () => route, matches, entryFor, release, goTo, terminals: env.terminals, listed, go: goHash });
 
   const actions = {
     "go-to": () => overlays.length === 0 && goTo.open(listed()),

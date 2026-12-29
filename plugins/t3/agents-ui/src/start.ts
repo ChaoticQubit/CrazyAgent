@@ -11,7 +11,7 @@ export const RUNNING_MAX = 8;
 /** The line an agent is started with: its harness, first the one used last, its task and one
  * button. Inputs: the harnesses this build cannot run, the installed ones as far as known,
  * the project's agents and the number that names this turn's task field. Output: the form. */
-export function startForm(unserved: ReadonlySet<string>, installed: readonly string[], agents: readonly Agent[], turn: number): Tree {
+export function startForm(unserved: ReadonlySet<string>, installed: readonly string[], agents: readonly Agent[], turn: number, typed: string): Tree {
   const offered = HARNESSES.filter(({ value }) => !unserved.has(value) && (installed.length === 0 || installed.includes(value)));
   if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
   const last = agents.reduce<Agent | undefined>((newest, agent) => (newest === undefined || agent.started_ms > newest.started_ms ? agent : newest), undefined);
@@ -20,7 +20,7 @@ export function startForm(unserved: ReadonlySet<string>, installed: readonly str
     { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: ["harness", task] } },
     el({ kind: "select", id: "harness", label: "Harness", choices: [...offered],
       selected: Math.max(0, offered.findIndex(({ value }) => value === last?.harness)) }),
-    el({ kind: "field", id: task, label: "Task", value: "", multiline: true }),
+    el({ kind: "field", id: task, label: "Task", value: typed, multiline: true }),
   );
 }
 

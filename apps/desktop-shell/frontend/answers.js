@@ -1,5 +1,9 @@
 import { NO_DIALOG } from "./ask.js";
 
+export const FROZEN = "This page will not update by itself.";
+export const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
+export const UNSENT = "That press wasn't sent: the page took too long. Press again if you still want it.";
+
 /** The longest after a press that its act may still open the folder dialog. */
 export const PRESS_MS = 5_000;
 

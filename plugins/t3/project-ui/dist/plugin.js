@@ -1679,7 +1679,17 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme };
+
+const FILES             = {
+  name: "project_policy.files",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function files(host      , project        , query        )                            {
+  return call(host, FILES, { project, query }, (value) => value            );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
 })();
 
 const __m5 = (() => {
@@ -3781,6 +3791,15 @@ return { foldersSection, foldersAct };
 const __m20 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
+  project_files_no_git: "Files can be found once the project has a first commit.",
+  project_files_unavailable: "Files can't be listed in this project.",
+  project_files_query_invalid: "Type a shorter search on one line.",
+  hidden_path_missing: "A hidden folder of this project is gone. Fix the list in the project's settings.",
+  hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
+  project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
@@ -3864,7 +3883,11 @@ function failed(what        , refusal         )       {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
-return { words, failed };
+
+const leftOutWords = (count        )         => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
+return { words, failed, leftOutWords };
 })();
 
 const __m21 = (() => {

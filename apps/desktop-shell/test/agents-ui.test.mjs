@@ -26,7 +26,7 @@ const fixtures = (over = {}) => ({
   "model.pools": ok({ pools: [] }),
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
-  "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
+  "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }), "questions.list": ok({ items: [], next: null }),
   "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }], places: [{ project: "p1", running: 1 }], more: false }),
   "agent_desk.given": ok({ chunks: [], more: false, unsent: false }),
   "model.project_usage": ok({ rows: [], more: false }),
@@ -38,7 +38,7 @@ const fixtures = (over = {}) => ({
 const draw = async (plugin) => (await plugin.render({ page: "agents", target })).page;
 const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").map((node) => node.component);
 const only = (...items) => ok({ items, more: false });
-const fieldIds = (page) => page.nodes.filter((node) => node.component.kind === "field").map((node) => node.component.id);
+const fieldIds = (page) => page.nodes.filter((node) => node.component.kind === "field" && node.component.id !== "find.query").map((node) => node.component.id);
 
 test("agents show with their name, state and the buttons their state allows, the finished ones folded", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures());
@@ -53,7 +53,7 @@ test("agents show with their name, state and the buttons their state allows, the
     }
     for (const never of ["stop:ag-2", "remove:ag-1", "restart:ag-3", "refresh", "show:ag-1"]) assert.ok(!offered.includes(never), never);
     const folds = drawn.page.nodes.map((node) => node.component).filter((component) => component.kind === "fold");
-    assert.deepEqual(folds.map((fold) => [fold.title, fold.open]), [["Finished", false], ["Left over copies", false]]);
+    assert.deepEqual(folds.map((fold) => [fold.title, fold.open]), [["Tag a file", false], ["Finished", false], ["Left over copies", false]]);
   }
   assert.ok(!texts(desktop.page).some((each) => /\bag-[123]\b/u.test(each.replace(/Task of ag-\d/gu, ""))), "no agent is called by its id");
 });

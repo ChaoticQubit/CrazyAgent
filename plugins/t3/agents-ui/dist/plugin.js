@@ -761,6 +761,15 @@ return { gitStep, makeCommit };
 const __m5 = (() => {
 const { button, el, stack, text } = __m3;
 const WORDS                                      = {
+  project_files_no_git: "Files can be found once the project has a first commit.",
+  project_files_unavailable: "Files can't be listed in this project.",
+  project_files_query_invalid: "Type a shorter search on one line.",
+  hidden_path_missing: "A hidden folder of this project is gone. Fix the list in the project's settings.",
+  hidden_path_not_absolute: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_not_plain: "A hidden folder of this project can't be used. Fix the list in the project's settings.",
+  hidden_path_outside_project: "A hidden folder is outside this project. Fix the list in the project's settings.",
+  hidden_path_tracked: "A hidden folder holds files git tracks. Fix the list in the project's settings.",
+  project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
@@ -844,7 +853,11 @@ function failed(what        , refusal         )       {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
-return { words, failed };
+
+const leftOutWords = (count        )         => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
+return { words, failed, leftOutWords };
 })();
 
 const __m6 = (() => {
@@ -903,6 +916,273 @@ return { settingsPage, save };
 })();
 
 const __m7 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeStoredPolicy(value              )       {
+  return {
+    policy: value.policy,
+    read_paths: value.read_paths,
+    hidden_paths: value.hidden_paths,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredPolicy(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_policy");
+  }
+  const record = value                                    ;
+  return {
+    policy: record.policy                 ,
+    read_paths: record.read_paths                     ,
+    hidden_paths: record.hidden_paths                     ,
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
+  };
+}
+
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
+}
+
+const GET             = {
+  name: "project_policy.get",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function get(host      , project        )                                {
+  return call(host, GET, { project }, decodeStoredPolicy);
+}
+
+const SAVE             = {
+  name: "project_policy.save",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function save(
+  host      ,
+  project        ,
+  policy               ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE,
+    {
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const SAVE_FULL_ACCESS             = {
+  name: "project_policy.save_full_access",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function saveFullAccess(
+  host      ,
+  access_warning        ,
+  project        ,
+  policy        ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE_FULL_ACCESS,
+    {
+      access_warning,
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const INSTRUCTION_FILE             = {
+  name: "project_policy.instruction_file",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function instructionFile(
+  host      ,
+  project        ,
+  name        ,
+)                                   {
+  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
+}
+
+const SHELL             = {
+  name: "project_policy.shell",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function shell(host      , project        )                                 {
+  return call(host, SHELL, { project }, (value) => value                 );
+}
+
+const PLACED_OUTSIDE             = {
+  name: "project_policy.placed_outside",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function placedOutside(host      , project        )                           {
+  return call(host, PLACED_OUTSIDE, { project }, (value) => value           );
+}
+
+const MOVE_STATE             = {
+  name: "project_policy.move_state",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function moveState(host      , project        )                                 {
+  return call(host, MOVE_STATE, { project }, (value) => value                 );
+}
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+
+const FILES             = {
+  name: "project_policy.files",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function files(host      , project        , query        )                            {
+  return call(host, FILES, { project, query }, (value) => value            );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, MOVE_STATE, moveState, README, readme, FILES, files };
+})();
+
+const __m8 = (() => {
+const { files } = __m7;
+const { actionable, button, el, row, text } = __m3;
+const { leftOutWords, words } = __m5;
+const SHOWN = 20;
+
+const found = {
+  asked: false,
+  query: "",
+  paths: []                     ,
+  cut: false,
+  problem: "",
+  turn: 0,
+};
+
+function forgetFiles()       {
+  Object.assign(found, { asked: false, query: "", paths: [], cut: false, problem: "", turn: found.turn + 1 });
+}
+
+async function find(host      , project        , query        )                {
+  const read = await files(host, project, query);
+  const paths = read.ok ? read.value.paths : [];
+  Object.assign(found, {
+    asked: true,
+    query,
+    paths: paths.slice(0, SHOWN),
+    cut: read.ok && (read.value.more || paths.length > SHOWN),
+    leftOut: read.ok ? read.value.left_out : 0,
+    problem: read.ok ? "" : words(read.refusal),
+    turn: found.turn + 1,
+  });
+}
+
+const pathOf = (turn        , at        )                     =>
+  turn === String(found.turn) ? found.paths[Number(at)] : undefined;
+
+const isPath = (path        )          => /^(?:(?! )[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s"]| ){1,512}$/u.test(path);
+
+const tagged = (typed        , path        )         =>
+  `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}${path.includes(" ") ? `@"${path}"` : `@${path}`} `;
+
+function result(path        , at        , task               , message                )       {
+  const to         = [];
+  const press = `${found.turn}:${at}`;
+  if (message !== null && message.terminal) to.push(button("Add to message", `tag:terminal:${press}`, [], { look: "quiet" }));
+  else if (message !== null && actionable(message.agent)) {
+    to.push(button("Add to message", `tag:message:${press}:${message.agent}`, [message.field], { look: "quiet" }));
+  }
+  if (task !== null) to.push(button("Add to task", `tag:task:${press}`, [task], { look: "quiet" }));
+  return row(text(path), ...to);
+}
+
+const leftOutLine = (count        )         => (count === 0 ? [] : [text(leftOutWords(count), "muted")]);
+
+function results(task               , message                )         {
+  if (!found.asked) return [];
+  if (found.problem !== "") return [el({ kind: "notice", text: found.problem, tone: "warning" })];
+  if (found.paths.length === 0) {
+    const none = found.cut ? "The search was cut short. Type more of the name." : "No file matches.";
+    return [text(none, "muted"), ...leftOutLine(found.leftOut)];
+  }
+  return [
+    ...found.paths.map((path, at) => result(path, at, task, message)),
+    ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+    ...leftOutLine(found.leftOut),
+  ];
+}
+
+function finder(task               , message                )         {
+  if (task === null && message === null) return [];
+  const form = el(
+    { kind: "form", id: "find", label: "Find", submit: { id: "find", inputs: ["find.query"] } },
+    el({ kind: "field", id: "find.query", label: "Find a file", value: found.query, multiline: false }),
+  );
+  return [el({ kind: "fold", title: "Tag a file", open: found.asked }, form, ...results(task, message))];
+}
+return { forgetFiles, find, pathOf, isPath, tagged, finder };
+})();
+
+const __m9 = (() => {
 const { actionable, button, clean, el, row, text } = __m3;
 const SESSION_TASK = "Interactive session";
 const HARNESSES = [
@@ -1001,7 +1281,7 @@ const copyRow = (name        )       =>
 return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, sessionRow, listOf, sessionOf, sorted, copyRow };
 })();
 
-const __m8 = (() => {
+const __m10 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 const { OUTPUT } = __m1;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1052,10 +1332,10 @@ function printed(host      , id        , from        )                          
 return { utf8, printed };
 })();
 
-const __m9 = (() => {
+const __m11 = (() => {
 const { given } = __m1;
 const { el, stack, text } = __m3;
-const { printed, utf8 } = __m8;
+const { printed, utf8 } = __m10;
 const ENTRIES_MAX = 40;
 const ENTRY_CHARS_MAX = 2_000;
 const LINE_CHARS_MAX = 262_144;
@@ -1159,11 +1439,11 @@ async function instructions(host      , id        , task        )               
 return { transcript, entries, follow, shown, instructions };
 })();
 
-const __m10 = (() => {
+const __m12 = (() => {
 const { given } = __m1;
 const { actionable, button, el, heading, row, stack, text } = __m3;
-const { SESSION_TASK, chip, named, ranWith } = __m7;
-const { follow, shown, transcript } = __m9;
+const { SESSION_TASK, chip, named, ranWith } = __m9;
+const { follow, shown, transcript } = __m11;
 const CLOSED                                       = {
   accepted: "Its changes were accepted.",
   discarded: "Its changes were discarded.",
@@ -1184,6 +1464,18 @@ function head(agent                   , full         , now        )       {
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
 }
 
+const messageField = (id        , turn        )         => `message.${id}.turn${turn}`;
+
+function messageTo(place       )                 {
+  const { agent } = place;
+  if (agent !== undefined && CLOSED[agent.state] !== undefined) return null;
+  if (agent !== undefined && !agent.terminal) {
+    return agent.state === "running" && actionable(agent.id)
+      ? { terminal: false, agent: agent.id, field: messageField(agent.id, place.turn) } : null;
+  }
+  return !place.desktop || (agent?.state !== "running" && place.block !== null) ? null : { terminal: true };
+}
+
 async function printed(host      , agent       , place       , read                         )                  {
   const held = read.get(agent.id) ?? transcript();
   if (agent.state !== "running") {
@@ -1193,10 +1485,10 @@ async function printed(host      , agent       , place       , read             
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${agent.id}.turn${place.turn}`;
+  const field = messageField(agent.id, place.turn);
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
-    el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
+    el({ kind: "field", id: field, label: "Message to the agent", value: place.draft, multiline: true }),
   )];
 }
 
@@ -1223,10 +1515,10 @@ async function untyped(host      , agent                   )                    
     row(button("Done", `typed:${agent.id}`)),
   )];
 }
-return { placeOf, untyped };
+return { messageTo, placeOf, untyped };
 })();
 
-const __m11 = (() => {
+const __m13 = (() => {
 const { call, encodeU64 } = __m0;
 const LIST             = {
   name: "harness.list",
@@ -1366,7 +1658,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m12 = (() => {
+const __m14 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -2159,9 +2451,9 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, encodeAccountResets, decodeAccountResets, encodeResetList, decodeResetList, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, RESETS, resets, SPEND_RESET, spendReset, SPEND_RESET_NOW, spendResetNow, ALLOW_SPEND, allowSpend, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m13 = (() => {
-const { find, list } = __m11;
-const { accounts, pick, pools } = __m12;
+const __m15 = (() => {
+const { find, list } = __m13;
+const { accounts, pick, pools } = __m14;
 const { actionable, button, row, stack, text } = __m3;
 const { words } = __m5;
 const ACCOUNTS_PAGE = 32;
@@ -2265,13 +2557,904 @@ async function blocker(host      , project        )                       {
 return { installedNow, lostNow, forget, blocker };
 })();
 
-const __m14 = (() => {
+const __m16 = (() => {
+const { call, decodeU64, encodeU64 } = __m0;
+function encodeNewQuestion(value             )       {
+  return {
+    project: value.project,
+    key: value.key,
+    run: encodeU64(value.run),
+    workflow: value.workflow,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+  };
+}
+
+function decodeNewQuestion(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_new_question");
+  }
+  const record = value                                    ;
+  return {
+    project: record.project          ,
+    key: record.key          ,
+    run: decodeU64(record.run),
+    workflow: record.workflow          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+  };
+}
+
+function encodeQuestion(value          )       {
+  return {
+    id: encodeU64(value.id),
+    project: value.project,
+    asker: value.asker,
+    asker_task: value.asker_task,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+    status: value.status,
+    version: encodeU64(value.version),
+    answer: value.answer,
+    created: encodeU64(value.created),
+    settled: value.settled === null ? null : encodeU64(value.settled),
+    closed_by: value.closed_by,
+  };
+}
+
+function decodeQuestion(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    asker: record.asker          ,
+    asker_task: record.asker_task          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+    status: record.status                  ,
+    version: decodeU64(record.version),
+    answer: record.answer                 ,
+    created: decodeU64(record.created),
+    settled: record.settled === null ? null : decodeU64(record.settled),
+    closed_by: record.closed_by                   ,
+  };
+}
+
+function encodeQuestionPage(value              )       {
+  return {
+    items: value.items.map(encodeQuestion),
+    next: value.next === null ? null : encodeU64(value.next),
+  };
+}
+
+function decodeQuestionPage(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeQuestion),
+    next: record.next === null ? null : decodeU64(record.next),
+  };
+}
+
+function encodeRead(value      )       {
+  return {
+    id: encodeU64(value.id),
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeRead(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_read");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeRefused(value         )       {
+  return {
+    id: encodeU64(value.id),
+    code: value.code,
+  };
+}
+
+function decodeRefused(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_refused");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    code: record.code          ,
+  };
+}
+
+function encodeDismissed(value           )       {
+  return {
+    settled: value.settled.map(encodeU64),
+    stale: value.stale.map(encodeU64),
+    refused: value.refused.map(encodeRefused),
+  };
+}
+
+function decodeDismissed(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_dismissed");
+  }
+  const record = value                                    ;
+  return {
+    settled: (record.settled                   ).map(decodeU64),
+    stale: (record.stale                   ).map(decodeU64),
+    refused: (record.refused                   ).map(decodeRefused),
+  };
+}
+
+const ASK             = {
+  name: "questions.ask",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function ask(host      , question             )                          {
+  return call(host, ASK, { question: encodeNewQuestion(question) }, decodeU64);
+}
+
+const WITHDRAW             = {
+  name: "questions.withdraw",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function withdraw(host      , id        , version        )                              {
+  return call(
+    host,
+    WITHDRAW,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const LIST             = {
+  name: "questions.list",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function list(
+  host      ,
+  project        ,
+  after               ,
+)                                {
+  return call(
+    host,
+    LIST,
+    {
+      project,
+      after: after === null ? null : encodeU64(after),
+    },
+    decodeQuestionPage,
+  );
+}
+
+const COUNTS             = {
+  name: "questions.counts",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function counts(host      , after               )                             {
+  return call(host, COUNTS, { after }, (value) => value             );
+}
+
+const ANSWER             = {
+  name: "questions.answer",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function answer(
+  host      ,
+  id        ,
+  version        ,
+  picks                   ,
+  comment               ,
+)                              {
+  return call(
+    host,
+    ANSWER,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+      picks,
+      comment,
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS             = {
+  name: "questions.dismiss",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismiss(host      , id        , version        )                              {
+  return call(
+    host,
+    DISMISS,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS_MANY             = {
+  name: "questions.dismiss_many",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismissMany(host      , items                 )                             {
+  return call(host, DISMISS_MANY, { items: items.map(encodeRead) }, decodeDismissed);
+}
+
+function decodeQuestionAsked(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_asked");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+  };
+}
+
+function decodeQuestionSettled(value      )                  {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_settled");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    status: record.status                  ,
+  };
+}
+
+const QUESTIONS_EVENT_KINDS = ["QuestionAsked", "QuestionSettled"]         ;
+
+function decodeQuestionsEvent(kind        , body      )                        {
+  switch (kind) {
+    case "QuestionAsked":
+      return { kind: "QuestionAsked", body: decodeQuestionAsked(body) };
+    case "QuestionSettled":
+      return { kind: "QuestionSettled", body: decodeQuestionSettled(body) };
+    default:
+      return null;
+  }
+}
+return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
+})();
+
+const __m17 = (() => {
+const NODES_MAX = 2_048;
+const ITEMS_MAX = 64;
+const TABLE_COLUMNS_MAX = 8;
+const DIFF_LINES_MAX = 512;
+const KEEP_BYTES_MAX = 1_024;
+const ICON_NAMES                      = new Set(`
+arrow-left arrow-right blocks book-open bot boxes brain check chevron-down chevron-left
+chevron-right circle-alert circle-check circle-dashed circle-pause circle-stop circle-x clock
+copy cpu ellipsis external-link file file-code file-image file-spreadsheet file-text folder
+folder-input folder-open folder-plus funnel git-branch globe hard-drive hourglass house inbox
+info key-round layers layout-template lightbulb link list-checks loader-circle lock log-in
+log-out message-square minus monitor moon palette pencil plug plus power-off puzzle
+refresh-cw search send server settings shield-check sparkles square square-terminal sun
+swords terminal trash trending-up triangle-alert upload user-round users wifi-off wrench x
+zap
+`.trim().split(/\s+/u));
+const REPLY_BYTES_MAX = 4_194_304;
+
+const LOOKS = ["primary", "quiet", "danger"]         ;
+const TONES = ["normal", "muted", "accent", "success", "warning", "danger"]         ;
+const DIFF_KINDS = ["hunk", "context", "add", "remove", "no_newline"]         ;
+const SPECS                                                                  = {
+  stack: { direction: ["row", "column"], gap: "u8" },
+  heading: { text: "text" },
+  text: { text: "text", tone: TONES },
+  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?" },
+  list: { selectable: "bool" },
+  list_row: { action: "action?", icon: "text?", current: "bool?" },
+  card: { action: "action?" },
+  key_list: { title: "text", rows: "rows", key_width: "u8?" },
+  field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },
+  select: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  segmented: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  switch: { id: "text", label: "text", on: "bool", change: "action?" },
+  dialog: { title: "text", close: "text?" },
+  drawer: { title: "text", close: "text?" },
+  tabs: { id: "text", labels: "labels", selected: "u16", change: "action?" },
+  status_chip: { text: "text", tone: TONES },
+  notice: { text: "text", tone: TONES },
+  empty: { text: "text" },
+  loading: { text: "text" },
+  load_error: { text: "text" },
+  icon: { name: "text" },
+  desktop_only: { feature: ["chart", "terminal", "graph", "editor"], title: "text", handle: "text?" },
+  split: { direction: ["row", "column"], ratio: "u8", fill: "bool?" },
+  table: { columns: "columns", rows: "table_rows" },
+  kv: { rows: "kv_rows" },
+  form: { id: "text", label: "text", submit: "action" },
+  markdown: { text: "text" },
+  diff: { path: "text", lines: "diff_lines" },
+  grid: { columns: "u8" },
+  message: { author: "text", tone: TONES, text: "text", time: "text?" },
+  chart: { title: "text", series: "labels", bars: "bars" },
+  meter: { label: "text", percent: "u8", text: "text", tone: TONES },
+  menu: { label: "text" },
+  fold: { title: "text", open: "bool" },
+  owner_confirmation: {},
+};
+
+function invariant(belief         , name        )                 {
+  if (!belief) {
+    throw new Error(`ui invariant broken: ${name}`);
+  }
+}
+
+class Spent {}
+
+function charge(budget        , work        )       {
+  budget.left -= work;
+  if (budget.left < 0) throw new Spent();
+}
+
+function isBag(value         , budget        )               {
+  charge(budget, 1);
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasKeys(
+  bag     ,
+  required                   ,
+  optional                   ,
+  budget        ,
+)          {
+  const keys = Object.keys(bag);
+  charge(budget, keys.length);
+  return required.every((key) => key in bag)
+    && keys.every((key) => required.includes(key) || optional.includes(key));
+}
+
+function utf8Bytes(text        )         {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return -1;
+      bytes += 4;
+      index += 1;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return -1;
+    else bytes += 3;
+  }
+  invariant(bytes >= text.length, "utf8 length covers every unit");
+  return bytes;
+}
+
+function isText(value         , budget        )                  {
+  charge(budget, 1);
+  if (typeof value !== "string") return false;
+  charge(budget, value.length);
+  const bytes = utf8Bytes(value);
+  if (bytes < 0) return false;
+  charge(budget, bytes - value.length);
+  return true;
+}
+
+function isUint(value         , max        , budget        )                  {
+  charge(budget, 1);
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+function isAbsent(value         , budget        )          {
+  charge(budget, 1);
+  return value === undefined || value === null;
+}
+
+function isArrayOf(
+  value         ,
+  item                            ,
+  budget        ,
+)                     {
+  charge(budget, 1);
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  const length = value.length;
+  for (let index = 0; index < length; index += 1) {
+    charge(budget, 1);
+    if (!Object.prototype.propertyIsEnumerable.call(value, index)) return false;
+    if (!item(value[index])) return false;
+  }
+  return Object.keys(value).length === length;
+}
+
+function isAction(value         , budget        )          {
+  return isBag(value, budget) && hasKeys(value, ["id"], ["inputs"], budget)
+    && isText(value.id, budget)
+    && (value.inputs === undefined || isArrayOf(value.inputs, (each) => isText(each, budget), budget));
+}
+
+function fits(value         , spec      , budget        )          {
+  if (typeof spec !== "string") {
+    charge(budget, 1);
+    return typeof value === "string" && spec.includes(value);
+  }
+  const text = (each         )          => isText(each, budget);
+  switch (spec) {
+    case "text": case "id": return isText(value, budget);
+    case "text?": return isAbsent(value, budget) || isText(value, budget);
+    case "u8": return isUint(value, 0xff, budget);
+    case "u8?": return isAbsent(value, budget) || isUint(value, 0xff, budget);
+    case "u16": return isUint(value, 0xffff, budget);
+    case "bool": charge(budget, 1); return typeof value === "boolean";
+    case "bool?": return isAbsent(value, budget) || typeof value === "boolean";
+    case "look?": return isAbsent(value, budget) || fits(value, LOOKS, budget);
+    case "action": return isAction(value, budget);
+    case "action?": return isAbsent(value, budget) || isAction(value, budget);
+    case "labels": return isArrayOf(value, text, budget);
+    case "rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["keys", "meaning"], [], budget) && text(row.keys) && text(row.meaning),
+    budget);
+    case "choices": return isArrayOf(value, (choice) => isBag(choice, budget)
+      && hasKeys(choice, ["value", "label"], [], budget) && text(choice.value) && text(choice.label),
+    budget);
+    case "columns": return isArrayOf(value, (column) => isBag(column, budget)
+      && hasKeys(column, ["label"], ["width"], budget) && text(column.label)
+      && (column.width === undefined || isAbsent(column.width, budget)
+        || isUint(column.width, 0xff, budget)),
+    budget);
+    case "table_rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["cells"], ["action"], budget)
+      && isArrayOf(row.cells, text, budget)
+      && (row.action === undefined || isAbsent(row.action, budget) || isAction(row.action, budget)),
+    budget);
+    case "kv_rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["key", "value", "tone"], [], budget) && text(row.key) && text(row.value)
+      && fits(row.tone, TONES, budget),
+    budget);
+    case "bars": return isArrayOf(value, (bar) => isBag(bar, budget)
+      && hasKeys(bar, ["label", "values", "texts"], [], budget) && text(bar.label)
+      && isArrayOf(bar.values, (each) => isUint(each, 0xffff_ffff, budget), budget)
+      && isArrayOf(bar.texts, text, budget),
+    budget);
+    case "diff_lines": return isArrayOf(value, (line) => isBag(line, budget)
+      && hasKeys(line, ["kind", "text", "clipped"], [], budget) && fits(line.kind, DIFF_KINDS, budget)
+      && text(line.text) && fits(line.clipped, "bool", budget),
+    budget);
+  }
+}
+
+function isComponent(value         , budget        )          {
+  if (!isBag(value, budget) || typeof value.kind !== "string" || !Object.hasOwn(SPECS, value.kind)) {
+    return false;
+  }
+  const spec = SPECS[value.kind];
+  invariant(spec !== undefined, "a known kind has a spec");
+  const fields = Object.keys(spec);
+  const optional = fields.filter((field) => {
+    const each = spec[field];
+    return typeof each === "string" && each.endsWith("?");
+  });
+  const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
+  return hasKeys(value, required, optional, budget)
+    && fields.every((field) => fits(value[field], spec[field] , budget));
+}
+
+function isNode(node         , budget        )          {
+  return isBag(node, budget)
+    && hasKeys(node, ["component"], ["children", "width"], budget)
+    && isComponent(node.component, budget)
+    && (node.width === undefined || isAbsent(node.width, budget) || isUint(node.width, 0xffff, budget))
+    && (node.children === undefined
+      || isArrayOf(node.children, (at) => isUint(at, 0xffff, budget), budget));
+}
+
+function replyShape(value         )        {
+  const budget         = { left: REPLY_BYTES_MAX };
+  try {
+    if (!isBag(value, budget) || !hasKeys(value, ["page", "kinds"], ["keep", "go"], budget)
+      || ![value.keep, value.go].every((each) => isAbsent(each, budget) || isText(each, budget))) {
+      return "malformed";
+    }
+    const page = value.page;
+    if (!isBag(page, budget) || !hasKeys(page, ["nodes", "root"], [], budget)
+      || !isUint(page.root, 0xffff, budget)) {
+      return "malformed";
+    }
+    const nodes = isArrayOf(page.nodes, (node) => isNode(node, budget), budget);
+    return nodes && isArrayOf(value.kinds, (kind) => isText(kind, budget), budget)
+      ? "fits" : "malformed";
+  } catch (error) {
+    if (error instanceof Spent) return "too_large";
+    throw error;
+  }
+}
+return { NODES_MAX, ITEMS_MAX, TABLE_COLUMNS_MAX, DIFF_LINES_MAX, KEEP_BYTES_MAX, ICON_NAMES, REPLY_BYTES_MAX, invariant, utf8Bytes, replyShape };
+})();
+
+const __m18 = (() => {
+const { clean } = __m3;
+const PICK_COMMENT_BYTES_MAX = 2048;
+const LONE_ANSWER_BYTES_MAX = 4096;
+const ONE_LINE = "Turn on one option only. This question takes one.";
+const STALE_LINE = "This question changed. Review it again.";
+const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
+
+const HIDDEN = /[^\P{Cc}\n]|\p{Cf}/gu;
+const LONE = /\p{Cs}/gu;
+const TITLE_CHARS_MAX = 60;
+
+function prose(value        )         {
+  return value.replace(HIDDEN, " ");
+}
+
+function askerLabel(asker        )         {
+  const [kind, ...rest] = asker.split(":");
+  const tail = rest.join(":");
+  if (kind === "master") return "Master";
+  if (kind === "agent" && tail !== "") return clean(`Agent ${tail}`);
+  if (kind === "terminal" && tail !== "") return clean(`Asked in the terminal of agent ${tail}`);
+  if (kind === "engine") {
+    if (tail === "mapping") return "Project mapping";
+    if (tail === "planning") return "Roadmap planning";
+    if (tail.startsWith("research:")) return clean(`Research: ${tail.slice("research:".length).replaceAll("_", " ")}`);
+    if (tail.startsWith("landing:")) return "Landing changes";
+    if (tail.startsWith("github-rule:")) return clean(`GitHub rule proposal ${tail.slice("github-rule:".length)}`);
+  }
+  return clean(asker);
+}
+
+function askerTitle(question          )         {
+  const [line = ""] = question.asker.startsWith("agent:") ? question.asker_task.trimStart().split("\n", 1) : [];
+  const points = [...clean(line.replace(LONE, " ")).trim()];
+  if (points.length === 0) return askerLabel(question.asker);
+  return points.length > TITLE_CHARS_MAX ? `${points.slice(0, TITLE_CHARS_MAX - 1).join("").trimEnd()}…` : points.join("");
+}
+
+function statusChip(question          )                                                 {
+  if (question.status !== "pending") {
+    if (question.closed_by === "asker") return { word: "Withdrawn by the agent", tone: "muted" };
+    if (question.closed_by === "replaced") return { word: "Asked again as a choice", tone: "muted" };
+    if (question.closed_by === "run_ended") return { word: "Its run ended", tone: "muted" };
+  }
+  if (question.status === "pending") return { word: "Waiting for you", tone: "warning" };
+  if (question.status === "answered") return { word: "Answered", tone: "success" };
+  if (question.status === "answered_in_terminal") return { word: "Answered in the terminal", tone: "success" };
+  return { word: "Dismissed", tone: "muted" };
+}
+
+function ago(at        , now        )         {
+  const elapsed = now - at;
+  const whole = (unit        )         => Math.floor(elapsed / unit);
+  const days = whole(86_400_000);
+  if (days > 1) return `${days} days ago`;
+  if (days === 1) return "Yesterday";
+  if (whole(3_600_000) > 0) return `${whole(3_600_000)} h ago`;
+  return whole(60_000) > 0 ? `${whole(60_000)} min ago` : "Just now";
+}
+
+function settledNote(kind                          , asker        )         {
+  const source = asker.split(":", 1)[0];
+  const asked = {
+    answered: "Answered. The agent that asked gets your answer once.",
+    dismissed: "Dismissed. The agent that asked is told once.",
+  };
+  if (source === "engine") {
+    return {
+      answered: "Answered. The project's master gets your answer once, if its conversation has room.",
+      dismissed: "Dismissed. The project's master is told once, if its conversation has room.",
+    }[kind];
+  }
+  if (source === "terminal") {
+    return { ...asked, dismissed: "Dismissed. Nothing is sent to the agent's terminal." }[kind];
+  }
+  return asked[kind];
+}
+
+const REFUSALS                                   = {
+  questions_stale: STALE_LINE,
+  questions_not_found: "This question is no longer there. The list shows what is left.",
+  questions_answer_invalid: EMPTY_LINE,
+  questions_option_invalid: "That option isn't on this question. Review it again.",
+  questions_text_invalid: "The answer has hidden characters CrazyAgent can't keep. Remove them, then answer again.",
+  questions_project_missing: "This project is no longer in CrazyAgent.",
+  questions_unavailable: "Questions aren't ready in this engine yet.",
+  questions_outcome_unknown: "CrazyAgent couldn't confirm what happened. Check the list before you try again.",
+  questions_in_terminal: "This question was asked in an agent's terminal. Answer it there.",
+  questions_delivery_full: "The master's conversation is full right now. Try again after it reads its messages.",
+  questions_bulk_invalid: "Dismiss between 1 and 50 waiting questions at once.",
+  confirm_refused: "Nothing was sent.",
+};
+
+function refusalLine(code        )         {
+  return Object.hasOwn(REFUSALS, code) ? REFUSALS[code]  : clean(`The engine couldn't take this request (${code}).`);
+}
+
+function codeOf(refusal         )         {
+  return "code" in refusal ? refusal.code : refusal.kind;
+}
+
+function bulkDismissedLine(settled        , stale        , refused                    )         {
+  const parts = [`Dismissed ${settled} ${settled === 1 ? "question" : "questions"}.`];
+  if (stale > 0) parts.push(`${stale} changed since you read them. Review them again.`);
+  if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
+  return parts.join(" ");
+}
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, ONE_LINE, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+})();
+
+const __m19 = (() => {
+const { list } = __m16;
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m3;
+const { ago, askerTitle, codeOf, prose, refusalLine, statusChip } = __m18;
+const fresh = (project        )       => ({
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), single: new Set(), commenting: new Set(),
+});
+
+const view       = fresh("");
+
+const KINDS = ["questions.QuestionAsked", "questions.QuestionSettled"];
+
+function enter(project        )       {
+  if (view.project === project) return;
+  Object.assign(view, fresh(project));
+}
+
+const fromTerminal = (question          )          => question.asker.startsWith("terminal:");
+
+function mark(words        )         {
+  let hash = 0xcbf29ce484222325n;
+  for (let at = 0; at < words.length; at += 1) hash = BigInt.asUintN(64, (hash ^ BigInt(words.charCodeAt(at))) * 0x100000001b3n);
+  return hash.toString(16).padStart(16, "0");
+}
+
+function choices(question          , key        )                                                           {
+  const ids = question.options.map((option, at) => `pick-${key}-${at}-${mark(option)}`);
+  const rows = question.options.map((option, at) => el(
+    { kind: "list_row", action: null },
+    el({ kind: "switch", id: ids[at] , label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option), on: false }),
+  ));
+  return { ids, tree: el({ kind: "list", selectable: false }, ...rows) };
+}
+
+function form(question          )                                                                       {
+  const key = `${question.id}.${question.version}`;
+  const typing = question.kind === "text";
+  const trees         = [];
+  const offered = typing ? null : choices(question, key);
+  const ids = offered?.ids ?? [];
+  if (offered !== null) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), offered.tree);
+  const suggestion = typing ? question.recommended : null;
+  if (suggestion !== null) {
+    trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
+  }
+  const commenting = view.commenting.has(key);
+  if (!typing) {
+    trees.push(row(button(commenting ? "Remove comment" : "Add a comment", `comment:${key}`, [], { look: "quiet", icon: "message-square" })));
+  }
+  if (!typing && !commenting) return { ids, trees };
+  const value = suggestion !== null && view.suggested.has(String(question.id)) ? prose(suggestion) : "";
+  trees.push(el({ kind: "field", id: `note-${key}`, label: typing ? "Your answer" : "Your comment", value, multiline: true }));
+  return { ids: [...ids, `note-${key}`], trees };
+}
+
+function card(question          , now        )       {
+  const chip = statusChip(question);
+  const body         = [
+    row(heading(askerTitle(question)), el({ kind: "status_chip", text: chip.word, tone: chip.tone })),
+    text(ago(Number(question.created), now), "muted"),
+    text(prose(question.question)),
+  ];
+  if (question.context !== null) {
+    body.push(el({ kind: "fold", title: "Context", open: false }, text(prose(question.context), "muted")));
+  }
+  if (question.status === "pending") {
+    const target = `${question.id}:${question.version}`;
+    const dismissal = button("Dismiss", `dismiss:${target}`, [], { look: "quiet" });
+    if (fromTerminal(question)) {
+      body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), row(dismissal));
+    } else {
+      const drawn = form(question);
+      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary" }), dismissal));
+    }
+  } else if (question.answer !== null) {
+    body.push(text(`Answer: ${prose(question.answer)}`));
+  }
+  return el({ kind: "card", action: null }, ...body);
+}
+
+function remember(items                     )       {
+  view.askers = new Map(items.map((item) => [String(item.id), item.asker]));
+  view.single = new Set(items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
+}
+
+function body(page              , now        )         {
+  const waiting = page.items.filter((item) => item.status === "pending");
+  view.waiting = waiting.map((item) => ({ id: item.id, version: item.version }));
+  remember(page.items);
+  const parts         = [];
+  if (page.items.length === 0) {
+    parts.push(
+      el({ kind: "empty", text: "No questions yet" }),
+      text("When the master, a sub-agent or a CrazyAgent step needs a decision from you, its question waits here.", "muted"),
+    );
+  }
+  if (waiting.length >= 2) {
+    parts.push(row(text(`${waiting.length} questions wait for you.`, "muted"), button("Dismiss all", "dismiss-all")));
+  }
+  parts.push(...page.items.map((item) => card(item, now)));
+  const pager         = [];
+  if (view.after !== null) pager.push(button("Newest questions", "newest"));
+  if (page.next !== null && actionable(String(page.next))) pager.push(button("Show older questions", `older:${page.next}`));
+  if (pager.length > 0) parts.push(row(...pager));
+  return parts;
+}
+
+async function questions(host      , project        )                       {
+  enter(project);
+  const read = await list(host, project, view.after);
+  const note = view.note === "" ? [] : [el({ kind: "notice", text: view.note, tone: "accent" })];
+  if (!read.ok) {
+    return reply(stack(
+      heading("Questions"),
+      ...note,
+      el({ kind: "load_error", text: `Couldn't load questions. ${refusalLine(codeOf(read.refusal))}` }),
+      button("Try again", "retry"),
+    ), KINDS);
+  }
+  return reply(stack(heading("Questions"), ...note, ...body(read.value, Date.now())), KINDS);
+}
+return { view, KINDS, enter, fromTerminal, card, remember, questions };
+})();
+
+const __m20 = (() => {
+const { answer, dismiss, dismissMany } = __m16;
+const { utf8Bytes } = __m17;
+const { view } = __m19;
+const { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, ONE_LINE, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } = __m18;
+function choice(key        , inputs        )                                                                {
+  const chosen = `pick-${key}-`;
+  const picks = Object.entries(inputs)
+    .filter(([id, value]) => id.startsWith(chosen) && value === "true")
+    .map(([id]) => Number(id.slice(chosen.length).split("-")[0]))
+    .sort((left, right) => left - right);
+  const words = (inputs[`note-${key}`] ?? "").trim();
+  return { picks, comment: words === "" ? null : words };
+}
+
+function settle(result                    , kind                          , id        )       {
+  if (!result.ok) view.note = refusalLine(codeOf(result.refusal));
+  else if (result.value === "stale") view.note = STALE_LINE;
+  else view.note = settledNote(kind, view.askers.get(id) ?? "");
+}
+
+async function answerOne(host      , id        , version        , inputs        )                {
+  const { picks, comment } = choice(`${id}.${version}`, inputs);
+  const bytesMax = picks.length > 0 ? PICK_COMMENT_BYTES_MAX : LONE_ANSWER_BYTES_MAX;
+  if (picks.length === 0 && comment === null) view.note = EMPTY_LINE;
+  else if (picks.length > 1 && view.single.has(`${id}.${version}`)) view.note = ONE_LINE;
+  else if (comment !== null && utf8Bytes(comment) > bytesMax) view.note = `Write at most ${bytesMax} bytes.`;
+  else {
+    settle(await answer(host, BigInt(id), BigInt(version), picks, comment), "answered", id);
+    view.after = null;
+  }
+}
+
+async function dismissAll(host      )                {
+  if (view.waiting.length === 0) return;
+  const result = await dismissMany(host, view.waiting);
+  view.note = result.ok
+    ? bulkDismissedLine(result.value.settled.length, result.value.stale.length, result.value.refused)
+    : refusalLine(codeOf(result.refusal));
+  view.after = null;
+}
+
+async function press(host      , id        , inputs        )                {
+  view.note = "";
+  const [verb, first, second] = id.split(":");
+  if (verb === "newest") view.after = null;
+  else if (verb === "older" && first !== undefined) view.after = BigInt(first);
+  else if (verb === "suggest" && first !== undefined) view.suggested.add(first);
+  else if (verb === "comment" && first !== undefined) {
+    if (!view.commenting.delete(first)) view.commenting.add(first);
+  }
+  else if (verb === "answer" && first !== undefined && second !== undefined) await answerOne(host, first, second, inputs);
+  else if (verb === "dismiss" && first !== undefined && second !== undefined) {
+    settle(await dismiss(host, BigInt(first), BigInt(second)), "dismissed", first);
+    view.after = null;
+  } else if (verb === "dismiss-all") await dismissAll(host);
+}
+return { press };
+})();
+
+const __m21 = (() => {
+const { list } = __m16;
+const { actionable, button, el, row, text } = __m3;
+const { press } = __m20;
+const { card, enter, fromTerminal, KINDS, remember, view } = __m19;
+const QUESTION_KINDS = KINDS;
+
+const VERBS = new Set(["answer", "dismiss", "suggest", "comment"]);
+
+async function waitingQuestion(host      , project        )                  {
+  enter(project);
+  const read = await list(host, project, null);
+  const note = view.note === "" ? [] : [el({ kind: "notice", text: view.note, tone: "accent" })];
+  if (!read.ok) return note;
+  const waiting = read.value.items.filter((item) => item.status === "pending" && !fromTerminal(item));
+  const oldest = waiting[0];
+  if (oldest === undefined) return note;
+  remember([oldest]);
+  const more = waiting.length - 1;
+  return [
+    ...note,
+    card(oldest, Date.now()),
+    ...(more > 0 && actionable(project)
+      ? [row(text(`${more} more ${more === 1 ? "question waits" : "questions wait"}.`, "muted"),
+        button("See all", `go:project:questions:${project}`, [], { look: "quiet" }))]
+      : []),
+  ];
+}
+
+async function pressQuestion(
+  host      , action                                                                             ,
+)                   {
+  if (!VERBS.has(action.id.split(":")[0] )) {
+    view.note = "";
+    return false;
+  }
+  await press(host, action.id, action.inputs ?? {});
+  return true;
+}
+return { QUESTION_KINDS, waitingQuestion, pressQuestion };
+})();
+
+const __m22 = (() => {
 const { counts, list } = __m1;
 const { el, heading, text } = __m3;
-const { HARNESSES, listOf, otherRow } = __m7;
+const { HARNESSES, listOf, otherRow } = __m9;
 const RUNNING_MAX = 8;
 
-function startForm(unserved                     , installed                   , agents                  , turn        )       {
+function startForm(unserved                     , installed                   , agents                  , turn        , typed        )       {
   const offered = HARNESSES.filter(({ value }) => !unserved.has(value) && (installed.length === 0 || installed.includes(value)));
   if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
   const last = agents.reduce                   ((newest, agent) => (newest === undefined || agent.started_ms > newest.started_ms ? agent : newest), undefined);
@@ -2280,7 +3463,7 @@ function startForm(unserved                     , installed                   , 
     { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: ["harness", task] } },
     el({ kind: "select", id: "harness", label: "Harness", choices: [...offered],
       selected: Math.max(0, offered.findIndex(({ value }) => value === last?.harness)) }),
-    el({ kind: "field", id: task, label: "Task", value: "", multiline: true }),
+    el({ kind: "field", id: task, label: "Task", value: typed, multiline: true }),
   );
 }
 
@@ -2309,8 +3492,8 @@ const limitPlace = ()       => text("Stop an agent to open this project's termin
 return { RUNNING_MAX, startForm, busy, isFull, elsewhere, limitNote, limitPlace };
 })();
 
-const __m15 = (() => {
-const { money, projectUsage } = __m12;
+const __m23 = (() => {
+const { money, projectUsage } = __m14;
 const { el, heading, stack, text } = __m3;
 const DAY_MS = 86_400_000;
 const DAYS_BEFORE = 6;
@@ -2355,15 +3538,17 @@ const { TICK } = __m2;
 const { gitStep, makeCommit } = __m4;
 const { actionable, button, el, heading, reply, row, stack, text } = __m3;
 const { save, settingsPage } = __m6;
-const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m7;
-const { instructions } = __m9;
-const { placeOf, untyped } = __m10;
-const { blocker, forget, installedNow, lostNow } = __m13;
-const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m14;
-const { usageCard } = __m15;
+const { find, finder, forgetFiles, isPath, pathOf, tagged } = __m8;
+const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m9;
+const { instructions } = __m11;
+const { messageTo, placeOf, untyped } = __m12;
+const { blocker, forget, installedNow, lostNow } = __m15;
+const { pressQuestion, QUESTION_KINDS, waitingQuestion } = __m21;
+const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m22;
+const { usageCard } = __m23;
 const { failed, words } = __m5;
 
-const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged"];
+const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
@@ -2378,6 +3563,8 @@ const page = {
   problem: "",
   turn: 0,
   sent: new Map                (),
+  task: "",
+  drafts: new Map                (),
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set        (),
   typed: []            ,
@@ -2463,9 +3650,12 @@ async function agentsPage(host      , project        )                       {
   const own = page.agent === undefined;
   const stops = block ?? (full && session?.state !== "running" ? limitPlace() : null);
   const inPlace = page.desktop && shown?.state !== "running" && (own || shown?.terminal === true);
-  const place = shown === undefined && !page.desktop ? [] : [await placeOf(host, {
-    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.sent.get(shown?.id ?? "") ?? 0,
-  }, page.read, now)];
+  const seen = shown === undefined && !page.desktop ? null : {
+    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved,
+    turn: page.sent.get(shown?.id ?? "") ?? 0, draft: page.drafts.get(shown?.id ?? "") ?? "",
+  };
+  const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
+  const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
   const rows = [
@@ -2479,9 +3669,11 @@ async function agentsPage(host      , project        )                       {
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
+    ...await waitingQuestion(host, project),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
-    ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
+    ...(form !== null ? [form] : inPlace ? [] : [block ]),
+    ...finder(form?.component.kind === "form" ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen)),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
@@ -2511,6 +3703,9 @@ async function render(host      , input             )                       {
     page.problem = "";
     page.last = null;
     page.read.clear();
+    page.task = "";
+    page.drafts.clear();
+    forgetFiles();
     page.skip = { open: 0, done: 0, left: 0 };
     recall(input.keep);
     forget();
@@ -2545,14 +3740,38 @@ async function startAgent(host      , inputs                                   )
   forget();
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
+  page.task = "";
   page.picked = started.value.id;
   page.started = started.value.id;
   page.agent = started.value;
 }
 
+function tag(parts                   , inputs                                   )       {
+  const [to = "", turn = "", at = "", ...rest] = parts;
+  if (to === "given") {
+    const given = inputs["path"] ?? "";
+    if (!isPath(given)) return;
+    page.task = tagged(inputs["typed"] ?? "", given);
+    page.turn += 1;
+    return;
+  }
+  const path = pathOf(turn, at);
+  if (path === undefined) return;
+  if (to === "task") {
+    page.task = tagged(inputs[`task.turn${page.turn}`] ?? "", path);
+    page.turn += 1;
+  } else if (to === "message") {
+    const id = rest.join(":");
+    const sent = page.sent.get(id) ?? 0;
+    page.drafts.set(id, tagged(inputs[`message.${id}.turn${sent}`] ?? "", path));
+    page.sent.set(id, sent + 1);
+  }
+}
+
 async function act(
   host      , action                                                                              ,
 )                {
+  if (await pressQuestion(host, action)) return;
   const [verb = "", ...parts] = action.id.split(":");
   const id = parts.join(":");
   if (verb === "page") {
@@ -2566,11 +3785,16 @@ async function act(
   else if (verb === "typed") page.typed = [id, ...page.typed].slice(0, TYPED_KEPT);
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "find") await find(host, page.project, action.inputs?.["find.query"] ?? "");
+  else if (verb === "tag") tag(parts, action.inputs ?? {});
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const turn = page.sent.get(id) ?? 0;
     const message = action.inputs?.[`message.${id}.turn${turn}`] ?? "";
-    if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
+    if (message.trim() !== "" && settled(await send(host, id, message))) {
+      page.drafts.delete(id);
+      page.sent.set(id, turn + 1);
+    }
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
