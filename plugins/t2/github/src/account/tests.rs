@@ -498,6 +498,7 @@ fn a_pasted_token_is_checked_and_signs_in() {
     fake.pasted = Some(TOKEN_VALUE);
     locked(&mut fake, |fake| save_token(fake, true)).unwrap();
     assert_eq!(shown(&fake).state, SignInState::Checking);
+    record(&mut fake, settled(None));
     step(&mut fake, 1_000).unwrap();
     let status = shown(&fake);
     assert_eq!(status.state, SignInState::SignedIn);
@@ -523,6 +524,32 @@ fn a_paste_is_refused_without_a_paste_or_while_a_sign_in_is_under_way() {
     assert!(save_token(&mut Fake::default(), false).is_err());
 }
 
+fn settled(code: Option<&str>) -> Ended {
+    Ended {
+        job: crate::PASTE_SETTLED_JOB.into(),
+        project: None,
+        code: code.map(Into::into),
+        output: Vec::new(),
+        ended_ms: 0,
+    }
+}
+
+#[test]
+fn a_paste_the_store_refuses_ends_signed_out_and_can_be_retried() {
+    let mut fake = Fake {
+        pasted: Some(TOKEN_VALUE),
+        ..Fake::default()
+    };
+    save_token(&mut fake, true).unwrap();
+    fake.secrets.clear();
+    record(&mut fake, settled(Some("github_token_unsaved")));
+    assert_eq!(shown(&fake).state, SignInState::SignedOut);
+    step(&mut fake, 1_000).unwrap();
+    assert_eq!(shown(&fake).problem, None);
+    fake.pasted = Some(TOKEN_VALUE);
+    save_token(&mut fake, true).unwrap();
+}
+
 #[test]
 fn a_paste_that_never_reached_the_store_ends_signed_out() {
     let mut fake = Fake {
@@ -531,6 +558,8 @@ fn a_paste_that_never_reached_the_store_ends_signed_out() {
     };
     save_token(&mut fake, true).unwrap();
     fake.secrets.clear();
+    assert_eq!(step(&mut fake, 1_000), None, "the write has not settled");
+    record(&mut fake, settled(None));
     for turn in 1..=5 {
         step(&mut fake, turn * 10_000).unwrap();
     }
@@ -543,13 +572,7 @@ fn a_paste_that_never_reached_the_store_ends_signed_out() {
 
 #[test]
 fn a_token_no_row_wants_is_deleted_and_a_wanted_one_kept() {
-    let reconcile = Ended {
-        job: crate::UNWANTED_JOB.into(),
-        project: None,
-        code: None,
-        output: Vec::new(),
-        ended_ms: 0,
-    };
+    let reconcile = settled(None);
     let mut never_used = Fake::default();
     never_used.secrets.insert(TOKEN.into(), TOKEN_VALUE.into());
     record(&mut never_used, reconcile.clone());

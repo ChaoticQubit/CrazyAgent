@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bus_gateway::{Gateway, Grants, Switches};
-use crazyagent_plugin_github::{GITHUB, UNWANTED_JOB};
+use crazyagent_plugin_github::{GITHUB, PASTE_SETTLED_JOB};
 use kernel_storage::StorageError;
 use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
@@ -164,12 +164,12 @@ impl Worker {
 /// leaves is what a crash leaves, which the next host finishes. Input: the worker. Output:
 /// the thread's handle.
 pub(crate) fn spawn(worker: Worker) -> std::thread::JoinHandle<()> {
+    if worker.switches.is_on(PLUGIN)
+        && let Err(error) = settle_paste(&worker.parts(), true)
+    {
+        eprintln!("host_github_worker_failed {}", error.0);
+    }
     std::thread::spawn(move || {
-        if worker.switches.is_on(PLUGIN)
-            && let Err(error) = delete_unwanted(&worker.parts())
-        {
-            eprintln!("host_github_worker_failed {}", error.0);
-        }
         while worker.serving.wait(EVERY) {
             if let Err(error) = worker.pass(&|| Clock::System.now_ms()) {
                 eprintln!("host_github_worker_failed {}", error.0);
@@ -198,32 +198,22 @@ pub(crate) fn start(
     Ok(())
 }
 
-/// Queues the deletion of a token that no sign-in and no account wants. Input: the parts.
-/// Output: nothing.
+/// Ends the wait for a paste's write, one a stopped host left behind included, and queues
+/// the deletion of a token that no sign-in and no account wants. Inputs: the parts and
+/// whether the write kept the token. Output: nothing.
 ///
 /// # Errors
 ///
 /// The refusal code of the store, the gateway or the plugin.
-pub(crate) fn delete_unwanted(parts: &Parts<'_>) -> Result<(), StorageError> {
+pub(crate) fn settle_paste(parts: &Parts<'_>, stored: bool) -> Result<(), StorageError> {
     let ended = Ended {
-        job: UNWANTED_JOB.to_owned(),
+        job: PASTE_SETTLED_JOB.to_owned(),
         project: None,
-        code: None,
+        code: (!stored).then(|| "github_token_unsaved".to_owned()),
         output: Vec::new(),
         ended_ms: 0,
     };
     finish(parts, ended)
-}
-
-/// Cancels the sign-in under way. Input: the parts. Output: nothing.
-///
-/// # Errors
-///
-/// The refusal code of the store, the gateway or the plugin.
-pub(crate) fn cancel(parts: &Parts<'_>) -> Result<(), StorageError> {
-    write(parts, &github::CANCEL_SIGN_IN, |host| {
-        GITHUB.cancel_sign_in(host, HOST_CALLER)
-    })
 }
 
 fn finish(parts: &Parts<'_>, ended: Ended) -> Result<(), StorageError> {

@@ -98,8 +98,8 @@ const GITHUB_ADDRESSES: [&str; 2] = ["https://api.github.com", "https://github.c
 
 impl Dispatch {
     /// Runs a call of [`STORED_AFTER_COMMIT`]: its write, then the store of the paste with no
-    /// lock held. A paste the store refuses cancels what the write queued; one kept after the
-    /// owner cancelled is queued for deletion. Inputs: as [`Self::call`]. Output: the reply.
+    /// lock held, then the report of how the store ended. A paste the store refuses cancels
+    /// what the write queued; one kept after the owner cancelled is queued for deletion. Inputs: as [`Self::call`]. Output: the reply.
     pub(super) fn stored_after_commit(
         &self,
         plugin: &'static str,
@@ -116,11 +116,7 @@ impl Dispatch {
             return reply;
         };
         let stored = secrets::Provide::put_from_owner(&secrets, caller, name);
-        let settled = match stored {
-            Ok(_) => github_worker::delete_unwanted(&self.parts()),
-            Err(_) => github_worker::cancel(&self.parts()),
-        };
-        if let Err(error) = settled {
+        if let Err(error) = github_worker::settle_paste(&self.parts(), stored.is_ok()) {
             eprintln!("host_github_paste_unsettled {}", error.0);
         }
         match stored {
