@@ -520,6 +520,7 @@ impl AgentCaps {
                 harness,
                 task,
                 role: Role::Agent,
+                session: true,
             },
             &picked,
             Some(size),

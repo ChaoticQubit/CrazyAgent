@@ -395,6 +395,7 @@ impl AgentCaps {
             target: record.target.clone(),
             terminal: record.terminal,
             started_ms: record.started_ms,
+            session: record.is_session(),
         }
     }
 
@@ -995,6 +996,7 @@ struct Asked {
     harness: String,
     task: String,
     role: Role,
+    session: bool,
 }
 
 impl AgentCaps {
@@ -1072,6 +1074,7 @@ impl AgentCaps {
                 harness,
                 task,
                 role,
+                session: false,
             },
             &picked,
             screen,
@@ -1089,7 +1092,7 @@ impl AgentCaps {
         if matches!(record.state, State::Accepted | State::Discarded) {
             return Err(rejected("agents_already_closed"));
         }
-        if record.task == terminal::SESSION_TASK {
+        if record.is_session() {
             return Err(rejected("agents_terminal_only"));
         }
         self.halt_for(held, id, None)?;
@@ -1123,6 +1126,7 @@ impl AgentCaps {
             harness,
             task,
             role,
+            session,
         } = asked;
         let access = self.projects.launch_paths(&project)?.policy().access;
         let git = self.git(&root);
@@ -1161,6 +1165,7 @@ impl AgentCaps {
             accepted_at_ms: 0,
             landed_on: None,
             started_from: Some(base),
+            session: Some(session),
             own_branch: access != AgentAccess::Sandboxed,
         };
         Self::put(held, record.clone())?;

@@ -141,15 +141,24 @@ fn an_early_failed_item_is_kept_and_retried() {
     assert_eq!(ended(&db), ["end"]);
 }
 
-/// A retried block that fails again lets the run go: it ends and leaves the banner.
+/// A retried block that fails again stays on the banner with its reason, to be dismissed.
 #[test]
-fn a_second_failure_ends_the_run() {
+fn a_second_failure_keeps_the_run_to_be_dismissed() {
     let (_root, mut db, serving) = rig();
     let run = failed_planning(&mut db, &serving);
     retry(&mut db, &serving, run).expect("the run retries");
     let again = announced(&db).pop().unwrap();
     finish(&mut db, &serving, &again, Outcome::Failed);
-    assert_eq!(ended(&db), ["end"]);
+    assert_eq!(ended(&db), Vec::<String>::new());
+    let runs = banner(&mut db, &serving, "p1");
+    assert_eq!(runs.len(), 1);
+    assert!(!runs[0].retry && !runs[0].reason.is_empty());
+    assert_eq!(
+        retry(&mut db, &serving, run),
+        rejected("workflow_recovery_not_retryable")
+    );
+    dismiss(&mut db, &serving, run).expect("the run is dismissed");
+    assert_eq!(ended(&db), [DISMISSED]);
     assert!(banner(&mut db, &serving, "p1").is_empty());
 }
 

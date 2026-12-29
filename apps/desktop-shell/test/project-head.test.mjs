@@ -146,7 +146,7 @@ for (const [mine, sentence, label] of [
   [[agent("a")], "This stops 1 agent and the project's terminal session. Their changes are kept.", "Stop all"],
 ]) {
   test(`the terminal session is stopped by ${label} and is not called an agent`, async () => {
-    const session = { ...agent("s"), task: "Interactive session", terminal: true };
+    const session = { ...agent("s"), task: "Interactive session", terminal: true, session: true };
     const plugin = await open({
       "agent_desk.list": agents(...mine, session), "agent_desk.counts": working(mine.length), "agent_desk.stop": ok(null),
     });

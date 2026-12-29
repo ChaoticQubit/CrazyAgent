@@ -7,14 +7,15 @@ const target = { kind: "project", id: "p1" };
 const agent = (id, state, task = `Task of ${id}`, over = {}) => ({
   id, project: "p1", harness: "claude-code", task, state, branch: `agent/${id}`, base: "b", target: "main", terminal: true, started_ms: "0", ...over,
 });
-const session = (state) => agent("ag-7", state, "Interactive session");
+const session = (state) => agent("ag-7", state, "Interactive session", { session: true });
 const only = (...items) => ok({ items, more: false });
 const ready = ok({ state: "ready", files: 0, commit: [], left_out: [], digest: "" });
 const harness = (id, path = `/bin/${id}`) => ({ id, name: id, path, version: null, chosen: false });
 const account = (signed_in) => ({ id: "1", provider: "claude", label: "Claude 1", limited: false, five_hour: null, weekly: null, signed_in });
 const rejected = (code) => ({ refused: { kind: "rejected", code } });
 const pool = { id: "mine", name: "Mine", members: ["1"], projects: [], strategy: null, fallback_allowed: false };
-const counts = (...running) => ok({ items: running.map(([project, count]) => ({ project, running: count })), more: false });
+const rowsOf = (running) => running.map(([project, count]) => ({ project, running: count }));
+const counts = (...running) => ok({ items: rowsOf(running), places: rowsOf(running), more: false });
 const fixtures = (over = {}) => ({
   "agent_desk.repository": ready,
   "harness.list": ok([harness("claude-code"), harness("codex", null)]),
@@ -290,4 +291,23 @@ test("a read that cannot answer leaves the box to say what is wrong", async () =
     const plugin = await loadPlugin("agents-ui", fixtures(over));
     assert.deepEqual(handles(await page(plugin)), ["session"], JSON.stringify(Object.keys(over)));
   }
+});
+
+test("a typed in session of another project takes a place and is listed with Stop", async () => {
+  const theirs = agent("ag-30", "running", "Interactive session", { project: "p2", session: true });
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.list": ({ project }) => (project === "p1" ? only(agent("ag-1", "running")) : only(theirs)),
+    "agent_desk.counts": ok({ items: rowsOf([["p1", 7]]), places: rowsOf([["p1", 7], ["p2", 1]]), more: false }),
+  }));
+  const drawn = await page(plugin);
+  assert.ok(texts(drawn).includes("8 agents are running, the most at once. Stop one to start another."), texts(drawn).join("|"));
+  assert.ok(texts(drawn).includes("In other projects"));
+  assert.ok(actions(drawn).includes("stop:ag-30"), actions(drawn).join(" "));
+});
+
+test("an agent whose task reads like the session is not taken for the project's terminal", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.list": only(agent("ag-1", "running", "Interactive session")) }));
+  assert.deepEqual(handles(await page(plugin)), ["session"]);
+  await plugin.act("pick:ag-1");
+  assert.deepEqual(handles(await page(plugin)), ["ag-1"], "it is picked like any other agent");
 });

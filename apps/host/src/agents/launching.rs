@@ -147,10 +147,7 @@ impl AgentCaps {
                     .records
                     .get(&record.id)
                     .is_some_and(|last| last.terminal);
-                let typed = screen.is_some()
-                    && !continued
-                    && last_had_one
-                    && record.task != terminal::SESSION_TASK;
+                let typed = screen.is_some() && !continued && last_had_one && !record.is_session();
                 if let Some(keys) = typed.then(|| typing::paste(&record.task)).flatten() {
                     typing::Typing {
                         runs: Arc::clone(&self.runs),

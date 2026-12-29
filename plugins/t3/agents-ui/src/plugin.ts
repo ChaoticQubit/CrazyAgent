@@ -14,7 +14,7 @@ import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
 import { placeOf, untyped } from "./place.ts";
-import { blocker, installedNow } from "./ready.ts";
+import { blocker, forget, installedNow, lostNow } from "./ready.ts";
 import { busy, elsewhere, isFull, limitNote, limitPlace, startForm } from "./start.ts";
 import { usageCard } from "./usage.ts";
 import { failed, words } from "./words.ts";
@@ -33,6 +33,7 @@ const page = {
   given: null as string | null,
   problem: "",
   turn: 0,
+  sent: new Map<string, number>(),
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set<string>(),
   typed: [] as string[],
@@ -121,13 +122,15 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const full = isFull(running);
   const block = git.length > 0 ? stack(...git) : await blocker(host, project);
   if (page.poolless && block !== null) page.problem = "";
+  const stopped = new Set([...all.items, ...ended].filter((agent) => agent.state !== "running").map((agent) => agent.id));
+  page.typed = page.typed.filter((id) => !stopped.has(id));
   const shown = page.agent ?? (page.desktop ? session : undefined);
   const drawn: Drawn = { shown: shown?.id ?? null, desktop: page.desktop, full, unserved: page.unserved };
   const own = page.agent === undefined;
   const stops = block ?? (full && session?.state !== "running" ? limitPlace() : null);
   const inPlace = page.desktop && shown?.state !== "running" && (own || shown?.terminal === true);
   const place = shown === undefined && !page.desktop ? [] : [await placeOf(host, {
-    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.turn,
+    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.sent.get(shown?.id ?? "") ?? 0,
   }, page.read, now)];
 
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
@@ -142,6 +145,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(shown !== undefined && page.typed.includes(shown.id) ? [] : await untyped(host, shown)),
     ...(full ? [limitNote()] : []),
+    ...lostNow(),
     ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
@@ -178,6 +182,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.read.clear();
     page.skip = { open: 0, done: 0, left: 0 };
     recall(input.keep);
+    forget();
   }
   return agentsPage(host, page.project);
 }
@@ -208,6 +213,7 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
     return;
   }
   const started = await (page.desktop ? open : start)(host, page.project, harness, task);
+  forget();
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
   page.picked = started.value.id;
@@ -236,8 +242,9 @@ export async function act(
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
-    const message = action.inputs?.[`message.${page.turn}`] ?? "";
-    if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;
+    const turn = page.sent.get(id) ?? 0;
+    const message = action.inputs?.[`message.${id}.${turn}`] ?? "";
+    if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {

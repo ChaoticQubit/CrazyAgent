@@ -24,11 +24,11 @@ export function startForm(unserved: ReadonlySet<string>, installed: readonly str
   );
 }
 
-/** How many agents run in each project. Input: the bound host. Output: the counts, empty when
- * they cannot be read. */
+/** The places the running limit counts in each project, a typed in session among them.
+ * Input: the bound host. Output: the counts, empty when they cannot be read. */
 export async function busy(host: Host): Promise<readonly AgentCount[]> {
   const read = await counts(host);
-  return read.ok ? read.value.items : [];
+  return read.ok ? read.value.places : [];
 }
 
 export const isFull = (running: readonly AgentCount[]): boolean =>

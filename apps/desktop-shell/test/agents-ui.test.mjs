@@ -27,7 +27,7 @@ const fixtures = (over = {}) => ({
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
   "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
-  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }], more: false }),
+  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }], places: [{ project: "p1", running: 1 }], more: false }),
   "agent_desk.given": ok({ chunks: [], more: false, unsent: false }),
   "model.project_usage": ok({ rows: [], more: false }),
   "agent_desk.output": ({ from }) => ok(from === "0"
@@ -104,7 +104,7 @@ test("the terminal app starts an agent without a screen, shows its transcript an
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.start", { project: "p1", harness: "claude-code", task: "Fix it" }]);
   const after = await tui();
   assert.ok(texts(after).includes("Done."));
-  assert.deepEqual(fieldIds(after), ["message.1", "task.1"]);
+  assert.deepEqual(fieldIds(after), ["message.ag-1.0", "task.1"]);
   for (const want of ["stop:ag-1", "interrupt:ag-1", "given:ag-1"]) assert.ok(actions(after).includes(want), want);
 });
 
@@ -155,9 +155,9 @@ test("send, stop, interrupt, restart and the removals each call their own verb",
   }));
   await draw(plugin);
   await plugin.act("pick:ag-1");
-  assert.ok(fieldIds(await draw(plugin)).includes("message.0"));
+  assert.ok(fieldIds(await draw(plugin)).includes("message.ag-1.0"));
   const rows = [
-    ["send:ag-1", { "message.0": "go on" }, ["agent_desk.send", { id: "ag-1", text: "go on" }]],
+    ["send:ag-1", { "message.ag-1.0": "go on" }, ["agent_desk.send", { id: "ag-1", text: "go on" }]],
     ["stop:ag-1", {}, ["agent_desk.stop", { id: "ag-1" }]],
     ["interrupt:ag-1", {}, ["agent_desk.interrupt", { id: "ag-1" }]],
     ["restart:ag-2", {}, ["agent_desk.restart", { id: "ag-2" }]],
@@ -168,7 +168,7 @@ test("send, stop, interrupt, restart and the removals each call their own verb",
     await plugin.act(id, inputs);
     assert.deepEqual(plugin.calls.at(-1), call, id);
   }
-  assert.ok(fieldIds(await draw(plugin)).includes("message.1"), "a sent message clears its field");
+  assert.ok(fieldIds(await draw(plugin)).includes("message.ag-1.1"), "a sent message clears its field");
 });
 
 test("a refused write says why until the next one passes", async () => {
@@ -360,4 +360,98 @@ test("a start refused for a missing pool says so and leads to the pools and the 
   assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings-pool:p1"));
   await plugin.act("start", { harness: "claude-code", "task.0": " " });
   assert.ok(!actions(await draw(plugin)).includes("go:settings:pools"));
+});
+
+const typedInto = (page, id) => fieldIds(page).find((field) => field.startsWith(`message.${id}.`));
+const taskField = (page) => fieldIds(page).find((field) => field.startsWith("task."));
+
+test("each agent has its own message box, and sending leaves the task box as it is", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({
+    "agent_desk.list": only(agent("ag-1", "running"), agent("ag-2", "running")),
+    "agent_desk.send": ok(null), "agent_desk.start": ok(agent("ag-3", "running")),
+  }));
+  const tui = async () => (await plugin.render({ page: "agents", target, client: "tui" })).page;
+  await tui();
+  await plugin.act("pick:ag-1");
+  const first = await tui();
+  await plugin.act("pick:ag-2");
+  const second = await tui();
+  assert.notEqual(typedInto(first, "ag-1"), undefined);
+  assert.equal(typedInto(second, "ag-1"), undefined, "no box of ag-1 is drawn under ag-2");
+  assert.notEqual(typedInto(second, "ag-2"), undefined);
+
+  await plugin.act("send:ag-2", { [typedInto(second, "ag-2")]: "go on" });
+  const sent = await tui();
+  assert.notEqual(typedInto(sent, "ag-2"), typedInto(second, "ag-2"), "the sent box clears");
+  assert.equal(taskField(sent), taskField(second), "the half typed task stays");
+
+  await plugin.act("start", { harness: "claude-code", [taskField(sent)]: "Fix it" });
+  await plugin.act("pick:ag-2");
+  const started = await tui();
+  assert.notEqual(taskField(started), taskField(sent), "the started task clears");
+  assert.equal(typedInto(started, "ag-2"), typedInto(sent, "ag-2"), "the half typed message stays");
+  await plugin.act("pick:ag-1");
+  assert.equal(typedInto(await tui(), "ag-1"), typedInto(first, "ag-1"));
+});
+
+test("a task that was not typed is said again on the next run, once the dismissed one stopped", async () => {
+  const running = only({ ...agent("ag-1", "running"), terminal: true });
+  let listed = running;
+  const served = { "agent_desk.given": ok({ chunks: [], more: false, unsent: true }), "agent_desk.list": () => listed };
+  const plugin = await loadPlugin("agents-ui", fixtures(served));
+  const note = async () => {
+    const page = await draw(plugin);
+    return page.nodes.some((node) => node.component.id === "untyped.ag-1");
+  };
+  await draw(plugin);
+  await plugin.act("pick:ag-1");
+  assert.ok(await note());
+  await plugin.act("typed:ag-1");
+  assert.ok(!(await note()), "dismissed for this run");
+
+  listed = only();
+  await draw(plugin);
+  listed = running;
+  await plugin.act("pick:ag-1");
+  assert.ok(!(await note()), "a page that does not list it keeps the dismissal");
+
+  listed = only({ ...agent("ag-1", "stopped"), terminal: true });
+  await draw(plugin);
+  listed = running;
+  await plugin.act("pick:ag-1");
+  assert.ok(await note(), "the next run says it again");
+});
+
+const chosen = (id, path) => ({ id, name: id === "codex" ? "Codex" : "Claude Code", path, version: null, chosen: true });
+const found = (...candidates) => ok({ id: "claude-code", candidates, path: null, chosen: true });
+
+test("a chosen file that is gone is said, and holds a start back only when no other copy is found", async () => {
+  const gone = "The Claude Code file you chose is gone.";
+  const swapped = "The file you chose for Claude Code is gone, so agents run another copy.";
+  const open = async (over) => draw(await loadPlugin("agents-ui", fixtures(over)));
+  const none = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": found() });
+  assert.ok(texts(none).includes(gone), JSON.stringify(texts(none)));
+  assert.ok(actions(none).includes("go:settings:harnesses"));
+  assert.ok(!texts(none).includes("Install Claude Code or Codex to start agents."));
+  assert.deepEqual(fieldIds(none), [], "nothing can start");
+
+  const other = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": found("/bin/claude") });
+  assert.ok(texts(other).includes(swapped), JSON.stringify(texts(other)));
+  assert.ok(actions(other).includes("go:settings:harnesses"));
+  assert.deepEqual(fieldIds(other), ["task.0"], "the other copy starts");
+
+  const beside = await open({ "harness.list": ok([chosen("claude-code", null), harness("codex")]), "harness.find": found() });
+  assert.ok(texts(beside).includes(gone), "the harness that dropped out of the form is said");
+  assert.deepEqual(fieldIds(beside), ["task.0"]);
+
+  const unread = await open({ "harness.list": ok([chosen("claude-code", null)]), "harness.find": refused("offline") });
+  assert.deepEqual(fieldIds(unread), ["task.0"], "a read that cannot say stops nothing");
+});
+
+test("a chosen file that is gone is read again until it is fixed", async () => {
+  let listed = ok([chosen("claude-code", null)]);
+  const plugin = await loadPlugin("agents-ui", fixtures({ "harness.list": () => listed, "harness.find": found("/bin/claude") }));
+  await draw(plugin);
+  listed = ok([harness("claude-code")]);
+  assert.ok(!texts(await draw(plugin)).some((text) => text.includes("you chose")));
 });

@@ -1,9 +1,9 @@
-type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64 }
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64, session: bool }
 type Activity { at_ms: u64, agent: text, kind: text, goal: text, text: text }
 type ActivityList { items: list<Activity>, more: bool }
 type AgentList { items: list<Agent>, more: bool }
 type AgentCount { project: text, running: u32 }
-type AgentCounts { items: list<AgentCount>, more: bool }
+type AgentCounts { items: list<AgentCount>, places: list<AgentCount>, more: bool }
 type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }

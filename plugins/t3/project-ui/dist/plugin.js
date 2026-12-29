@@ -206,6 +206,7 @@ function encodeAgent(value       )       {
     target: value.target,
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
+    session: value.session,
   };
 }
 
@@ -225,6 +226,7 @@ function decodeAgent(value      )        {
     target: record.target          ,
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
+    session: record.session           ,
   };
 }
 
@@ -2385,8 +2387,6 @@ const LEVELS                                        = {
   full: "Full access",
 };
 
-const SESSION_TASK = "Interactive session";
-
 let project                = null;
 let asking = false;
 let drawn                    = [];
@@ -2411,7 +2411,7 @@ async function runningAgents(host      , id        )                          {
     if (!read.ok) return null;
     const running = read.value.items.filter((agent) => agent.state === "running");
     ids.push(...running.map((agent) => agent.id));
-    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
+    sessions += running.filter((agent) => agent.session).length;
     after += read.value.items.length;
     if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }

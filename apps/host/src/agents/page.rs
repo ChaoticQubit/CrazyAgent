@@ -4,6 +4,7 @@ use sdk::generated::agents::{AgentCount, AgentCounts, AgentList};
 
 use super::records::{Record, State};
 use super::{AgentCaps, Held};
+use std::collections::BTreeMap;
 
 /// Whether an agent is running or waiting to be started again.
 pub(super) fn at_work(record: &Record) -> bool {
@@ -68,7 +69,24 @@ impl AgentCaps {
             })
             .collect();
         let (items, more) = paged(all, 0);
-        AgentCounts { items, more }
+        let mut taken = BTreeMap::new();
+        let places = held
+            .live
+            .iter()
+            .filter(|(id, live)| live.account.is_some() && !held.records.untouched(id))
+            .filter_map(|(id, _)| held.records.get(id));
+        for record in places {
+            *taken.entry(record.project.clone()).or_insert(0) += 1;
+        }
+        let places = taken
+            .into_iter()
+            .map(|(project, running)| AgentCount { project, running })
+            .collect();
+        AgentCounts {
+            items,
+            places,
+            more,
+        }
     }
 
     /// Takes back a start that never ran: its copy, its branch and its record. A copy that

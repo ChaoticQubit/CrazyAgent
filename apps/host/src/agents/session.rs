@@ -47,7 +47,7 @@ impl AgentCaps {
             .records
             .all()
             .filter(|record| record.project == project && record.root == root)
-            .filter(|record| record.task == SESSION_TASK)
+            .filter(|record| record.is_session())
             .filter(|record| !matches!(record.state, State::Accepted | State::Discarded))
             .filter(|record| {
                 let asked = harness
@@ -176,6 +176,7 @@ impl AgentCaps {
             harness,
             task: SESSION_TASK.to_owned(),
             role: Role::Agent,
+            session: true,
         };
         let agent = self.started(held, asked, &picked, Some(size))?;
         held.records
@@ -386,6 +387,25 @@ mod tests {
         let started = full_of_real_agents(&case, RUNNING_MAX);
         assert!(started.last().expect("the last").is_err(), "{started:?}");
         assert_eq!(record(&case, &id).state, State::Running);
+        case.caps.close(true).expect("closed");
+    }
+
+    #[test]
+    fn a_session_typed_in_is_counted_in_the_places_and_not_as_an_agent() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        let held = |case: &Case| {
+            let counts = case.caps.counts(PLUGIN).expect("counts");
+            let places = counts.places.iter().map(|each| each.running).sum::<u32>();
+            (counts.items.len(), places as usize)
+        };
+        assert_eq!(held(&case), (0, 0), "an untouched one gives its place up");
+        typed(&case, &id);
+        assert_eq!(held(&case), (0, 1));
+        let started = full_of_real_agents(&case, RUNNING_MAX - 1);
+        assert!(started.iter().all(Result::is_ok), "{started:?}");
+        assert_eq!(held(&case).1, RUNNING_MAX);
+        assert!(case.start().is_err(), "the limit counts the same places");
         case.caps.close(true).expect("closed");
     }
 

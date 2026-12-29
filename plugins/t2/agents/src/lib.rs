@@ -26,6 +26,7 @@ fn agent(from: agents::Agent) -> Agent {
         target: from.target,
         terminal: from.terminal,
         started_ms: from.started_ms,
+        session: from.session,
     }
 }
 
@@ -125,12 +126,13 @@ impl Serve for AgentDesk {
 
     fn counts(&self, host: &dyn sdk::Host, _: &'static str) -> Result<AgentCounts, Refusal> {
         let read = agents::counts(host)?;
-        let items = read.items.into_iter().map(|count| AgentCount {
+        let shown = |count: agents::AgentCount| AgentCount {
             project: count.project,
             running: count.running,
-        });
+        };
         Ok(AgentCounts {
-            items: items.collect(),
+            items: read.items.into_iter().map(shown).collect(),
+            places: read.places.into_iter().map(shown).collect(),
             more: read.more,
         })
     }

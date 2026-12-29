@@ -55,7 +55,7 @@ export function chip(agent: Agent): Tree {
 }
 
 const again = (agent: Agent, drawn: Drawn): boolean =>
-  !(drawn.desktop && agent.terminal) && agent.task !== SESSION_TASK && !drawn.unserved.has(agent.harness);
+  !(drawn.desktop && agent.terminal) && !agent.session && !drawn.unserved.has(agent.harness);
 
 /** What the owner can do with an agent, behind its row, without what is drawn beside the row
  * or over the shown agent. A desktop agent that ran in a terminal starts again where that
@@ -112,7 +112,7 @@ export const listOf = (rows: readonly Tree[]): Tree[] =>
 /** The agent whose terminal is the project's own: the running session, else the one that ran
  * last. Input: the project's agents. Output: it, or undefined before the first. */
 export function sessionOf(agents: readonly Agent[]): Agent | undefined {
-  const sessions = agents.filter((agent) => agent.task === SESSION_TASK && CAN_RUN.includes(agent.state));
+  const sessions = agents.filter((agent) => agent.session && CAN_RUN.includes(agent.state));
   return sessions.find((agent) => agent.state === "running")
     ?? sessions.reduce<Agent | undefined>((last, agent) => (last === undefined || agent.started_ms > last.started_ms ? agent : last), undefined);
 }

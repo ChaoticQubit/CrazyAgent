@@ -1,5 +1,5 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import { find, list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pick, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { actionable, button, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -16,6 +16,7 @@ const signIn = (): Tree =>
   blocked("Sign in to an account to start agents.", button("Open Accounts", "go:settings:accounts"));
 
 let installed: readonly string[] = [];
+let lost: readonly Tree[] = [];
 
 /** Whether the project's pool gives any of the harnesses an account. Inputs: the host, the
  * harness ids and the project. Output: null when one gets an account or a read cannot say,
@@ -51,17 +52,60 @@ async function missing(host: Host, project: string, codes: ReadonlySet<string>):
 /** The installed harnesses as the last read found them, empty before one. Output: the ids. */
 export const installedNow = (): readonly string[] => installed;
 
+/** What the last read found about chosen harness files that are gone while something can
+ * still start. Output: the warnings, each with its button. */
+export const lostNow = (): readonly Tree[] => lost;
+
+/** Drops what the last read found, so the next one asks the host again. */
+export function forget(): void {
+  installed = [];
+  lost = [];
+}
+
+const toHarnesses = (): Tree => button("Open Harnesses", "go:settings:harnesses");
+
+/** Reads which harnesses can run. A chosen file that is gone leaves its harness usable while
+ * this computer's search finds another copy, which is the one the host starts. Inputs: the
+ * bound host. Output: null when the list cannot be read, else whether a search could not
+ * say, and the sentences about gone files with no other copy. Sets the installed ids and the
+ * warnings. */
+async function readHarnesses(host: Host): Promise<{ readonly unknown: boolean; readonly gone: readonly string[] } | null> {
+  const listed = await list(host);
+  if (!listed.ok) return null;
+  const usable: string[] = [];
+  const warnings: Tree[] = [];
+  const gone: string[] = [];
+  let unknown = false;
+  for (const harness of listed.value) {
+    if (harness.path !== null) {
+      usable.push(harness.id);
+      continue;
+    }
+    if (!harness.chosen) continue;
+    const other = await find(host, harness.id);
+    if (!other.ok) unknown = true;
+    else if (other.value.candidates.length === 0) gone.push(`The ${harness.name} file you chose is gone.`);
+    else {
+      usable.push(harness.id);
+      warnings.push(blocked(`The file you chose for ${harness.name} is gone, so agents run another copy.`, toHarnesses()));
+    }
+  }
+  installed = usable;
+  lost = usable.length === 0 ? warnings : [...warnings, ...gone.map((sentence) => blocked(sentence, toHarnesses()))];
+  return { unknown, gone };
+}
+
 /** What stops an agent or the project's terminal from starting: a harness, an account or the
  * project's pool. A read that cannot answer stops nothing, so the terminal box or the start
  * says what the host refuses. Inputs: the bound host and the project id. Output: the sentence
  * with its button, or null when one can start. */
 export async function blocker(host: Host, project: string): Promise<Tree | null> {
-  if (installed.length > 0 && await refusals(host, installed, project) === null) return null;
-  const listed = await list(host);
-  if (!listed.ok) return null;
-  installed = listed.value.filter((harness) => harness.path !== null).map((harness) => harness.id);
+  if (installed.length > 0 && lost.length === 0 && await refusals(host, installed, project) === null) return null;
+  const read = await readHarnesses(host);
+  if (read === null) return null;
   if (installed.length === 0) {
-    return blocked("Install Claude Code or Codex to start agents.", button("Open Harnesses", "go:settings:harnesses"));
+    if (read.unknown) return null;
+    return blocked(read.gone[0] ?? "Install Claude Code or Codex to start agents.", toHarnesses());
   }
   const codes = await refusals(host, installed, project);
   return codes === null ? null : missing(host, project, codes);

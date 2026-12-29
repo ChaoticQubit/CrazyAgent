@@ -23,6 +23,7 @@ fn record(id: &str, project: &str, state: State) -> Record {
         accepted_at_ms: 0,
         landed_on: None,
         started_from: None,
+        session: None,
     }
 }
 
@@ -60,4 +61,24 @@ fn a_record_without_a_terminal_or_a_start_time_loads_as_headless_at_an_unknown_t
     assert_eq!((task.terminal, task.started_ms), (false, 0));
     let session = records.get("ag-2").expect("a session loads");
     assert_eq!((session.terminal, session.started_ms), (true, 0));
+}
+
+#[test]
+fn the_role_a_record_was_written_with_outlives_a_reopen_and_an_old_one_is_read_by_its_task() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut records = Records::open(folder.path()).expect("opens");
+    for (id, session) in [("ag-1", Some(false)), ("ag-2", Some(true)), ("ag-3", None)] {
+        let mut made = record(id, "one", State::Finished);
+        made.task = "Interactive session".into();
+        made.session = session;
+        records.put(made).expect("written");
+    }
+    let records = Records::open(folder.path()).expect("opens again");
+    let read = |id| {
+        let kept = records.get(id).expect("kept");
+        (kept.is_session(), kept.terminal)
+    };
+    assert_eq!(read("ag-1"), (false, false));
+    assert_eq!(read("ag-2"), (true, true));
+    assert_eq!(read("ag-3"), (true, true));
 }

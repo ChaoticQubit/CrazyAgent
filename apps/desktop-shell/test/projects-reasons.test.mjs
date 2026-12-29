@@ -81,3 +81,16 @@ test("Home names a project's failed run and why", async () => {
   assert.ok(texts(drawn).includes(`Roadmap planning failed. ${POOL}`), texts(drawn).join("|"));
   assert.ok(kinds.includes("workflow.WorkflowRunEnded"), kinds.join());
 });
+
+const picked = { "harness.list": ok([{ id: "claude-code", name: "Claude Code", path: null, version: null, chosen: true }]) };
+const search = (...candidates) => ok({ id: "claude-code", candidates, path: null, chosen: true });
+
+test("a chosen Claude Code file that is gone holds a run back only when no other copy is found", async () => {
+  const none = await page(await open({ "workflow.recovery": stuck("workflow_run_failed"), ...picked, "harness.find": search() }));
+  assert.ok(texts(none).includes("The Claude Code file you chose is gone."), texts(none).join("|"));
+  assert.deepEqual(actions(none), ["run:dismiss:7", "go:settings:harnesses"]);
+
+  const other = await page(await open({ "workflow.recovery": stuck("workflow_run_failed"), ...picked, "harness.find": search("/bin/claude") }));
+  assert.ok(texts(other).includes("The file you chose for Claude Code is gone, so agents run another copy."), texts(other).join("|"));
+  assert.deepEqual(actions(other), ["run:retry:7", "run:dismiss:7", "go:settings:harnesses"]);
+});

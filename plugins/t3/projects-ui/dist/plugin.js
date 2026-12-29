@@ -1314,6 +1314,7 @@ function encodeAgent(value       )       {
     target: value.target,
     terminal: value.terminal,
     started_ms: encodeU64(value.started_ms),
+    session: value.session,
   };
 }
 
@@ -1333,6 +1334,7 @@ function decodeAgent(value      )        {
     target: record.target          ,
     terminal: record.terminal           ,
     started_ms: decodeU64(record.started_ms),
+    session: record.session           ,
   };
 }
 
@@ -2958,7 +2960,7 @@ return { words, failed };
 })();
 
 const __m13 = (() => {
-const { list } = __m11;
+const { find, list } = __m11;
 const { accounts, pick, pools } = __m6;
 const { actionable, button, row, stack, text } = __m4;
 const { words } = __m12;
@@ -3037,10 +3039,19 @@ async function fix(host      , project        , code        )                   
 const blocked = (said        , opens      )       => stack(text(said, "warning"), row(opens));
 const signIn = ()       => blocked("Sign in to an account to start agents.", PAGES.accounts);
 
+let lost              = null;
+
+const lostNow = ()                  => (lost === null ? [] : [lost]);
+
 async function blocker(host      , project        )                       {
+  lost = null;
   const listed = await list(host);
-  if (listed.ok && !listed.value.some((harness) => harness.id === HARNESS && harness.path !== null)) {
-    return blocked("Install Claude Code to run research and planning.", PAGES.harnesses);
+  const claude = listed.ok ? listed.value.find((harness) => harness.id === HARNESS) : undefined;
+  if (listed.ok && (claude?.path ?? null) === null) {
+    if (claude?.chosen !== true) return blocked("Install Claude Code to run research and planning.", PAGES.harnesses);
+    const other = await find(host, HARNESS);
+    if (other.ok && other.value.candidates.length === 0) return blocked("The Claude Code file you chose is gone.", PAGES.harnesses);
+    if (other.ok) lost = blocked("The file you chose for Claude Code is gone, so agents run another copy.", PAGES.harnesses);
   }
   const picked = await pick(host, HARNESS, null, project, "");
   if (picked.ok || !("code" in picked.refusal)) return null;
@@ -3055,7 +3066,7 @@ async function blocker(host      , project        )                       {
   if (held.value.items.length === 0) return signIn();
   return blocked("No pool. Pick a pool to start.", await poolButton(host, project));
 }
-return { sentence, fix, blocker };
+return { sentence, fix, lostNow, blocker };
 })();
 
 const __m14 = (() => {
@@ -3106,7 +3117,7 @@ const { cancel, dismiss, recovery, retry, runs, start, status } = __m1;
 const { gitStep, makeCommit } = __m14;
 const { actionable, button, clean, el, heading, row, stack, text } = __m4;
 const { codeOf, utf8 } = __m7;
-const { blocker, fix, sentence } = __m13;
+const { blocker, fix, lostNow, sentence } = __m13;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
   research: "Research",
@@ -3168,7 +3179,8 @@ async function runsSection(host      , project        )                {
   const offered = known && actionable(project);
   const research = offered && !open.has("research") && picked.ok && picked.value.research.length > 0;
   const planning = offered && !open.has("planning");
-  const block = actionable(project) && (research || planning || stuck.length > 0) ? await blocker(host, project) : null;
+  const asked = actionable(project) && (research || planning || stuck.length > 0);
+  const block = asked ? await blocker(host, project) : null;
   const fixes = new Set        ();
   for (const each of stuck) {
     const opens = block === null ? await fix(host, project, each.reason) : null;
@@ -3189,6 +3201,7 @@ async function runsSection(host      , project        )                {
     starts.push(button("Start research", `run:research:${project}`));
   }
   if (planning) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  if (asked && block === null) lines.push(...lostNow());
   if (block !== null) lines.push(block);
   else if (starts.length > 0) lines.push(row(...starts));
   const note = problem !== null && problem.project === project

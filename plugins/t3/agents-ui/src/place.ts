@@ -34,7 +34,7 @@ function head(agent: Agent | undefined, full: boolean, now: number): Tree {
   if (agent === undefined) return row(heading(SESSION_TASK), blank(), blank(), blank());
   const over = agent.state === "stopped" || agent.state === "finished";
   const offered = agent.state === "running" && actionable(agent.id) && !full ? button("Stop", `stop:${agent.id}`)
-    : over && agent.task !== SESSION_TASK && actionable(agent.project)
+    : over && !agent.session && actionable(agent.project)
       ? button("Review changes", `go:project:changes:${agent.project}`) : blank();
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
 }
@@ -50,7 +50,7 @@ async function printed(host: Host, agent: Agent, place: Shown, read: Map<string,
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${place.turn}`;
+  const field = `message.${agent.id}.${place.turn}`;
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
     el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
@@ -75,7 +75,7 @@ export async function placeOf(host: Host, place: Shown, read: Map<string, Transc
 /** The task of an agent whose program was not ready for it in time, to copy into its
  * terminal. Inputs: the bound host and the shown agent. Output: the note, or nothing. */
 export async function untyped(host: Host, agent: Agent | undefined): Promise<Tree[]> {
-  if (agent?.state !== "running" || !agent.terminal || agent.task === SESSION_TASK || !actionable(agent.id)) return [];
+  if (agent?.state !== "running" || !agent.terminal || agent.session || !actionable(agent.id)) return [];
   const read = await given(host, agent.id);
   if (!read.ok || !read.value.unsent) return [];
   return [stack(
