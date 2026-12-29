@@ -6,30 +6,32 @@ const URL_TAIL = /[^\s<>"`]*/uy;
 const HOST_TAIL = /[\p{Pe}\p{Pf},;!'">]/u;
 const HOST_LABEL = /^[\p{L}\p{N}\p{M}\p{Cf}-]+$/u;
 export const SHOWN_HOSTS_MAX = 64;
+const BLANK_OR_CONTROL = /[\u0000- \u007f-\u009f]/u;
+const WEB_OPENING = /^https?:\/\/[^/]/iu;
 
 /** Whether the URL parser accepts a URL: URL.canParse where the platform has it, else new URL
  * with its error caught, so a refusal costs no thrown error where it can.
  * Inputs: the URL, and whether to use URL.canParse. Output: true when the URL parses. */
 export function urlParses(url        , native = typeof URL.canParse === "function")          {
-  if (native) return URL.canParse(url);
+  return native ? URL.canParse(url) : constructed(url) !== null;
+}
+
+/** The parsed form of a URL, or null when the URL parser refuses it. */
+function constructed(url        )             {
   try {
-    return new URL(url) instanceof URL;
+    return new URL(url);
   } catch {
-    return false;
+    return null;
   }
 }
 
 /** Accepts only absolute http and https links without spaces or control characters.
  * Input: a link target from untrusted Markdown. Output: the same target, or null. */
 export function safeHref(url        )                {
-  if (!url || url.length > URL_CHARS_MAX || /[\u0000- \u007f-\u009f]/u.test(url)) return null;
-  if (!/^https?:\/\/[^/]/iu.test(url)) return null;
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "http:" || parsed.protocol === "https:" ? url : null;
-  } catch {
-    return null;
-  }
+  const sized = Boolean(url) && url.length <= URL_CHARS_MAX;
+  const written = sized && !BLANK_OR_CONTROL.test(url) && WEB_OPENING.test(url);
+  const scheme = written ? constructed(url)?.protocol : undefined;
+  return ["http:", "https:"].includes(scheme) ? url : null;
 }
 
 /** The most bytes a plugin link may hold, the host's own bound (`LINK_BYTES_MAX`). */
