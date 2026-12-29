@@ -1,3 +1,5 @@
+/// The built-in extension's way to the host.
+pub mod bridge;
 /// The pinned editor build: what it is, where it stands and how it is fetched.
 pub mod build;
 /// The variables the editor server starts with.

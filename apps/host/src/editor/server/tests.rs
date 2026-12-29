@@ -24,6 +24,15 @@ for my $name (qw(grouped escaped)) {
 put("leader", $$); put("port", $arg{"--port"}); put("level", $ENV{CRAZYAGENT_IDE_ACCESS});
 my $read = open(my $in, "<", "$data/../../../../secret") ? "read" : "denied";
 put("secret", $read);
+put("socket", $ENV{"CRAZYAGENT_IDE_SOCKET"} // "");
+if (my $path = $ENV{"CRAZYAGENT_IDE_SOCKET"}) {
+    require IO::Socket::UNIX;
+    open($in, "<", $ENV{"CRAZYAGENT_IDE_CAPABILITY_FILE"}) or die; my $capability = <$in>;
+    my $host = IO::Socket::UNIX->new(Peer => $path) or die;
+    my $call = '{"name":"ide.session","args":{}}';
+    print $host "CAI1\0", pack("H*", $capability), pack("N", length $call), $call;
+    local $/; put("bridge", substr(<$host>, 4));
+}
 open($in, "<", $arg{"--connection-token-file"}) or die; my $token = <$in>;
 print "Web UI available at http://127.0.0.1/?tkn=$token\n"; STDOUT->flush();
 select(undef, undef, undef, 0.02) while -e "$data/hold";
@@ -494,4 +503,47 @@ fn a_full_access_server_an_earlier_host_left_is_ended_by_its_record() {
     let _ = other.kill();
     let _ = other.wait();
     assert!(!ended.success() && kept);
+}
+
+/// An editor with no agents behind its bridge.
+struct NoAgents;
+
+impl crate::editor::bridge::Agents for NoAgents {
+    fn listed(&self, _: &str) -> Result<Vec<sdk::generated::agents::Agent>, String> {
+        Ok(Vec::new())
+    }
+
+    fn sent(&self, _: &str, _: String) -> Result<(), String> {
+        Err("agents_not_running".into())
+    }
+}
+
+#[test]
+fn a_confined_editor_reaches_its_bridge_and_a_stop_removes_it() {
+    let place = place(AgentAccess::Sandboxed);
+    let timing = Timing {
+        idle: Duration::from_secs(60),
+        start: Duration::from_secs(20),
+        grace: Duration::from_millis(500),
+    };
+    let servers = Servers::new(&place.state, &HOST_HOOKS, timing);
+    let servers = Arc::new(servers.with_bridge(Arc::new(NoAgents)));
+    place.open(&servers).unwrap();
+    let reply = place.data("bridge");
+    assert!(reply.contains(r#""kind":"ok""#), "{reply}");
+    let socket = PathBuf::from(place.data("socket"));
+    let capability = place.state.join("ide/project/p1/capability");
+    assert!(socket.exists() && !capability.exists());
+    servers.stop("p1").unwrap();
+    assert!(!socket.exists());
+}
+
+#[test]
+fn an_editor_with_no_bridge_is_told_of_none() {
+    let place = place(AgentAccess::Sandboxed);
+    let servers = place.servers(Duration::from_secs(60));
+    place.open(&servers).unwrap();
+    assert_eq!(place.data("socket"), "");
+    assert!(!place.state.join("ide/project/p1/capability").exists());
+    servers.stop("p1").unwrap();
 }

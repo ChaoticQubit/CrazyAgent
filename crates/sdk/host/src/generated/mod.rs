@@ -4066,6 +4066,85 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls editor.extensions (editor.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_extensions(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::editor::Extensions, Refusal> {
+        self.caller.call(
+            &editor::EXTENSIONS,
+            project,
+            |project| editor::check_extensions_input(project),
+            |project| {
+                self.providers
+                    .editor
+                    .extensions(self.caller.plugin(), project)
+            },
+            editor::check_extensions_output,
+        )
+    }
+
+    /// Calls editor.approve_extension (editor.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_approve_extension(
+        &self,
+        project: alloc::string::String,
+        id: alloc::string::String,
+        version: alloc::string::String,
+    ) -> Result<sdk::generated::editor::Extension, Refusal> {
+        self.caller.call(
+            &editor::APPROVE_EXTENSION,
+            (project, id, version),
+            |(project, id, version)| editor::check_approve_extension_input(project, id, version),
+            |(project, id, version)| {
+                self.providers
+                    .editor
+                    .approve_extension(self.caller.plugin(), project, id, version)
+            },
+            editor::check_approve_extension_output,
+        )
+    }
+
+    /// Calls editor.run_mode (editor.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_run_mode(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
+        self.caller.call(
+            &editor::RUN_MODE,
+            project,
+            |project| editor::check_run_mode_input(project),
+            |project| {
+                self.providers
+                    .editor
+                    .run_mode(self.caller.plugin(), project)
+            },
+            editor::check_run_mode_output,
+        )
+    }
+
+    /// Calls editor.save_run_mode (editor.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn editor_save_run_mode(
+        &self,
+        project: alloc::string::String,
+        mode: sdk::generated::editor::RunMode,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &editor::SAVE_RUN_MODE,
+            (project, mode),
+            |(project, mode)| editor::check_save_run_mode_input(project, mode),
+            |(project, mode)| {
+                self.providers
+                    .editor
+                    .save_run_mode(self.caller.plugin(), project, mode)
+            },
+            editor::check_save_run_mode_output,
+        )
+    }
+
     /// Calls events.read (events.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn events_read(

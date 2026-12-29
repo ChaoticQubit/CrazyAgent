@@ -683,6 +683,32 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<editor::SpawnInput>(input)?.into_parts();
             crate::wire::call_output(host.editor_spawn(p0).map(editor::SpawnOutput::from))
         }
+        "editor.extensions" => {
+            let (p0,) = crate::wire::call_input::<editor::ExtensionsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.editor_extensions(p0)
+                    .map(editor::ExtensionsOutput::from),
+            )
+        }
+        "editor.approve_extension" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<editor::ApproveExtensionInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.editor_approve_extension(p0, p1, p2)
+                    .map(editor::ApproveExtensionOutput::from),
+            )
+        }
+        "editor.run_mode" => {
+            let (p0,) = crate::wire::call_input::<editor::RunModeInput>(input)?.into_parts();
+            crate::wire::call_output(host.editor_run_mode(p0).map(editor::RunModeOutput::from))
+        }
+        "editor.save_run_mode" => {
+            let (p0, p1) = crate::wire::call_input::<editor::SaveRunModeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.editor_save_run_mode(p0, p1)
+                    .map(editor::SaveRunModeOutput::from),
+            )
+        }
         "events.read" => {
             let (p0, p1) = crate::wire::call_input::<events::ReadInput>(input)?.into_parts();
             crate::wire::call_output(host.events_read(p0, p1).map(events::ReadOutput::from))
@@ -2143,6 +2169,10 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "context_rows.settings" => Some(&super::context_rows::SETTINGS),
         "context_rows.save_settings" => Some(&super::context_rows::SAVE_SETTINGS),
         "editor.spawn" => Some(&super::editor::SPAWN),
+        "editor.extensions" => Some(&super::editor::EXTENSIONS),
+        "editor.approve_extension" => Some(&super::editor::APPROVE_EXTENSION),
+        "editor.run_mode" => Some(&super::editor::RUN_MODE),
+        "editor.save_run_mode" => Some(&super::editor::SAVE_RUN_MODE),
         "events.read" => Some(&super::events::READ),
         "exec.start" => Some(&super::exec::START),
         "exec.read" => Some(&super::exec::READ),
