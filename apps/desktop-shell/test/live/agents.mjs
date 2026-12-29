@@ -64,6 +64,14 @@ try {
       await app.snapshot(`${name}-${theme}`);
     }
   };
+  const sheetShot = async (name) => {
+    await shot(name);
+    await app.size(640, 480);
+    await settled(app);
+    await shot(`${name}-narrow`);
+    await app.size(900, 640);
+    await settled(app);
+  };
   await go("#/home");
   await press("Choose folder", ".frame-main", "Install graphify");
   await press("Skip for now", ".frame-main", "Add an account");
@@ -72,11 +80,11 @@ try {
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Test");
   await press("Create project", ".frame-main", "Make a new project folder");
-  await shot("sheet-new-folder");
+  await sheetShot("sheet-new-folder");
   await press("Confirm", ".ask-panel", "Created Test");
   await press("Make the first commit", ".frame-main", "Confirm");
   await settled(app);
-  await shot("sheet-first-commit");
+  await sheetShot("sheet-first-commit");
   await app.tap("Confirm", ".ask-panel");
   await until("the first commit", async () => !(await sees("Make the first commit")));
   await press("Open project", ".frame-main", "Quick info");
