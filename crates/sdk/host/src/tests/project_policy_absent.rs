@@ -49,4 +49,12 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         )
         .map(drop),
     );
+    seen(
+        sdk::generated::project_policy::Provide::placed_outside(
+            none.project_policy,
+            "plugin",
+            String::new(),
+        )
+        .map(drop),
+    );
 }
