@@ -40,6 +40,7 @@ mod channel;
 #[cfg(not(unix))]
 #[path = "agents/channel_absent.rs"]
 mod channel;
+mod clone_git;
 mod codex;
 mod codex_folder;
 pub(crate) mod desk;
