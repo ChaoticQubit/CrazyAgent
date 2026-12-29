@@ -249,6 +249,16 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
                 return format!("host_stdin_watch_unavailable {error}");
             }
         };
+        #[cfg(unix)]
+        let terminated = match terminated() {
+            Ok(report) => Some(report),
+            Err(error) => {
+                unlink(&root, &created);
+                return format!("host_signal_watch_unavailable {error}");
+            }
+        };
+        #[cfg(not(unix))]
+        let terminated = None;
         let resumed = HostSwitches::load(&resumer);
         let jobs = Tick::new(tick::prune_job(writer)).with(tick::resume_job(
             resumer,
@@ -293,7 +303,11 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
                     .unwrap_or_default()
             }
         });
-        let served = until(Some(stopped_by_owner), until(parent, serve)).await;
+        let served = until(
+            Some(stopped_by_owner),
+            until(parent, until(terminated, serve)),
+        )
+        .await;
         running.stop();
         let _ = ticking.await;
         git_remote::drain(&installs);
@@ -313,8 +327,9 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         match served {
             None => STOPPED_BY_OWNER.to_owned(),
             Some(None) => "host_stdin_closed".to_owned(),
-            Some(Some(Ok(()))) => "host_serve_ended".to_owned(),
-            Some(Some(Err(error))) => format!("host_accept_failed {error}"),
+            Some(Some(None)) => "host_terminated".to_owned(),
+            Some(Some(Some(Ok(())))) => "host_serve_ended".to_owned(),
+            Some(Some(Some(Err(error)))) => format!("host_accept_failed {error}"),
         }
     })
 }
@@ -330,6 +345,19 @@ fn stdin_end() -> std::io::Result<oneshot::Receiver<()>> {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             let _ = ended.send(());
         })?;
+    Ok(report)
+}
+
+/// Reports the first SIGTERM, so a terminated host stops as an asked one does and a running
+/// clone ends its git. Output: the report, or the error watching for the signal.
+#[cfg(unix)]
+fn terminated() -> std::io::Result<oneshot::Receiver<()>> {
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let (asked, report) = oneshot::channel();
+    tokio::spawn(async move {
+        signal.recv().await;
+        let _ = asked.send(());
+    });
     Ok(report)
 }
 

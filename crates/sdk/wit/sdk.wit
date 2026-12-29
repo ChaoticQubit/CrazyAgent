@@ -1012,6 +1012,9 @@ interface github-types {
   record repo-page {
     items: list<repo>,
     more: bool,
+    read-ms: option<u64>,
+    loading: bool,
+    problem: option<string>,
   }
 
   record clone-status {
@@ -1113,6 +1116,8 @@ interface github {
   sign-out: func() -> result<_, refusal>;
 
   repos: func(page: u32) -> result<repo-page, refusal>;
+
+  repos-load: func(page: u32) -> result<_, refusal>;
 
   clone: func(full-name: string) -> result<_, refusal>;
 

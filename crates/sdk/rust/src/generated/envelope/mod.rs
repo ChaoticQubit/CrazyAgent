@@ -806,6 +806,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<github::ReposInput>(input)?.into_parts();
             crate::wire::call_output(host.github_repos(p0).map(github::ReposOutput::from))
         }
+        "github.repos_load" => {
+            let (p0,) = crate::wire::call_input::<github::ReposLoadInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.github_repos_load(p0)
+                    .map(github::ReposLoadOutput::from),
+            )
+        }
         "github.clone" => {
             let (p0,) = crate::wire::call_input::<github::CloneInput>(input)?.into_parts();
             crate::wire::call_output(host.github_clone(p0).map(github::CloneOutput::from))
@@ -2066,6 +2073,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "github.save_token" => Some(&super::github::SAVE_TOKEN),
         "github.sign_out" => Some(&super::github::SIGN_OUT),
         "github.repos" => Some(&super::github::REPOS),
+        "github.repos_load" => Some(&super::github::REPOS_LOAD),
         "github.clone" => Some(&super::github::CLONE),
         "github.clone_status" => Some(&super::github::CLONE_STATUS),
         "github.owners" => Some(&super::github::OWNERS),

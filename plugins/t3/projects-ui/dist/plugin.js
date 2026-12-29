@@ -150,6 +150,382 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 
 const __m1 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeStatus(value        )       {
+  return {
+    state: value.state,
+    login: value.login,
+    method: value.method,
+    user_code: value.user_code,
+    url: value.url,
+    expires_ms: value.expires_ms === null ? null : encodeU64(value.expires_ms),
+    problem: value.problem,
+  };
+}
+
+function decodeStatus(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_status");
+  }
+  const record = value                                    ;
+  return {
+    state: record.state               ,
+    login: record.login                 ,
+    method: record.method                       ,
+    user_code: record.user_code                 ,
+    url: record.url                 ,
+    expires_ms: record.expires_ms === null ? null : decodeU64(record.expires_ms),
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRepoPage(value          )       {
+  return {
+    items: value.items,
+    more: value.more,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeRepoPage(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_repo_page");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                   ,
+    more: record.more           ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeEnded(value       )       {
+  return {
+    job: value.job,
+    project: value.project,
+    code: value.code,
+    output: encodeBytes(value.output),
+    ended_ms: encodeU64(value.ended_ms),
+  };
+}
+
+function decodeEnded(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_ended");
+  }
+  const record = value                                    ;
+  return {
+    job: record.job          ,
+    project: record.project                 ,
+    code: record.code                 ,
+    output: decodeBytes(record.output),
+    ended_ms: decodeU64(record.ended_ms),
+  };
+}
+
+const STATUS             = {
+  name: "github.status",
+  tier: "t2",
+  needs: "github.read",
+};
+
+function status(host      )                          {
+  return call(host, STATUS, {}, decodeStatus);
+}
+
+const SIGN_IN             = {
+  name: "github.sign_in",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function signIn(host      )                        {
+  return call(host, SIGN_IN, {}, () => null);
+}
+
+const CANCEL_SIGN_IN             = {
+  name: "github.cancel_sign_in",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function cancelSignIn(host      )                        {
+  return call(host, CANCEL_SIGN_IN, {}, () => null);
+}
+
+const USE_CLI             = {
+  name: "github.use_cli",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function useCli(host      )                        {
+  return call(host, USE_CLI, {}, () => null);
+}
+
+const SAVE_TOKEN             = {
+  name: "github.save_token",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function saveToken(host      )                        {
+  return call(host, SAVE_TOKEN, {}, () => null);
+}
+
+const SIGN_OUT             = {
+  name: "github.sign_out",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function signOut(host      )                        {
+  return call(host, SIGN_OUT, {}, () => null);
+}
+
+const REPOS             = {
+  name: "github.repos",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function repos(host      , page        )                            {
+  return call(host, REPOS, { page }, decodeRepoPage);
+}
+
+const REPOS_LOAD             = {
+  name: "github.repos_load",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function reposLoad(host      , page        )                        {
+  return call(host, REPOS_LOAD, { page }, () => null);
+}
+
+const CLONE             = {
+  name: "github.clone",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function clone(host      , full_name        )                        {
+  return call(host, CLONE, { full_name }, () => null);
+}
+
+const CLONE_STATUS             = {
+  name: "github.clone_status",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function cloneStatus(host      )                               {
+  return call(host, CLONE_STATUS, {}, (value) => value               );
+}
+
+const OWNERS             = {
+  name: "github.owners",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function owners(host      )                             {
+  return call(host, OWNERS, {}, (value) => value             );
+}
+
+const PUBLISH_START             = {
+  name: "github.publish_start",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function publishStart(host      , project        , plan      )                        {
+  return call(host, PUBLISH_START, { project, plan }, () => null);
+}
+
+const PUBLISH             = {
+  name: "github.publish",
+  tier: "t2",
+  needs: "github.read",
+};
+
+function publish(host      , project        )                           {
+  return call(host, PUBLISH, { project }, (value) => value           );
+}
+
+const PUBLISH_APPROVE             = {
+  name: "github.publish_approve",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function publishApprove(
+  host      ,
+  project        ,
+  full_name        ,
+  is_private         ,
+  lines        ,
+)                        {
+  return call(host, PUBLISH_APPROVE, { project, full_name, is_private, lines }, () => null);
+}
+
+const PUBLISH_EXCLUDE             = {
+  name: "github.publish_exclude",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function publishExclude(host      , project        , path        )                        {
+  return call(host, PUBLISH_EXCLUDE, { project, path }, () => null);
+}
+
+const PUBLISH_RECHECK             = {
+  name: "github.publish_recheck",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function publishRecheck(host      , project        )                        {
+  return call(host, PUBLISH_RECHECK, { project }, () => null);
+}
+
+const PUBLISH_CONTINUE             = {
+  name: "github.publish_continue",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function publishContinue(host      , project        )                        {
+  return call(host, PUBLISH_CONTINUE, { project }, () => null);
+}
+
+const PUBLISH_DISCARD             = {
+  name: "github.publish_discard",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function publishDiscard(host      , project        )                        {
+  return call(host, PUBLISH_DISCARD, { project }, () => null);
+}
+
+const PROMPT             = {
+  name: "github.prompt",
+  tier: "t2",
+  needs: "github.read",
+};
+
+function prompt(host      , project        )                           {
+  return call(host, PROMPT, { project }, (value) => value           );
+}
+
+const ANSWER_PROMPT             = {
+  name: "github.answer_prompt",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function answerPrompt(
+  host      ,
+  project        ,
+  answer              ,
+)                        {
+  return call(host, ANSWER_PROMPT, { project, answer }, () => null);
+}
+
+const DEFAULTS             = {
+  name: "github.defaults",
+  tier: "t2",
+  needs: "github.read",
+};
+
+function defaults(host      )                                         {
+  return call(host, DEFAULTS, {}, (value) => value                         );
+}
+
+const SAVE_DEFAULTS             = {
+  name: "github.save_defaults",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function saveDefaults(host      , rules                       )                        {
+  return call(host, SAVE_DEFAULTS, { rules }, () => null);
+}
+
+const RULES             = {
+  name: "github.rules",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function rules(host      , project        )                              {
+  return call(host, RULES, { project }, (value) => value              );
+}
+
+const SET_RULE             = {
+  name: "github.set_rule",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function setRule(
+  host      ,
+  project        ,
+  rule        ,
+  on         ,
+)                        {
+  return call(host, SET_RULE, { project, rule, on }, () => null);
+}
+
+const TAKE             = {
+  name: "github.take",
+  tier: "t2",
+  needs: "github.drain",
+};
+
+function take(host      , now_ms        )                               {
+  return call(host, TAKE, { now_ms: encodeU64(now_ms) }, (value) => value               );
+}
+
+const RUN             = {
+  name: "github.run",
+  tier: "t2",
+  needs: "github.drain",
+};
+
+function run(host      , work      )                         {
+  return call(host, RUN, { work }, decodeEnded);
+}
+
+const FINISH             = {
+  name: "github.finish",
+  tier: "t2",
+  needs: "github.drain",
+};
+
+function finish(host      , ended       )                        {
+  return call(host, FINISH, { ended: encodeEnded(ended) }, () => null);
+}
+
+const GITHUB_EVENT_KINDS = ["GithubChanged"]         ;
+
+function decodeGithubEvent(kind        , body      )                     {
+  switch (kind) {
+    case "GithubChanged":
+      return { kind: "GithubChanged", body: body                  };
+    default:
+      return null;
+  }
+}
+return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
+})();
+
+const __m2 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeOverviewTab(value             )       {
   return {
     tab: value.tab,
@@ -569,7 +945,7 @@ function decodeProjectsEvent(kind        , body      )                       {
 return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
-const __m2 = (() => {
+const __m3 = (() => {
 const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
 const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
 const TEXT_MAX = 256;
@@ -610,7 +986,7 @@ function reply(root      , kinds                    = [], asks       = {})      
 return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
 
-const __m3 = (() => {
+const __m4 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeAgent(value       )       {
   return {
@@ -1112,7 +1488,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
 return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
-const __m4 = (() => {
+const __m5 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -1813,8 +2189,8 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m5 = (() => {
-const { list } = __m1;
+const __m6 = (() => {
+const { list } = __m2;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -1870,10 +2246,10 @@ function fromUtf8(bytes            )         {
 return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
-const __m6 = (() => {
-const { pools, savePool } = __m4;
-const { actionable, button, clean, el, heading, stack, text } = __m2;
-const { codeOf } = __m5;
+const __m7 = (() => {
+const { pools, savePool } = __m5;
+const { actionable, button, clean, el, heading, stack, text } = __m3;
+const { codeOf } = __m6;
 const NONE = ":none";
 
 async function poolSection(host      , project        )                {
@@ -1921,8 +2297,8 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m7 = (() => {
-const { button, clean, el, heading, stack, text } = __m2;
+const __m8 = (() => {
+const { button, clean, el, heading, stack, text } = __m3;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
 }
@@ -1941,10 +2317,10 @@ const unread = (sentence        )       =>
 return { codeOf, failed, top, noted, unread };
 })();
 
-const __m8 = (() => {
-const { home } = __m1;
-const { button, stack, text } = __m2;
-const { codeOf, failed, noted, top, unread } = __m7;
+const __m9 = (() => {
+const { home } = __m2;
+const { button, stack, text } = __m3;
+const { codeOf, failed, noted, top, unread } = __m8;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -2024,7 +2400,7 @@ function forget()       {
 return { chooseFolder, draw, change, end, forget };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeRunView(value         )       {
   return {
@@ -2335,9 +2711,9 @@ function decodeWorkflowEvent(kind        , body      )                       {
 return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
 })();
 
-const __m10 = (() => {
-const { createRepository, repository } = __m3;
-const { button, clean, heading, row, text } = __m2;
+const __m11 = (() => {
+const { createRepository, repository } = __m4;
+const { button, clean, heading, row, text } = __m3;
 let drawn                                                                 = null;
 
 const listed = (title        , lines                   )         =>
@@ -2377,12 +2753,12 @@ async function makeCommit(host      , project        )                          
 return { gitStep, makeCommit };
 })();
 
-const __m11 = (() => {
-const { setup } = __m1;
-const { cancel, dismiss, recovery, retry, runs, start, status } = __m9;
-const { gitStep, makeCommit } = __m10;
-const { actionable, button, clean, el, heading, row, stack, text } = __m2;
-const { codeOf, utf8 } = __m5;
+const __m12 = (() => {
+const { setup } = __m2;
+const { cancel, dismiss, recovery, retry, runs, start, status } = __m10;
+const { gitStep, makeCommit } = __m11;
+const { actionable, button, clean, el, heading, row, stack, text } = __m3;
+const { codeOf, utf8 } = __m6;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
   research: "Research",
@@ -2504,16 +2880,16 @@ async function runAct(host      , id        )                {
 return { startInput, runsSection, runAct };
 })();
 
-const __m12 = (() => {
-const { createRepository, repository } = __m3;
-const { pools } = __m4;
-const { adopt, home, saveSetup } = __m1;
-const { assignPool } = __m6;
-const { actionable, button, clean, el, heading, row, stack, text } = __m2;
-const { PLATFORMS, codeOf, prose } = __m5;
-const { chooseFolder } = __m8;
-const { startInput } = __m11;
-const { start } = __m9;
+const __m13 = (() => {
+const { createRepository, repository } = __m4;
+const { pools } = __m5;
+const { adopt, home, saveSetup } = __m2;
+const { assignPool } = __m7;
+const { actionable, button, clean, el, heading, row, stack, text } = __m3;
+const { PLATFORMS, codeOf, prose } = __m6;
+const { chooseFolder } = __m9;
+const { startInput } = __m12;
+const { start } = __m10;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
   { value: "competitor_research", label: "Competitor research" },
@@ -2706,9 +3082,9 @@ async function createAct(host      , id        , inputs                         
 return { creating, createPage, createAct };
 })();
 
-const __m13 = (() => {
-const { adopt } = __m1;
-const { button, clean, el, heading, row, stack, text } = __m2;
+const __m14 = (() => {
+const { adopt } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m3;
 const SENTENCES                                   = {
   projects_home_unset: "Choose your projects folder first, on Home.",
   home_source_missing: "That folder isn't there anymore. Choose it again.",
@@ -2787,7 +3163,7 @@ async function existingAct(host      , id        )                {
 return { adding, existingPage, existingAct };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeNewQuestion(value             )       {
   return {
@@ -3089,11 +3465,11 @@ function decodeQuestionsEvent(kind        , body      )                        {
 return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
 })();
 
-const __m15 = (() => {
-const { counts: running } = __m3;
-const { list } = __m1;
-const { counts: waiting } = __m14;
-const { actionable, clean, el, stack, text } = __m2;
+const __m16 = (() => {
+const { counts: running } = __m4;
+const { list } = __m2;
+const { counts: waiting } = __m15;
+const { actionable, clean, el, stack, text } = __m3;
 const NAV_KINDS = [
   "projects.ProjectsChanged",
   "agent_desk.AgentsChanged",
@@ -3188,12 +3564,13 @@ async function navPage(host      )                {
 return { NAV_KINDS, CARDS_PER_PAGE, read, opens, agentsRunning, questionsWaiting, liveParts, navPage };
 })();
 
-const { found, home } = __m1;
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { createAct, createPage, creating } = __m12;
-const { adding, existingAct, existingPage } = __m13;
-const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m15;
-const { runAct, runsSection } = __m11;
+const { reposLoad } = __m1;
+const { found, home } = __m2;
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m3;
+const { createAct, createPage, creating } = __m13;
+const { adding, existingAct, existingPage } = __m14;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m16;
+const { runAct, runsSection } = __m12;
 
 const KINDS = ["projects.ProjectsChanged"];
 const RUN_KINDS = [
@@ -3211,6 +3588,7 @@ const FOLDER_PAGES = 8;
 const FOLDERS_LISTED_MAX = 512;
 
 let after                = null;
+let cloning = false;
 
 async function folderless(host      , cards                 )                               {
   const folders = new Set        ();
@@ -3254,7 +3632,10 @@ function failed()       {
 async function grid(host      )                {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(button("New project", "new:open", [], { look: "primary" }), button("Add an existing folder", "existing:open"));
+  const create = row(
+    button("New project", "new:open", [], { look: "primary" }), button("Clone from GitHub", "clone:open"),
+    button("Add an existing folder", "existing:open"),
+  );
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
@@ -3281,11 +3662,13 @@ async function render(host      , input             )                       {
     return reply(tree, KINDS, go === null ? {} : { go });
   }
   if (adding()) return reply(existingPage(), KINDS);
-  return reply(await grid(host), HOME_KINDS);
+  return reply(await grid(host), HOME_KINDS, cloning ? { go: "go:clone" } : {});
 }
 
 async function act(host      , action                                                                             )                {
-  if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  cloning = action.id === "clone:open";
+  if (cloning) await reposLoad(host, 1);
+  else if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
   else if (action.id.startsWith("existing:")) await existingAct(host, action.id);
   else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;

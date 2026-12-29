@@ -4,7 +4,7 @@ export const KEYS_HELP = Object.freeze({ plugin: "keys-help", page: "keys-help" 
 const PLACES_MAX = 64;
 const TEXT_MAX = 64;
 const PLUGIN = /^[a-z0-9-]{1,64}$/u;
-const ROUTE = /^(\*|home|metrics|project\/\*|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
+const ROUTE = /^(\*|home|metrics|clone|project\/\*|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
 const KEYS = ["route", "slot", "plugin", "page", "label", "target"];
 
 /** The order of a project's tabs, the only place it is set: Overview first, Settings last. A
@@ -90,6 +90,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "project/process", slot: "tabs", plugin: "context-ui", page: "process", label: "Process", target: null }),
   Object.freeze({ route: "project/process", slot: "main", plugin: "context-ui", page: "process", label: "Process", target: "id" }),
   Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
+  Object.freeze({ route: "clone", slot: "main", plugin: "github-ui", page: "clone", label: "Clone from GitHub", target: null }),
   Object.freeze({ route: "settings/github", slot: "main", plugin: "github-ui", page: "account", label: "GitHub", target: null }),
   Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
   Object.freeze({ route: "settings/notifications", slot: "main", plugin: "settings-ui", page: "notify", label: "Notifications", target: null }),

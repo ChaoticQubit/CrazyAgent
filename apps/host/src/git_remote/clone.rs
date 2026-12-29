@@ -3,7 +3,7 @@
 //! under the state root before it is made, so only a folder made here is ever removed.
 
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -117,27 +117,31 @@ pub(super) fn clone(
         .arg(&checkout)
         .stdout(Stdio::null());
     let child = command::start(&mut clone).ok_or(FAILED)?;
+    staging.led_by(child.id());
     let since = Instant::now();
     let mut measured = since;
-    let status = command::wait(child, FAILED, || {
-        let overdue = command::overdue(
+    let overdue = || {
+        command::overdue(
             since,
             setup.limits.time,
             remote.stopping,
             STOPPED,
             TIMED_OUT,
-        );
-        if overdue.is_some() || measured.elapsed() < MEASURE_EVERY {
-            return overdue;
+        )
+    };
+    let status = command::wait(child, FAILED, || {
+        let given_up = overdue();
+        if given_up.is_some() || measured.elapsed() < MEASURE_EVERY {
+            return given_up;
         }
         measured = Instant::now();
-        too_large(&checkout, setup.limits).then_some(TOO_LARGE)
+        oversize(&checkout, setup.limits, &overdue)
     })?;
     if !status.success() {
         return Err(FAILED);
     }
-    if too_large(&checkout, setup.limits) {
-        return Err(TOO_LARGE);
+    if let Some(code) = oversize(&checkout, setup.limits, &overdue) {
+        return Err(code);
     }
     verify_config(&git, &empty, &checkout.join(".git/config"), &address)?;
     place(&checkout, &destination)?;
@@ -145,9 +149,14 @@ pub(super) fn clone(
     Ok(Cloned { folder })
 }
 
-/// Whether a folder holds more bytes or more files than the limits, following no link and
-/// stopping at the first limit passed.
-fn too_large(folder: &Path, limits: super::Limits) -> bool {
+/// Why a measured folder ends its clone: it holds more bytes or more files than the
+/// limits, or `give_up` gave a reason while it was walked. Links are not followed. Inputs:
+/// the folder, the limits and the look. Output: the reason, or none.
+pub(super) fn oversize(
+    folder: &Path,
+    limits: super::Limits,
+    give_up: &dyn Fn() -> Option<&'static str>,
+) -> Option<&'static str> {
     let (mut bytes, mut files) = (0_u64, 0_u64);
     let mut folders = vec![folder.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -155,6 +164,9 @@ fn too_large(folder: &Path, limits: super::Limits) -> bool {
             continue;
         };
         for entry in entries.flatten() {
+            if let Some(code) = give_up() {
+                return Some(code);
+            }
             let Ok(found) = entry.metadata() else {
                 continue;
             };
@@ -165,11 +177,11 @@ fn too_large(folder: &Path, limits: super::Limits) -> bool {
                 bytes = bytes.saturating_add(found.len());
             }
             if bytes > limits.bytes || files > limits.files {
-                return true;
+                return Some(TOO_LARGE);
             }
         }
     }
-    false
+    None
 }
 
 /// Checks the config a clone wrote: its one origin address is the one cloned and it holds
@@ -262,6 +274,21 @@ impl Staging {
         }
         Some(Self { folder, record })
     }
+
+    /// Adds to the record the process group git leads and when it started, so a later
+    /// start can end it. Input: the group. Output: nothing.
+    fn led_by(&self, group: u32) {
+        let Some(started) = command::started(group) else {
+            return;
+        };
+        let added = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&self.record)
+            .and_then(|mut record| write!(record, "\0{group}\0{started}"));
+        if let Err(error) = added {
+            eprintln!("host_clone_group_unrecorded {}", error.kind());
+        }
+    }
 }
 
 impl Drop for Staging {
@@ -272,30 +299,48 @@ impl Drop for Staging {
     }
 }
 
-/// The folder a record names, when it is one a clone of that record's name would make.
-fn recorded(record: &Path) -> Option<PathBuf> {
+/// What a record names: the folder, and the group of the git that wrote into it when that
+/// was recorded.
+struct Recorded {
+    folder: PathBuf,
+    group: Option<(u32, String)>,
+}
+
+/// What a record says, when its folder is one a clone of that record's name would make.
+fn recorded(record: &Path) -> Option<Recorded> {
     let mut text = String::new();
     std::fs::File::open(record)
         .ok()?
         .take(READ_BYTES_MAX)
         .read_to_string(&mut text)
         .ok()?;
-    let folder = PathBuf::from(text);
+    let mut parts = text.split('\0');
+    let folder = PathBuf::from(parts.next()?);
+    let group = parts
+        .next()
+        .and_then(|group| group.parse().ok())
+        .zip(parts.next().map(str::to_owned));
     let name = format!("{PREFIX}{}", record.file_name()?.to_str()?);
-    (folder.is_absolute() && folder.file_name()?.to_str()? == name).then_some(folder)
+    (folder.is_absolute() && folder.file_name()?.to_str()? == name)
+        .then_some(Recorded { folder, group })
 }
 
-/// Removes each recorded folder that is still a real folder, then its record.
+/// Ends the git each record names, then removes each recorded folder that is still a real
+/// folder, then its record. A record whose git will not end is kept for the next start.
 pub(super) fn sweep(records: &Path) {
     let Ok(entries) = std::fs::read_dir(records) else {
         return;
     };
     for record in entries.flatten().map(|entry| entry.path()) {
-        if let Some(folder) = recorded(&record)
-            && std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir())
-            && std::fs::remove_dir_all(&folder).is_err()
-        {
-            continue;
+        if let Some(Recorded { folder, group }) = recorded(&record) {
+            if group.is_some_and(|(group, since)| !command::end_recorded(group, &since)) {
+                continue;
+            }
+            if std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir())
+                && std::fs::remove_dir_all(&folder).is_err()
+            {
+                continue;
+            }
         }
         let _ = std::fs::remove_file(&record);
     }

@@ -3,6 +3,7 @@
 //! and the network are reached only while a job runs, on a read connection that holds no
 //! write lock.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -14,6 +15,7 @@ use kernel_storage::fs_home::home;
 use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::github::{self, Ended, Serve as _, SignInState, Status, Work};
+use sdk::generated::storage;
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
 
@@ -63,7 +65,11 @@ pub(crate) struct Worker {
     security: Arc<Security>,
     browser: Browser,
     installs: Arc<Installs>,
+    cloning: Cloning,
 }
+
+/// Makes a job's clone setup from the state folder and the saved projects folder.
+type Cloning = Box<dyn Fn(&Path, Option<PathBuf>) -> Setup + Send + Sync>;
 
 impl Worker {
     /// The worker of one host. Inputs: the state folder, a write connection of its own, the
@@ -85,7 +91,15 @@ impl Worker {
             security,
             browser: system_browser(),
             installs: Arc::default(),
+            cloning: Box::new(Setup::github),
         }
+    }
+
+    /// Clones as a test says. Production has no way to change where a clone comes from.
+    #[cfg(test)]
+    fn cloning_with(mut self, cloning: Cloning) -> Self {
+        self.cloning = cloning;
+        self
     }
 
     /// Counts this worker's clones in `installs`, which a stopping host asks about. Input:
@@ -186,28 +200,29 @@ impl Worker {
     fn run(&self, work: Work) -> Result<Ended, StorageError> {
         let home = self.projects_home()?;
         let stopping = || !self.serving.is_on();
-        self.reading(|log| {
-            let storage = StorageCaps::new(log, Clock::System.now_ms());
-            dispatch::lend(&self.security, |secrets, net| {
-                let remote = GitRemote::new(
-                    &secrets.0,
-                    Setup::github(&self.state_root, home),
-                    &self.installs,
-                    &stopping,
-                );
-                let providers = Providers {
-                    storage: &storage,
-                    secrets,
-                    net,
-                    git_remote: &remote,
-                    ..Providers::NONE
-                };
-                Gateway::new(self.grants, host_refusals(), &self.switches)
-                    .bind_for(PLUGIN, &github::RUN, |caller| {
-                        GITHUB.run(&Bound::new(caller, &providers), HOST_CALLER, work)
-                    })
-                    .map_err(refused)
-            })
+        let storage = EachRead {
+            db: RefCell::new(store::reader(&self.state_root)?),
+            at_ms: Clock::System.now_ms(),
+        };
+        dispatch::lend(&self.security, |secrets, net| {
+            let remote = GitRemote::new(
+                &secrets.0,
+                (self.cloning)(&self.state_root, home),
+                &self.installs,
+                &stopping,
+            );
+            let providers = Providers {
+                storage: &storage,
+                secrets,
+                net,
+                git_remote: &remote,
+                ..Providers::NONE
+            };
+            Gateway::new(self.grants, host_refusals(), &self.switches)
+                .bind_for(PLUGIN, &github::RUN, |caller| {
+                    GITHUB.run(&Bound::new(caller, &providers), HOST_CALLER, work)
+                })
+                .map_err(refused)
         })
     }
 
@@ -220,6 +235,49 @@ impl Worker {
             .transaction()
             .map_err(|_| StorageError(BEGIN.to_owned()))?;
         call(&HostLog::reading(&tx))
+    }
+}
+
+/// The storage of a running job: each call reads in a transaction of its own, so no read
+/// of the store stays open while the job waits on the secret store, the network or git, and
+/// the store's log can be emptied meanwhile. A write is refused as on any read.
+struct EachRead {
+    db: RefCell<Connection>,
+    at_ms: u64,
+}
+
+impl EachRead {
+    fn read<T>(
+        &self,
+        call: impl FnOnce(&StorageCaps<'_, '_, '_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let mut db = self.db.borrow_mut();
+        let tx = db.transaction().map_err(|_| Refusal::Failed {
+            code: BEGIN.to_owned(),
+        })?;
+        call(&StorageCaps::new(&HostLog::reading(&tx), self.at_ms))
+    }
+}
+
+impl storage::Provide for EachRead {
+    fn get(&self, caller: &'static str, key: String) -> Result<Option<Vec<u8>>, Refusal> {
+        self.read(|storage| storage.get(caller, key))
+    }
+
+    fn put(&self, caller: &'static str, key: String, value: Vec<u8>) -> Result<(), Refusal> {
+        self.read(|storage| storage.put(caller, key, value))
+    }
+
+    fn remove(&self, caller: &'static str, key: String) -> Result<bool, Refusal> {
+        self.read(|storage| storage.remove(caller, key))
+    }
+
+    fn keys(
+        &self,
+        caller: &'static str,
+        after: Option<String>,
+    ) -> Result<storage::KeyPage, Refusal> {
+        self.read(|storage| storage.keys(caller, after))
     }
 }
 

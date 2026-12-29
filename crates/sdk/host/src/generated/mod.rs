@@ -729,6 +729,17 @@ impl github::Serve for Unserved {
         })
     }
 
+    fn repos_load(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _page: u32,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn clone(
         &self,
         _host: &dyn sdk::Host,
@@ -4436,6 +4447,27 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.github.repos(&host, self.caller.plugin(), page)
             },
             github::check_repos_output,
+        )
+    }
+
+    /// Calls github.repos_load (github.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn github_repos_load(&self, page: u32) -> Result<(), Refusal> {
+        self.caller.serve(
+            &github::REPOS_LOAD,
+            page,
+            github::check_repos_load_input,
+            |provider, page| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .github
+                    .repos_load(&host, self.caller.plugin(), page)
+            },
+            github::check_repos_load_output,
         )
     }
 
