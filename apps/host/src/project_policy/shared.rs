@@ -117,8 +117,8 @@ impl LaunchPaths {
     /// Gives a sandbox the project's shared folders choice: the folders it does not share are
     /// kept out, the shared untracked folders open to writes under Read-write, and the
     /// project's secret files stay closed, open again only those the owner shared back inside
-    /// a shared folder. Full access keeps nothing out. A project shell is left as it is under
-    /// All, and never gains a writable folder. Inputs: the hooks, the sandbox, the project
+    /// a shared folder. Full access keeps nothing out. The owner's
+    /// project shell is left as it is, whatever agents share. Inputs: the hooks, the sandbox, the project
     /// root and who it is for. Output: the sandbox, or the refusal.
     pub(super) fn shared(
         &self,
@@ -128,8 +128,7 @@ impl LaunchPaths {
         reader: Reader,
     ) -> Result<ProjectSandbox, SandboxError> {
         let shared = &self.policy.shared_folders;
-        let unchanged = reader == Reader::ProjectShell && shared.scope == SharedScope::All;
-        if self.policy.access == AgentAccess::Full || unchanged {
+        if self.policy.access == AgentAccess::Full || reader == Reader::ProjectShell {
             return Ok(sandbox);
         }
         if cfg!(not(target_os = "macos")) && !shared.plain_reach() {
@@ -157,10 +156,8 @@ impl LaunchPaths {
         if let Some(open) = &plan.open_tops {
             sandbox = sandbox.open_only_tops(open).map_err(refused)?;
         }
-        if reader == Reader::Agent {
-            for folder in &plan.writes {
-                sandbox = sandbox.allow_shared_write(folder).map_err(refused)?;
-            }
+        for folder in &plan.writes {
+            sandbox = sandbox.allow_shared_write(folder).map_err(refused)?;
         }
         Ok(sandbox)
     }

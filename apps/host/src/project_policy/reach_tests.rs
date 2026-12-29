@@ -239,21 +239,19 @@ fn shell_reads(folders: &Folders, paths: &LaunchPaths) -> Vec<&'static str> {
 }
 
 #[test]
-fn a_project_shell_keeps_out_what_the_choice_does_not_share() {
+fn a_project_shell_reads_everything_whatever_agents_share() {
     let folders = prepared();
-    let under = |scope| shell_reads(&folders, &choice(scope, SharedAccess::ReadOnly, &["data"]));
+    let everything = [
+        "data/x",
+        "models/x",
+        "src/cache/x",
+        "loose",
+        "src/main",
+        ".env",
+    ];
 
-    assert_eq!(
-        under(SharedScope::All),
-        [
-            "data/x",
-            "models/x",
-            "src/cache/x",
-            "loose",
-            "src/main",
-            ".env"
-        ]
-    );
-    assert_eq!(under(SharedScope::Chosen), ["data/x", "src/main"]);
-    assert_eq!(under(SharedScope::None), ["src/main"]);
+    for scope in [SharedScope::All, SharedScope::Chosen, SharedScope::None] {
+        let paths = choice(scope, SharedAccess::ReadOnly, &["data"]);
+        assert_eq!(shell_reads(&folders, &paths), everything, "{scope:?}");
+    }
 }
