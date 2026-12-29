@@ -1,0 +1,5 @@
+plugin = "mcp"
+tier = "t2"
+kind = "feature"
+version = 1
+permissions = []
