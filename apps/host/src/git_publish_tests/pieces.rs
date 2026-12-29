@@ -152,6 +152,7 @@ fn a_start_keeps_only_the_records_it_could_not_settle() {
     let root = scratch("settle");
     fs::create_dir_all(root.join("job/deep")).unwrap();
     fs::write(root.join("loose"), "x").unwrap();
+    fs::write(root.join("other.tmp"), "x").unwrap();
     fs::write(root.join("broken.held"), "not a record").unwrap();
     fs::write(root.join("large.held"), vec![b' '; 70 << 10]).unwrap();
     held::settle(&root);
