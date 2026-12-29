@@ -1,4 +1,3 @@
-use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use crate::number::{floored_percent, rounded};
@@ -141,19 +140,16 @@ pub fn window_at(
     override_ms: Option<i64>,
     now_ms: i64,
 ) -> Option<Window> {
-    let observed = observed?;
-    assert!((0.0..=100.0).contains(&observed.used_percent));
-    let resets_at_ms = override_ms.or(observed.resets_at_ms);
-    if resets_at_ms.is_some_and(|at| at <= now_ms) {
-        return Some(Window {
+    let mut window = observed?;
+    assert!((0.0..=100.0).contains(&window.used_percent));
+    window.resets_at_ms = override_ms.or(window.resets_at_ms);
+    if window.resets_at_ms.is_some_and(|at| at <= now_ms) {
+        window = Window {
             used_percent: 0.0,
             resets_at_ms: None,
-        });
+        };
     }
-    Some(Window {
-        used_percent: observed.used_percent,
-        resets_at_ms,
-    })
+    Some(window)
 }
 
 /// The 5-hour and weekly windows of an account as they stand now, from any reading when
@@ -177,10 +173,10 @@ fn windows(account: &Account, polled: bool, now_ms: i64) -> (Option<Window>, Opt
 /// Why the account is left out now: a `never_use` pin, or a limit the last poll reached.
 /// Inputs: the account and the clock. Output: why, or none when it can take work.
 fn exclusion(account: &Account, now_ms: i64) -> Option<Excluded> {
-    if account.plan.pin == Some(Pin::NeverUse) {
-        return Some(Excluded::NeverUse);
+    match account.plan.pin {
+        Some(Pin::NeverUse) => Some(Excluded::NeverUse),
+        _ => limit_reached(account.plan, windows(account, true, now_ms)),
     }
-    limit_reached(account.plan, windows(account, true, now_ms))
 }
 
 /// The limit 5-hour and weekly windows reach under an account's plan: a full 5-hour
@@ -190,79 +186,31 @@ fn limit_reached(
     plan: Plan,
     (five_hour, weekly): (Option<Window>, Option<Window>),
 ) -> Option<Excluded> {
-    if let Some(window) = five_hour.filter(|window| window.used_percent >= 100.0) {
-        return Some(Excluded::FiveHourCap {
-            resets_ms: window.resets_at_ms,
-        });
-    }
     let ceiling = f64::from(100 - plan.reserve_percent);
-    weekly
-        .filter(|window| window.used_percent >= ceiling)
-        .map(|window| Excluded::WeeklyReserve {
-            resets_ms: window.resets_at_ms,
-        })
+    let spent = |window: Option<Window>, cap: f64| {
+        window
+            .filter(|window| window.used_percent >= cap)
+            .map(|window| window.resets_at_ms)
+    };
+    spent(five_hour, 100.0)
+        .map(|resets_ms| Excluded::FiveHourCap { resets_ms })
+        .or_else(|| spent(weekly, ceiling).map(|resets_ms| Excluded::WeeklyReserve { resets_ms }))
 }
 
 /// Orders accounts: a `never_use` pin or a limit the last poll reached leaves one out,
 /// the rest sort by `key`. Inputs: the strategy, the clock and the accounts in pool
 /// order. Output: the order, every account exactly once.
 pub fn order(strategy: Strategy, now_ms: i64, accounts: &[Account]) -> Order {
-    match accounts {
-        [] => {
-            return Order {
-                ready: Vec::new(),
-                excluded: Vec::new(),
-            };
-        }
-        [only] => {
-            return match exclusion(only, now_ms) {
-                Some(why) => Order {
-                    ready: Vec::new(),
-                    excluded: alloc::vec![(0, why)],
-                },
-                None => Order {
-                    ready: alloc::vec![0],
-                    excluded: Vec::new(),
-                },
-            };
-        }
-        [first, second] => {
-            let mut ready = Vec::with_capacity(2);
-            let mut excluded = Vec::new();
-            for (index, account) in [first, second].into_iter().enumerate() {
-                match exclusion(account, now_ms) {
-                    Some(why) => excluded.push((index, why)),
-                    None => ready.push(index),
-                }
-            }
-            if ready.len() == 2
-                && key(strategy, now_ms, second, 1) < key(strategy, now_ms, first, 0)
-            {
-                ready.swap(0, 1);
-            }
-            assert_eq!(ready.len() + excluded.len(), 2);
-            return Order { ready, excluded };
-        }
-        _ => {}
-    }
-    let mut ready = Vec::new();
     let mut excluded = Vec::new();
-    for (index, account) in accounts.iter().enumerate() {
-        match exclusion(account, now_ms) {
-            Some(why) => excluded.push((index, why)),
-            None => ready.push(index),
-        }
-    }
-    ready.sort_by_key(|index| key(strategy, now_ms, &accounts[*index], *index));
+    let mut ready: Vec<usize> = (0..accounts.len())
+        .filter(|&index| {
+            let left_out = exclusion(&accounts[index], now_ms);
+            excluded.extend(left_out.map(|why| (index, why)));
+            left_out.is_none()
+        })
+        .collect();
+    ready.sort_by_key(|&index| key(strategy, now_ms, &accounts[index], index));
     assert_eq!(ready.len() + excluded.len(), accounts.len());
-    assert!(
-        ready
-            .iter()
-            .chain(excluded.iter().map(|(index, _)| index))
-            .collect::<BTreeSet<_>>()
-            .len()
-            == accounts.len()
-    );
     Order { ready, excluded }
 }
 
@@ -271,23 +219,22 @@ pub fn order(strategy: Strategy, now_ms: i64, accounts: &[Account]) -> Order {
 pub fn key(strategy: Strategy, now_ms: i64, account: &Account, index: usize) -> Key {
     let plan = account.plan;
     let (five_hour, weekly) = windows(account, false, now_ms);
-    let doubtful = limit_reached(plan, (five_hour, weekly)).is_some();
-    let permille =
-        |window: Option<Window>| window.map_or(0, |window| rounded(window.used_percent * 10.0));
-    let primary = match strategy {
-        Strategy::UseItOrLoseIt => match weekly.and_then(|window| window.resets_at_ms) {
-            Some(resets_ms) => (false, resets_ms, 0),
-            None => (true, 0, 0),
-        },
-        Strategy::ManualRank => (false, 0, 0),
-        Strategy::Balanced => match weekly {
-            Some(window) => (false, permille(Some(window)), permille(five_hour)),
-            None => (true, 0, 0),
-        },
+    let tenths = |window: Window| rounded(window.used_percent * 10.0);
+    let primary = match (strategy, weekly) {
+        (Strategy::ManualRank, _) => (false, 0, 0),
+        (Strategy::Balanced, Some(week)) => (false, tenths(week), five_hour.map_or(0, tenths)),
+        (
+            Strategy::UseItOrLoseIt,
+            Some(Window {
+                resets_at_ms: Some(resets_ms),
+                ..
+            }),
+        ) => (false, resets_ms, 0),
+        _ => (true, 0, 0),
     };
     Key(
         plan.pin == Some(Pin::UseLast),
-        doubtful,
+        limit_reached(plan, (five_hour, weekly)).is_some(),
         primary,
         plan.rank.unwrap_or(u16::MAX),
         !account.current,
@@ -304,21 +251,20 @@ pub fn clearly_before(strategy: Strategy, now_ms: i64, top: &Account, held: &Acc
     if exclusion(held, now_ms).is_some() {
         return true;
     }
-    let (top, held) = (
-        key(strategy, now_ms, top, 0),
-        key(strategy, now_ms, held, 0),
-    );
-    if (top.0, top.1) != (held.0, held.1) {
-        return (top.0, top.1) < (held.0, held.1);
+    let [top, held] = [top, held].map(|account| key(strategy, now_ms, account, 0));
+    let penalties = [(top.0, top.1), (held.0, held.1)];
+    if penalties[0] != penalties[1] {
+        return penalties[0] < penalties[1];
     }
-    let ((top_unknown, top_use, _), (held_unknown, held_use, _)) = (top.2, held.2);
-    match strategy {
-        Strategy::Balanced if (top_unknown, top_use) != (held_unknown, held_use) => {
-            !top_unknown && !held_unknown && held_use - top_use >= MOVE_MARGIN_PERMILLE
-        }
-        Strategy::UseItOrLoseIt if top.2 != held.2 => top.2 < held.2,
-        _ => top.3 < held.3,
-    }
+    let ((top_unknown, top_first, _), (held_unknown, held_first, _)) = (top.2, held.2);
+    let by_strategy = match strategy {
+        Strategy::ManualRank => None,
+        Strategy::UseItOrLoseIt => (top.2 != held.2).then(|| top.2 < held.2),
+        Strategy::Balanced => ((top_unknown, top_first) != (held_unknown, held_first)).then(|| {
+            !top_unknown && !held_unknown && held_first - top_first >= MOVE_MARGIN_PERMILLE
+        }),
+    };
+    by_strategy.unwrap_or(top.3 < held.3)
 }
 
 /// Says why a ready account follows the one above it: the first field of its sort key
@@ -329,40 +275,28 @@ pub fn why(strategy: Strategy, key: &Key, above: Option<&Key>) -> Why {
         above.is_none_or(|row| row < key),
         "the order sorted by these keys"
     );
-    let Key(use_last, doubtful, primary, rank, ..) = *key;
-    if use_last {
-        return Why::UseLast;
-    }
-    if doubtful {
-        return Why::LimitReported;
-    }
-    if primary.0 {
-        return Why::NoReading;
-    }
-    let tie = || match above {
-        Some(row) if row.3 != rank => Why::TiedRank {
-            rank: (rank != u16::MAX).then_some(rank),
-        },
-        _ => Why::TiedOrder,
+    let Key(use_last, doubtful, (unknown, first, second), rank, ..) = *key;
+    let ranked = (rank != u16::MAX).then_some(rank);
+    let tied = |row: &Key| {
+        if row.3 == rank {
+            Why::TiedOrder
+        } else {
+            Why::TiedRank { rank: ranked }
+        }
     };
-    match strategy {
-        Strategy::ManualRank if rank == u16::MAX => Why::Unranked,
-        Strategy::ManualRank => Why::Ranked { rank },
-        Strategy::UseItOrLoseIt => match above {
-            None => Why::ResetsSoonest {
-                resets_ms: primary.1,
-            },
-            Some(row) if row.2.1 < primary.1 => Why::ResetsLater {
-                resets_ms: primary.1,
-            },
-            Some(_) => tie(),
-        },
-        Strategy::Balanced => match above {
-            None => Why::LeastUsed,
-            Some(row) if row.2.1 < primary.1 => Why::MoreUsed,
-            Some(row) if row.2.2 < primary.2 => Why::MoreFiveHourUsed,
-            Some(_) => tie(),
-        },
+    match (strategy, above) {
+        _ if use_last => Why::UseLast,
+        _ if doubtful => Why::LimitReported,
+        _ if unknown => Why::NoReading,
+        (Strategy::ManualRank, _) => ranked.map_or(Why::Unranked, |rank| Why::Ranked { rank }),
+        (Strategy::UseItOrLoseIt, None) => Why::ResetsSoonest { resets_ms: first },
+        (Strategy::Balanced, None) => Why::LeastUsed,
+        (Strategy::UseItOrLoseIt, Some(row)) if row.2.1 < first => {
+            Why::ResetsLater { resets_ms: first }
+        }
+        (Strategy::Balanced, Some(row)) if row.2.1 < first => Why::MoreUsed,
+        (Strategy::Balanced, Some(row)) if row.2.2 < second => Why::MoreFiveHourUsed,
+        (_, Some(row)) => tied(row),
     }
 }
 
@@ -370,16 +304,21 @@ pub fn why(strategy: Strategy, key: &Key, above: Option<&Key>) -> Why {
 /// before its reserve and its pin. Inputs: the clock, the account and why it stands
 /// there. Output: the standing.
 pub fn next(now_ms: i64, account: &Account, why: Why) -> Standing {
-    let plan = account.plan;
-    let (_, weekly) = windows(account, false, now_ms);
+    let Plan {
+        reserve_percent,
+        pin,
+        ..
+    } = account.plan;
+    let week = windows(account, false, now_ms).1;
+    let left = |used: f64| {
+        let room = (f64::from(100 - reserve_percent) - used).max(0.0);
+        assert!(room <= 100.0);
+        floored_percent(room)
+    };
     Standing::Next {
-        weekly_resets_ms: weekly.and_then(|window| window.resets_at_ms),
-        weekly_left_percent: weekly.map(|window| {
-            let room = (f64::from(100 - plan.reserve_percent) - window.used_percent).max(0.0);
-            assert!(room <= 100.0);
-            floored_percent(room)
-        }),
-        use_last: plan.pin == Some(Pin::UseLast),
+        weekly_resets_ms: week.and_then(|window| window.resets_at_ms),
+        weekly_left_percent: week.map(|window| left(window.used_percent)),
+        use_last: pin == Some(Pin::UseLast),
         why,
     }
 }
