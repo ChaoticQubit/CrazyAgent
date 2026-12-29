@@ -356,8 +356,12 @@ impl Dispatch {
         if commits && ended.is_err() {
             return (refused(STORE_FAILED), false);
         }
-        if commits && capability.ends_with(".switch_plugin") {
-            self.switches.reload(&db);
+        if commits
+            && capability.ends_with(".switch_plugin")
+            && let Ok(switch) = serde_json::from_slice::<serde_json::Value>(input)
+            && let (Some(plugin), Some(on)) = (switch["id"].as_str(), switch["on"].as_bool())
+        {
+            self.switches.switched(&db, plugin, on);
         }
         (reply(result, healthy), commits)
     }
