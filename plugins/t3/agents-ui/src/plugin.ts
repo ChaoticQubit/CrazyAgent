@@ -16,11 +16,12 @@ import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
 import { messageTo, placeOf, untyped } from "./place.ts";
 import { blocker, forget, installedNow, lostNow } from "./ready.ts";
+import { pressQuestion, QUESTION_KINDS, waitingQuestion } from "./question.ts";
 import { busy, elsewhere, isFull, limitNote, limitPlace, startForm } from "./start.ts";
 import { usageCard } from "./usage.ts";
 import { failed, words } from "./words.ts";
 
-const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged"];
+const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged", ...QUESTION_KINDS];
 const LIST_PAGE = 64;
 const TYPED_KEPT = 8;
 const TERMINAL_SHARE = 66;
@@ -151,6 +152,7 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
       ...(actionable(project) ? [button("Open project settings", `go:project:settings-pool:${project}`)] : []))]),
     ...(read.ok ? [] : [el({ kind: "notice", text: `The list is not up to date. ${words(read.refusal)}`, tone: "warning" })]),
     ...(note ?? []),
+    ...await waitingQuestion(host, project),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
     ...(form !== null ? [form] : inPlace ? [] : [block!]),
@@ -256,6 +258,7 @@ function tag(parts: readonly string[], inputs: { readonly [id: string]: string }
 export async function act(
   host: Host, action: { readonly id: string; readonly inputs?: { readonly [id: string]: string } },
 ): Promise<void> {
+  if (await pressQuestion(host, action)) return;
   const [verb = "", ...parts] = action.id.split(":");
   const id = parts.join(":");
   if (verb === "page") {

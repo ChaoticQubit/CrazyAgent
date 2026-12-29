@@ -937,11 +937,15 @@ function card(question          , now        )       {
   return el({ kind: "card", action: null }, ...body);
 }
 
+function remember(items                     )       {
+  view.askers = new Map(items.map((item) => [String(item.id), item.asker]));
+  view.single = new Set(items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
+}
+
 function body(page              , now        )         {
   const waiting = page.items.filter((item) => item.status === "pending");
   view.waiting = waiting.map((item) => ({ id: item.id, version: item.version }));
-  view.askers = new Map(page.items.map((item) => [String(item.id), item.asker]));
-  view.single = new Set(page.items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
+  remember(page.items);
   const parts         = [];
   if (page.items.length === 0) {
     parts.push(
@@ -974,7 +978,7 @@ async function questions(host      , project        )                       {
   }
   return reply(stack(heading("Questions"), ...note, ...body(read.value, Date.now())), KINDS);
 }
-return { view, KINDS, enter, questions };
+return { view, KINDS, enter, fromTerminal, card, remember, questions };
 })();
 
 const __m6 = (() => {

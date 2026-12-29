@@ -26,6 +26,7 @@ const fixtures = (over = {}) => ({
   "agent_desk.list": only(agent("ag-1", "running"), agent("ag-2", "stopped")),
   "agent_desk.finished": only(),
   "agent_desk.leftovers": only(),
+  "questions.list": ok({ items: [], next: null }),
   "agent_desk.counts": counts(["p1", 1]),
   "agent_desk.given": ok({ chunks: [], more: false, unsent: false }),
   ...over,

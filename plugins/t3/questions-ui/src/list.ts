@@ -32,7 +32,8 @@ export function enter(project: string): void {
   Object.assign(view, fresh(project));
 }
 
-const fromTerminal = (question: Question): boolean => question.asker.startsWith("terminal:");
+/** Whether a question is answered in its own terminal and on no page. Input: the question. */
+export const fromTerminal = (question: Question): boolean => question.asker.startsWith("terminal:");
 
 /** The words of one option as a short mark of 16 hex digits (FNV-1a). */
 function mark(words: string): string {
@@ -73,7 +74,9 @@ function form(question: Question): { readonly ids: readonly string[]; readonly t
   return { ids: [...ids, `note-${key}`], trees };
 }
 
-function card(question: Question, now: number): Tree {
+/** One question with its choices, Answer and Dismiss. Inputs: the question and now. Output:
+ * the card. */
+export function card(question: Question, now: number): Tree {
   const chip = statusChip(question);
   const body: Tree[] = [
     row(heading(askerTitle(question)), el({ kind: "status_chip", text: chip.word, tone: chip.tone })),
@@ -98,11 +101,17 @@ function card(question: Question, now: number): Tree {
   return el({ kind: "card", action: null }, ...body);
 }
 
+/** Keeps what a press on these questions needs: who asked each, and which take one pick.
+ * Input: the questions drawn. */
+export function remember(items: readonly Question[]): void {
+  view.askers = new Map(items.map((item) => [String(item.id), item.asker]));
+  view.single = new Set(items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
+}
+
 function body(page: QuestionPage, now: number): Tree[] {
   const waiting = page.items.filter((item) => item.status === "pending");
   view.waiting = waiting.map((item) => ({ id: item.id, version: item.version }));
-  view.askers = new Map(page.items.map((item) => [String(item.id), item.asker]));
-  view.single = new Set(page.items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
+  remember(page.items);
   const parts: Tree[] = [];
   if (page.items.length === 0) {
     parts.push(
