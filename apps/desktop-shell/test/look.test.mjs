@@ -68,6 +68,7 @@ test("every motion either takes its time from a duration token or waits for no p
 test("a button in a column, a card or a dialog keeps its own width, and forms stay readable", () => {
   assert.match(css, /\.ui-column > \.btn, \.frame-view > \.btn \{ align-self: flex-start; \}/u);
   assert.match(css, /\.ui-row > \.badge \{ align-self: center; \}/u, "a state word in a row of buttons sits on their middle line");
+  assert.match(css, /\.ui-meter \{ display: grid; grid-template-columns: max-content minmax\(0, 1fr\);/u, "the name of a limit keeps its line and its words wrap");
   assert.match(css, /\.ui-card > \.btn,[^{]*\.dialog-body > \.btn \{ justify-self: start; \}/u);
   assert.match(css, /\.ui-form \{[^}]*max-width: 560px;/u);
   assert.match(css, /\.frame-main :is\([^{]*\.ui-text,[^{]*\{ max-width: 760px; \}/u);

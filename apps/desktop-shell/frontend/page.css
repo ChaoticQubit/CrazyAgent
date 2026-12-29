@@ -553,9 +553,9 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .chart-plot rect:hover { opacity: 0.8; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--text-2); }
 .chart-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
-.ui-meter { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1) var(--space-3); flex: 1 1 220px; max-width: 520px; min-width: 0; }
+.ui-meter { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); flex: 1 1 220px; max-width: 520px; min-width: 0; }
 .ui-meter-label { font-weight: var(--weight-ui); }
-.ui-meter-text { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.ui-meter-text { text-align: right; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .ui-meter-track { grid-column: 1 / -1; display: block; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
 .ui-meter-track i { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
 .ui-meter-track .ui-meter-warn { background: var(--warn); }
