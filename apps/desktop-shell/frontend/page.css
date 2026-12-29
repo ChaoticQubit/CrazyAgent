@@ -567,3 +567,4 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
   .frame-main:has([data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-column > *) > * { grid-column: 1; }
   .frame-main:has(.ui-column > *) > [data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"]:has(.ui-column > *) { grid-column: 2; grid-row: 1 / span 4; align-self: start; }
 }
+.frame-main:has(> [data-plugin="terminals-ui"] .terminal-box) { padding-bottom: var(--space-3); }

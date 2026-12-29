@@ -76,6 +76,7 @@ test("the styles keep the terminal out of every scrolling part and let only the 
   const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("");
   const own = '[data-plugin="agents-ui"]';
   for (const [selector, words] of [
+    ['.frame-main:has(> [data-plugin="terminals-ui"] .terminal-box)', ["padding-bottom: var(--space-3)"]],
     [".terminal-tabs", ["flex-wrap: nowrap", "overflow-x: auto"]],
     [".terminal-tabs .btn", ["max-width: 220px"]],
     [`.frame-main:has(> ${own} .ui-fill)`, ["overflow: hidden"]],
