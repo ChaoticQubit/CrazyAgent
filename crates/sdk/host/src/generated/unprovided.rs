@@ -926,6 +926,84 @@ impl settings::Provide for Unprovided {
     ) -> Result<sdk::generated::settings::QuitSettings, Refusal> {
         Err(unprovided())
     }
+
+    fn profile(&self, _caller: &'static str) -> Result<sdk::generated::settings::Profile, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_profile(
+        &self,
+        _caller: &'static str,
+        _profile: sdk::generated::settings::Profile,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn guide(&self, _caller: &'static str) -> Result<sdk::generated::settings::Guide, Refusal> {
+        Err(unprovided())
+    }
+
+    fn hide_guide(&self, _caller: &'static str, _hide: bool) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn plugins(
+        &self,
+        _caller: &'static str,
+        _after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::settings::PluginPage, Refusal> {
+        Err(unprovided())
+    }
+
+    fn switch_plugin(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _on: bool,
+        _stop_runs: bool,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_when_off(
+        &self,
+        _caller: &'static str,
+        _when_off: sdk::generated::settings::TurnOff,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn plugin_review(
+        &self,
+        _caller: &'static str,
+    ) -> Result<core::option::Option<sdk::generated::settings::Review>, Refusal> {
+        Err(unprovided())
+    }
+
+    fn trust_plugin(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _sha256: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn remove_plugin(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn lock_advanced(&self, _caller: &'static str) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
+
+    fn unlock_essential(&self, _caller: &'static str, _on: bool) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl storage::Provide for Unprovided {
@@ -1002,6 +1080,10 @@ impl update::Provide for Unprovided {
     }
 
     fn link_cli(&self, _caller: &'static str) -> Result<alloc::string::String, Refusal> {
+        Err(unprovided())
+    }
+
+    fn restart_engine(&self, _caller: &'static str) -> Result<(), Refusal> {
         Err(unprovided())
     }
 }

@@ -30,6 +30,13 @@ impl CountingProvider {
     }
 }
 
+/// What a verb no row serves answers. Output: the absent refusal.
+fn later<T>() -> Result<T, Refusal> {
+    Err(Refusal::Failed {
+        code: "cap_provider_absent".to_owned(),
+    })
+}
+
 impl Provide for CountingProvider {
     fn quit(&self, _: &'static str) -> Result<QuitSettings, Refusal> {
         Err(Refusal::Failed {
@@ -52,6 +59,80 @@ impl Provide for CountingProvider {
         Err(Refusal::Failed {
             code: "cap_provider_absent".to_owned(),
         })
+    }
+
+    fn profile(&self, _: &'static str) -> Result<sdk::generated::settings::Profile, Refusal> {
+        later()
+    }
+
+    fn save_profile(
+        &self,
+        _: &'static str,
+        _: sdk::generated::settings::Profile,
+    ) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn guide(&self, _: &'static str) -> Result<sdk::generated::settings::Guide, Refusal> {
+        later()
+    }
+
+    fn hide_guide(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn plugins(
+        &self,
+        _: &'static str,
+        _: Option<std::string::String>,
+    ) -> Result<sdk::generated::settings::PluginPage, Refusal> {
+        later()
+    }
+
+    fn switch_plugin(
+        &self,
+        _: &'static str,
+        _: std::string::String,
+        _: bool,
+        _: bool,
+    ) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn save_when_off(
+        &self,
+        _: &'static str,
+        _: sdk::generated::settings::TurnOff,
+    ) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn plugin_review(
+        &self,
+        _: &'static str,
+    ) -> Result<Option<sdk::generated::settings::Review>, Refusal> {
+        later()
+    }
+
+    fn trust_plugin(
+        &self,
+        _: &'static str,
+        _: std::string::String,
+        _: std::string::String,
+    ) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn remove_plugin(&self, _: &'static str, _: std::string::String) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn lock_advanced(&self, _: &'static str) -> Result<(), Refusal> {
+        later()
+    }
+
+    fn unlock_essential(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        later()
     }
 }
 
@@ -628,6 +709,10 @@ impl sdk::generated::update::Provide for UnusedUpdate {
 
     fn link_cli(&self, caller: &'static str) -> Result<String, Refusal> {
         panic!("the update provider was reached by {caller}");
+    }
+
+    fn restart_engine(&self, _: &'static str) -> Result<(), Refusal> {
+        unreachable!("no row reaches this verb")
     }
 }
 
@@ -1347,10 +1432,66 @@ fn each_none_provider_answers_provider_absent() {
         )
         .map(drop),
     );
+    let profile = sdk::generated::settings::Profile {
+        name: String::new(),
+        role: String::new(),
+        bio: String::new(),
+        preferred_stack: Vec::new(),
+        detail: sdk::generated::settings::AnswerDetail::Terse,
+        initiative: sdk::generated::settings::Initiative::AskFirst,
+    };
+    seen(sdk::generated::settings::Provide::profile(none.settings, "plugin").map(drop));
+    seen(
+        sdk::generated::settings::Provide::save_profile(none.settings, "plugin", profile).map(drop),
+    );
+    seen(sdk::generated::settings::Provide::guide(none.settings, "plugin").map(drop));
+    seen(sdk::generated::settings::Provide::hide_guide(none.settings, "plugin", true).map(drop));
+    seen(sdk::generated::settings::Provide::plugins(none.settings, "plugin", None).map(drop));
+    seen(
+        sdk::generated::settings::Provide::switch_plugin(
+            none.settings,
+            "plugin",
+            String::new(),
+            true,
+            false,
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::settings::Provide::save_when_off(
+            none.settings,
+            "plugin",
+            sdk::generated::settings::TurnOff::RefuseCalls,
+        )
+        .map(drop),
+    );
+    seen(sdk::generated::settings::Provide::plugin_review(none.settings, "plugin").map(drop));
+    seen(
+        sdk::generated::settings::Provide::trust_plugin(
+            none.settings,
+            "plugin",
+            String::new(),
+            String::new(),
+        )
+        .map(drop),
+    );
+    seen(
+        sdk::generated::settings::Provide::remove_plugin(none.settings, "plugin", String::new())
+            .map(drop),
+    );
+    seen(sdk::generated::settings::Provide::lock_advanced(none.settings, "plugin").map(drop));
+    seen(
+        sdk::generated::settings::Provide::unlock_essential(none.settings, "plugin", true)
+            .map(drop),
+    );
+    seen(sdk::generated::update::Provide::restart_engine(
+        none.update,
+        "plugin",
+    ));
     let kernel = sdk::generated::CAPABILITIES
         .iter()
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 118);
+    assert_eq!(kernel, 131);
 }

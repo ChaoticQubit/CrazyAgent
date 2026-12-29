@@ -162,7 +162,7 @@ impl net::Provide for NetCaps<'_> {
 pub struct Absent;
 
 /// The failure every `Absent` call answers. Output: the refusal.
-fn absent() -> Refusal {
+pub(crate) fn absent() -> Refusal {
     Refusal::Failed {
         code: "cap_provider_absent".to_owned(),
     }
@@ -243,6 +243,54 @@ impl settings::Provide for Absent {
     }
 
     fn notify(&self, _: &'static str) -> Result<NotifySettings, Refusal> {
+        Err(absent())
+    }
+
+    fn profile(&self, _: &'static str) -> Result<settings::Profile, Refusal> {
+        Err(absent())
+    }
+
+    fn save_profile(&self, _: &'static str, _: settings::Profile) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn guide(&self, _: &'static str) -> Result<settings::Guide, Refusal> {
+        Err(absent())
+    }
+
+    fn hide_guide(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn plugins(&self, _: &'static str, _: Option<String>) -> Result<settings::PluginPage, Refusal> {
+        Err(absent())
+    }
+
+    fn switch_plugin(&self, _: &'static str, _: String, _: bool, _: bool) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn save_when_off(&self, _: &'static str, _: settings::TurnOff) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn plugin_review(&self, _: &'static str) -> Result<Option<settings::Review>, Refusal> {
+        Err(absent())
+    }
+
+    fn trust_plugin(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn remove_plugin(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn lock_advanced(&self, _: &'static str) -> Result<(), Refusal> {
+        Err(absent())
+    }
+
+    fn unlock_essential(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
         Err(absent())
     }
 }
@@ -510,6 +558,10 @@ impl update::Provide for Absent {
     }
 
     fn link_cli(&self, _: &'static str) -> Result<String, Refusal> {
+        Err(absent())
+    }
+
+    fn restart_engine(&self, _: &'static str) -> Result<(), Refusal> {
         Err(absent())
     }
 }

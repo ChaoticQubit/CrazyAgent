@@ -23,3 +23,77 @@ capability settings.quit() -> QuitSettings
   needs: settings.read
   access: read
   words: "Read what happens to team agents when the app quits"
+enum AnswerDetail { terse, detailed }
+enum Initiative { ask_first, act_first }
+type Profile { name: text, role: text, bio: text, preferred_stack: list<text>, detail: AnswerDetail, initiative: Initiative }
+enum TurnOff { refuse_calls, stop_runs }
+type Guide { hidden: bool, project: bool, agent: bool, question: bool, accepted: bool }
+enum PluginOrigin { bundled, user }
+enum PluginState { on, off, needs_review, changed, needs_key, refused }
+type PluginPermission { name: text, words: text }
+type PluginRow { id: text, name: text, tier: text, origin: PluginOrigin, state: PluginState, essential: bool, permissions: list<PluginPermission>, used_by: list<text>, problem: option<text> }
+type PluginPage { plugins: list<PluginRow>, more: bool, advanced: bool, essential_unlocked: bool, when_off: TurnOff }
+enum FileChange { same, added, changed }
+type ReviewFile { path: text, bytes: u64, sha256: text, change: FileChange }
+type ReviewPermission { name: text, words: text, tier: text, added: bool }
+type Review { id: text, name: text, kind: text, tier: text, version: u64, source: text, sha256: text, replaces: bool, files: list<ReviewFile>, removed_files: list<text>, permissions: list<ReviewPermission> }
+capability settings.profile() -> Profile
+  tier: kernel
+  needs: settings.read
+  access: read
+  words: "Read your name, role and how you like agents to work"
+capability settings.save_profile(profile: Profile) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Change your profile"
+capability settings.guide() -> Guide
+  tier: kernel
+  needs: settings.read
+  access: read
+  words: "Read how far you are in the learning guide"
+capability settings.hide_guide(hide: bool) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Hide or show the learning guide"
+capability settings.plugins(after: option<text>) -> PluginPage
+  tier: kernel
+  needs: settings.read
+  access: read
+  words: "Read the app's plugins, what each may do and which are on"
+capability settings.switch_plugin(id: text, on: bool, stop_runs: bool) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Turn a plugin on or off"
+capability settings.save_when_off(when_off: TurnOff) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Change what happens to runs when a plugin is turned off"
+capability settings.plugin_review() -> option<Review>
+  tier: kernel
+  needs: settings.read
+  access: read
+  words: "Read the plugin folder waiting for your answer"
+capability settings.trust_plugin(id: text, sha256: text) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Trust a plugin from outside the app"
+capability settings.remove_plugin(id: text) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Remove a plugin from outside the app"
+capability settings.lock_advanced() -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Turn Advanced off"
+capability settings.unlock_essential(on: bool) -> unit
+  tier: kernel
+  needs: settings.write
+  access: write
+  words: "Change whether essential plugins can be turned off"

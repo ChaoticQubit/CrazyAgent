@@ -410,6 +410,92 @@ impl app_settings::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn save_profile(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _profile: sdk::generated::app_settings::Profile,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn hide_guide(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _hide: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn switch_plugin(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _on: bool,
+        _stop_runs: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn save_when_off(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _when_off: sdk::generated::app_settings::TurnOff,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn trust_plugin(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _sha256: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn remove_plugin(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn lock_advanced(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn unlock_essential(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _on: bool,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl context::Serve for Unserved {
@@ -2774,6 +2860,193 @@ impl sdk::Host for Bound<'_, '_> {
                     .set_channel(&host, self.caller.plugin(), channel)
             },
             app_settings::check_set_channel_output,
+        )
+    }
+
+    /// Calls app_settings.save_profile (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_profile(
+        &self,
+        profile: sdk::generated::app_settings::Profile,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::SAVE_PROFILE,
+            profile,
+            app_settings::check_save_profile_input,
+            |provider, profile| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .save_profile(&host, self.caller.plugin(), profile)
+            },
+            app_settings::check_save_profile_output,
+        )
+    }
+
+    /// Calls app_settings.hide_guide (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_hide_guide(&self, hide: bool) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::HIDE_GUIDE,
+            hide,
+            app_settings::check_hide_guide_input,
+            |provider, hide| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .hide_guide(&host, self.caller.plugin(), hide)
+            },
+            app_settings::check_hide_guide_output,
+        )
+    }
+
+    /// Calls app_settings.switch_plugin (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_switch_plugin(
+        &self,
+        id: alloc::string::String,
+        on: bool,
+        stop_runs: bool,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::SWITCH_PLUGIN,
+            (id, on, stop_runs),
+            |(id, on, stop_runs)| app_settings::check_switch_plugin_input(id, on, stop_runs),
+            |provider, (id, on, stop_runs)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.app_settings.switch_plugin(
+                    &host,
+                    self.caller.plugin(),
+                    id,
+                    on,
+                    stop_runs,
+                )
+            },
+            app_settings::check_switch_plugin_output,
+        )
+    }
+
+    /// Calls app_settings.save_when_off (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_save_when_off(
+        &self,
+        when_off: sdk::generated::app_settings::TurnOff,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::SAVE_WHEN_OFF,
+            when_off,
+            app_settings::check_save_when_off_input,
+            |provider, when_off| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .save_when_off(&host, self.caller.plugin(), when_off)
+            },
+            app_settings::check_save_when_off_output,
+        )
+    }
+
+    /// Calls app_settings.trust_plugin (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_trust_plugin(
+        &self,
+        id: alloc::string::String,
+        sha256: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::TRUST_PLUGIN,
+            (id, sha256),
+            |(id, sha256)| app_settings::check_trust_plugin_input(id, sha256),
+            |provider, (id, sha256)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .trust_plugin(&host, self.caller.plugin(), id, sha256)
+            },
+            app_settings::check_trust_plugin_output,
+        )
+    }
+
+    /// Calls app_settings.remove_plugin (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_remove_plugin(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::REMOVE_PLUGIN,
+            id,
+            |id| app_settings::check_remove_plugin_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .remove_plugin(&host, self.caller.plugin(), id)
+            },
+            app_settings::check_remove_plugin_output,
+        )
+    }
+
+    /// Calls app_settings.lock_advanced (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_lock_advanced(&self) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::LOCK_ADVANCED,
+            (),
+            |_| app_settings::check_lock_advanced_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .lock_advanced(&host, self.caller.plugin())
+            },
+            app_settings::check_lock_advanced_output,
+        )
+    }
+
+    /// Calls app_settings.unlock_essential (app_settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn app_settings_unlock_essential(&self, on: bool) -> Result<(), Refusal> {
+        self.caller.serve(
+            &app_settings::UNLOCK_ESSENTIAL,
+            on,
+            app_settings::check_unlock_essential_input,
+            |provider, on| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .app_settings
+                    .unlock_essential(&host, self.caller.plugin(), on)
+            },
+            app_settings::check_unlock_essential_output,
         )
     }
 
@@ -6133,6 +6406,198 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls settings.profile (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_profile(&self) -> Result<sdk::generated::settings::Profile, Refusal> {
+        self.caller.call(
+            &settings::PROFILE,
+            (),
+            |_| settings::check_profile_input(),
+            |_| self.providers.settings.profile(self.caller.plugin()),
+            settings::check_profile_output,
+        )
+    }
+
+    /// Calls settings.save_profile (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_profile(
+        &self,
+        profile: sdk::generated::settings::Profile,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::SAVE_PROFILE,
+            profile,
+            settings::check_save_profile_input,
+            |profile| {
+                self.providers
+                    .settings
+                    .save_profile(self.caller.plugin(), profile)
+            },
+            settings::check_save_profile_output,
+        )
+    }
+
+    /// Calls settings.guide (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_guide(&self) -> Result<sdk::generated::settings::Guide, Refusal> {
+        self.caller.call(
+            &settings::GUIDE,
+            (),
+            |_| settings::check_guide_input(),
+            |_| self.providers.settings.guide(self.caller.plugin()),
+            settings::check_guide_output,
+        )
+    }
+
+    /// Calls settings.hide_guide (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_hide_guide(&self, hide: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::HIDE_GUIDE,
+            hide,
+            settings::check_hide_guide_input,
+            |hide| {
+                self.providers
+                    .settings
+                    .hide_guide(self.caller.plugin(), hide)
+            },
+            settings::check_hide_guide_output,
+        )
+    }
+
+    /// Calls settings.plugins (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_plugins(
+        &self,
+        after: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::settings::PluginPage, Refusal> {
+        self.caller.call(
+            &settings::PLUGINS,
+            after,
+            settings::check_plugins_input,
+            |after| self.providers.settings.plugins(self.caller.plugin(), after),
+            settings::check_plugins_output,
+        )
+    }
+
+    /// Calls settings.switch_plugin (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_switch_plugin(
+        &self,
+        id: alloc::string::String,
+        on: bool,
+        stop_runs: bool,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::SWITCH_PLUGIN,
+            (id, on, stop_runs),
+            |(id, on, stop_runs)| settings::check_switch_plugin_input(id, on, stop_runs),
+            |(id, on, stop_runs)| {
+                self.providers
+                    .settings
+                    .switch_plugin(self.caller.plugin(), id, on, stop_runs)
+            },
+            settings::check_switch_plugin_output,
+        )
+    }
+
+    /// Calls settings.save_when_off (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_save_when_off(
+        &self,
+        when_off: sdk::generated::settings::TurnOff,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::SAVE_WHEN_OFF,
+            when_off,
+            settings::check_save_when_off_input,
+            |when_off| {
+                self.providers
+                    .settings
+                    .save_when_off(self.caller.plugin(), when_off)
+            },
+            settings::check_save_when_off_output,
+        )
+    }
+
+    /// Calls settings.plugin_review (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_plugin_review(
+        &self,
+    ) -> Result<core::option::Option<sdk::generated::settings::Review>, Refusal> {
+        self.caller.call(
+            &settings::PLUGIN_REVIEW,
+            (),
+            |_| settings::check_plugin_review_input(),
+            |_| self.providers.settings.plugin_review(self.caller.plugin()),
+            settings::check_plugin_review_output,
+        )
+    }
+
+    /// Calls settings.trust_plugin (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_trust_plugin(
+        &self,
+        id: alloc::string::String,
+        sha256: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::TRUST_PLUGIN,
+            (id, sha256),
+            |(id, sha256)| settings::check_trust_plugin_input(id, sha256),
+            |(id, sha256)| {
+                self.providers
+                    .settings
+                    .trust_plugin(self.caller.plugin(), id, sha256)
+            },
+            settings::check_trust_plugin_output,
+        )
+    }
+
+    /// Calls settings.remove_plugin (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_remove_plugin(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::REMOVE_PLUGIN,
+            id,
+            |id| settings::check_remove_plugin_input(id),
+            |id| {
+                self.providers
+                    .settings
+                    .remove_plugin(self.caller.plugin(), id)
+            },
+            settings::check_remove_plugin_output,
+        )
+    }
+
+    /// Calls settings.lock_advanced (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_lock_advanced(&self) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::LOCK_ADVANCED,
+            (),
+            |_| settings::check_lock_advanced_input(),
+            |_| self.providers.settings.lock_advanced(self.caller.plugin()),
+            settings::check_lock_advanced_output,
+        )
+    }
+
+    /// Calls settings.unlock_essential (settings.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn settings_unlock_essential(&self, on: bool) -> Result<(), Refusal> {
+        self.caller.call(
+            &settings::UNLOCK_ESSENTIAL,
+            on,
+            settings::check_unlock_essential_input,
+            |on| {
+                self.providers
+                    .settings
+                    .unlock_essential(self.caller.plugin(), on)
+            },
+            settings::check_unlock_essential_output,
+        )
+    }
+
     /// Calls setup.status (setup.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn setup_status(&self) -> Result<alloc::vec::Vec<sdk::generated::setup::Tool>, Refusal> {
@@ -6397,6 +6862,18 @@ impl sdk::Host for Bound<'_, '_> {
             |_| update::check_link_cli_input(),
             |_| self.providers.update.link_cli(self.caller.plugin()),
             |output| update::check_link_cli_output(output),
+        )
+    }
+
+    /// Calls update.restart_engine (update.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn update_restart_engine(&self) -> Result<(), Refusal> {
+        self.caller.call(
+            &update::RESTART_ENGINE,
+            (),
+            |_| update::check_restart_engine_input(),
+            |_| self.providers.update.restart_engine(self.caller.plugin()),
+            update::check_restart_engine_output,
         )
     }
 

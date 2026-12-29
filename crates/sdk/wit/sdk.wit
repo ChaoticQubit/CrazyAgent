@@ -440,6 +440,21 @@ interface app-settings-types {
     dev,
   }
 
+  enum answer-detail {
+    terse,
+    detailed,
+  }
+
+  enum initiative {
+    ask-first,
+    act-first,
+  }
+
+  enum turn-off {
+    refuse-calls,
+    stop-runs,
+  }
+
   record quit-choice {
     on-quit: on-quit,
     left-running: left-running,
@@ -456,11 +471,27 @@ interface app-settings-types {
     current-version: string,
     notes: option<string>,
   }
+
+  record profile {
+    name: string,
+    role: string,
+    bio: string,
+    preferred-stack: list<string>,
+    detail: answer-detail,
+    initiative: initiative,
+  }
 }
 
 interface app-settings {
   use sdk-types.{refusal};
-  use app-settings-types.{found-update, notify-choice, quit-choice, update-channel};
+  use app-settings-types.{
+    found-update,
+    notify-choice,
+    profile,
+    quit-choice,
+    turn-off,
+    update-channel,
+  };
 
   save-notify: func(settings: notify-choice) -> result<_, refusal>;
 
@@ -469,6 +500,22 @@ interface app-settings {
   check-update: func() -> result<option<found-update>, refusal>;
 
   set-channel: func(channel: update-channel) -> result<_, refusal>;
+
+  save-profile: func(profile: profile) -> result<_, refusal>;
+
+  hide-guide: func(hide: bool) -> result<_, refusal>;
+
+  switch-plugin: func(id: string, on: bool, stop-runs: bool) -> result<_, refusal>;
+
+  save-when-off: func(when-off: turn-off) -> result<_, refusal>;
+
+  trust-plugin: func(id: string, sha256: string) -> result<_, refusal>;
+
+  remove-plugin: func(id: string) -> result<_, refusal>;
+
+  lock-advanced: func() -> result<_, refusal>;
+
+  unlock-essential: func(on: bool) -> result<_, refusal>;
 }
 
 interface context-types {
@@ -2147,6 +2194,41 @@ interface settings-types {
     never,
   }
 
+  enum answer-detail {
+    terse,
+    detailed,
+  }
+
+  enum initiative {
+    ask-first,
+    act-first,
+  }
+
+  enum turn-off {
+    refuse-calls,
+    stop-runs,
+  }
+
+  enum plugin-origin {
+    bundled,
+    user,
+  }
+
+  enum plugin-state {
+    on,
+    off,
+    needs-review,
+    changed,
+    needs-key,
+    refused,
+  }
+
+  enum file-change {
+    same,
+    added,
+    changed,
+  }
+
   record quit-settings {
     on-quit: on-quit,
     left-running: left-running,
@@ -2158,6 +2240,76 @@ interface settings-types {
     finished: bool,
   }
 
+  record profile {
+    name: string,
+    role: string,
+    bio: string,
+    preferred-stack: list<string>,
+    detail: answer-detail,
+    initiative: initiative,
+  }
+
+  record guide {
+    hidden: bool,
+    project: bool,
+    agent: bool,
+    question: bool,
+    accepted: bool,
+  }
+
+  record plugin-permission {
+    name: string,
+    words: string,
+  }
+
+  record plugin-row {
+    id: string,
+    name: string,
+    tier: string,
+    origin: plugin-origin,
+    state: plugin-state,
+    essential: bool,
+    permissions: list<plugin-permission>,
+    used-by: list<string>,
+    problem: option<string>,
+  }
+
+  record plugin-page {
+    plugins: list<plugin-row>,
+    more: bool,
+    advanced: bool,
+    essential-unlocked: bool,
+    when-off: turn-off,
+  }
+
+  record review-file {
+    path: string,
+    bytes: u64,
+    sha256: string,
+    change: file-change,
+  }
+
+  record review-permission {
+    name: string,
+    words: string,
+    tier: string,
+    added: bool,
+  }
+
+  record review {
+    id: string,
+    name: string,
+    kind: string,
+    tier: string,
+    version: u64,
+    source: string,
+    sha256: string,
+    replaces: bool,
+    files: list<review-file>,
+    removed-files: list<string>,
+    permissions: list<review-permission>,
+  }
+
   record agent-quit-saved {
     settings: quit-settings,
   }
@@ -2165,7 +2317,15 @@ interface settings-types {
 
 interface settings {
   use sdk-types.{refusal};
-  use settings-types.{notify-settings, quit-settings};
+  use settings-types.{
+    guide as settings-guide,
+    notify-settings,
+    plugin-page,
+    profile as settings-profile,
+    quit-settings,
+    review,
+    turn-off,
+  };
 
   save-notify: func(settings: notify-settings) -> result<_, refusal>;
 
@@ -2174,6 +2334,30 @@ interface settings {
   save-quit: func(settings: quit-settings) -> result<_, refusal>;
 
   quit: func() -> result<quit-settings, refusal>;
+
+  profile: func() -> result<settings-profile, refusal>;
+
+  save-profile: func(profile: settings-profile) -> result<_, refusal>;
+
+  guide: func() -> result<settings-guide, refusal>;
+
+  hide-guide: func(hide: bool) -> result<_, refusal>;
+
+  plugins: func(after: option<string>) -> result<plugin-page, refusal>;
+
+  switch-plugin: func(id: string, on: bool, stop-runs: bool) -> result<_, refusal>;
+
+  save-when-off: func(when-off: turn-off) -> result<_, refusal>;
+
+  plugin-review: func() -> result<option<review>, refusal>;
+
+  trust-plugin: func(id: string, sha256: string) -> result<_, refusal>;
+
+  remove-plugin: func(id: string) -> result<_, refusal>;
+
+  lock-advanced: func() -> result<_, refusal>;
+
+  unlock-essential: func(on: bool) -> result<_, refusal>;
 }
 
 interface setup-types {
@@ -2278,6 +2462,8 @@ interface update {
   restart: func() -> result<_, refusal>;
 
   link-cli: func() -> result<string, refusal>;
+
+  restart-engine: func() -> result<_, refusal>;
 }
 
 interface workflow-types {
