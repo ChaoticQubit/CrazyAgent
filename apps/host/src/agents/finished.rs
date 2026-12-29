@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
@@ -87,21 +88,22 @@ impl AgentCaps {
         let folder = root
             .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
             .join("worktrees");
-        if kernel_sandbox::paths::canonical(&folder).ok().as_deref() != Some(folder.as_path()) {
-            return Vec::new();
-        }
-        let Ok(entries) = fs::read_dir(&folder) else {
-            return Vec::new();
+        let in_place = kernel_sandbox::paths::canonical(&folder).is_ok_and(|real| real == folder);
+        let unrecorded = |entry: fs::DirEntry| {
+            entry.file_type().ok().filter(fs::FileType::is_dir)?;
+            let name = entry.file_name().into_string().ok()?;
+            (name.starts_with(PREFIX) && held.records.get(&name).is_none()).then_some(name)
         };
-        let mut names: Vec<String> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .filter(|name| name.starts_with(PREFIX) && held.records.get(name).is_none())
+        let sorted: BTreeSet<String> = in_place
+            .then(|| fs::read_dir(&folder).ok())
+            .flatten()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(unrecorded)
             .take(LEFTOVERS_MAX)
             .collect();
-        names.sort();
-        names
+        sorted.into_iter().collect()
     }
 
     /// Removes one leftover. The name must be one [`Self::orphans`] lists now, so a caller's

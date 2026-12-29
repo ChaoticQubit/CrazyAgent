@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
@@ -197,39 +198,41 @@ impl Tail {
 
 /// The rollout files under a folder with their sizes, following no link.
 fn rollouts(folder: &Path, depth: usize, found: &mut Vec<(PathBuf, u64)>) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    for listed in fs::read_dir(folder).into_iter().flatten().flatten() {
         if found.len() >= ROLLOUTS_MAX {
             return;
         }
-        let Ok(kind) = entry.file_type() else {
+        let Ok(kind) = listed.file_type() else {
             continue;
         };
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if kind.is_dir() && depth > 1 {
-            rollouts(&entry.path(), depth - 1, found);
-        } else if kind.is_file() && name.starts_with("rollout-") && name.ends_with(".jsonl") {
-            let size = entry.metadata().map_or(0, |stat| stat.len());
-            found.push((entry.path(), size));
+        if kind.is_dir() {
+            if depth > 1 {
+                rollouts(&listed.path(), depth - 1, found);
+            }
+        } else if kind.is_file() && is_rollout_name(&listed.file_name()) {
+            let size = listed.metadata().map_or(0, |stat| stat.len());
+            found.push((listed.path(), size));
         }
     }
 }
 
 fn rollout(path: &Path) -> Option<Vec<u8>> {
-    let file = OpenOptions::new()
-        .read(true)
+    let mut unfollowed = OpenOptions::new();
+    unfollowed
         .custom_flags(super::account_home::no_follow())
+        .read(true);
+    let file = unfollowed
         .open(path)
-        .ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(ROLLOUT_BYTES_MAX).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+        .ok()
+        .filter(|file| file.metadata().is_ok_and(|held| held.is_file()))?;
+    let mut text = Vec::new();
+    let read = file.take(ROLLOUT_BYTES_MAX).read_to_end(&mut text);
+    read.ok().map(|_| text)
+}
+
+fn is_rollout_name(name: &OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    name.starts_with(b"rollout-") && name.ends_with(b".jsonl")
 }
 
 type Record = fn(&Connection, u64, &RunSource<'_>, &[u8]) -> Result<(), StorageError>;

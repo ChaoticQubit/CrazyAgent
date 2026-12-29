@@ -3,7 +3,6 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Command;
-#[cfg(not(test))]
 use std::process::Stdio;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -226,23 +225,28 @@ pub(crate) type Browser = Arc<dyn Fn(&str) + Send + Sync>;
 /// address as well.
 #[cfg(not(test))]
 pub(crate) fn system_browser() -> Browser {
-    Arc::new(|url| {
-        let opener = if cfg!(target_os = "macos") {
-            "/usr/bin/open"
-        } else {
-            "/usr/bin/xdg-open"
-        };
-        let spawned = Command::new(opener)
+    opening(if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "/usr/bin/xdg-open"
+    })
+}
+
+/// A browser that gives an address to `program` as its only argument, with no shell and no
+/// terminal, and reaps it on a thread of its own.
+pub(super) fn opening(program: &'static str) -> Browser {
+    Arc::new(move |url| {
+        let mut opener = Command::new(program);
+        opener
             .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn();
-        if let Ok(mut child) = spawned {
-            let _ = std::thread::Builder::new()
-                .name("sign-in-browser".into())
-                .spawn(move || child.wait());
-        }
+            .stdout(Stdio::null())
+            .stdin(Stdio::null());
+        let Ok(mut opened) = opener.spawn() else {
+            return;
+        };
+        let reaper = std::thread::Builder::new().name("sign-in-browser".into());
+        let _ = reaper.spawn(move || opened.wait());
     })
 }
 

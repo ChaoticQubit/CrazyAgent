@@ -196,13 +196,10 @@ impl Records {
     /// Keeps that a workflow run started an agent. Input: the id of an agent held. Output:
     /// done, or the disk error.
     pub(crate) fn note_workflow(&self, id: &str) -> io::Result<()> {
-        fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(self.folder.join(started_by_workflow(id)))
-            .map(drop)
+        let mut marker = fs::File::options();
+        marker.mode(0o600).create(true).truncate(true).write(true);
+        marker.open(self.folder.join(started_by_workflow(id)))?;
+        Ok(())
     }
 
     /// Whether a workflow run started an agent. Input: the id of an agent held.
