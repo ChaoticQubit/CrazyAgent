@@ -1,0 +1,110 @@
+import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
+import { accounts, pick, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { actionable, button, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { words } from "../../agents-ui/src/words.ts";
+
+const HARNESS = "claude-code";
+const ACCOUNTS_PAGE = 32;
+const NO_POOL = "model_rows_pool";
+const NO_ACCOUNT = "model_pick_none";
+
+const SENTENCES: Readonly<Record<string, string>> = {
+  harness_unknown: "Claude Code wasn't found on this computer.",
+  workflow_run_failed: "A step of this run failed.",
+  workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
+  workflow_agent_refused: "The agent couldn't be started.",
+  workflow_agent_lost: "The agent was lost when the app stopped.",
+  workflow_agent_output_lost: "Part of what the agent wrote was lost, so its reply couldn't be used.",
+  workflow_agent_output_too_long: "The agent wrote more on one line than can be read.",
+  workflow_agent_ended_without_a_result: "The agent stopped before it replied.",
+  workflow_agent_reported_an_error: "Claude Code reported an error instead of a reply.",
+  workflow_reply_empty: "The agent sent back an empty reply.",
+  workflow_reply_has_no_roadmap: "The agent's reply had no roadmap.",
+  workflow_reply_has_no_release_process: "The agent's reply had no release process.",
+  workflow_reply_has_no_tab: "The agent's reply had no Overview text.",
+  workflow_reply_too_long: "The agent's reply was too long to keep.",
+  workflow_research_kind_unknown: "This build doesn't know that kind of research.",
+  workflow_role_unknown: "This build doesn't know that kind of agent.",
+  overview_off: "Overview tabs are off in Project settings.",
+  roadmap_status_off: "The roadmap is off in Project settings.",
+};
+
+type Fix = "pool" | "pools" | "accounts" | "harnesses" | "settings";
+
+const FIXES: Readonly<Record<string, Fix>> = {
+  agents_project_no_pool: "pool",
+  agents_no_account: "pools",
+  agents_account_choice_refused: "pools",
+  agents_sign_in_missing: "accounts",
+  agents_sign_in_expired: "accounts",
+  agents_account_key_missing: "accounts",
+  agents_account_key_refused: "accounts",
+  harness_unknown: "harnesses",
+  agents_program_unreadable: "harnesses",
+  agents_program_path_not_text: "harnesses",
+  agent_access_unavailable: "settings",
+  agent_policy_invalid: "settings",
+  shared_folders_missing: "settings",
+  shared_folders_link: "settings",
+  shared_folders_too_many: "settings",
+  shared_folders_need_macos: "settings",
+  overview_off: "settings",
+  roadmap_status_off: "settings",
+};
+
+const PAGES: Readonly<Record<"pools" | "accounts" | "harnesses", Tree>> = {
+  pools: button("Open Pools", "go:settings:pools"),
+  accounts: button("Open Accounts", "go:settings:accounts"),
+  harnesses: button("Open Harnesses", "go:settings:harnesses"),
+};
+
+/** A run's reason in words. Input: the code. Output: its sentence, or a plain one that keeps
+ * the code. */
+export function sentence(code: string): string {
+  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]! : words({ kind: "rejected", code });
+}
+
+const settings = (project: string): Tree => button("Open project settings", `go:project:settings:${project}`);
+
+async function poolButton(host: Host, project: string): Promise<Tree> {
+  const made = await pools(host);
+  return made.ok && made.value.pools.length > 0 && actionable(project) ? settings(project) : PAGES.pools;
+}
+
+/** The button that opens where a run's reason is fixed. Inputs: the host, the project and the
+ * code. Output: the button, or null when no page fixes it. */
+export async function fix(host: Host, project: string, code: string): Promise<Tree | null> {
+  const where = Object.hasOwn(FIXES, code) ? FIXES[code]! : null;
+  if (where === null) return null;
+  if (where === "pool") return poolButton(host, project);
+  if (where === "settings") return actionable(project) ? settings(project) : null;
+  return PAGES[where];
+}
+
+const blocked = (said: string, opens: Tree): Tree => stack(text(said, "warning"), row(opens));
+const signIn = (): Tree => blocked("Sign in to an account to start agents.", PAGES.accounts);
+
+/** What is already known to stop a run's agent from starting: no Claude Code, which every run
+ * uses, no signed-in account or no pool for the project. A read that cannot answer stops
+ * nothing. Inputs: the host and the project id. Output: the sentence with its button, or null
+ * when a run can start. */
+export async function blocker(host: Host, project: string): Promise<Tree | null> {
+  const listed = await list(host);
+  if (listed.ok && !listed.value.some((harness) => harness.id === HARNESS && harness.path !== null)) {
+    return blocked("Install Claude Code to run research and planning.", PAGES.harnesses);
+  }
+  const picked = await pick(host, HARNESS, null, project, "");
+  if (picked.ok || !("code" in picked.refusal)) return null;
+  const { code } = picked.refusal;
+  if (code !== NO_POOL && code !== NO_ACCOUNT) return null;
+  const held = await accounts(host, null, ACCOUNTS_PAGE);
+  if (!held.ok) return null;
+  if (code === NO_ACCOUNT) {
+    if (!held.value.items.some((account) => account.signed_in)) return signIn();
+    return blocked(sentence("agents_no_account"), PAGES.pools);
+  }
+  if (held.value.items.length === 0) return signIn();
+  return blocked("No pool. Pick a pool to start.", await poolButton(host, project));
+}
