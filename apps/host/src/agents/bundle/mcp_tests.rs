@@ -390,3 +390,43 @@ fn a_server_whose_program_agents_cannot_read_is_left_out_and_the_owner_is_told_w
         caps.stop(PLUGIN, agent.id).expect("stopped");
     }
 }
+
+/// A server whose program folder comes past the most folders a sandbox adds is listed as
+/// left out.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_past_the_folder_limit_is_left_out_and_the_owner_is_told_why() {
+    const FOLDERS_MAX: usize = 24;
+    let owner = Owner::new();
+    let folders: Vec<_> = (0..=FOLDERS_MAX)
+        .map(|at| (at, tempfile::tempdir().expect("a folder")))
+        .collect();
+    for (at, folder) in &folders {
+        let program = tool_in(&fs::canonicalize(folder.path()).expect("a path"));
+        let id = format!("s{at:02}");
+        let runs = json!([program.to_str().expect("a path")]);
+        let draft = json!({ "runs": runs, "url": null, "keys": [] });
+        owner.page(
+            "mcp.add",
+            &json!({ "id": id, "project": null, "draft": draft }),
+        );
+        let input = json!({ "id": id, "runs": runs, "url": null, "keys": [], "project": null, "version": "1" });
+        owner.page("mcp.approve", &input);
+    }
+    let caps = &owner.case.caps;
+    let agent = caps
+        .start(PLUGIN, "p1".into(), "claude-code".into(), "do".into())
+        .expect("started");
+    let told = caps
+        .given(PLUGIN, agent.id.clone())
+        .expect("kept")
+        .chunks
+        .concat();
+    let last = format!(
+        "- s{:02}: left out, agents can't read its program's folder",
+        FOLDERS_MAX
+    );
+    assert!(told.contains(&last), "{told}");
+    assert!(!told.contains("- s00: left out"), "{told}");
+    caps.stop(PLUGIN, agent.id).expect("stopped");
+}

@@ -219,3 +219,33 @@ fn switching_ask_off_drops_its_instruction_and_nothing_else() {
     assert!(with.contains(asking));
     assert_eq!(without, with.replace(asking, ""));
 }
+
+/// A switch stored from the page reaches both harnesses for an outside server's tool, and a
+/// project's "on" wins over the app-wide "off".
+#[cfg(target_os = "macos")]
+#[test]
+fn an_outside_tool_switched_off_is_withheld_from_both_harnesses() {
+    let keyed = Keyed::new(true);
+    let case = &keyed.owner.case;
+    for (project, tool, state) in [
+        (Value::Null, "fetch", "off"),
+        (Value::Null, "search", "off"),
+        (json!("p1"), "search", "on"),
+    ] {
+        keyed.owner.page(
+            "mcp.switch_tool",
+            &json!({ "server": "docs", "project": project, "tool": tool, "state": state }),
+        );
+    }
+    let told = |harness: &str| {
+        let (id, folder) = keyed.start(harness);
+        let words = fs::read_to_string(folder.join("words")).expect("words");
+        case.caps.stop(PLUGIN, id).expect("stopped");
+        words
+    };
+    let words = told("claude-code");
+    assert!(words.contains("\nmcp__docs__fetch\n"), "{words}");
+    assert!(!words.contains("mcp__docs__search"), "{words}");
+    let words = told("codex");
+    assert!(words.contains(r#"disabled_tools = ["fetch"]"#), "{words}");
+}
