@@ -11,6 +11,7 @@ import { KEYS_HELP, PLACES, checkPlaces, openTab, projectTabs } from "./places.j
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
 import { createSections } from "./sections.js";
 import { openArea, shownGroups } from "./settings.js";
+import { TERMINAL_AREA } from "./terminal-settings.js";
 import { THEME_AREA } from "./theme.js";
 import { view } from "./view.js";
 import { TERMINAL_PLUGINS } from "./terminals.js";
@@ -35,7 +36,8 @@ function invariant(condition, message) {
  * Output: the frame with go, key, open, close and feed. */
 export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
-  const settings = [...places, { route: `settings/${THEME_AREA}`, slot: "main" }];
+  const own = env.terminal === undefined ? [THEME_AREA] : [THEME_AREA, TERMINAL_AREA];
+  const settings = [...places, ...own.map((area) => ({ route: `settings/${area}`, slot: "main" }))];
   const doc = env.document;
   const mac = env.modifier === "Cmd";
   const table = keyTable(mac);
@@ -61,7 +63,7 @@ export function createFrame(env) {
   const navPages = el("div", "frame-nav-pages");
   const body = el("div", "frame-body");
   const head = el("div", "frame-head");
-  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings, newProject: () => newProject() });
+  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings, newProject: () => newProject(), terminal: env.terminal, themed: env.themed });
   const { links, tabs, areas } = sections;
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
@@ -401,7 +403,7 @@ export function createFrame(env) {
     const redrawn = [links, tabs, areas].some((region) => within(held, region));
     const before = formatRoute(route);
     route = parseRoute(hash);
-    if (route.name === "settings") route = { name: "settings", area: openArea(route.area === THEME_AREA ? settings : places, route.area) };
+    if (route.name === "settings") route = { name: "settings", area: openArea(own.includes(route.area) ? settings : places, route.area) };
     if (route.name === "project") route = { ...route, tab: openTab(places, route.tab) };
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);

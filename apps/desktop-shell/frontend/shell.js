@@ -2,6 +2,7 @@ import { blockWebMenu } from "./context-menu.js";
 import { createFrame } from "./frame.js";
 import { createLinkBar, createSession } from "./session.js";
 import { createTerminalBox } from "./terminal-box.js";
+import { createTerminalSettings } from "./terminal-settings.js";
 
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
@@ -44,6 +45,11 @@ async function main() {
   const bar = createLinkBar(document, top, session.status);
   bar.update({ state: "starting", failure: null });
   const { invoke, Channel } = window.__TAURI__.core;
+  const storage = window.localStorage;
+  const media = window.matchMedia("(prefers-color-scheme: dark)");
+  const terminal = createTerminalSettings({ doc: document, storage, invoke, media });
+  await terminal.send();
+  media.addEventListener("change", () => terminal.send());
   const terminals = createTerminalBox({ window, document, invoke, Channel });
   const frame = createFrame({
     terminals,
@@ -52,7 +58,9 @@ async function main() {
     target: window,
     location: window.location,
     history: window.history,
-    storage: window.localStorage,
+    storage,
+    terminal,
+    themed: () => terminal.send(),
     start: startWorker,
     timers: { set: (run, ms) => setTimeout(run, ms), clear: (timer) => clearTimeout(timer), now: () => performance.now() },
     modifier,

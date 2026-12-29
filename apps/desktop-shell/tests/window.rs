@@ -347,6 +347,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./places.js",
                 "./route.js",
                 "./settings.js",
+                "./terminal-settings.js",
                 "./theme.js",
             ]
         } else if name == "go.js" {
@@ -396,12 +397,15 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./route.js",
                 "./sections.js",
                 "./settings.js",
+                "./terminal-settings.js",
                 "./theme.js",
                 "./terminals.js",
                 "./view.js",
             ]
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
+        } else if name == "terminal-settings.js" {
+            &["./theme.js"]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
             &[
@@ -409,6 +413,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./frame.js",
                 "./session.js",
                 "./terminal-box.js",
+                "./terminal-settings.js",
             ]
         };
         for specifier in import_specifiers(text) {
@@ -742,9 +747,16 @@ fn only_the_terminal_script_calls_a_terminal_command() {
             "terminal_close",
             "terminal_list",
             "terminal_menu",
+            "terminal_fonts",
+            "terminal_style",
         ] {
             if text.contains(&format!("\"{command}\"")) {
-                assert_eq!(name, "terminals.js", "{name} {command}");
+                let owner = if ["terminal_fonts", "terminal_style"].contains(&command) {
+                    "terminal-settings.js"
+                } else {
+                    "terminals.js"
+                };
+                assert_eq!(name, owner, "{name} {command}");
             }
         }
     }

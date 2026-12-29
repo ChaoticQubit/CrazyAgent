@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { TERMINAL_KEY, createTerminalSettings, readTerminal } from "../frontend/terminal-settings.js";
+import { THEME_KEY } from "../frontend/theme.js";
+
+function element() {
+  const node = {
+    attrs: new Map(), listeners: new Map(), childNodes: [], textContent: "", className: "",
+    setAttribute: (name, value) => node.attrs.set(name, value),
+    removeAttribute: (name) => node.attrs.delete(name),
+    addEventListener: (type, run) => node.listeners.set(type, run),
+    append: (...kids) => node.childNodes.push(...kids),
+    replaceChildren: (...kids) => { node.childNodes = kids; },
+    focus: () => {},
+  };
+  return node;
+}
+
+const settle = () => new Promise((done) => setImmediate(done));
+
+function rig(kept = {}, { dark = false, refuse = false } = {}) {
+  const held = new Map(Object.entries(kept));
+  const calls = [];
+  const media = { matches: dark };
+  const doc = { documentElement: element(), createElement: element };
+  const storage = {
+    getItem: (key) => held.get(key) ?? null,
+    setItem: (key, value) => held.set(key, value),
+    removeItem: (key) => held.delete(key),
+  };
+  const invoke = async (command, args) => {
+    if (command === "terminal_fonts") return ["JetBrains Mono", "Menlo"];
+    calls.push([command, args]);
+    if (refuse) throw new Error("native_terminal_style_invalid");
+    return null;
+  };
+  const terminal = createTerminalSettings({ doc, storage, invoke, media });
+  return { terminal, doc, storage, held, calls, media };
+}
+
+const all = (node) => [node, ...node.childNodes.flatMap(all)];
+const group = (section, label) => all(section).find((node) => node.attrs.get("aria-label") === label && node.attrs.get("role") === "radiogroup");
+const press = (section, label, words, event = { isTrusted: true }) => {
+  group(section, label).childNodes.find((button) => button.textContent === words).listeners.get("click")(event);
+};
+const checked = (section, label) => group(section, label).childNodes
+  .filter((button) => button.attrs.get("aria-checked") === "true").map((button) => button.textContent);
+
+test("choosing size 16 keeps it and sends it", async () => {
+  const { terminal, held, calls } = rig();
+  const section = terminal.section();
+  await settle();
+  press(section, "Size", "16");
+  assert.equal(JSON.parse(held.get(TERMINAL_KEY)).size, 16);
+  assert.deepEqual(calls.at(-1), ["terminal_style", { font: "JetBrains Mono", size: 16, colours: "dark" }]);
+  assert.deepEqual(checked(section, "Size"), ["16"]);
+});
+
+test("the fonts are the ones this system lists", async () => {
+  const { terminal, calls } = rig();
+  const section = terminal.section();
+  await settle();
+  press(section, "Font", "Menlo");
+  assert.equal(calls.at(-1)[1].font, "Menlo");
+  assert.deepEqual(checked(section, "Font"), ["Menlo"]);
+});
+
+test("an untrusted click chooses nothing", async () => {
+  const { terminal, held, calls } = rig();
+  const section = terminal.section();
+  await settle();
+  press(section, "Size", "16", { isTrusted: false });
+  assert.equal(held.size, 0);
+  assert.equal(calls.length, 0);
+});
+
+test("a kept size or colour outside the lists is never sent", async () => {
+  for (const size of [5, 73, 500, "16", null]) {
+    const { terminal, calls } = rig({ [TERMINAL_KEY]: JSON.stringify({ size, colours: "red", font: 7 }) });
+    await terminal.send();
+    assert.deepEqual(calls, [["terminal_style", { font: "JetBrains Mono", size: 13, colours: "dark" }]], String(size));
+  }
+  assert.equal(readTerminal(rig({ [TERMINAL_KEY]: "{" }).storage).size, 13);
+});
+
+test("Follow the app takes the app's theme, and marks the page's terminal box", async () => {
+  const kept = { [TERMINAL_KEY]: JSON.stringify({ colours: "app" }) };
+  const lit = rig(kept, { dark: false });
+  await lit.terminal.send();
+  assert.equal(lit.calls[0][1].colours, "light");
+  assert.equal(lit.doc.documentElement.attrs.get("data-terminal"), "light");
+  const night = rig(kept, { dark: true });
+  await night.terminal.send();
+  assert.equal(night.calls[0][1].colours, "dark");
+  assert.equal(night.doc.documentElement.attrs.has("data-terminal"), false);
+  night.storage.setItem(THEME_KEY, "light");
+  await night.terminal.send();
+  assert.equal(night.calls[1][1].colours, "light");
+});
+
+test("a choice the shell refuses says so", async () => {
+  const { terminal } = rig({}, { refuse: true });
+  const section = terminal.section();
+  await settle();
+  press(section, "Size", "14");
+  await settle();
+  assert.ok(all(section).some((node) => /didn't take/u.test(node.textContent)));
+});

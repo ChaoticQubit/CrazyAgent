@@ -2,6 +2,7 @@ import { SVG_NS, iconShapes } from "./icons.js";
 import { projectSections, projectTabs, tabOf } from "./places.js";
 import { formatRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, shownGroups } from "./settings.js";
+import { TERMINAL_AREA } from "./terminal-settings.js";
 import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
 
 const LINKS = Object.freeze([
@@ -33,11 +34,12 @@ const SERVICE = Object.freeze({
 /** Builds the frame's own sections, the ones no plugin draws: the brand, the sidebar links, the
  * line about the background service, the project tabs, the settings areas, the later list and
  * the theme choice, and applies the kept theme. Input: the document, the storage, whether this
- * is a Mac, the placement table, the table with the theme area and what New project does.
+ * is a Mac, the placement table, the table with the frame-drawn areas, what New project
+ * does, the terminal choices and what a theme pick does besides.
  * Output: the section nodes and draw, link, clearMain and drawMain. */
-export function createSections({ document: doc, storage, mac, places, settings, newProject }) {
+export function createSections({ document: doc, storage, mac, places, settings, newProject, terminal, themed }) {
   applyTheme(doc, readTheme(storage));
-  let theme = null;
+  let own = null;
 
   function el(tag, cls = "", text = null) {
     const node = doc.createElement(tag);
@@ -173,10 +175,13 @@ export function createSections({ document: doc, storage, mac, places, settings, 
     main.append(later);
   }
 
-  function drawTheme(route, main) {
-    if (route.name !== "settings" || route.area !== THEME_AREA) return;
-    theme = themeSection(doc, storage, mac);
-    main.append(theme);
+  /** The areas the frame draws itself, since their choices are client state. */
+  function drawOwn(route, main) {
+    if (route.name !== "settings") return;
+    if (route.area === THEME_AREA) own = themeSection(doc, storage, mac, themed);
+    else if (route.area === TERMINAL_AREA && terminal !== undefined) own = terminal.section();
+    else return;
+    main.append(own);
   }
 
   sayService("starting");
@@ -195,11 +200,11 @@ export function createSections({ document: doc, storage, mac, places, settings, 
     },
     clearMain(main) {
       if (later.parentNode === main) main.removeChild(later);
-      if (theme !== null && theme.parentNode === main) main.removeChild(theme);
+      if (own !== null && own.parentNode === main) main.removeChild(own);
     },
     drawMain(route, main) {
       drawLater(route, main);
-      drawTheme(route, main);
+      drawOwn(route, main);
     },
   };
 }
