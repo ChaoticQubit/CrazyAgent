@@ -123,3 +123,19 @@ test("what a move said stays with its project, and a done one is no warning", as
   const other = (await plugin.renderBoth({ page: "settings", target: { kind: "project", id: "p2" } })).desktop.page;
   assert.ok(!texts(other).includes(said));
 });
+
+test("a move that cannot go on says what stands in the way and offers no dead button", async () => {
+  const said = {
+    projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
+    projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
+    projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
+  };
+  for (const [code, words] of Object.entries(said)) {
+    const drawn = await page(await open({
+      "project_policy.move_state": ok(code),
+      "project_policy.placed_outside": refused("projects_moving"),
+    }));
+    assert.ok(texts(drawn).includes(words), `${code}: ${texts(drawn).join("\n")}`);
+    assert.deepEqual(actions(drawn).filter((id) => id.endsWith("-project")), []);
+  }
+});

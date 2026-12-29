@@ -119,6 +119,7 @@ fn with_policies<T>(
         .unwrap();
     run(
         &PolicyCaps {
+            copying: None,
             storage: &storage,
             state: &tx,
             state_root: folders.layout.state_root(),

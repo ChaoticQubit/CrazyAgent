@@ -239,6 +239,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         std::thread::spawn(move || left.clear());
         #[cfg(unix)]
         dispatch.abandon_checks();
+        #[cfg(unix)]
+        let mover = tick::Job::new("project-move", dispatch.project_mover());
         let installs = dispatch.installs();
         let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();
@@ -281,6 +283,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             switches.clone(),
             Arc::clone(&running),
         ));
+        #[cfg(unix)]
+        let jobs = jobs.with(mover);
         let jobs = match drain_job(layout, &running, Arc::clone(&installs), switches.clone()) {
             Ok(job) => jobs.with(job),
             Err(error) => {

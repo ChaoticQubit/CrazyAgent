@@ -14,7 +14,7 @@ use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use kernel_sandbox::{extra_paths, hidden_paths, paths};
 use kernel_storage::StorageError;
 use kernel_storage::fs_home::add;
-use kernel_storage::fs_home::home::MoveMode;
+use kernel_storage::fs_home::home::{MoveMode, ProjectPending};
 use kernel_storage::fs_home::{home, landing, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
@@ -488,9 +488,9 @@ pub(crate) fn project_folder(
     project: &str,
 ) -> Result<PathBuf, Refusal> {
     let name = project_name(storage, project)?;
-    if home::project_pending(state)
+    if home::project_pending_of(state, project)
         .map_err(|_| failed("fs_home_unreadable"))?
-        .is_some_and(|pending| pending.project == project)
+        .is_some()
     {
         return Err(rejected("projects_moving"));
     }
@@ -515,16 +515,36 @@ pub(crate) fn project_folder(
 /// How long a project's page says that its move is done.
 const MOVED_MS: u64 = 60 * 60 * 1000;
 
+/// Why a move whose folder is at neither of its places cannot be settled yet. Input: the
+/// move. Output: `projects_move_disk_away` when the folder around either place is gone too,
+/// else `projects_move_lost`.
+pub(crate) fn unseen_code(pending: &ProjectPending) -> &'static str {
+    let there = |path: &Path| path.parent().is_some_and(Path::is_dir);
+    if there(&pending.origin) && there(&pending.target) {
+        "projects_move_lost"
+    } else {
+        "projects_move_disk_away"
+    }
+}
+
 /// How a move of a project into the projects folder stands, for its page. Inputs: the host's
-/// state and the project. Output: `projects_move_copying` while a copy runs,
+/// state, the project whose copy is running and the project. Output: `projects_move_copying`
+/// while its copy runs, `projects_move_interrupted` for a copy on record that is not running,
+/// `projects_move_disk_away` or `projects_move_lost` for a folder that cannot be seen,
 /// `projects_move_unfinished` for a folder that landed with steps left,
 /// `projects_move_finished` for an hour after a move that went on by itself, the code of why
 /// the last such move did not happen, or none.
-fn move_state(state: &Connection, project: &str) -> Result<Option<String>, StorageError> {
-    if let Some(pending) = home::project_pending(state)?.filter(|held| held.project == project) {
+fn move_state(
+    state: &Connection,
+    copying: Option<&str>,
+    project: &str,
+) -> Result<Option<String>, StorageError> {
+    if let Some(pending) = home::project_pending_of(state, project)? {
         let code = match (landing::landed(state, &pending)?, pending.mode) {
             (true, _) => "projects_move_unfinished",
-            (false, MoveMode::Copy) => "projects_move_copying",
+            (false, MoveMode::Copy) if copying == Some(project) => "projects_move_copying",
+            (false, MoveMode::Copy) => "projects_move_interrupted",
+            (false, MoveMode::Move) if landing::unseen(state, &pending)? => unseen_code(&pending),
             (false, MoveMode::Move) => return Ok(None),
         };
         return Ok(Some(code.to_owned()));
@@ -575,6 +595,8 @@ pub struct PolicyCaps<'r> {
     pub state: &'r Connection,
     /// The host's state root, which no read folder may hold or sit in.
     pub state_root: &'r Path,
+    /// The project whose folder is being copied now.
+    pub copying: Option<String>,
 }
 
 impl PolicyCaps<'_> {
@@ -666,7 +688,8 @@ impl project_policy::Provide for PolicyCaps<'_> {
 
     fn move_state(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {
         project_name(self.storage, &project)?;
-        move_state(self.state, &project).map_err(|_| failed("fs_home_unreadable"))
+        move_state(self.state, self.copying.as_deref(), &project)
+            .map_err(|_| failed("fs_home_unreadable"))
     }
 
     fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {

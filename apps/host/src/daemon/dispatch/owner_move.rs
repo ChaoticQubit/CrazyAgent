@@ -7,6 +7,7 @@ use super::Dispatch;
 use crate::agents::AgentCaps;
 use crate::agents::project_move::relink;
 use crate::daemon::requests::refused;
+use crate::project_policy::unseen_code;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use crate::switches::HostSwitches;
@@ -20,8 +21,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::projects::{self, ProjectsChanged};
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The longest a request waits for a copy before it answers that the copy goes on.
@@ -47,14 +47,18 @@ fn store_failed(_: StorageError) -> &'static str {
     crate::session::STORE_FAILED
 }
 
-/// How a move on record was settled: none was, its folder had landed and it is finished, or
-/// the folder had not and the named project stays where it was.
+/// How a move on record was settled: its folder had landed and it is finished, the folder
+/// had not and the project stays where it was, or the folder cannot be seen and the move
+/// stays on record for the code given.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Settled {
-    Nothing,
-    Finished(String),
-    Stayed(String),
+enum Settled {
+    Finished,
+    Stayed,
+    Away(&'static str),
 }
+
+/// Each move on record with how settling it went.
+type Ends = Vec<(ProjectPending, Result<Settled, &'static str>)>;
 
 /// Puts a move on record, before the disk changes. A folder that will be renamed is on record
 /// with it; a copy's is once it is about to take its name.
@@ -169,31 +173,67 @@ fn clear(db: &mut Connection, pending: &ProjectPending) -> Result<(), &'static s
     tx.commit().map_err(|_| crate::session::STORE_FAILED)
 }
 
-/// Ends a move on record by what the disk shows: finished when its own folder is at the
-/// target, else forgotten with what a stopped copy left, and the project still where it was.
-/// No copy may be running. A step that fails leaves the move on record for another try.
-pub(super) fn settle(
+/// Ends one move on record by what the disk shows: finished when its own folder is at the
+/// target, kept when that folder is at neither place, else forgotten with what a stopped copy
+/// left, and the project still where it was. Its copy must not be running. A step that fails
+/// leaves the move on record for another try.
+fn settle(
     db: &mut Connection,
     agents: &AgentCaps,
     serving: &Arc<Serving>,
+    pending: &ProjectPending,
 ) -> Result<Settled, &'static str> {
-    let Some(pending) = home::project_pending(db).map_err(store_failed)? else {
-        return Ok(Settled::Nothing);
-    };
-    if !landed(db, &pending).map_err(store_failed)? {
+    if !landed(db, pending).map_err(store_failed)? {
+        if landing::unseen(db, pending).map_err(store_failed)? {
+            return Ok(Settled::Away(unseen_code(pending)));
+        }
         if let Some(home) = pending.target.parent() {
             add::sweep_move(home, pending.exchange);
         }
-        clear(db, &pending)?;
-        return Ok(Settled::Stayed(pending.project));
+        clear(db, pending)?;
+        return Ok(Settled::Stayed);
     }
     for next in Step::ALL {
-        step(next, db, agents, serving, &pending).map_err(|code| {
+        step(next, db, agents, serving, pending).map_err(|code| {
             eprintln!("projects_move_step_failed step={next:?} code={code}");
             UNFINISHED
         })?;
     }
-    Ok(Settled::Finished(pending.project))
+    Ok(Settled::Finished)
+}
+
+/// Settles every move on record. No copy may be running.
+fn settle_all(
+    db: &mut Connection,
+    agents: &AgentCaps,
+    serving: &Arc<Serving>,
+) -> Result<Ends, &'static str> {
+    let pendings = home::project_pendings(db).map_err(store_failed)?;
+    Ok(pendings
+        .into_iter()
+        .map(|pending| {
+            let end = settle(db, agents, serving, &pending);
+            (pending, end)
+        })
+        .collect())
+}
+
+/// Keeps for its project's page how a settled move ended. Output: whether any did.
+fn keep_ends<'e>(
+    db: &Connection,
+    ends: impl Iterator<Item = &'e (ProjectPending, Result<Settled, &'static str>)>,
+) -> bool {
+    let mut any = false;
+    for (pending, end) in ends {
+        let code = match end {
+            Ok(Settled::Finished) => None,
+            Ok(Settled::Stayed) => Some("projects_move_stopped"),
+            Ok(Settled::Away(_)) | Err(_) => continue,
+        };
+        keep_end(db, &pending.project, code);
+        any = true;
+    }
+    any
 }
 
 /// Carries out a move on record. A refusal leaves the project where it was and nothing on
@@ -211,10 +251,13 @@ fn carry_out(
         Err(_) => crate::session::STORE_FAILED,
     })?;
     if !there {
+        if landing::unseen(db, pending).map_err(|_| UNFINISHED)? {
+            return Err(unseen_code(pending).into());
+        }
         clear(db, pending)?;
         return Err(done.err().unwrap_or_else(|| "projects_move_failed".into()));
     }
-    settle(db, agents, serving)?;
+    settle(db, agents, serving, pending)?;
     Ok(())
 }
 
@@ -245,19 +288,20 @@ fn keep_end(db: &Connection, project: &str, code: Option<&str>) {
     }
 }
 
-/// Holds the mark that a copy is running until it is dropped, however the copy ends.
-struct Running(Arc<AtomicBool>);
+/// The project whose folder is being copied, none when none is. Whoever holds the lock is
+/// the only one to start or settle a move.
+type Copying = Arc<Mutex<Option<String>>>;
 
-impl Running {
-    fn new(copying: &Arc<AtomicBool>) -> Self {
-        copying.store(true, Ordering::SeqCst);
-        Self(Arc::clone(copying))
-    }
+fn hold(copying: &Copying) -> MutexGuard<'_, Option<String>> {
+    copying.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Holds the mark that a copy is running until it is dropped, however the copy ends.
+struct Running(Copying);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+        *hold(&self.0) = None;
     }
 }
 
@@ -341,15 +385,29 @@ struct Planned {
 impl Dispatch {
     /// The move of a project that may run now, or why none may. A move left on record is
     /// settled first, so one that was not finished gets another try.
-    fn planned_move(&self, db: &mut Connection, project: &str) -> Result<Planned, &'static str> {
+    fn planned_move(
+        &self,
+        db: &mut Connection,
+        running: Option<&str>,
+        project: &str,
+    ) -> Result<Planned, &'static str> {
         let agents = self.agents.as_ref().ok_or("projects_move_agents_unknown")?;
         let failed = |_| crate::session::STORE_FAILED;
-        if self.copying.load(Ordering::SeqCst) {
+        if running.is_some() {
             return Err("projects_move_busy");
         }
-        if let Settled::Finished(finished) = settle(db, agents, &self.serving)? {
-            keep_end(db, &finished, None);
+        let ends = settle_all(db, agents, &self.serving)?;
+        let asked = |held: &ProjectPending| held.project == project;
+        let told = ends
+            .iter()
+            .filter(|(held, end)| !asked(held) || matches!(end, Ok(Settled::Finished)));
+        if keep_ends(db, told) {
             tell(db, &self.switches, &self.serving);
+        }
+        match ends.iter().find(|(held, _)| asked(held)) {
+            Some((_, Ok(Settled::Away(code)))) => return Err(code),
+            Some((_, Err(code))) => return Err(code),
+            _ => {}
         }
         if home::pending(db).map_err(failed)?.is_some() {
             return Err("projects_move_home_moving");
@@ -396,7 +454,8 @@ impl Dispatch {
     /// refusal.
     pub(super) fn plan_project_move(&self, project: &str) -> Vec<u8> {
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        match self.planned_move(&mut db, project) {
+        let running = hold(&self.copying);
+        match self.planned_move(&mut db, running.as_deref(), project) {
             Ok(plan) => {
                 let shares = shares(&plan.origin);
                 json!({
@@ -444,7 +503,8 @@ impl Dispatch {
             _ => return Err("projects_move_missing".into()),
         };
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        let plan = self.planned_move(&mut db, &project)?;
+        let mut running = hold(&self.copying);
+        let plan = self.planned_move(&mut db, running.as_deref(), &project)?;
         if plan.origin != source || plan.target != target {
             return Err("projects_move_changed".into());
         }
@@ -461,7 +521,9 @@ impl Dispatch {
         }
         let mut own = crate::store::open(&self.state_root).map_err(|refusal| refusal.0)?;
         let pending = record(&mut db, &project, plan.origin, plan.target, mode)?;
-        let running = Running::new(&self.copying);
+        *running = Some(project);
+        drop(running);
+        let running = Running(Arc::clone(&self.copying));
         drop(db);
         let serving = Arc::clone(&self.serving);
         let switches = self.switches.clone();
@@ -491,20 +553,50 @@ impl Dispatch {
         }
     }
 
-    /// Ends a project move still on record, as a host start does, and keeps how for the
+    /// Ends the project moves still on record, as a host start does, and keeps how for each
     /// project's page.
     pub(crate) fn settle_project_move(&self) {
         let Some(agents) = self.agents.as_ref() else {
             return;
         };
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
-        match settle(&mut db, agents, &self.serving) {
-            Ok(Settled::Nothing) => {}
-            Ok(Settled::Finished(project)) => keep_end(&db, &project, None),
-            Ok(Settled::Stayed(project)) => {
-                keep_end(&db, &project, Some("projects_move_stopped"));
+        let running = hold(&self.copying);
+        if running.is_some() {
+            return;
+        }
+        match settle_all(&mut db, agents, &self.serving) {
+            Ok(ends) => {
+                keep_ends(&db, ends.iter());
             }
             Err(code) => eprintln!("projects_move_not_settled code={code}"),
+        }
+    }
+
+    /// The work that settles a move left on record while the host runs, such as one whose disk
+    /// came back, and tells open pages. It does nothing while a move or a copy runs.
+    pub(crate) fn project_mover(
+        &self,
+    ) -> impl Fn() -> Result<(), StorageError> + Send + Sync + 'static {
+        let copying = Arc::clone(&self.copying);
+        let agents = self.agents.clone();
+        let serving = Arc::clone(&self.serving);
+        let switches = self.switches.clone();
+        let state_root = self.state_root.clone();
+        move || {
+            let Some(agents) = agents.as_ref() else {
+                return Ok(());
+            };
+            let running = hold(&copying);
+            if running.is_some() {
+                return Ok(());
+            }
+            let mut db = crate::store::open(&state_root)?;
+            let failed = |code: &str| StorageError(code.to_owned());
+            let ends = settle_all(&mut db, agents, &serving).map_err(failed)?;
+            if keep_ends(&db, ends.iter()) {
+                tell(&mut db, &switches, &serving);
+            }
+            Ok(())
         }
     }
 }

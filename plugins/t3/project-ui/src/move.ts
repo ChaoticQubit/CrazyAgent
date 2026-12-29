@@ -8,6 +8,9 @@ const UNFINISHED = "projects_move_unfinished";
 const DONE = "This project is in your projects folder now.";
 const WORDS: Readonly<Record<string, string>> = {
   projects_move_copying: "Still copying. The project switches to the copy once it has been checked.",
+  projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
+  projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
+  projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   projects_move_finished: DONE,
   projects_move_inside: DONE,
   [UNFINISHED]: "The folder is in your projects folder, but CrazyAgent couldn't finish switching the project to it. Try again.",

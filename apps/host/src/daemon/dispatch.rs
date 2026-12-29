@@ -159,7 +159,7 @@ pub struct Dispatch {
     agents: Option<Arc<AgentCaps>>,
     moving: Mutex<Option<Moving>>,
     #[cfg(unix)]
-    copying: Arc<std::sync::atomic::AtomicBool>,
+    copying: Arc<Mutex<Option<String>>>,
     installs: Arc<Installs>,
 }
 
@@ -445,6 +445,11 @@ impl Dispatch {
             storage: &storage,
             state: log.tx(),
             state_root: &self.state_root,
+            copying: self
+                .copying
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         };
         let programs = installed_layout().map(HostPrograms::new);
         #[cfg(unix)]
