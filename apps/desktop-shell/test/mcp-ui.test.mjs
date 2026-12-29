@@ -180,6 +180,15 @@ test("a server on this computer says which projects reach it", async () => {
   for (const url of ["https://docs.example/mcp", "https://127.0.0.1.example.com/mcp"]) assert.equal(await said(url), false, url);
 });
 
+test("the card and the form say port 443 works under Port 443 only on macOS", async () => {
+  const says = (page) => texts(page).some((line) => line.includes("on macOS also at port 443 under Port 443 only"));
+  const plugin = await served([command({ runs: null, url: "http://127.0.0.1:443/mcp" })]);
+  assert.ok(says((await plugin.render(settings)).page));
+  await plugin.act("add");
+  await plugin.act("kind", { kind: "url" });
+  assert.ok(says((await plugin.render(settings)).page));
+});
+
 test("switching the type and back keeps everything typed, and so does a refused save", async () => {
   const plugin = await served([], { "mcp.add": refused("mcp_command_invalid") });
   await plugin.render(settings);

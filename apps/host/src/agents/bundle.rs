@@ -340,7 +340,6 @@ impl Servers {
         self
     }
 
-    /// Switches tools off. Input: the bundle's switches. Output: the servers with them.
     /// Opens a sandbox to the port of each given server on this computer, and has that
     /// address reached without the proxy. A server past the ports a sandbox holds is left
     /// out. Input: the reach of a sandboxed run. Output: the servers left.
@@ -369,6 +368,7 @@ impl Servers {
         self
     }
 
+    /// Switches tools off. Input: the bundle's switches. Output: the servers with them.
     pub(super) fn switched(mut self, off: &[ToolOff]) -> Self {
         self.off = off.to_vec();
         self

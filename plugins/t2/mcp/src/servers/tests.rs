@@ -329,6 +329,10 @@ fn a_password_in_an_address_argument_or_a_key_setting_is_refused() {
         &["/bin/x", "--key", "Zq3vT9xLm2"],
         &["/bin/x", "--key=Zq3vT9xLm2"],
         &["/bin/x", "https://example.com/mcp?key=Zq3vT9xLm2"],
+        &["/bin/x", "--passwd", "Zq3vT9xLm2"],
+        &["/bin/x", "--pwd=Zq3vT9xLm2"],
+        &["/bin/x", "--pass", "Zq3vT9xLm2"],
+        &["/bin/x", "--db-pass=Zq3vT9xLm2"],
     ] {
         let refused = add(&mut store, "x", None, command(run));
         assert_eq!(code(refused), "mcp_looks_like_key", "{run:?}");
@@ -419,4 +423,11 @@ fn an_address_on_this_computer_at_a_port_the_app_keeps_is_refused() {
     )
     .expect("elsewhere");
     add(&mut store, "near", None, url("http://127.0.0.1:2374/mcp")).expect("a free port");
+}
+
+#[test]
+fn a_setting_that_only_ends_like_pass_is_no_key() {
+    let mut store = Kept::default();
+    let run = command(&["/bin/x", "--bypass", "everything", "--compass=northward"]);
+    add(&mut store, "x", None, run).expect("added");
 }

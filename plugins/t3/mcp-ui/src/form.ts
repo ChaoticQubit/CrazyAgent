@@ -27,7 +27,7 @@ export function formTree({ server, kind, typed: kept }: Form, said: readonly Tre
   const runs = server?.runs ?? [];
   const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
   const fields = kind === "url"
-    ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
+    ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")]
     : [
       field("command", "Command", kept["command"] ?? runs[0] ?? ""),
       text("The full path, such as /opt/homebrew/bin/npx. Sandboxed agents can then read the folder it is in. One placed straight in your home folder, in a folder with keys or behind a linked folder may not start for them.", "muted"),

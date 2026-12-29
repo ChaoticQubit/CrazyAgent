@@ -55,7 +55,7 @@ const KEYS: [(&str, usize); 15] = [
 ];
 
 /// Endings of a setting's name whose value is a key.
-const SECRET_NAMES: [&str; 9] = [
+const SECRET_NAMES: [&str; 13] = [
     "apikey",
     "api_key",
     "api-key",
@@ -64,6 +64,10 @@ const SECRET_NAMES: [&str; 9] = [
     "token",
     "secret",
     "password",
+    "passwd",
+    "pwd",
+    "-pass",
+    "_pass",
     "authorization",
 ];
 
@@ -269,7 +273,7 @@ fn known_key(token: &str) -> bool {
 
 fn secret_name(name: &str) -> bool {
     let name = name.trim().trim_start_matches('-').to_ascii_lowercase();
-    name == "key" || SECRET_NAMES.iter().any(|end| name.ends_with(end))
+    name == "key" || name == "pass" || SECRET_NAMES.iter().any(|end| name.ends_with(end))
 }
 
 /// Whether a value could be a key itself, not a path, a flag or a short word.

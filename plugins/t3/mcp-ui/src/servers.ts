@@ -56,7 +56,7 @@ export function card(server: Server, here: string | null, name?: string): Tree {
       row(icon(server.url === null ? "plug" : "link"), heading(clean(server.id)), status(server, here)),
       facts(server, here, name),
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")] : []),
+        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...toggle(server, here), ...manage),
     ),
