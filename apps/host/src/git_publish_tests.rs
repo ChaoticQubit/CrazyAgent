@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
@@ -7,9 +6,16 @@ use std::process::Command;
 use sdk::Refusal;
 use sdk::generated::git_publish::{Provide as _, Scan};
 
+use kernel_common::names::ENGINE_DATABASE;
+use kernel_processes::finding::Places;
+
 use super::GitPublish;
+use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
+use crate::sdk_exec::ExecCaps;
 use crate::sdk_install::Installs;
 
+#[path = "git_publish_tests/hostile.rs"]
+mod hostile;
 #[path = "git_publish_tests/scanned.rs"]
 mod scanned;
 
@@ -27,7 +33,7 @@ fn key_block() -> String {
 struct Case {
     folder: tempfile::TempDir,
     project: PathBuf,
-    state: PathBuf,
+    layout: HostLayout,
 }
 
 impl Case {
@@ -35,13 +41,21 @@ impl Case {
         let folder = tempfile::tempdir().expect("a folder");
         let root = folder.path().canonicalize().expect("canonical");
         let project = root.join("project");
-        let state = root.join("state");
         fs::create_dir(&project).expect("project");
-        fs::create_dir(&state).expect("state");
+        let home = root.join("home");
+        fs::create_dir(&home).expect("home");
+        let layout = HostLayout::from_env(|name| {
+            ["HOME", "LOCALAPPDATA"]
+                .contains(&name)
+                .then(|| home.clone().into_os_string())
+        })
+        .expect("the layout resolves");
+        layout.prepare().expect("the layout's folders");
+        fs::write(layout.state_root().join(ENGINE_DATABASE), b"").expect("the database");
         Self {
             folder,
             project,
-            state,
+            layout,
         }
     }
 
@@ -74,7 +88,7 @@ impl Case {
     }
 
     fn with<T>(&self, run: impl FnOnce(&GitPublish<'_>) -> T) -> T {
-        self.with_stop(&|| false, run)
+        self.with_steps(&|| false, &|_| (), run)
     }
 
     fn with_stop<T>(
@@ -82,16 +96,51 @@ impl Case {
         stopping: &dyn Fn() -> bool,
         run: impl FnOnce(&GitPublish<'_>) -> T,
     ) -> T {
+        self.with_steps(stopping, &|_| (), run)
+    }
+
+    fn with_steps<T>(
+        &self,
+        stopping: &dyn Fn() -> bool,
+        at: &dyn Fn(&str),
+        run: impl FnOnce(&GitPublish<'_>) -> T,
+    ) -> T {
+        let _scope = LayoutScope::enter(&self.layout);
         let installs = Installs::default();
         let project = self.project.clone();
         let root_of = move |id: &str| (id == PROJECT).then(|| project.clone());
         run(&GitPublish {
             root_of: &root_of,
-            scratch: self.state.join("github-publish"),
-            git: Box::new(|| Some(vec![OsString::from("/usr/bin/git")])),
+            sandbox: Box::new(|| {
+                let folders = vec!["/usr/bin".into(), "/bin".into()];
+                let places = Places::new(folders, None, host_finding_seed(&self.layout));
+                let exec = ExecCaps::new(self.layout.clone(), places);
+                Some((self.layout.clone(), exec))
+            }),
             installs: &installs,
             stopping,
+            at,
         })
+    }
+
+    /// Commits while `change` runs once at the named point of the commit.
+    fn commit_changing(
+        &self,
+        point: &str,
+        written: &[&str],
+        change: impl Fn(),
+    ) -> Result<String, String> {
+        let reached = std::cell::Cell::new(false);
+        let at = |now: &str| {
+            if now == point && !reached.replace(true) {
+                change();
+            }
+        };
+        let done = self.with_steps(&|| false, &at, |publish| {
+            publish.commit(CALLER, PROJECT.into(), owned(written), "octo".into(), 7)
+        });
+        assert!(reached.get(), "the commit never reached {point}");
+        done.map(|done| done.commit).map_err(code)
     }
 
     fn scan(&self, written: &[&str]) -> Result<Scan, Refusal> {
@@ -120,11 +169,13 @@ impl Case {
     }
 
     fn holds_object(&self, id: &str) -> bool {
-        self.project
-            .join(".git/objects")
-            .join(&id[..2])
-            .join(&id[2..])
-            .exists()
+        Command::new("/usr/bin/git")
+            .args(["cat-file", "-e", id])
+            .current_dir(&self.project)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("git runs")
+            .success()
     }
 }
 
@@ -185,7 +236,8 @@ fn a_clean_project_is_committed_as_scanned_and_left_clean() {
         case.git(&["log", "--format=%an <%ae> %s"]),
         "octo <7+octo@users.noreply.github.com> Publish with CrazyAgent"
     );
-    let scratch = fs::read_dir(case.state.join("github-publish")).expect("the scratch folder");
+    let scratch =
+        fs::read_dir(case.layout.state_root().join("github-publish")).expect("the scratch folder");
     assert_eq!(scratch.count(), 0);
 }
 

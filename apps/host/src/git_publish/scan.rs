@@ -8,13 +8,13 @@ use std::io::{BufRead, Read as _, Seek};
 use sdk::generated::git_publish::{Finding, Scan};
 
 use super::FAILED;
-use super::commit::Work;
+use super::confined::{Call, STORE, Work};
 use super::secrets::{self, FILE_FINDINGS_MAX, Hits, NAMED_VALUE, Pace};
 
 const PATH_INVALID: &str = "github_publish_path_invalid";
 pub(super) const TOO_LARGE: &str = "github_publish_too_large";
 
-const FILES_MAX: usize = 20_000;
+pub(super) const FILES_MAX: usize = 20_000;
 pub(super) const BYTES_MAX: u64 = 200 << 20;
 pub(super) const LISTING_BYTES_MAX: u64 = 16 << 20;
 const PATH_BYTES_MAX: usize = 1024;
@@ -211,38 +211,33 @@ fn objects(
     Ok(())
 }
 
-/// Scans everything the commit reaches. Inputs: the work, whose private copy holds exactly
-/// those objects, the commit, its tree and the branch it is pushed to. Output: the findings,
-/// or the refusal.
+/// Scans everything the commit reaches. Inputs: the work, whose store holds exactly those
+/// objects, the commit, its tree and the branch it is pushed to. Output: the findings, or the
+/// refusal.
 pub(super) fn scan(
     work: &Work<'_>,
     commit: &str,
     tree: &str,
     branch: &str,
 ) -> Result<Scan, &'static str> {
-    let files = work.read(
-        &["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree],
-        &[],
-    )?;
+    let listing = ["ls-tree", "-r", "-z", "--full-tree", "--name-only", tree];
+    let files = work.read(Call::new(STORE, &listing))?;
     if files.iter().filter(|byte| **byte == 0).count() > FILES_MAX {
         return Err(TOO_LARGE);
     }
-    let listed = work.read(
-        &[
-            "log",
-            "--raw",
-            "-z",
-            "--no-renames",
-            "--no-abbrev",
-            "--root",
-            "-m",
-            "--format=",
-            commit,
-            "--",
-        ],
-        &[],
-    )?;
-    let named = named(&listed)?;
+    let history = [
+        "log",
+        "--raw",
+        "-z",
+        "--no-renames",
+        "--no-abbrev",
+        "--root",
+        "-m",
+        "--format=",
+        commit,
+        "--",
+    ];
+    let named = named(&work.read(Call::new(STORE, &history))?)?;
     let give_up = || work.give_up();
     let pace = Pace::new(&give_up);
     let mut found = Found::default();
@@ -251,7 +246,8 @@ pub(super) fn scan(
         pace.step(path.len())?;
         found.name(path);
     }
-    let held = work.read(&["cat-file", "--batch-all-objects", "--batch"], &[])?;
-    objects(&mut std::io::Cursor::new(held), &named, &mut found, &pace)?;
+    let every = ["cat-file", "--batch-all-objects", "--unordered", "--batch"];
+    let mut held = work.open(&Call::new(STORE, &every))?;
+    objects(&mut held, &named, &mut found, &pace)?;
     Ok(found.reply())
 }

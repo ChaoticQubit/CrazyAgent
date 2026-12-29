@@ -6,19 +6,20 @@ use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 use super::FAILED;
 
 pub(super) const NOT_PLAIN: &str = "github_publish_not_plain_repo";
 const DETACHED: &str = "github_publish_detached";
+const SHALLOW: &str = "github_publish_shallow_clone";
 const UNSUPPORTED: &str = "github_publish_unsupported_repository";
 const GITIGNORE_INVALID: &str = "github_publish_gitignore_invalid";
 const IGNORE_INVALID: &str = "github_publish_ignore_invalid";
 const FILE_INVALID: &str = "github_publish_file_invalid";
 
-const DIR: OFlags = OFlags::RDONLY
+pub(super) const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
@@ -35,6 +36,8 @@ const NEW: OFlags = OFlags::WRONLY
 pub(super) const CONFIG_BYTES_MAX: u64 = 64 << 10;
 const REFS_BYTES_MAX: u64 = 16 << 20;
 const TEXT_BYTES_MAX: u64 = 1 << 20;
+/// The deepest folder git keeps under `objects`.
+const OBJECT_FOLDERS_MAX: u32 = 3;
 const BRANCH_BYTES_MAX: usize = 255;
 const LINES_BYTES_MAX: usize = 8192;
 const LINES_MAX: usize = 200;
@@ -128,10 +131,16 @@ pub(super) fn read(
         .ok_or(code)
 }
 
+/// A new empty file, never one over or through an entry that is there.
+pub(super) fn new_file(at: BorrowedFd<'_>, name: &str) -> Result<File, &'static str> {
+    rustix::fs::openat(at, name, NEW, Mode::from_raw_mode(0o644))
+        .map(File::from)
+        .map_err(|_| FAILED)
+}
+
 /// Writes a new file, never over or through an entry that is there.
-pub(super) fn create(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
-    let file = rustix::fs::openat(at, name, NEW, Mode::from_raw_mode(0o644)).map_err(|_| FAILED)?;
-    let mut file = File::from(file);
+fn create(at: BorrowedFd<'_>, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+    let mut file = new_file(at, name)?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     if written.is_err() {
         remove(at, name);
@@ -169,19 +178,22 @@ pub(super) struct Repository {
     pub head: Option<String>,
 }
 
-/// Reads a project's git folder by hand, so no git opens its config. Input: the project.
-/// Output: the repository, none without a `.git`, or the refusal for one a publish cannot
-/// vouch for: a link or file anywhere git would write, borrowed objects, a shared git
-/// folder, a detached HEAD or another object or ref format.
-pub(super) fn repository(root: &Path) -> Result<Option<Repository>, &'static str> {
-    let top = folder(root)?;
-    let Some(git) = inside(top.as_fd(), ".git")? else {
+/// Reads a project's git folder by hand, so no git opens its config. Input: the project's
+/// open folder. Output: the repository, none without a `.git`, or the refusal for one a
+/// publish cannot vouch for: a link or file anywhere git would write, a link anywhere under
+/// `objects`, borrowed objects, a shared git folder, a history cut short, a detached HEAD or
+/// another object or ref format.
+pub(super) fn repository(top: BorrowedFd<'_>) -> Result<Option<Repository>, &'static str> {
+    let Some(git) = inside(top, ".git")? else {
         return Ok(None);
     };
     if exists(git.as_fd(), "commondir") {
         return Err(NOT_PLAIN);
     }
-    plain_objects(root, git.as_fd())?;
+    if exists(git.as_fd(), "shallow") {
+        return Err(SHALLOW);
+    }
+    plain_objects(git.as_fd())?;
     let config = read(git.as_fd(), "config", CONFIG_BYTES_MAX, NOT_PLAIN)?.unwrap_or_default();
     let config = String::from_utf8_lossy(&config).to_ascii_lowercase();
     if config.contains("objectformat") || config.contains("refstorage") {
@@ -200,7 +212,8 @@ pub(super) fn repository(root: &Path) -> Result<Option<Repository>, &'static str
     Ok(Some(Repository { git, branch, head }))
 }
 
-fn plain_objects(root: &Path, git: BorrowedFd<'_>) -> Result<(), &'static str> {
+/// Refuses a git folder whose objects are not all its own. Input: the git folder.
+pub(super) fn plain_objects(git: BorrowedFd<'_>) -> Result<(), &'static str> {
     let objects = inside(git, "objects")?.ok_or(NOT_PLAIN)?;
     inside(git, "refs")?.ok_or(NOT_PLAIN)?;
     if let Some(info) = inside(objects.as_fd(), "info")?
@@ -208,14 +221,59 @@ fn plain_objects(root: &Path, git: BorrowedFd<'_>) -> Result<(), &'static str> {
     {
         return Err(NOT_PLAIN);
     }
-    let listed = std::fs::read_dir(root.join(".git/objects")).map_err(|_| NOT_PLAIN)?;
-    for entry in listed {
-        let kind = entry.and_then(|entry| entry.file_type());
-        if !kind.is_ok_and(|kind| !kind.is_symlink()) {
-            return Err(NOT_PLAIN);
+    plain_below(objects.as_fd(), OBJECT_FOLDERS_MAX)
+}
+
+/// Refuses a folder that holds, at any depth, anything but folders and plain files.
+fn plain_below(at: BorrowedFd<'_>, depth: u32) -> Result<(), &'static str> {
+    for entry in Dir::read_from(at).map_err(|_| NOT_PLAIN)? {
+        let entry = entry.map_err(|_| NOT_PLAIN)?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        let kind = match entry.file_type() {
+            FileType::Unknown => rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW)
+                .map(|found| FileType::from_raw_mode(found.st_mode))
+                .map_err(|_| NOT_PLAIN)?,
+            kind => kind,
+        };
+        match kind {
+            FileType::RegularFile => {}
+            FileType::Directory if depth > 0 => {
+                let next =
+                    rustix::fs::openat(at, name, DIR, Mode::empty()).map_err(|_| NOT_PLAIN)?;
+                plain_below(next.as_fd(), depth - 1)?;
+            }
+            _ => return Err(NOT_PLAIN),
         }
     }
     Ok(())
+}
+
+/// Puts a pack and its index into a git folder's own store, each through a new file in the
+/// open folder, the pack first, so a git that sees the index finds the pack. Inputs: the git
+/// folder, the pack's name and the open pack and index. Output: done, or the refusal.
+pub(super) fn keep_pack(
+    git: BorrowedFd<'_>,
+    name: &str,
+    pack: &mut File,
+    index: &mut File,
+) -> Result<(), &'static str> {
+    let objects = inside(git, "objects")?.ok_or(NOT_PLAIN)?;
+    let packs = made(objects.as_fd(), "pack")?;
+    let mode = Mode::from_raw_mode(0o444);
+    for (from, end) in [(pack, "pack"), (index, "idx")] {
+        let temporary = format!("tmp_{end}_{}", random()?);
+        let to = rustix::fs::openat(packs.as_fd(), &temporary, NEW, mode).map_err(|_| FAILED)?;
+        let mut to = File::from(to);
+        std::io::copy(from, &mut to)
+            .and_then(|_| to.sync_all())
+            .map_err(|_| FAILED)
+            .and_then(|()| rename(packs.as_fd(), &temporary, &format!("{name}.{end}")))
+            .inspect_err(|_| remove(packs.as_fd(), &temporary))?;
+    }
+    rustix::fs::fsync(&packs).map_err(|_| FAILED)
 }
 
 fn branch_plain(branch: &str) -> bool {
@@ -287,9 +345,8 @@ pub(super) fn tip(git: BorrowedFd<'_>, branch: &str) -> Result<Option<String>, &
 }
 
 /// Writes the empty repository `git init` would.
-fn init(root: &Path) -> Result<(), &'static str> {
-    let top = folder(root)?;
-    let git = made(top.as_fd(), ".git")?;
+fn init(top: BorrowedFd<'_>) -> Result<(), &'static str> {
+    let git = made(top, ".git")?;
     let objects = made(git.as_fd(), "objects")?;
     made(objects.as_fd(), "info")?;
     made(objects.as_fd(), "pack")?;
@@ -337,6 +394,38 @@ fn approved(lines: &str) -> Result<Vec<&str>, &'static str> {
         .ok_or(IGNORE_INVALID)
 }
 
+/// Whether a path of at most two parts holds a plain file or nothing, with no link on the
+/// way. Output: done, or the refusal.
+pub(super) fn plain(top: BorrowedFd<'_>, path: &str) -> Result<(), &'static str> {
+    let (at, name) = match path.split_once('/') {
+        None => (None, path),
+        Some((first, rest)) => match inside(top, first)? {
+            None => return Ok(()),
+            at => (at, rest),
+        },
+    };
+    let at = at.as_ref().map_or(top, |at| at.as_fd());
+    match rustix::fs::statat(at, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => Ok(()),
+        Ok(found) if FileType::from_raw_mode(found.st_mode) == FileType::RegularFile => Ok(()),
+        _ => Err(NOT_PLAIN),
+    }
+}
+
+/// Whether the project has a GitHub workflow of its own.
+pub(super) fn workflows(top: BorrowedFd<'_>) -> bool {
+    let named = || {
+        let github = inside(top, ".github").ok()??;
+        let folder = inside(github.as_fd(), "workflows").ok()??;
+        let mut entries = Dir::read_from(&folder).ok()?.flatten();
+        Some(entries.any(|entry| {
+            let name = entry.file_name().to_bytes();
+            name.ends_with(b".yml") || name.ends_with(b".yaml")
+        }))
+    };
+    named().unwrap_or(false)
+}
+
 /// Whether anything is at a path of at most two parts inside the project.
 fn present(top: BorrowedFd<'_>, path: &str) -> bool {
     match path.split_once('/') {
@@ -357,11 +446,11 @@ pub(super) fn prepare(
     choices: &Choices,
 ) -> Result<Vec<String>, &'static str> {
     let approved = approved(lines)?;
-    if repository(root)?.is_none() {
-        init(root)?;
-    }
-    let repository = repository(root)?.ok_or(FAILED)?;
     let top = folder(root)?;
+    if repository(top.as_fd())?.is_none() {
+        init(top.as_fd())?;
+    }
+    let repository = repository(top.as_fd())?.ok_or(FAILED)?;
     let existing = text(top.as_fd(), GITIGNORE)?;
 
     let info = made(repository.git.as_fd(), "info")?;

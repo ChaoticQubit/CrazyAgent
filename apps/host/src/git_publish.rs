@@ -1,24 +1,32 @@
 //! The `git_publish` capabilities the host serves: reading how a project's git stands,
 //! writing the files a publish needs, scanning what would be published and committing it.
-//! No git here reads the project's config, hooks or filters: each runs in a private git
-//! folder under the state root.
+//! Every git here runs in a sandbox that reads the project and writes only a private folder
+//! under the state root; the host itself reads the files that are published and writes what
+//! goes into the project, through open folders that follow no link.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use sdk::Refusal;
 use sdk::generated::git_publish::{self, Committed, Local, Scan};
 
+use kernel_processes::finding::Places;
+
+use crate::layout::HostLayout;
+use crate::sdk_exec::ExecCaps;
 use crate::sdk_install::Installs;
 
 #[cfg(unix)]
 mod commit;
+#[cfg(unix)]
+mod confined;
 #[cfg(unix)]
 mod files;
 #[cfg(unix)]
 mod scan;
 #[cfg(unix)]
 mod secrets;
+#[cfg(unix)]
+mod take;
 #[cfg(all(test, unix))]
 #[path = "git_publish_tests.rs"]
 mod tests;
@@ -28,33 +36,48 @@ const SCRATCH: &str = "github-publish";
 
 const FAILED: &str = "github_publish_failed";
 
-/// The `git_publish` provider of one job: how a project id names its folder, the folder
-/// private work is done in, the words that start git, the count of work a host stop asks
-/// about and whether the host is stopping.
-pub struct GitPublish<'a> {
-    pub root_of: &'a dyn Fn(&str) -> Option<PathBuf>,
-    pub scratch: PathBuf,
-    pub git: Box<dyn Fn() -> Option<Vec<OsString>>>,
-    pub installs: &'a Installs,
-    pub stopping: &'a dyn Fn() -> bool,
+/// The host's folders and the maker of a run's own, or none where the host has no git.
+type Sandbox<'a> = Box<dyn Fn() -> Option<(HostLayout, ExecCaps)> + 'a>;
+
+/// The `git_publish` provider of one job: how a project id names its folder, what a sandbox
+/// is made from, the count of work a host stop asks about and whether the host is stopping.
+pub(crate) struct GitPublish<'a> {
+    pub(crate) root_of: &'a dyn Fn(&str) -> Option<PathBuf>,
+    pub(crate) sandbox: Sandbox<'a>,
+    pub(crate) installs: &'a Installs,
+    pub(crate) stopping: &'a dyn Fn() -> bool,
+    /// A step run at each named point of a commit, for the rows that change the project there.
+    #[cfg(test)]
+    pub(crate) at: &'a dyn Fn(&str),
 }
 
 impl<'a> GitPublish<'a> {
-    /// The host's own provider. Inputs: the state root, the project lookup, the count and
-    /// the stop flag. Output: the provider.
+    /// The host's own provider. Inputs: the project lookup, the count and the stop flag.
+    /// Output: the provider.
     pub(crate) fn host(
-        state_root: &Path,
         root_of: &'a dyn Fn(&str) -> Option<PathBuf>,
         installs: &'a Installs,
         stopping: &'a dyn Fn() -> bool,
     ) -> Self {
         Self {
             root_of,
-            scratch: state_root.join(SCRATCH),
-            git: Box::new(crate::git_remote::host_git),
+            sandbox: Box::new(|| {
+                let layout = crate::layout::installed_layout()?;
+                let seed = crate::layout::host_finding_seed(&layout);
+                let places = Places::from_environment(Some(layout.state_root()), seed);
+                Some((layout.clone(), ExecCaps::new(layout, places)))
+            }),
             installs,
             stopping,
+            #[cfg(test)]
+            at: &|_| (),
         }
+    }
+
+    /// Marks a point of a commit, which does nothing outside a test.
+    fn reached(&self, _point: &str) {
+        #[cfg(test)]
+        (self.at)(_point);
     }
 }
 
@@ -106,7 +129,7 @@ impl git_publish::Provide for GitPublish<'_> {
             dependabot,
             security,
         };
-        commit::root(self, &project)
+        commit::folder_of(self, &project)
             .and_then(|root| files::prepare(&root, &lines, &choices))
             .map_err(refused)
     }

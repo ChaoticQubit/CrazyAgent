@@ -784,6 +784,52 @@ pub(crate) fn repo_sandbox(
     )
 }
 
+/// Builds the installed sandbox a git runs in that may only look at a project: the scratch
+/// folder is what it writes, beside its own home and temp folder, the project is read and
+/// never written, no other folder of the owner is read and there is no network. Inputs: the
+/// layout, the scratch, the project, the run's home and temp folders and the profile.
+/// Output: the installed sandbox, or the refusal.
+#[cfg(unix)]
+pub(crate) fn looking_sandbox(
+    layout: &HostLayout,
+    scratch: &kernel_sandbox::engine_scratch::EngineScratch,
+    project_root: &Path,
+    agent_home: &Path,
+    agent_tmp: &Path,
+    profile: &Path,
+) -> Result<InstalledSandbox, SandboxError> {
+    refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
+    assert_eq!(
+        hook_layout().as_ref(),
+        Some(layout),
+        "the hooks read the layout given"
+    );
+    let engine = EngineRoot::of_database(&layout.state_root.join(ENGINE_DATABASE))?;
+    let mut sandbox = ProjectSandbox::in_engine_scratch(
+        &HOST_HOOKS,
+        scratch,
+        agent_home,
+        agent_tmp,
+        SandboxNetwork::Only(Vec::new()),
+    )?
+    .guard_engine(&engine)?;
+    for root in layout.retained() {
+        sandbox = sandbox.guard_retained(root)?;
+    }
+    let sandbox = sandbox.allow_read(project_root)?;
+    let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
+        HOST_HOOKS.toolchain,
+        agent_home,
+    )?)?;
+    let settings = saved_settings(layout);
+    InstalledSandbox::install(
+        sandbox.limit_sockets(settings.linux_sockets),
+        profile,
+        settings.linux_supervisor,
+        settings.linux_strict,
+    )
+}
+
 /// The owner's saved sandbox settings as the launch reads them now; every one at its
 /// strictest when the host's state cannot be read. Input: the layout. Output: the settings.
 fn saved_settings(layout: &HostLayout) -> SandboxSettings {

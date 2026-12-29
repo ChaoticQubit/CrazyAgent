@@ -190,7 +190,7 @@ impl Worker {
         self.reading(|log| {
             let storage = StorageCaps::new(log, Clock::System.now_ms());
             let root_of = git_publish::saved_projects(&self.state_root);
-            let publish = GitPublish::host(&self.state_root, &root_of, &self.installs, &stopping);
+            let publish = GitPublish::host(&root_of, &self.installs, &stopping);
             dispatch::lend(&self.security, |secrets, net| {
                 let remote = GitRemote::new(
                     &secrets.0,
