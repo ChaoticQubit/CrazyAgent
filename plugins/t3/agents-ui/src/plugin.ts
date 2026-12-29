@@ -9,11 +9,12 @@ import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
+import { find, finder, forgetFiles, pathOf, tagged } from "./files.ts";
 import { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } from "./list.ts";
 import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
 import type { Transcript } from "./output.ts";
-import { placeOf, untyped } from "./place.ts";
+import { messageTo, placeOf, untyped } from "./place.ts";
 import { blocker, forget, installedNow, lostNow } from "./ready.ts";
 import { busy, elsewhere, isFull, limitNote, limitPlace, startForm } from "./start.ts";
 import { usageCard } from "./usage.ts";
@@ -34,6 +35,8 @@ const page = {
   problem: "",
   turn: 0,
   sent: new Map<string, number>(),
+  task: "",
+  drafts: new Map<string, string>(),
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set<string>(),
   typed: [] as string[],
@@ -129,9 +132,12 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
   const own = page.agent === undefined;
   const stops = block ?? (full && session?.state !== "running" ? limitPlace() : null);
   const inPlace = page.desktop && shown?.state !== "running" && (own || shown?.terminal === true);
-  const place = shown === undefined && !page.desktop ? [] : [await placeOf(host, {
-    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.sent.get(shown?.id ?? "") ?? 0,
-  }, page.read, now)];
+  const seen = shown === undefined && !page.desktop ? null : {
+    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved,
+    turn: page.sent.get(shown?.id ?? "") ?? 0, draft: page.drafts.get(shown?.id ?? "") ?? "",
+  };
+  const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
+  const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
   const rows = [
@@ -147,7 +153,8 @@ async function agentsPage(host: Host, project: string): Promise<RenderReply> {
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
-    ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
+    ...(form !== null ? [form] : inPlace ? [] : [block!]),
+    ...finder(form?.component.kind === "form" ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen)),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
@@ -181,6 +188,9 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     page.problem = "";
     page.last = null;
     page.read.clear();
+    page.task = "";
+    page.drafts.clear();
+    forgetFiles();
     page.skip = { open: 0, done: 0, left: 0 };
     recall(input.keep);
     forget();
@@ -217,9 +227,27 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
   forget();
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
+  page.task = "";
   page.picked = started.value.id;
   page.started = started.value.id;
   page.agent = started.value;
+}
+
+/** Puts a found file's tag into the task or one agent's message, after what was typed there,
+ * as the field's next turn. Inputs: the parts of the action id and the fields' values. */
+function tag(parts: readonly string[], inputs: { readonly [id: string]: string }): void {
+  const [to = "", turn = "", at = "", ...rest] = parts;
+  const path = pathOf(turn, at);
+  if (path === undefined) return;
+  if (to === "task") {
+    page.task = tagged(inputs[`task.turn${page.turn}`] ?? "", path);
+    page.turn += 1;
+  } else if (to === "message") {
+    const id = rest.join(":");
+    const sent = page.sent.get(id) ?? 0;
+    page.drafts.set(id, tagged(inputs[`message.${id}.turn${sent}`] ?? "", path));
+    page.sent.set(id, sent + 1);
+  }
 }
 
 /** Runs one press: pick, start, send, stop, interrupt, restart, the removals and the
@@ -241,11 +269,16 @@ export async function act(
   else if (verb === "typed") page.typed = [id, ...page.typed].slice(0, TYPED_KEPT);
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "find") await find(host, page.project, action.inputs?.["find.query"] ?? "");
+  else if (verb === "tag") tag(parts, action.inputs ?? {});
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const turn = page.sent.get(id) ?? 0;
     const message = action.inputs?.[`message.${id}.turn${turn}`] ?? "";
-    if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
+    if (message.trim() !== "" && settled(await send(host, id, message))) {
+      page.drafts.delete(id);
+      page.sent.set(id, turn + 1);
+    }
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {

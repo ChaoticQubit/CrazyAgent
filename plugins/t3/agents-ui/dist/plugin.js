@@ -746,6 +746,10 @@ return { gitStep, makeCommit };
 const __m5 = (() => {
 const { button, el, stack, text } = __m3;
 const WORDS                                      = {
+  project_files_no_git: "Files can be found once the project has a first commit.",
+  project_files_unavailable: "Files can't be listed in this project.",
+  project_files_query_invalid: "Type a shorter search on one line.",
+  project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
@@ -886,6 +890,251 @@ return { settingsPage, save };
 })();
 
 const __m7 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeStoredPolicy(value              )       {
+  return {
+    policy: value.policy,
+    read_paths: value.read_paths,
+    hidden_paths: value.hidden_paths,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeStoredPolicy(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_stored_policy");
+  }
+  const record = value                                    ;
+  return {
+    policy: record.policy                 ,
+    read_paths: record.read_paths                     ,
+    hidden_paths: record.hidden_paths                     ,
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
+  };
+}
+
+const CHOICES             = {
+  name: "project_policy.choices",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function choices(host      , project        )                                 {
+  return call(host, CHOICES, { project }, (value) => value                 );
+}
+
+const GET             = {
+  name: "project_policy.get",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function get(host      , project        )                                {
+  return call(host, GET, { project }, decodeStoredPolicy);
+}
+
+const SAVE             = {
+  name: "project_policy.save",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function save(
+  host      ,
+  project        ,
+  policy               ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE,
+    {
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const SAVE_FULL_ACCESS             = {
+  name: "project_policy.save_full_access",
+  tier: "kernel",
+  needs: "project_policy.write",
+};
+
+function saveFullAccess(
+  host      ,
+  access_warning        ,
+  project        ,
+  policy        ,
+  read_paths                   ,
+  hidden_paths                   ,
+  version        ,
+)                          {
+  return call(
+    host,
+    SAVE_FULL_ACCESS,
+    {
+      access_warning,
+      project,
+      policy,
+      read_paths,
+      hidden_paths,
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const INSTRUCTION_FILE             = {
+  name: "project_policy.instruction_file",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function instructionFile(
+  host      ,
+  project        ,
+  name        ,
+)                                   {
+  return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
+}
+
+const SHELL             = {
+  name: "project_policy.shell",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function shell(host      , project        )                                 {
+  return call(host, SHELL, { project }, (value) => value                 );
+}
+
+const PLACED_OUTSIDE             = {
+  name: "project_policy.placed_outside",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function placedOutside(host      , project        )                           {
+  return call(host, PLACED_OUTSIDE, { project }, (value) => value           );
+}
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+
+const FILES             = {
+  name: "project_policy.files",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function files(host      , project        , query        )                            {
+  return call(host, FILES, { project, query }, (value) => value            );
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, README, readme, FILES, files };
+})();
+
+const __m8 = (() => {
+const { files } = __m7;
+const { actionable, button, el, row, text } = __m3;
+const { words } = __m5;
+const SHOWN = 20;
+
+const found = {
+  asked: false,
+  query: "",
+  paths: []                     ,
+  cut: false,
+  problem: "",
+  turn: 0,
+};
+
+function forgetFiles()       {
+  Object.assign(found, { asked: false, query: "", paths: [], cut: false, problem: "", turn: found.turn + 1 });
+}
+
+async function find(host      , project        , query        )                {
+  const read = await files(host, project, query);
+  const paths = read.ok ? read.value.paths : [];
+  Object.assign(found, {
+    asked: true,
+    query,
+    paths: paths.slice(0, SHOWN),
+    cut: read.ok && (read.value.more || paths.length > SHOWN),
+    problem: read.ok ? "" : words(read.refusal),
+    turn: found.turn + 1,
+  });
+}
+
+const pathOf = (turn        , at        )                     =>
+  turn === String(found.turn) ? found.paths[Number(at)] : undefined;
+
+const tagged = (typed        , path        )         =>
+  `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}@${path} `;
+
+function result(path        , at        , task               , message                )       {
+  const to         = [];
+  const press = `${found.turn}:${at}`;
+  if (message !== null && message.terminal) to.push(button("Add to message", `tag:terminal:${press}`, [], { look: "quiet" }));
+  else if (message !== null && actionable(message.agent)) {
+    to.push(button("Add to message", `tag:message:${press}:${message.agent}`, [message.field], { look: "quiet" }));
+  }
+  if (task !== null) to.push(button("Add to task", `tag:task:${press}`, [task], { look: "quiet" }));
+  return row(text(path), ...to);
+}
+
+function finder(task               , message                )         {
+  if (task === null && message === null) return [];
+  const form = el(
+    { kind: "form", id: "find", label: "Find", submit: { id: "find", inputs: ["find.query"] } },
+    el({ kind: "field", id: "find.query", label: "Find a file", value: found.query, multiline: false }),
+  );
+  if (!found.asked) return [form];
+  if (found.problem !== "") return [form, el({ kind: "notice", text: found.problem, tone: "warning" })];
+  if (found.paths.length === 0) return [form, text(found.cut ? "The search was cut short. Type more of the name." : "No file matches.", "muted")];
+  return [
+    form,
+    ...found.paths.map((path, at) => result(path, at, task, message)),
+    ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+  ];
+}
+return { forgetFiles, find, pathOf, tagged, finder };
+})();
+
+const __m9 = (() => {
 const { actionable, button, clean, el, row, text } = __m3;
 const SESSION_TASK = "Interactive session";
 const HARNESSES = [
@@ -984,7 +1233,7 @@ const copyRow = (name        )       =>
 return { SESSION_TASK, HARNESSES, harnessName, named, ranWith, chip, agentRow, otherRow, sessionRow, listOf, sessionOf, sorted, copyRow };
 })();
 
-const __m8 = (() => {
+const __m10 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 const { OUTPUT } = __m1;
 const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1035,10 +1284,10 @@ function printed(host      , id        , from        )                          
 return { utf8, printed };
 })();
 
-const __m9 = (() => {
+const __m11 = (() => {
 const { given } = __m1;
 const { el, stack, text } = __m3;
-const { printed, utf8 } = __m8;
+const { printed, utf8 } = __m10;
 const ENTRIES_MAX = 40;
 const ENTRY_CHARS_MAX = 2_000;
 const LINE_CHARS_MAX = 262_144;
@@ -1142,11 +1391,11 @@ async function instructions(host      , id        , task        )               
 return { transcript, entries, follow, shown, instructions };
 })();
 
-const __m10 = (() => {
+const __m12 = (() => {
 const { given } = __m1;
 const { actionable, button, el, heading, row, stack, text } = __m3;
-const { SESSION_TASK, chip, named, ranWith } = __m7;
-const { follow, shown, transcript } = __m9;
+const { SESSION_TASK, chip, named, ranWith } = __m9;
+const { follow, shown, transcript } = __m11;
 const CLOSED                                       = {
   accepted: "Its changes were accepted.",
   discarded: "Its changes were discarded.",
@@ -1167,6 +1416,18 @@ function head(agent                   , full         , now        )       {
   return row(heading(named(agent.task)), chip(agent), text(ranWith(agent, now), "muted"), offered);
 }
 
+const messageField = (id        , turn        )         => `message.${id}.turn${turn}`;
+
+function messageTo(place       )                 {
+  const { agent } = place;
+  if (agent !== undefined && CLOSED[agent.state] !== undefined) return null;
+  if (agent !== undefined && !agent.terminal) {
+    return agent.state === "running" && actionable(agent.id)
+      ? { terminal: false, agent: agent.id, field: messageField(agent.id, place.turn) } : null;
+  }
+  return !place.desktop || (agent?.state !== "running" && place.block !== null) ? null : { terminal: true };
+}
+
 async function printed(host      , agent       , place       , read                         )                  {
   const held = read.get(agent.id) ?? transcript();
   if (agent.state !== "running") {
@@ -1176,10 +1437,10 @@ async function printed(host      , agent       , place       , read             
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${agent.id}.turn${place.turn}`;
+  const field = messageField(agent.id, place.turn);
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
-    el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
+    el({ kind: "field", id: field, label: "Message to the agent", value: place.draft, multiline: true }),
   )];
 }
 
@@ -1206,10 +1467,10 @@ async function untyped(host      , agent                   )                    
     row(button("Done", `typed:${agent.id}`)),
   )];
 }
-return { placeOf, untyped };
+return { messageTo, placeOf, untyped };
 })();
 
-const __m11 = (() => {
+const __m13 = (() => {
 const { call, encodeU64 } = __m0;
 const LIST             = {
   name: "harness.list",
@@ -1349,7 +1610,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m12 = (() => {
+const __m14 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -2142,9 +2403,9 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, encodeAccountResets, decodeAccountResets, encodeResetList, decodeResetList, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, RESETS, resets, SPEND_RESET, spendReset, SPEND_RESET_NOW, spendResetNow, ALLOW_SPEND, allowSpend, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m13 = (() => {
-const { find, list } = __m11;
-const { accounts, pick, pools } = __m12;
+const __m15 = (() => {
+const { find, list } = __m13;
+const { accounts, pick, pools } = __m14;
 const { actionable, button, row, stack, text } = __m3;
 const { words } = __m5;
 const ACCOUNTS_PAGE = 32;
@@ -2248,13 +2509,13 @@ async function blocker(host      , project        )                       {
 return { installedNow, lostNow, forget, blocker };
 })();
 
-const __m14 = (() => {
+const __m16 = (() => {
 const { counts, list } = __m1;
 const { el, heading, text } = __m3;
-const { HARNESSES, listOf, otherRow } = __m7;
+const { HARNESSES, listOf, otherRow } = __m9;
 const RUNNING_MAX = 8;
 
-function startForm(unserved                     , installed                   , agents                  , turn        )       {
+function startForm(unserved                     , installed                   , agents                  , turn        , typed        )       {
   const offered = HARNESSES.filter(({ value }) => !unserved.has(value) && (installed.length === 0 || installed.includes(value)));
   if (offered.length === 0) return el({ kind: "notice", text: "No harness can run agents in this build.", tone: "warning" });
   const last = agents.reduce                   ((newest, agent) => (newest === undefined || agent.started_ms > newest.started_ms ? agent : newest), undefined);
@@ -2263,7 +2524,7 @@ function startForm(unserved                     , installed                   , 
     { kind: "form", id: "start", label: "Start agent", submit: { id: "start", inputs: ["harness", task] } },
     el({ kind: "select", id: "harness", label: "Harness", choices: [...offered],
       selected: Math.max(0, offered.findIndex(({ value }) => value === last?.harness)) }),
-    el({ kind: "field", id: task, label: "Task", value: "", multiline: true }),
+    el({ kind: "field", id: task, label: "Task", value: typed, multiline: true }),
   );
 }
 
@@ -2292,8 +2553,8 @@ const limitPlace = ()       => text("Stop an agent to open this project's termin
 return { RUNNING_MAX, startForm, busy, isFull, elsewhere, limitNote, limitPlace };
 })();
 
-const __m15 = (() => {
-const { money, projectUsage } = __m12;
+const __m17 = (() => {
+const { money, projectUsage } = __m14;
 const { el, heading, stack, text } = __m3;
 const DAY_MS = 86_400_000;
 const DAYS_BEFORE = 6;
@@ -2338,12 +2599,13 @@ const { TICK } = __m2;
 const { gitStep, makeCommit } = __m4;
 const { actionable, button, el, heading, reply, row, stack, text } = __m3;
 const { save, settingsPage } = __m6;
-const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m7;
-const { instructions } = __m9;
-const { placeOf, untyped } = __m10;
-const { blocker, forget, installedNow, lostNow } = __m13;
-const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m14;
-const { usageCard } = __m15;
+const { find, finder, forgetFiles, pathOf, tagged } = __m8;
+const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m9;
+const { instructions } = __m11;
+const { messageTo, placeOf, untyped } = __m12;
+const { blocker, forget, installedNow, lostNow } = __m15;
+const { busy, elsewhere, isFull, limitNote, limitPlace, startForm } = __m16;
+const { usageCard } = __m17;
 const { failed, words } = __m5;
 
 const KINDS = ["agent_desk.AgentsChanged", "model.ModelChanged"];
@@ -2361,6 +2623,8 @@ const page = {
   problem: "",
   turn: 0,
   sent: new Map                (),
+  task: "",
+  drafts: new Map                (),
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set        (),
   typed: []            ,
@@ -2446,9 +2710,12 @@ async function agentsPage(host      , project        )                       {
   const own = page.agent === undefined;
   const stops = block ?? (full && session?.state !== "running" ? limitPlace() : null);
   const inPlace = page.desktop && shown?.state !== "running" && (own || shown?.terminal === true);
-  const place = shown === undefined && !page.desktop ? [] : [await placeOf(host, {
-    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.sent.get(shown?.id ?? "") ?? 0,
-  }, page.read, now)];
+  const seen = shown === undefined && !page.desktop ? null : {
+    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved,
+    turn: page.sent.get(shown?.id ?? "") ?? 0, draft: page.drafts.get(shown?.id ?? "") ?? "",
+  };
+  const place = seen === null ? [] : [await placeOf(host, seen, page.read, now)];
+  const form = block === null ? startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn, page.task) : null;
 
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
   const rows = [
@@ -2464,7 +2731,8 @@ async function agentsPage(host      , project        )                       {
     ...(note ?? []),
     ...(full ? [limitNote()] : []),
     ...lostNow(),
-    ...(block === null ? [startForm(page.unserved, installedNow(), [...all.items, ...ended], page.turn)] : inPlace ? [] : [block]),
+    ...(form !== null ? [form] : inPlace ? [] : [block ]),
+    ...finder(form?.component.kind === "form" ? `task.turn${page.turn}` : null, seen === null ? null : messageTo(seen)),
     heading("Agents"),
     ...(rows.length === 0 ? [text("No agents yet", "muted")] : listOf(rows)),
     ...pager("open", all.more && work.length + 1 >= LIST_PAGE),
@@ -2494,6 +2762,9 @@ async function render(host      , input             )                       {
     page.problem = "";
     page.last = null;
     page.read.clear();
+    page.task = "";
+    page.drafts.clear();
+    forgetFiles();
     page.skip = { open: 0, done: 0, left: 0 };
     recall(input.keep);
     forget();
@@ -2528,9 +2799,25 @@ async function startAgent(host      , inputs                                   )
   forget();
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
+  page.task = "";
   page.picked = started.value.id;
   page.started = started.value.id;
   page.agent = started.value;
+}
+
+function tag(parts                   , inputs                                   )       {
+  const [to = "", turn = "", at = "", ...rest] = parts;
+  const path = pathOf(turn, at);
+  if (path === undefined) return;
+  if (to === "task") {
+    page.task = tagged(inputs[`task.turn${page.turn}`] ?? "", path);
+    page.turn += 1;
+  } else if (to === "message") {
+    const id = rest.join(":");
+    const sent = page.sent.get(id) ?? 0;
+    page.drafts.set(id, tagged(inputs[`message.${id}.turn${sent}`] ?? "", path));
+    page.sent.set(id, sent + 1);
+  }
 }
 
 async function act(
@@ -2549,11 +2836,16 @@ async function act(
   else if (verb === "typed") page.typed = [id, ...page.typed].slice(0, TYPED_KEPT);
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "find") await find(host, page.project, action.inputs?.["find.query"] ?? "");
+  else if (verb === "tag") tag(parts, action.inputs ?? {});
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const turn = page.sent.get(id) ?? 0;
     const message = action.inputs?.[`message.${id}.turn${turn}`] ?? "";
-    if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
+    if (message.trim() !== "" && settled(await send(host, id, message))) {
+      page.drafts.delete(id);
+      page.sent.set(id, turn + 1);
+    }
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {

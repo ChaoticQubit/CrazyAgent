@@ -32,7 +32,8 @@ const fixtures = (over = {}) => ({
 });
 const draw = async (plugin, over = {}) => plugin.render({ page: "agents", target, ...over });
 const page = async (plugin) => (await draw(plugin)).page;
-const kinds = (drawn, kind) => drawn.nodes.map((node) => node.component).filter((component) => component.kind === kind);
+const kinds = (drawn, kind) => drawn.nodes.map((node) => node.component)
+  .filter((component) => component.kind === kind && component.id !== "find" && component.id !== "find.query");
 const boxes = (drawn) => kinds(drawn, "desktop_only");
 const handles = (drawn) => boxes(drawn).map((box) => box.handle);
 const goes = (drawn) => actions(drawn).filter((id) => id.startsWith("go:"));

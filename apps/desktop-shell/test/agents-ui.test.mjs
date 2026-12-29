@@ -38,7 +38,7 @@ const fixtures = (over = {}) => ({
 const draw = async (plugin) => (await plugin.render({ page: "agents", target })).page;
 const boxes = (page) => page.nodes.filter((node) => node.component.kind === "desktop_only").map((node) => node.component);
 const only = (...items) => ok({ items, more: false });
-const fieldIds = (page) => page.nodes.filter((node) => node.component.kind === "field").map((node) => node.component.id);
+const fieldIds = (page) => page.nodes.filter((node) => node.component.kind === "field" && node.component.id !== "find.query").map((node) => node.component.id);
 
 test("agents show with their name, state and the buttons their state allows, the finished ones folded", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures());
