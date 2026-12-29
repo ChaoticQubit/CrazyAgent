@@ -208,6 +208,13 @@ pub(crate) fn forget_placed(state_root: &Path) {
     let _ = std::fs::remove_file(clone::placing_record(&state_root.join(RECORDS)));
 }
 
+/// Ends every process this host started and every group one of them leads. Sessions that
+/// left the host's process tree, as a tmux server does, are not touched.
+#[cfg(unix)]
+pub(crate) fn end_started() {
+    command::end_descendants(std::process::id());
+}
+
 /// Waits, for a bounded time, until no counted work is left, so a clone has ended its git
 /// before the host goes. Input: the count. Output: nothing.
 pub(crate) fn drain(installs: &Installs) {

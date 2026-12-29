@@ -152,10 +152,12 @@ pub(super) fn overdue(
     (since.elapsed() >= limit).then_some(timed_out)
 }
 
-/// One running process: its id, the group it is in and when it started, as `ps` says it.
+/// One running process: its id, its parent, the group it is in and when it started, as
+/// `ps` says it.
 #[cfg(unix)]
 struct Running {
     pid: u32,
+    parent: u32,
     group: u32,
     started: String,
 }
@@ -165,7 +167,7 @@ struct Running {
 fn running() -> Option<Vec<Running>> {
     let mut ps = Command::new("/bin/ps");
     ps.args([
-        "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart=",
+        "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat=", "-o", "lstart=",
     ])
     .env_clear()
     .env("LC_ALL", "C")
@@ -180,6 +182,7 @@ fn running() -> Option<Vec<Running>> {
     let row = |line: &str| {
         let mut words = line.split_whitespace();
         let pid = words.next()?.parse().ok()?;
+        let parent = words.next()?.parse().ok()?;
         let group = words.next()?.parse().ok()?;
         if words.next()?.starts_with('Z') {
             return None;
@@ -187,6 +190,7 @@ fn running() -> Option<Vec<Running>> {
         let started = words.collect::<Vec<_>>().join(" ");
         Some(Running {
             pid,
+            parent,
             group,
             started,
         })
@@ -237,6 +241,52 @@ pub(super) fn end_recorded(group: u32, since: &str) -> bool {
         std::thread::sleep(POLL);
     }
     true
+}
+
+/// The most looks [`end_descendants`] takes for processes started while it ended others.
+#[cfg(unix)]
+const END_LOOKS: usize = 3;
+
+/// Kills every process descended from `root`, and every group one of them leads, so a group
+/// member whose parent already ended goes too. A group led by anything else, `root`'s own
+/// included, is never signalled whole. Input: the process whose descendants end.
+#[cfg(unix)]
+pub(super) fn end_descendants(root: u32) {
+    use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+
+    for _ in 0..END_LOOKS {
+        let Some(listed) = running() else {
+            return;
+        };
+        let mut below = std::collections::BTreeSet::from([root]);
+        loop {
+            let before = below.len();
+            let children = listed.iter().filter(|found| below.contains(&found.parent));
+            let children: Vec<u32> = children.map(|found| found.pid).collect();
+            below.extend(children);
+            if below.len() == before {
+                break;
+            }
+        }
+        below.remove(&root);
+        if below.is_empty() {
+            return;
+        }
+        let pid = |id: u32| {
+            assert!(id > 1 && id != root);
+            i32::try_from(id).ok().and_then(Pid::from_raw)
+        };
+        for found in listed.iter().filter(|found| below.contains(&found.pid)) {
+            if below.contains(&found.group)
+                && let Some(group) = pid(found.group)
+            {
+                let _ = kill_process_group(group, Signal::KILL);
+            }
+            if let Some(child) = pid(found.pid) {
+                let _ = kill_process(child, Signal::KILL);
+            }
+        }
+    }
 }
 
 #[cfg(not(unix))]

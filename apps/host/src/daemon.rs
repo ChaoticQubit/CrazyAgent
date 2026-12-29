@@ -43,6 +43,8 @@ use crate::workflow_agents;
 mod background;
 pub(crate) mod dispatch;
 mod requests;
+#[cfg(unix)]
+mod signals;
 
 use dispatch::Dispatch;
 use requests::{HostOwner, Requests, SocketCheck};
@@ -250,7 +252,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             }
         };
         #[cfg(unix)]
-        let terminated = match terminated() {
+        let terminated = match signals::terminated(Arc::clone(&running), Arc::clone(&installs)) {
             Ok(report) => Some(report),
             Err(error) => {
                 unlink(&root, &created);
@@ -345,19 +347,6 @@ fn stdin_end() -> std::io::Result<oneshot::Receiver<()>> {
             let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
             let _ = ended.send(());
         })?;
-    Ok(report)
-}
-
-/// Reports the first SIGTERM, so a terminated host stops as an asked one does and a running
-/// clone ends its git. Output: the report, or the error watching for the signal.
-#[cfg(unix)]
-fn terminated() -> std::io::Result<oneshot::Receiver<()>> {
-    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let (asked, report) = oneshot::channel();
-    tokio::spawn(async move {
-        signal.recv().await;
-        let _ = asked.send(());
-    });
     Ok(report)
 }
 
