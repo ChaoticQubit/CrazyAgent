@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, keepOffGitHub, settled, start, until } from "./harness.mjs";
 
 /** Starts the real desktop shell and its host on a throwaway home, checks that the page runs
  * while nothing is asked of it, saves the pool order through
@@ -62,10 +62,9 @@ try {
   await app.shows("cloned-by-hand");
   await app.snapshot("home-with-folder");
   await press("New project", ".frame-main", "Create project");
-  await app.page(`document.querySelector(".frame-main input").focus(); return null`);
+  await keepOffGitHub(app);
   await app.send("key", "Shells");
   await press("Create project", ".frame-main", "Make a new project folder");
-  await press("Confirm", ".ask-panel", "Make this project a git repository");
   await press("Confirm", ".ask-panel", "Quick info");
   await press("Terminals", undefined, "New shell");
   await press("New shell", ".frame-main", "Close terminal");

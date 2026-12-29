@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, keepOffGitHub, settled, start, until } from "./harness.mjs";
 
 /** Shows in the real app that the chosen terminal size, colours, typing place and window theme
  * reach an open shell and survive a restart:
  * `node apps/desktop-shell/test/live/terminal.mjs [folder for pictures]`. */
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
+
+/** Whether the Mac's screen is locked, when macOS hands out black pictures of native views. */
+const locked = () => /ScreenIsLocked<\/key>\s*<true\/>/u.test(execFileSync("ioreg", ["-n", "Root", "-d1", "-a"], { encoding: "utf8" }));
 
 let app = null;
 try {
@@ -74,10 +78,10 @@ try {
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
+  await keepOffGitHub(app);
   await app.send("key", "Test");
   await app.send("key", "\r");
   await until("the folder's sheet", () => sees("Make a new project folder"));
-  await press("Confirm", ".ask-panel", "Make this project a git repository");
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
@@ -105,7 +109,9 @@ try {
   const light = await colour("shell-light-18");
   console.log(`size 18, light: ${after.cols}x${after.rows}, background ${light}`);
   assert.ok(after.cols < before.cols, "a larger font gives fewer columns");
-  assert.ok(light.split(" ").every((part) => Number(part) > 240), "the terminal is drawn light");
+  const unseen = locked();
+  if (unseen) console.log("NOT CHECKED: the screen is locked, so the terminal's colours cannot be seen");
+  else assert.ok(light.split(" ").every((part) => Number(part) > 240), "the terminal is drawn light");
 
   await go("#/settings/terminal");
   await choose("Typing", "Message box only");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { dispose, home, run, settled, start, until } from "./harness.mjs";
+import { dispose, home, keepOffGitHub, run, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, addCodexAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, REFUSAL, standIn, watch } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -95,18 +95,17 @@ try {
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => app.page(`return document.activeElement?.tagName === "INPUT"`));
+  await keepOffGitHub(app);
   await app.send("key", "Test");
   await app.send("key", "\r");
   await until("the folder's sheet after Enter", () => sees("Make a new project folder"));
   await sheetShot("sheet-new-folder");
-  await press("Confirm", ".ask-panel", "Make this project a git repository");
-  await sheetShot("sheet-first-commit");
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
 
   const typeTask = async (task) => {
-    await app.page(`const field = document.querySelector(".frame-main textarea"); field.focus(); field.select(); return null`);
+    await app.page(`const field = document.querySelector(".frame-main textarea:not(.terminal-box *)"); field.focus(); field.select(); return null`);
     await app.send("key", task);
   };
   const boxes = () => app.page(`return document.querySelectorAll(".frame-main section.terminal-box").length`);
@@ -191,7 +190,8 @@ try {
     await settled(app);
     await typeTask("say hi from codex");
     await press("Start agent", ".frame-main", "Running");
-    await waitUntil("Codex sending the model its task", () => sent.some((each) => each.body.includes("say hi from codex")), Boolean, 90_000);
+    await waitUntil("Codex sending the model its task", () => sent.some((each) => each.body.includes("say hi from codex")), Boolean, 90_000)
+      .catch(async (error) => { console.error(JSON.stringify(await views())); console.error(await app.text()); throw error; });
     const took = await agentScreen("say hi from codex");
     assert.ok(!took.text.includes("Folder access"), "Codex asked nothing about an ordinary project");
     assert.deepEqual(unsent(), []);
@@ -212,7 +212,7 @@ try {
     assert.equal(sent.length, already, "Codex sent the model nothing");
     console.log(readFileSync(join(state, "agent-records", unsent()[0]), "utf8"));
     await until("the page saying the task was not typed", () => sees("its task was not typed"));
-    assert.equal(await app.page(`return document.querySelector(".frame-main textarea").value`), "say hi from codex again", "the task to copy");
+    assert.equal(await app.page(`return document.querySelector(".frame-main textarea:not(.terminal-box *)").value`), "say hi from codex again", "the task to copy");
     await inSight("an untyped task");
     await shot("untyped");
     await app.tap("Done", ".frame-main");
@@ -231,7 +231,7 @@ try {
   });
   const long = `second line \u6f22\u5b57 ${"x".repeat(1500)}`;
   await typeTask(`say hi\n${long}`);
-  assert.equal(await app.page(`return document.querySelector(".frame-main textarea").value`), `say hi\n${long}`);
+  assert.equal(await app.page(`return document.querySelector(".frame-main textarea:not(.terminal-box *)").value`), `say hi\n${long}`);
   await settled(app);
   await app.tap("Start agent", ".frame-main");
   await app.page(`location.hash = ${JSON.stringify(`#/project/${project}/overview`)}; return null`);
