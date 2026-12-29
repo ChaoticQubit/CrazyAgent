@@ -43,7 +43,7 @@ const EMIT_BUDGET: &str = "capability_emit_budget";
 /// the two counters and the two recovery records, 64 keys a page.
 pub(crate) const KEY_PAGES_MAX: usize = 5;
 
-const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 4);
+const _: () = assert!(KEY_PAGES_MAX * sdk::LIST_ITEMS_MAX >= RUNS_LIVE_MAX as usize + 5);
 
 /// The `Rejected` refusal of a code. Input: the code. Output: the refusal.
 pub(crate) fn rejected(code: &str) -> Refusal {
@@ -262,6 +262,49 @@ pub fn block_done(
     output: Vec<u8>,
     caller: Caller,
 ) -> Result<BlockDone, Refusal> {
+    finish_block(host, run, step, block, item, outcome, output, caller, None)
+}
+
+/// [`block_done`] for a failed block that says why, in a code: a run it stops is listed
+/// under that code. Inputs: those of [`block_done`] without the outcome, then the code.
+/// Output: that of [`block_done`].
+#[allow(clippy::too_many_arguments)]
+pub fn block_failed(
+    host: &dyn sdk::Host,
+    run: u64,
+    step: u32,
+    block: String,
+    item: Option<u16>,
+    output: Vec<u8>,
+    caller: Caller,
+    code: &str,
+) -> Result<BlockDone, Refusal> {
+    let outcome = Outcome::Failed;
+    finish_block(
+        host,
+        run,
+        step,
+        block,
+        item,
+        outcome,
+        output,
+        caller,
+        Some(code),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_block(
+    host: &dyn sdk::Host,
+    run: u64,
+    step: u32,
+    block: String,
+    item: Option<u16>,
+    outcome: Outcome,
+    output: Vec<u8>,
+    caller: Caller,
+    code: Option<&str>,
+) -> Result<BlockDone, Refusal> {
     let Ok(item) = item.map(u8::try_from).transpose() else {
         return Err(rejected(UNKNOWN));
     };
@@ -303,7 +346,7 @@ pub fn block_done(
         Err(code) => return Err(rejected(code)),
     };
     ask::raise(host, graph, run, &mut next, &mut events)?;
-    commit(host, run, graph, &head, next, events)?;
+    commit(host, run, graph, &head, next, events, code)?;
     Ok(BlockDone::Accepted)
 }
 
@@ -320,8 +363,9 @@ fn commit(
     before: &Head,
     next: Option<Head>,
     events: Vec<Event>,
+    code: Option<&str>,
 ) -> Result<(), Refusal> {
-    let (next, events) = recovery::hold_failed(host, run, graph, before, next, events)?;
+    let (next, events) = recovery::hold_failed(host, run, graph, before, next, events, code)?;
     let checkpoints = events
         .iter()
         .filter(|event| matches!(event, Event::Stepped { .. }))
