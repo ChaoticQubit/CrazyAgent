@@ -13,6 +13,7 @@ use sdk::generated::git_publish::{Committed, Local, Scan};
 use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
 use super::held::Held;
+use super::ignores;
 use super::scan::{self, FILES_MAX, LISTING_BYTES_MAX, TOO_LARGE};
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
 use super::{FAILED, GitPublish};
@@ -47,7 +48,6 @@ const IDS: &str = "ids";
 const HISTORY: &str = "history.pack";
 const STREAM: &str = "stream";
 const ENTRIES: &str = "entries";
-const CONFIG: &str = "config";
 
 /// The project's folder as the host's records name it, with every link on the way followed.
 pub(super) fn folder_of(publish: &GitPublish<'_>, project: &str) -> Result<PathBuf, &'static str> {
@@ -126,9 +126,15 @@ fn copied(work: &Work<'_>, project: &Project, commit: &str) -> Result<(), &'stat
 
 /// Every file the ignore rules keep, as git lists them. A folder or file git cannot read, or
 /// one that would hold it for ever, is a refusal.
-fn listed(work: &Work<'_>, project: &Project) -> Result<Vec<u8>, &'static str> {
+fn listed(
+    work: &Work<'_>,
+    project: &Project,
+    repository: &Repository,
+) -> Result<Vec<u8>, &'static str> {
     let listing = ["ls-files", "-z", "--others", "--exclude-standard"];
     let mut call = Call::new(STORE, &listing);
+    let settings = ignores::settings(work, repository, work.publish.owner.as_ref())?;
+    call.settings = &settings;
     call.over = true;
     call.max = LISTING_BYTES_MAX;
     let mut looked = Instant::now();
@@ -165,10 +171,11 @@ fn unreadable(errors: &[u8]) -> bool {
 fn add_whole(
     work: &Work<'_>,
     project: &Project,
+    repository: &Repository,
     folders: &mut Folders<'_>,
     stream: &mut Stream,
 ) -> Result<(), &'static str> {
-    let paths = listed(work, project)?;
+    let paths = listed(work, project, repository)?;
     work.publish.reached("listed");
     let paths: Vec<&[u8]> = paths
         .split(|byte| *byte == 0)
@@ -246,7 +253,7 @@ fn build(
             stream.add(&mut folders, path.as_bytes())?;
         }
     } else {
-        add_whole(work, project, &mut folders, &mut stream)?;
+        add_whole(work, project, repository, &mut folders, &mut stream)?;
     }
     stream.end()?;
     let making = ["fast-import", "--quiet", "--done", "--date-format=now"];
@@ -327,16 +334,11 @@ fn remote(work: &Work<'_>, repository: &Repository) -> Result<Option<String>, &'
     else {
         return Ok(None);
     };
-    work.write(CONFIG, &config)?;
-    let listing = ["config", "--file", "-", "--no-includes", "-z", "--list"];
-    let listed = work.read(Call::new(STORE, &listing).reading(CONFIG))?;
-    let remotes: Vec<(String, String)> = listed
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| {
-            let entry = std::str::from_utf8(entry).ok()?;
-            let (key, value) = entry.split_once('\n')?;
+    let remotes: Vec<(String, String)> = ignores::settings_of(work, &config)?
+        .into_iter()
+        .filter_map(|(key, value)| {
             let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
-            Some((name.to_owned(), value.to_owned()))
+            Some((name.to_owned(), value?))
         })
         .collect();
     Ok(remotes

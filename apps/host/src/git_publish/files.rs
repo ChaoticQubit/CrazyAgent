@@ -408,11 +408,16 @@ fn init(top: BorrowedFd<'_>) -> Result<(), &'static str> {
     made(refs.as_fd(), "heads")?;
     made(refs.as_fd(), "tags")?;
     create(git.as_fd(), "HEAD", b"ref: refs/heads/main\n")?;
-    create(
-        git.as_fd(),
-        "config",
-        b"[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
-    )
+    let mut config = String::from(
+        "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n",
+    );
+    if exists(git.as_fd(), "hEaD") {
+        config.push_str("\tignorecase = true\n");
+    }
+    if cfg!(target_os = "macos") {
+        config.push_str("\tprecomposeunicode = true\n");
+    }
+    create(git.as_fd(), "config", config.as_bytes())
 }
 
 /// The text of a file with each missing line added, or none when nothing is missing.

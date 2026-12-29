@@ -9,13 +9,15 @@ use sdk::generated::git_publish::{Provide as _, Scan};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
 
-use super::GitPublish;
+use super::{GitPublish, OwnerGit};
 use crate::layout::{HostLayout, LayoutScope, host_finding_seed};
 use crate::sdk_exec::ExecCaps;
 use crate::sdk_install::Installs;
 
 #[path = "git_publish_tests/hostile.rs"]
 mod hostile;
+#[path = "git_publish_tests/ignored.rs"]
+mod ignored;
 #[path = "git_publish_tests/interrupted.rs"]
 mod interrupted;
 #[path = "git_publish_tests/scanned.rs"]
@@ -89,6 +91,15 @@ impl Case {
         fs::write(file, text).expect("written");
     }
 
+    /// The made-up owner's home.
+    fn home(&self) -> PathBuf {
+        self.folder
+            .path()
+            .canonicalize()
+            .expect("a path")
+            .join("home")
+    }
+
     fn with<T>(&self, run: impl FnOnce(&GitPublish<'_>) -> T) -> T {
         self.with_steps(&|| false, &|_| (), run)
     }
@@ -118,6 +129,10 @@ impl Case {
                 let places = Places::new(folders, None, host_finding_seed(&self.layout));
                 let exec = ExecCaps::new(self.layout.clone(), places);
                 Some((self.layout.clone(), exec))
+            }),
+            owner: Some(OwnerGit {
+                home: self.home(),
+                config: self.home().join(".config"),
             }),
             installs: &installs,
             stopping,
