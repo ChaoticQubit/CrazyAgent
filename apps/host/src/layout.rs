@@ -27,6 +27,7 @@ use kernel_storage::StorageError;
 
 mod hooks;
 pub(crate) use hooks::{NoHookFolder, remove_hooks};
+mod search;
 
 #[cfg(test)]
 mod tests;
@@ -838,7 +839,7 @@ pub(crate) fn host_finding_seed(layout: &HostLayout) -> FindingSeed {
     FindingSeed {
         hooks: HOST_FINDING_HOOKS,
         layout_root: Some(layout.state_root.clone()),
-        harness_locations: Vec::new(),
+        harness_locations: search::HARNESS_FOLDERS.to_vec(),
     }
 }
 
@@ -1186,11 +1187,11 @@ pub(crate) static HOST_HOOKS: ProfileHooks = ProfileHooks {
 /// The host's program finding hooks, the only [`FindingHooks`] the host passes.
 pub(crate) static HOST_FINDING_HOOKS: FindingHooks = FindingHooks {
     link_hops: kernel_processes::finding::links::link_hops,
-    home_places: |_| Vec::new(),
+    home_places: search::home_places,
     in_crazyagent_folder: in_project_state,
-    is_shim: |_, _| false,
-    npm_prefix: |_| None,
-    registered_projects: |_| None,
+    is_shim: search::is_shim,
+    npm_prefix: search::npm_prefix,
+    registered_projects: search::registered_projects,
     last_good_load: |_| None,
     last_good_store: |_, _| {},
     projects_marker: PROJECT_STATE,

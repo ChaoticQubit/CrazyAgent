@@ -250,8 +250,12 @@ fn unread(_: rusqlite::Error) -> StorageError {
     refused("home_places_unreadable")
 }
 
-/// Every folder kept where it is, as saved, by name.
-fn saved(db: &Connection) -> Result<Vec<(String, PathBuf)>, StorageError> {
+/// Every folder kept where it is, as saved, by name, whether it still stands or not.
+///
+/// # Errors
+///
+/// `home_places_unreadable`.
+pub fn recorded(db: &Connection) -> Result<Vec<(String, PathBuf)>, StorageError> {
     let mut read = db
         .prepare("SELECT name, path FROM fs_home_places ORDER BY name LIMIT 256")
         .map_err(unread)?;
@@ -283,7 +287,7 @@ fn stands(path: &Path) -> Result<(), StorageError> {
 /// `home_destination_exists`, `home_source_added`, `home_places_full` or
 /// `home_places_unreadable`.
 pub fn free(db: &Connection, source: &Source) -> Result<(), StorageError> {
-    let held = saved(db)?;
+    let held = recorded(db)?;
     if held.len() >= PLACES_MAX {
         return Err(refused("home_places_full"));
     }
@@ -351,7 +355,7 @@ pub fn place(db: &Connection, name: &str) -> Result<Option<PathBuf>, StorageErro
 ///
 /// `home_places_unreadable`.
 pub fn places(db: &Connection) -> Result<Vec<String>, StorageError> {
-    Ok(saved(db)?
+    Ok(recorded(db)?
         .into_iter()
         .filter(|(_, path)| stands(path).is_ok())
         .map(|(name, _)| name)

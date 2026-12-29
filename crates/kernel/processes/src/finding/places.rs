@@ -67,6 +67,7 @@ impl Places {
             app_folder: app_folder.filter(|folder| usable(folder)),
             projects,
             last_good,
+            read_from: None,
             seed,
         };
         assert!(tail.len() <= SYSTEM_FOLDERS.len() + 3 * 2);
@@ -235,6 +236,7 @@ impl Places {
             engine_roots: engine_roots(&hooks, data_root.as_deref()),
             projects,
             last_good,
+            read_from: Some(engine_root.map(Path::to_path_buf)),
             ..Self::engine(
                 engine_root,
                 app.as_deref(),
@@ -278,6 +280,7 @@ impl Places {
         folders.extend(probed);
         let set_aside = self.refused_setup;
         let carried = self.refused_temp;
+        let read_from = self.read_from;
         let mut places = Self::kept(
             folders,
             last,
@@ -287,12 +290,23 @@ impl Places {
             (self.projects, self.last_good),
             self.seed,
         );
+        places.read_from = read_from;
         for folder in set_aside {
             if !places.refused_setup.contains(&folder) && places.refused_setup.len() < PLACES_MAX {
                 places.refused_setup.push(folder);
             }
         }
         places.set_aside_temp(carried.into_iter().chain(temp))
+    }
+
+    /// These places as they stand now. Places built from this process's environment are
+    /// built again, so a project added, moved or removed since counts; any other places are
+    /// answered unchanged. Output: the places.
+    pub fn current(&self) -> Places {
+        match &self.read_from {
+            Some(root) => Self::at_roots(root.as_deref(), None, self.seed.clone()),
+            None => self.clone(),
+        }
     }
 
     /// The folders looked in, in order. Output: the folders.

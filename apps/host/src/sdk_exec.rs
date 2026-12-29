@@ -562,9 +562,10 @@ pub(crate) fn resolve_program(
     name: &str,
     places: &Places,
 ) -> Result<finding::Resolved, finding::Missing> {
+    let places = places.current();
     let mut answer: Option<finding::Missing> = None;
     for file in program_names(name, cfg!(windows)) {
-        match finding::resolve(&file, places) {
+        match finding::resolve(&file, &places) {
             Ok(found) => return Ok(found),
             Err(missing) => {
                 let replaces = answer.as_ref().is_none_or(|kept| {
