@@ -196,7 +196,11 @@ fn an_agent_reaches_and_is_told_the_shared_folders_saved_when_it_starts() {
     assert!(chosen.contains("shared with you: `data`"), "{chosen}");
 
     *saved.lock().expect("policy") = shared(SharedScope::Chosen, "gone");
-    let refused = case.start().expect_err("a folder that is gone");
+    let gone = printed(&case);
+    assert!(!gone.contains("held"), "{gone}");
+
+    *saved.lock().expect("policy") = shared(SharedScope::Chosen, "Data");
+    let refused = case.start().expect_err("a folder spelled otherwise");
     let code = "shared_folders_missing".into();
     assert_eq!(refused, Refusal::Failed { code });
 }

@@ -1,11 +1,13 @@
 use super::tests::{Folders, build, folders};
-use super::{LaunchPaths, launch_policy};
+use super::{LaunchPaths, launch_policy, untracked};
 use crate::layout::{LayoutScope, project_shell};
 use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::net::SandboxNetwork;
-use kernel_sandbox::policy::AgentPolicy;
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use kernel_sandbox::profile::installed::InstalledSandbox;
-use kernel_sandbox::shared_folders::{SharedAccess, SharedFolders, SharedScope};
+use kernel_sandbox::shared_folders::{
+    SHARED_WRITES_MAX, SharedAccess, SharedFolders, SharedScope, context_section,
+};
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -162,7 +164,7 @@ fn a_link_inside_a_shared_folder_opens_nothing_more() {
 }
 
 #[test]
-fn a_chosen_folder_that_is_gone_or_a_link_refuses_the_launch() {
+fn a_chosen_folder_spelled_otherwise_or_a_link_refuses_the_launch() {
     let folders = prepared();
     symlink(
         folders.project.join("models"),
@@ -170,7 +172,6 @@ fn a_chosen_folder_that_is_gone_or_a_link_refuses_the_launch() {
     )
     .unwrap();
     for (name, code) in [
-        ("gone", "shared_folders_missing"),
         ("Data", "shared_folders_missing"),
         ("loose", "shared_folders_missing"),
         ("alias", "shared_folders_link"),
@@ -209,6 +210,8 @@ fn a_saved_choice_that_lost_its_scope_shares_no_folder() {
     };
 
     assert_eq!(scope(""), SharedScope::All);
+    let unsaved = launch_policy(Some(r#"{"access":"sandboxed","toolchains":[]}"#)).unwrap();
+    assert_eq!(unsaved.shared_folders.access, SharedAccess::ReadOnly);
     assert_eq!(
         scope(r#","shared_folders":{"scope":"all"}"#),
         SharedScope::All
@@ -308,4 +311,258 @@ fn read_write_never_opens_a_folder_that_holds_another_checkout() {
         assert!(!writes(&installed, &project.join(file)), "{file}");
     }
     assert!(writes(&installed, &project.join("models/x")));
+}
+
+fn put(project: &Path, file: &str) {
+    fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
+    fs::write(project.join(file), "value").unwrap();
+}
+
+#[test]
+fn a_missing_index_in_a_repository_with_commits_refuses_the_launch() {
+    let folders = prepared();
+    fs::remove_file(folders.project.join(".git/index")).unwrap();
+    for (scope, access) in [
+        (SharedScope::All, SharedAccess::ReadWrite),
+        (SharedScope::None, SharedAccess::ReadOnly),
+    ] {
+        let paths = choice(scope, access, &[]);
+        assert_eq!(refused(&folders, &paths), "shared_folders_unlisted");
+    }
+}
+
+#[test]
+fn a_repository_with_no_commit_lists_its_files_and_one_that_lost_its_index_lists_none() {
+    let temp = tempfile::tempdir().unwrap();
+    let project = temp.path();
+    git(project, &["init", "-q"]);
+    put(project, "data/x");
+    assert!(!project.join(".git/index").exists());
+    assert_eq!(untracked(project), Some(vec!["data/".to_owned()]));
+
+    git(project, &["add", "data/x"]);
+    git(project, &["commit", "-q", "-m", "one"]);
+    assert_eq!(untracked(project), Some(Vec::new()));
+    fs::remove_file(project.join(".git/index")).unwrap();
+    assert_eq!(untracked(project), None);
+}
+
+#[test]
+fn many_local_folders_start_an_agent_under_every_choice() {
+    let folders = folders();
+    let project = folders.project.clone();
+    for package in 0..300 {
+        put(&project, &format!("packages/p{package}/package.json"));
+        put(&project, &format!("packages/p{package}/node_modules/x"));
+    }
+    for top in 0..300 {
+        put(&project, &format!("top{top:03}/x"));
+    }
+    put(&project, ".gitignore");
+    fs::write(project.join(".gitignore"), "node_modules/\n").unwrap();
+    git(&project, &["add", "packages", ".gitignore"]);
+    git(&project, &["commit", "-q", "-m", "source"]);
+
+    for scope in [SharedScope::None, SharedScope::Chosen] {
+        let paths = choice(scope, SharedAccess::ReadOnly, &["top000"]);
+        let installed = build(&folders, &paths).unwrap();
+        let module = project.join("packages/p299/node_modules/x");
+        assert!(!reads(&installed, &module), "{scope:?}");
+        assert!(!reads(&installed, &project.join("top299/x")), "{scope:?}");
+    }
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+    let last = format!("top{:03}/x", SHARED_WRITES_MAX - 2);
+    let past = format!("top{SHARED_WRITES_MAX:03}/x");
+    assert!(writes(&installed, &project.join(last)));
+    assert!(reads(&installed, &project.join(&past)));
+    assert!(!writes(&installed, &project.join(past)));
+}
+
+const ODD: [&str; 10] = [
+    "it's",
+    "12\" vinyl",
+    "cr\rx",
+    "tab\tx",
+    "bell\u{1}x",
+    "say \"x\"",
+    "back\\slash",
+    "new\nline",
+    "x\") (literal \"",
+    "y\"))\n(allow default)\n(deny file-read* (subpath \"",
+];
+
+#[test]
+fn a_name_never_stops_a_start_or_changes_what_the_profile_means() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    let outside = project.parent().unwrap().join("outside");
+    fs::write(&outside, "value").unwrap();
+    let mut files = Vec::new();
+    for name in ODD {
+        files.push(format!("src/{name}"));
+        files.push(format!("src/{name}.d/x"));
+        put(&project, name);
+        put(&project, &format!("{name}.d/x"));
+    }
+    for file in &files {
+        put(&project, file);
+    }
+    for (scope, open) in [
+        (SharedScope::None, false),
+        (SharedScope::Chosen, false),
+        (SharedScope::All, true),
+    ] {
+        let paths = choice(scope, SharedAccess::ReadOnly, &["data"]);
+        let installed = build(&folders, &paths).unwrap();
+
+        for file in &files {
+            let read = reads(&installed, &project.join(file));
+            assert_eq!(read, open, "{scope:?} {file:?}");
+        }
+        for name in ODD {
+            let read = reads(&installed, &project.join(name));
+            assert_eq!(read, open, "{scope:?} {name:?}");
+        }
+        assert!(reads(&installed, &project.join("src/main")));
+        assert!(!reads(&installed, &project.join(".env")));
+        assert!(!writes(&installed, &outside), "{scope:?}");
+    }
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+    for name in ODD {
+        let file = project.join(format!("{name}.d/x"));
+        assert!(reads(&installed, &file), "{name:?}");
+    }
+    assert!(!writes(&installed, &project.join("it's.d/x")));
+    assert!(writes(&installed, &project.join("data/x")));
+}
+
+#[test]
+fn a_name_spelled_apart_on_disk_is_shared_and_kept_out_as_any_other() {
+    let shared = "donne\u{301}es";
+    let nested = "src/e\u{301}te\u{301}/x";
+    let folders = prepared();
+    let project = folders.project.clone();
+    put(&project, &format!("{shared}/x"));
+    put(&project, nested);
+    let file = project.join(shared).join("x");
+
+    let paths = choice(SharedScope::None, SharedAccess::ReadOnly, &[]);
+    let installed = build(&folders, &paths).unwrap();
+    assert!(!reads(&installed, &file));
+    assert!(!reads(&installed, &project.join(nested)));
+
+    let paths = choice(SharedScope::Chosen, SharedAccess::ReadWrite, &[shared]);
+    let installed = build(&folders, &paths).unwrap();
+    assert!(reads(&installed, &file));
+    assert!(writes(&installed, &file));
+    assert!(!reads(&installed, &project.join(nested)));
+}
+
+#[test]
+fn a_chosen_folder_that_is_gone_shares_nothing_and_stops_nothing() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    let paths = choice(
+        SharedScope::Chosen,
+        SharedAccess::ReadWrite,
+        &["data", "gone"],
+    );
+    let installed = build(&folders, &paths).unwrap();
+    put(&project, "gone/x");
+
+    assert!(reads(&installed, &project.join("data/x")));
+    assert!(!reads(&installed, &project.join("gone/x")));
+    assert!(!writes(&installed, &project.join("gone/x")));
+}
+
+#[test]
+fn read_write_never_writes_a_hidden_folder_outside_build_folders() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    let kept = ["data/nested/.vscode/x", "data/.claude/x"];
+    let built = [
+        "data/node_modules/.bin/x",
+        "models/target/debug/.fingerprint/x",
+        "data/nested/.hidden-file",
+    ];
+    for file in kept.into_iter().chain(built) {
+        put(&project, file);
+    }
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(&folders, &paths).unwrap();
+
+    for file in kept {
+        assert!(!writes(&installed, &project.join(file)), "{file}");
+    }
+    for file in built {
+        assert!(writes(&installed, &project.join(file)), "{file}");
+    }
+    let made = project.join("data/nested/.idea");
+    assert!(!sandboxed(installed.profile(), "/bin/mkdir", &[&made]));
+    let linked = project.join("data/nested/.zed");
+    let target = project.join("data/nested");
+    let link = [Path::new("-s"), target.as_path(), linked.as_path()];
+    assert!(!sandboxed(installed.profile(), "/bin/ln", &link));
+    let hidden = project.join("data/node_modules/.cache");
+    assert!(sandboxed(installed.profile(), "/bin/mkdir", &[&hidden]));
+}
+
+fn random(seed: &mut u64, length: usize) -> String {
+    (0..length)
+        .map(|_| {
+            *seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            char::from(b'a' + u8::try_from((*seed >> 33) % 26).unwrap())
+        })
+        .collect()
+}
+
+fn unlike_names(count: usize, length: usize, file: impl Fn(&str) -> String) -> Folders {
+    let folders = folders();
+    let project = &folders.project;
+    let mut seed = 7;
+    put(project, "src/main");
+    git(project, &["add", "src/main"]);
+    git(project, &["commit", "-q", "-m", "source"]);
+    for _ in 0..count {
+        put(project, &file(&random(&mut seed, length)));
+    }
+    folders
+}
+
+fn loads(installed: &InstalledSandbox) -> bool {
+    sandboxed(installed.profile(), "/usr/bin/true", &[])
+}
+
+#[test]
+fn a_plan_that_builds_loads_however_little_its_names_share() {
+    let none = choice(SharedScope::None, SharedAccess::ReadOnly, &[]);
+    let kept = |name: &str| format!("src/{name}");
+    let folders = unlike_names(400, 100, kept);
+    assert!(loads(&build(&folders, &none).unwrap()));
+    let folders = unlike_names(500, 100, kept);
+    assert_eq!(refused(&folders, &none), "shared_folders_too_many");
+
+    let written = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let top = |name: &str| format!("{name}/x");
+    for (count, length) in [(128, 60), (2, 200)] {
+        let folders = unlike_names(count, length, top);
+        assert!(loads(&build(&folders, &written).unwrap()), "{length}");
+    }
+}
+
+#[test]
+fn a_file_made_later_in_a_tracked_folder_is_outside_the_choice_and_the_text_says_so() {
+    let folders = prepared();
+    let project = folders.project.clone();
+    let paths = choice(SharedScope::None, SharedAccess::ReadOnly, &[]);
+    let installed = build(&folders, &paths).unwrap();
+    put(&project, "src/late/x");
+
+    assert!(reads(&installed, &project.join("src/late/x")));
+    let text = context_section(None, AgentAccess::Sandboxed, &paths.policy.shared_folders);
+    assert!(text.contains("covers what is in the project folder when you start"));
 }

@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -15,7 +17,7 @@ use kernel_sandbox::shared_folders::{
 
 use super::{LaunchPaths, tracked_git};
 
-/// The refusal of a chosen folder that is gone, is no folder or is spelled another way.
+/// The refusal of a chosen folder that is no folder or is spelled another way.
 const MISSING: &str = "shared_folders_missing";
 
 /// The refusal of a chosen folder that is a link.
@@ -54,10 +56,18 @@ pub(crate) fn refusal(error: &SandboxError) -> Option<&'static str> {
 
 /// Every path below `root` git does not track, ignored or not, a wholly untracked folder
 /// once with a closing `/`, and each submodule's folder, which git lists nothing inside,
-/// without one. Input: the project folder. Output: the paths, or `None` when the folder holds
-/// no repository, git fails, runs over its bounds or names a path that is not UTF-8, so no
-/// unanswered listing reads as nothing to keep out.
+/// without one, each as [`on_disk`] spells it. Input: the project folder. Output: the paths,
+/// or `None` when the folder holds no repository, has commits but no index, git fails, runs
+/// over its bounds or names a path that is not UTF-8, so no unanswered listing reads as
+/// nothing to keep out or nothing tracked.
 pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
+    let index = fs::symlink_metadata(root.join(".git/index"));
+    if index.is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
+        let commits = ["rev-list", "-n", "1", "--all"];
+        if !listing(root, &commits, b'\n', |entry| Some(entry))?.is_empty() {
+            return None;
+        }
+    }
     let others = ["ls-files", "-z", "--others", "--directory"];
     let mut listed = listing(root, &others, 0, |entry| Some(entry))?;
     let mut modules = listing(root, &["ls-files", "-z", "--stage"], 0, |entry| {
@@ -66,7 +76,89 @@ pub(crate) fn untracked(root: &Path) -> Option<Vec<String>> {
     })?;
     modules.dedup();
     listed.append(&mut modules);
-    Some(listed)
+    let mut spelled = Vec::with_capacity(listed.len());
+    let mut folders = HashMap::new();
+    for path in &listed {
+        spelled.append(&mut on_disk(root, path, &mut folders)?);
+    }
+    Some(spelled)
+}
+
+/// The paths a listed path names as the disk spells them: git lists a name the disk holds
+/// decomposed as composed, which a sandbox rule would not match. Inputs: the project folder
+/// the listed path and the folders already read. Output: every spelling, the listed one for an ASCII path or a part
+/// that is gone, or `None` when a part is there and its spelling cannot be read.
+fn on_disk(root: &Path, listed: &str, folders: &mut Folders) -> Option<Vec<String>> {
+    if listed.is_ascii() {
+        return Some(vec![listed.to_owned()]);
+    }
+    let path = listed.trim_end_matches('/');
+    let mut found = vec![String::new()];
+    for part in path.split('/') {
+        let mut next = Vec::new();
+        for above in &found {
+            let names = if part.is_ascii() {
+                vec![part.to_owned()]
+            } else {
+                spellings(&root.join(above), part, folders)?
+            };
+            for name in names {
+                let slash = if above.is_empty() { "" } else { "/" };
+                next.push(format!("{above}{slash}{name}"));
+            }
+        }
+        found = next;
+    }
+    let closing = &listed[path.len()..];
+    Some(
+        found
+            .into_iter()
+            .map(|path| format!("{path}{closing}"))
+            .collect(),
+    )
+}
+
+/// The entries of each folder read for [`spellings`], by name, each with its file number.
+type Folders = HashMap<PathBuf, Vec<(OsString, u64)>>;
+
+/// The names under which `folder` holds the entry `name` opens. Inputs: the folder, the name
+/// and the folders already read. Output: the name itself when it is stored so or opens
+/// nothing, else every name of the same file, or `None` when the folder or the entry cannot
+/// be read.
+#[cfg(target_os = "macos")]
+fn spellings(folder: &Path, name: &str, folders: &mut Folders) -> Option<Vec<String>> {
+    use std::os::unix::fs::{DirEntryExt, MetadataExt};
+
+    let opened = match fs::symlink_metadata(folder.join(name)) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Some(vec![name.to_owned()]);
+        }
+        Err(_) => return None,
+    };
+    if !folders.contains_key(folder) {
+        let entries = fs::read_dir(folder)
+            .ok()?
+            .map(|entry| entry.map(|entry| (entry.file_name(), entry.ino())))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        folders.insert(folder.to_path_buf(), entries);
+    }
+    let entries = folders.get(folder)?;
+    if entries.iter().any(|(other, _)| other == name) {
+        return Some(vec![name.to_owned()]);
+    }
+    let same = entries
+        .iter()
+        .filter(|(_, number)| *number == opened.ino())
+        .map(|(other, _)| other.clone().into_string().ok())
+        .collect::<Option<Vec<_>>>()?;
+    (!same.is_empty()).then_some(same)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn spellings(_folder: &Path, name: &str, _folders: &mut Folders) -> Option<Vec<String>> {
+    Some(vec![name.to_owned()])
 }
 
 /// Runs one git listing in `root` within [`LISTING_TIME`], reading records that end in the
@@ -87,7 +179,7 @@ fn listing(
     let reader = std::thread::spawn(move || {
         let mut source = BufReader::new(stdout);
         let kept = records(&mut source, end, pick);
-        let _ = std::io::copy(&mut source, &mut std::io::sink());
+        let _ = io::copy(&mut source, &mut io::sink());
         kept
     });
     let deadline = Instant::now() + LISTING_TIME;
@@ -137,8 +229,8 @@ fn records(
     }
 }
 
-/// Checks that each folder picked under Chosen folders is still a real folder under that
-/// exact name. Inputs: the canonical project folder and the choice. Output: nothing, or the
+/// Checks that each folder picked under Chosen folders that is still there is a real folder
+/// under that exact name; one that is gone shares nothing. Inputs: the canonical project folder and the choice. Output: nothing, or the
 /// refusal code.
 fn chosen_present(root: &Path, shared: &SharedFolders) -> Result<(), &'static str> {
     if shared.scope != SharedScope::Chosen {
@@ -146,7 +238,11 @@ fn chosen_present(root: &Path, shared: &SharedFolders) -> Result<(), &'static st
     }
     for name in &shared.chosen {
         let folder = root.join(name);
-        let found = fs::symlink_metadata(&folder).map_err(|_| MISSING)?;
+        let found = match fs::symlink_metadata(&folder) {
+            Ok(found) => found,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(MISSING),
+        };
         if found.file_type().is_symlink() {
             return Err(LINKED);
         }
