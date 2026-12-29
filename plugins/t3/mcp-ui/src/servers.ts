@@ -2,6 +2,9 @@ import { actionable, button, clean, el, heading, icon, row, stack, text } from "
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Server } from "../../../../crates/sdk/ts/src/generated/mcp.ts";
 
+/** A value cleaned in pieces, so a card never cuts what the owner approves. */
+const whole = (value: string): string => (value.match(/.{1,200}/gsu) ?? []).map((part) => clean(part)).join("");
+
 function facts(server: Server, here: string | null): Tree {
   const runs = server.runs ?? [];
   const what: readonly (readonly [string, string])[] = server.url !== null ? [["Address", server.url]]
@@ -9,7 +12,7 @@ function facts(server: Server, here: string | null): Tree {
   const place = server.project === null ? "Every project" : here === null ? "One project" : "This project";
   return el({
     kind: "kv",
-    rows: [...what, ["For", place] as const].map(([key, value]) => ({ key, value: clean(value), tone: "normal" as const })),
+    rows: [...what, ["For", place] as const].map(([key, value]) => ({ key, value: whole(value), tone: "normal" as const })),
   });
 }
 

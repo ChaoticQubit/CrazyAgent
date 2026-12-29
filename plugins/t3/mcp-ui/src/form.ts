@@ -4,8 +4,9 @@ import type { Draft, Server } from "../../../../crates/sdk/ts/src/generated/mcp.
 
 export type Kind = "command" | "url";
 
-/** The open form: a new server, or one being changed, and which type it shows. */
-export type Form = { readonly server: Server | null; readonly kind: Kind };
+/** The open form: a new server, or one being changed, which type it shows and what the owner
+ * has typed in the fields of either type. */
+export type Form = { readonly server: Server | null; readonly kind: Kind; readonly typed: Readonly<Record<string, string>> };
 
 const KINDS = [{ value: "command", label: "Command on this computer" }, { value: "url", label: "URL" }];
 
@@ -22,19 +23,19 @@ export function drafted(inputs: Readonly<Record<string, string>>): Draft {
 
 /** The form of a new or a changed server. Inputs: the form and what to say under its button.
  * Output: its tree. */
-export function formTree({ server, kind }: Form, said: readonly Tree[]): Tree {
+export function formTree({ server, kind, typed: kept }: Form, said: readonly Tree[]): Tree {
   const runs = server?.runs ?? [];
   const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
-  const typed = kind === "url"
-    ? [field("url", "URL", server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
+  const fields = kind === "url"
+    ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access. On Windows, only with Full access.", "muted")]
     : [
-      field("command", "Command", runs[0] ?? ""),
+      field("command", "Command", kept["command"] ?? runs[0] ?? ""),
       text("The full path, such as /opt/homebrew/bin/npx. A program in your home folder starts only where the project lets agents read that folder.", "muted"),
-      field("args", "Arguments", runs.slice(1).join("\n"), true),
+      field("args", "Arguments", kept["args"] ?? runs.slice(1).join("\n"), true),
       text("One per line. Agents run it exactly as written, inside their sandbox, or with your own permissions in a project with Full access.", "muted"),
     ];
   const name = server !== null ? []
-    : [field("name", "Name", ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
+    : [field("name", "Name", kept["name"] ?? ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
   return el(
     { kind: "card" },
     stack(
@@ -42,8 +43,8 @@ export function formTree({ server, kind }: Form, said: readonly Tree[]): Tree {
       el(
         { kind: "form", id: "server", label: server === null ? "Add server" : "Save", submit: { id: "save", inputs: ids } },
         ...name,
-        el({ kind: "segmented", id: "kind", label: "Type", choices: KINDS, selected: kind === "url" ? 1 : 0, change: { id: "kind", inputs: ["kind"] } }),
-        ...typed,
+        el({ kind: "segmented", id: "kind", label: "Type", choices: KINDS, selected: kind === "url" ? 1 : 0, change: { id: "kind", inputs: ids } }),
+        ...fields,
       ),
       ...said,
       text(server === null ? "It waits for your approval before agents get it." : "A change means you approve it again.", "muted"),

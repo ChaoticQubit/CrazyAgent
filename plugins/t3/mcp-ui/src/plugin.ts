@@ -102,12 +102,13 @@ export async function act(host: Host, press: { readonly id: string; readonly inp
   const inputs = press.inputs ?? {};
   const [verb, first = "", second = ""] = press.id.split(":");
   problem = "";
-  if (verb === "add") form = { server: null, kind: "command" };
+  if (verb === "add") form = { server: null, kind: "command", typed: {} };
   if (verb === "cancel") form = null;
-  if (verb === "kind" && form !== null) form = { server: form.server, kind: inputs["kind"] === "url" ? "url" : "command" };
+  if ((verb === "kind" || verb === "save") && form !== null) form = { ...form, typed: { ...form.typed, ...inputs } };
+  if (verb === "kind" && form !== null) form = { ...form, kind: inputs["kind"] === "url" ? "url" : "command" };
   if (verb === "edit") {
     const server = await found(host, first);
-    form = server === undefined ? null : { server, kind: server.url === null ? "command" : "url" };
+    form = server === undefined ? null : { server, kind: server.url === null ? "command" : "url", typed: {} };
   }
   if (verb === "save" && form !== null) await saving(host, form, inputs);
   if (verb === "approve") await approving(host, first, second);
