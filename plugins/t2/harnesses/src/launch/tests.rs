@@ -31,7 +31,7 @@ fn claude() -> Launch<'static> {
         harness: harness("claude-code").unwrap(),
         start: vec!["/opt/claude/bin/claude".to_owned()],
         working_dir: "/w/repo".to_owned(),
-        trust_folders: vec!["/w/repo".to_owned()],
+        trust: Trust::Untrusted(vec!["/w/repo".to_owned()]),
         agent_home: HOME.to_owned(),
         owner_home: OWNER.to_owned(),
         data_root_244: ROOT_244.to_owned(),
@@ -116,7 +116,7 @@ fn with_each_field(value: &str) -> Vec<Launch<'static>> {
             ..claude()
         },
         Launch {
-            trust_folders: vec![text.clone()],
+            trust: Trust::Untrusted(vec![text.clone()]),
             ..codex()
         },
         Launch {
@@ -297,7 +297,7 @@ fn each_harness_builds_its_exact_words_with_tools_on_and_off() {
     assert_eq!(build(&keyed_off).unwrap().argv, want);
 
     let endpoint_on = Launch {
-        trust_folders: vec!["/w/repo/a \"b\"".to_owned(), "/w/repo".to_owned()],
+        trust: Trust::Untrusted(vec!["/w/repo/a \"b\"".to_owned(), "/w/repo".to_owned()]),
         account: Account::Endpoint {
             base_url: "https://relay.example/v1".to_owned(),
             key_file: Some(KEY.to_owned()),
@@ -335,7 +335,7 @@ fn each_harness_builds_its_exact_words_with_tools_on_and_off() {
     assert_eq!(build(&endpoint_on).unwrap().argv, want);
 
     let windows = Launch {
-        trust_folders: vec!["C:\\w\\repo".to_owned()],
+        trust: Trust::Untrusted(vec!["C:\\w\\repo".to_owned()]),
         tools: false,
         model: None,
         ..codex()
@@ -749,9 +749,9 @@ fn a_launch_input_over_its_bound_is_refused() {
         assert_eq!(build(&launch).err(), Some(TOO_MANY));
     }
     let many = vec!["/w/repo".to_owned(); TRUST_FOLDERS_MAX + 1];
-    for trust_folders in [Vec::new(), many] {
+    for folders in [Vec::new(), many] {
         let launch = Launch {
-            trust_folders,
+            trust: Trust::Untrusted(folders),
             ..codex()
         };
         assert_eq!(build(&launch).err(), Some(TOO_MANY));
@@ -777,7 +777,7 @@ fn a_launch_input_over_its_bound_is_refused() {
                 ..claude()
             },
             Launch {
-                trust_folders: vec![path.to_owned()],
+                trust: Trust::Untrusted(vec![path.to_owned()]),
                 ..codex()
             },
         ] {
@@ -844,7 +844,7 @@ fn a_launch_input_over_its_bound_is_refused() {
 /// Input: the trust folders. Output: the setting word.
 fn projects(folders: &[&str]) -> String {
     let launch = Launch {
-        trust_folders: owned(folders),
+        trust: Trust::Untrusted(owned(folders)),
         tools: false,
         model: None,
         ..codex()
@@ -855,6 +855,31 @@ fn projects(folders: &[&str]) -> String {
         .into_iter()
         .find(|word| word.starts_with("projects="))
         .unwrap_or_else(|| panic!("no projects setting for {folders:?}"))
+}
+
+#[test]
+fn a_trusted_codex_launch_records_one_entry_for_its_working_folder() {
+    let launch = codex();
+    let working = format!("\"{}\"", launch.working_dir);
+    let untrusted = build(&launch).unwrap();
+    let trusted = build(&Launch {
+        trust: Trust::Working,
+        ..launch
+    })
+    .unwrap();
+    assert_eq!(trusted.vars, untrusted.vars);
+    let differing: Vec<(&String, &String)> = trusted
+        .argv
+        .iter()
+        .zip(&untrusted.argv)
+        .filter(|(one, other)| one != other)
+        .collect();
+    assert_eq!(trusted.argv.len(), untrusted.argv.len());
+    assert_eq!(differing.len(), 1, "{differing:?}");
+    assert_eq!(
+        differing[0].0,
+        &format!("projects={{{working}={{trust_level=\"trusted\"}}}}")
+    );
 }
 
 #[test]
@@ -898,7 +923,7 @@ fn a_path_reads_its_names_under_its_own_shape() {
     let name = "/w/repo/a\\.\\b";
     let unix = Launch {
         working_dir: name.to_owned(),
-        trust_folders: vec![name.to_owned()],
+        trust: Trust::Untrusted(vec![name.to_owned()]),
         ..codex()
     };
     assert!(build(&unix).is_ok());
@@ -909,7 +934,7 @@ fn a_path_reads_its_names_under_its_own_shape() {
 
     for path in ["C:\\w\\.\\repo", "C:/w/./repo", "C:\\w\\..\\repo"] {
         let launch = Launch {
-            trust_folders: vec![path.to_owned()],
+            trust: Trust::Untrusted(vec![path.to_owned()]),
             ..codex()
         };
         assert_eq!(build(&launch).err(), Some(PATH_INVALID), "{path}");

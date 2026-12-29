@@ -361,9 +361,10 @@ fn a_folder_missing_from_the_listing_opens_only_when_git_tracks_it_or_it_is_pick
     assert_eq!(open(SharedScope::Chosen, &["picked"]), ["picked", "src"]);
 }
 
-/// With no answer about what git tracks or where the repositories lead, nothing starts.
+/// With no answer about what git tracks, nothing starts; with none about where the
+/// repositories lead, nothing is written.
 #[test]
-fn a_launch_that_cannot_ask_what_is_tracked_or_led_to_is_refused_as_unlisted() {
+fn an_unknown_tracked_list_refuses_and_an_unfinished_search_writes_nothing() {
     fn unknown(_root: &Path) -> Option<Vec<String>> {
         None
     }
@@ -379,7 +380,7 @@ fn a_launch_that_cannot_ask_what_is_tracked_or_led_to_is_refused_as_unlisted() {
             access,
             ..SharedFolders::default()
         };
-        plan(hooks, &root, &shared).map(drop)
+        plan(hooks, &root, &shared).map(|made| (made.writes, made.held_read_only))
     };
     let hooks = crate::access::AccessHooks {
         untracked: local,
@@ -392,6 +393,6 @@ fn a_launch_that_cannot_ask_what_is_tracked_or_led_to_is_refused_as_unlisted() {
     assert_eq!(tracked, Err(UNLISTED));
     if cfg!(unix) {
         let led = asked(&hooks, SharedScope::All, SharedAccess::ReadWrite);
-        assert_eq!(led, Err(UNLISTED));
+        assert_eq!(led, Ok((Vec::new(), true)));
     }
 }

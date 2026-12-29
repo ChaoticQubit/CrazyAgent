@@ -98,6 +98,16 @@ impl LaunchPaths {
         &self.policy
     }
 
+    /// The folders the launch's agents are kept out of, as saved.
+    pub(crate) fn hidden_folders(&self) -> &[String] {
+        &self.hidden
+    }
+
+    /// The extra folders the launch's agents may read, as saved.
+    pub(crate) fn read_folders(&self) -> &[String] {
+        &self.reads
+    }
+
     /// Test helper: paths that carry one policy and no folder. Input: the policy.
     #[cfg(test)]
     pub(crate) fn under(policy: AgentPolicy) -> Self {

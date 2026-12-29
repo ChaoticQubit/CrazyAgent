@@ -125,7 +125,7 @@ test("heading and text draw their words as text with the tone class", () => {
 test("markup in a text stays text: the view holds the words and no html field", () => {
   const node = drawn({ kind: "text", text: "<img src=x onerror=1>", tone: "normal" });
   assert.equal(node.text, "<img src=x onerror=1>");
-  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "ns", "on", "style", "tag", "text", "value"]);
+  assert.deepEqual(Object.keys(node).sort(), ["arg", "attrs", "cls", "input", "key", "kids", "loose", "ns", "on", "style", "tag", "text", "value"]);
 });
 
 test("status_chip draws a badge with its tone and marks a working word", () => {
@@ -237,7 +237,7 @@ test("desktop_only draws the not-ready line with the feature's title", () => {
   ]);
 });
 
-test("keys are stable: the node index, plus its id or action id, and unique among siblings", () => {
+test("keys name a node by its id or by what is in it, never by its place, and differ among siblings", () => {
   const page = checked([
     { component: { kind: "stack", direction: "column", gap: 1 }, children: [1, 2, 3] },
     { component: { kind: "card", action: { id: "open:7", inputs: [] } } },
@@ -246,10 +246,19 @@ test("keys are stable: the node index, plus its id or action id, and unique amon
     { component: { kind: "list_row", action: null } },
   ]);
   const root = view(page);
-  assert.equal(root.key, "0");
-  assert.deepEqual(root.kids.map((kid) => kid.key), ["1:open:7", "2", "3"]);
-  assert.equal(root.kids[2].kids[0].key, "li:4");
+  const keys = root.kids.map((kid) => kid.key);
+  assert.equal(new Set(keys).size, 3);
+  assert.deepEqual(root.kids.map((kid) => kid.loose), [null, "text", "list"], "only an id is sure");
   assert.deepEqual(view(page), root);
+  const above = checked([
+    { component: { kind: "stack", direction: "column", gap: 1 }, children: [1, 2, 3, 4] },
+    { component: { kind: "status_chip", text: "new", tone: "normal" } },
+    { component: { kind: "card", action: { id: "open:7", inputs: [] } } },
+    { component: text() },
+    { component: { kind: "list", selectable: false }, children: [5] },
+    { component: { kind: "list_row", action: null } },
+  ]);
+  assert.deepEqual(view(above).kids.slice(1).map((kid) => kid.key), keys);
 });
 
 test("view is pure: a frozen checked page draws twice to equal trees and is not changed", () => {

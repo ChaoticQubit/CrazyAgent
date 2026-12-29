@@ -1,10 +1,9 @@
 use super::reach_tests::{choice, git, prepared, put, reads, repository, writes};
 use super::tests::{Folders, build};
 use super::tracked;
-use kernel_sandbox::error::SandboxError;
 use kernel_sandbox::shared_folders::{SharedAccess, SharedScope};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
 /// Which of `files` an agent under All and Read-write may change.
@@ -125,8 +124,131 @@ fn a_linked_worktree_outside_the_project_folder_counts_for_a_relative_hooks_path
     assert_eq!(written(&folders, &["tools/x", "data/x"]), [false, true]);
 }
 
+/// Builds under All and Read-write and tells whether any of `files` may be changed and
+/// whether the sandbox records that the choice was held read-only.
+fn held(folders: &Folders, files: &[&str]) -> (bool, bool) {
+    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
+    let installed = build(folders, &paths).unwrap();
+    for file in files {
+        assert!(reads(&installed, &folders.project.join(file)), "{file}");
+    }
+    let written = files
+        .iter()
+        .any(|file| writes(&installed, &folders.project.join(file)));
+    (written, installed.sandbox().shared_held_read_only())
+}
+
 #[test]
-fn a_repository_setting_git_cannot_read_refuses_read_write_as_unlisted() {
+fn a_junk_file_in_the_project_starts_the_agent_with_the_folders_read_only() {
+    let mode = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let dep = |project: &Path| project.join("node_modules/dep");
+    type Plant<'a> = &'a dyn Fn(&Path);
+    let junk: [(&str, Plant<'_>); 5] = [
+        ("a folder without read rights", &|project| {
+            fs::create_dir_all(project.join("src/shut")).unwrap();
+            mode(&project.join("src/shut"), 0o000);
+        }),
+        ("an empty .git file", &|project| {
+            put(&dep(project), ".git");
+            fs::write(dep(project).join(".git"), "").unwrap();
+        }),
+        ("a junk .git file", &|project| put(&dep(project), ".git")),
+        ("a config that does not parse", &|project| {
+            repository(&project.join("src/dep"), "code");
+            fs::write(project.join("src/dep/.git/config"), "[core\n").unwrap();
+        }),
+        ("another user's hooks path", &|project| {
+            git(project, &["config", "core.hooksPath", "~nobody/hooks"]);
+        }),
+    ];
+    for (name, plant) in junk {
+        let folders = local(&["data/x"]);
+        plant(&folders.project);
+        assert_eq!(held(&folders, &["data/x"]), (false, true), "{name}");
+        if folders.project.join("src/shut").exists() {
+            mode(&folders.project.join("src/shut"), 0o700);
+        }
+    }
+}
+
+#[test]
+fn a_command_git_runs_keeps_the_folder_it_names_read_only() {
+    for (key, value) in [
+        ("hook.x.command", "sh tools/x.sh"),
+        ("hook.x.command", "run --config=tools/x.sh"),
+        ("hook.x.command", "python3 -Itools"),
+        ("core.fsmonitor", "tools/x.sh"),
+    ] {
+        let folders = local(&["tools/x.sh"]);
+        git(&folders.project, &["config", key, value]);
+
+        let files = ["tools/x.sh", "data/x"];
+        assert_eq!(written(&folders, &files), [false, true], "{key} {value}");
+    }
+}
+
+#[test]
+fn a_switch_for_the_built_in_watcher_holds_nothing_back() {
+    for value in ["true", "FALSE"] {
+        let folders = local(&["data/x"]);
+        git(&folders.project, &["config", "core.fsmonitor", value]);
+
+        assert_eq!(held(&folders, &["data/x"]), (true, false), "{value}");
+    }
+}
+
+#[test]
+fn a_command_that_is_more_than_plain_words_writes_nothing() {
+    for value in ["cd tools && ./x.sh", "sh \"$HOME/x\"", "sh `which x`"] {
+        let folders = local(&["data/x"]);
+        git(&folders.project, &["config", "hook.x.command", value]);
+
+        assert_eq!(held(&folders, &["data/x"]), (false, true), "{value}");
+    }
+}
+
+#[test]
+fn a_hook_file_with_a_second_hard_link_writes_nothing() {
+    for hooks in [".git/hooks", "tracked/hooks"] {
+        let folders = local(&["data/x"]);
+        let project = &folders.project;
+        put(project, &format!("{hooks}/pre-commit"));
+        if hooks != ".git/hooks" {
+            git(project, &["config", "core.hooksPath", hooks]);
+            git(project, &["add", hooks]);
+        }
+        fs::hard_link(
+            project.join(hooks).join("pre-commit"),
+            project.join("data/again"),
+        )
+        .unwrap();
+
+        assert_eq!(held(&folders, &["data/x"]), (false, true), "{hooks}");
+    }
+}
+
+#[test]
+fn a_hooks_path_of_a_linked_worktree_outside_the_project_counts() {
+    let folders = local(&["tools/x"]);
+    let project = &folders.project;
+    git(project, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        project,
+        &["worktree", "add", "-q", "--detach", "../elsewhere"],
+    );
+    let tools = project.join("tools").display().to_string();
+    git(
+        &project.join("../elsewhere"),
+        &["config", "--worktree", "core.hooksPath", &tools],
+    );
+
+    assert_eq!(written(&folders, &["tools/x", "data/x"]), [false, true]);
+}
+
+#[test]
+fn a_repository_setting_git_cannot_read_leaves_every_shared_folder_read_only() {
     let folders = local(&["settings/x"]);
     let project = &folders.project;
     fs::write(project.join("settings/git"), "[core\n").unwrap();
@@ -137,11 +259,7 @@ fn a_repository_setting_git_cannot_read_refuses_read_write_as_unlisted() {
         &["config", "include.path", &include],
     );
 
-    let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
-    match build(&folders, &paths) {
-        Err(SandboxError::Invalid(code)) => assert_eq!(code, "shared_folders_unlisted"),
-        other => panic!("{:?}", other.map(drop)),
-    }
+    assert_eq!(held(&folders, &["data/x", "settings/x"]), (false, true));
 }
 
 #[test]
@@ -156,6 +274,7 @@ fn a_search_past_its_bounds_leaves_every_shared_folder_read_only() {
 
     let paths = choice(SharedScope::All, SharedAccess::ReadWrite, &[]);
     let installed = build(&folders, &paths).unwrap();
+    assert!(installed.sandbox().shared_held_read_only());
     for file in ["data/x", "models/x"] {
         let file = folders.project.join(file);
         assert!(reads(&installed, &file), "{}", file.display());

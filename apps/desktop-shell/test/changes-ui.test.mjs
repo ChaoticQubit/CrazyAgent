@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+import { recording, withClass } from "./frame-support.mjs";
+import { createMount } from "../frontend/mount.js";
 import { view } from "../frontend/view.js";
 
 const target = { kind: "project", id: "p1" };
@@ -256,26 +258,27 @@ test("newer changes are offered, and the diff being read stays until the owner t
   assert.ok(actions(shown).includes("accept:ag-1") && actions(shown).includes("discard:ag-1"));
 });
 
-/** Where the shell's view keeps the first diff: its key and those above it. */
-const keyed = (node, above = []) => {
-  const path = [...above, node.key];
-  if (node.cls.split(" ").includes("ui-diff")) return path.join("/");
-  return node.kids.map((kid) => keyed(kid, path)).find(Boolean);
-};
-
-test("the diff keeps its place in the view when newer changes come and when its agent stops", async () => {
+test("the diff keeps its element on the page when newer changes come and when its agent stops", async () => {
   let tree = "a".repeat(40);
   let state = "running";
   const plugin = await loadPlugin("changes-ui", fixtures({
     "agent_desk.list": () => ok({ items: [agent("ag-1", state)], more: false }),
     "agent_desk.diff": () => ok(part({ tree })),
   }));
-  const first = keyed(view(await draw(plugin)));
+  const doc = recording();
+  const root = doc.createElement("div");
+  doc.body.append(root);
+  const mount = createMount(doc, root, { act() {}, retry() {} });
+  const diff = async () => {
+    mount.update(view(await draw(plugin)));
+    return withClass(root, "ui-diff")[0];
+  };
+  const first = await diff();
   assert.ok(first);
   state = "stopped";
-  assert.equal(keyed(view(await draw(plugin))), first);
+  assert.ok(await diff() === first);
   tree = "b".repeat(40);
-  assert.equal(keyed(view(await draw(plugin))), first);
+  assert.ok(await diff() === first);
 });
 
 test("a part turned after the files changed is not taken", async () => {

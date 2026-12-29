@@ -164,10 +164,12 @@ fn claude_server(socket: &str) -> Value {
     })
 }
 
+/// The server's Codex lines. `-p` keeps a variable a project's settings add to the server
+/// from giving the shell a function or a startup file.
 fn codex_server(socket: &str) -> String {
     let text = super::briefed::toml_text;
     format!(
-        "command = \"/bin/sh\"\nargs = [\"-c\", {}, \"sh\", {}]\nenv_vars = [\"{TOKEN_ENV}\"]\nstartup_timeout_sec = {START_SECONDS}\ntool_timeout_sec = {CODEX_CALL_SECONDS}\n",
+        "command = \"/bin/sh\"\nargs = [\"-p\", \"-c\", {}, \"sh\", {}]\nenv_vars = [\"{TOKEN_ENV}\"]\nstartup_timeout_sec = {START_SECONDS}\ntool_timeout_sec = {CODEX_CALL_SECONDS}\n",
         text(BRIDGE),
         text(socket),
     )

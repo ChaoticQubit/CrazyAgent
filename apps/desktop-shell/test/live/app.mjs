@@ -31,10 +31,8 @@ try {
   await app.page(`location.hash = "#/settings/pools"; return null`);
   await app.shows("How every pool picks an account");
   assert.ok(!(await app.text()).includes(SAVED), "a fresh home has another order");
-  await until("the pick saved, pressed again while the page drops presses after a redraw", async () => {
-    await app.tap("Balanced");
-    return (await app.text()).includes("Every pool now defaults to it.");
-  });
+  await app.tap("Balanced");
+  await app.shows("Every pool now defaults to it.");
   await app.snapshot("saved");
   const served = app.host;
   await close(app);
