@@ -596,3 +596,110 @@ fn an_overview_full_in_every_tab_and_proposal_reads_whole() {
         assert_eq!(tab.proposal.as_deref(), Some(text.as_slice()));
     }
 }
+
+#[test]
+fn a_roadmap_check_is_wished_run_once_stored_and_goes_with_the_project() {
+    use crazyagent_plugin_projects as plugin;
+    use sdk::generated::projects::RoadmapItemStatus as Status;
+
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let write = |text: &str| {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_propose(host, &id, text.to_owned())
+        })
+        .unwrap();
+        let held = case
+            .call(READER, |host| projects::roadmap(host, id.clone()))
+            .unwrap();
+        case.call(READER, |host| {
+            projects::roadmap_accept(host, id.clone(), held.version, held.proposal_version)
+        })
+        .unwrap();
+    };
+    let read = || {
+        case.call(PLUGIN, |host| plugin::roadmap_status(host, id.clone()))
+            .unwrap()
+    };
+    let ask = || {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_status_refresh(host, id.clone())
+        })
+    };
+    let wanted = || case.call(PLUGIN, plugin::roadmap_statuses_wanted).unwrap();
+    let start = || {
+        case.call(PLUGIN, |host| plugin::roadmap_status_started(host, &id))
+            .unwrap()
+    };
+    let listed: String = (1..=70).map(|n| format!("- Item {n}\n")).collect();
+    write(&listed);
+    assert_eq!(start(), None, "nothing is wished for");
+    ask().unwrap();
+    assert!(read().stale && read().pages.is_empty());
+    assert_eq!(wanted(), std::slice::from_ref(&id));
+    let mut states = start().unwrap();
+    assert_eq!(states.len(), 70);
+    assert!(read().running && !read().stale && wanted().is_empty());
+    assert_eq!(start(), None, "one run at a time");
+    case.call(PLUGIN, |host| plugin::roadmap_status_landed(host, &id))
+        .unwrap();
+    assert!(wanted().is_empty(), "a landing waits for the run to end");
+    states[69].status = Status::Done;
+    states[69].evidence = "a".repeat(400);
+    let finish = |outcome: Result<(&[_], u64), &str>| {
+        case.call(PLUGIN, |host| {
+            plugin::roadmap_status_finish(host, &id, outcome)
+        })
+        .unwrap()
+    };
+    assert!(finish(Ok((&states, 7))));
+    assert!(!finish(Err("late")), "a second finish stores nothing");
+    assert_eq!(wanted(), std::slice::from_ref(&id));
+    let done = read();
+    assert_eq!(
+        done.pages
+            .iter()
+            .map(|page| page.items.len())
+            .collect::<Vec<_>>(),
+        [50, 20]
+    );
+    assert_eq!((done.checked_ms, done.running), (Some(7), false));
+    assert_eq!(done.pages[1].items[19].status, Status::Done);
+    assert_eq!(done.pages[1].items[19].evidence.len(), 300);
+    start().unwrap();
+    assert!(finish(Err("no reply")));
+    assert_eq!(read().problem.as_deref(), Some("no reply"));
+    assert_eq!(read().checked_ms, Some(7));
+    write("- Item 70\n- New\n");
+    let changed = read();
+    let shown: Vec<_> = changed.pages[0]
+        .items
+        .iter()
+        .map(|item| (item.text.as_str(), item.status))
+        .collect();
+    assert_eq!(shown, [("Item 70", Status::Done), ("New", Status::Pending)]);
+    ask().unwrap();
+    start().unwrap();
+    let off = RefreshSettings {
+        overview: RefreshWhen::AfterLanding,
+        apply: ApplyWhen::AlwaysAsk,
+        roadmap: RefreshWhen::Off,
+    };
+    case.call(READER, |host| projects::save_refresh(host, id.clone(), off))
+        .unwrap();
+    assert!(!read().running && !read().stale);
+    assert_eq!(ask(), Err(rejected("roadmap_status_off")));
+    assert!(!finish(Ok((&states, 9))), "off stores nothing");
+    case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
+        .unwrap();
+    let keys = case
+        .call(PLUGIN, |host| sdk::generated::storage::keys(host, None))
+        .unwrap()
+        .keys;
+    assert!(
+        !keys
+            .iter()
+            .any(|key| ["e/", "i/", "w/"].iter().any(|kept| key.starts_with(kept))),
+        "{keys:?}"
+    );
+}

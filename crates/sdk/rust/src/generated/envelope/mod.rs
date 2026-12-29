@@ -1203,6 +1203,22 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(projects::RoadmapRejectOutput::from),
             )
         }
+        "projects.roadmap_status" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::RoadmapStatusInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_status(p0)
+                    .map(projects::RoadmapStatusOutput::from),
+            )
+        }
+        "projects.roadmap_status_refresh" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::RoadmapStatusRefreshInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_status_refresh(p0)
+                    .map(projects::RoadmapStatusRefreshOutput::from),
+            )
+        }
         "projects.overview_refresh" => {
             let (p0,) =
                 crate::wire::call_input::<projects::OverviewRefreshInput>(input)?.into_parts();
@@ -1663,6 +1679,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.roadmap" => Some(&super::projects::ROADMAP),
         "projects.roadmap_accept" => Some(&super::projects::ROADMAP_ACCEPT),
         "projects.roadmap_reject" => Some(&super::projects::ROADMAP_REJECT),
+        "projects.roadmap_status" => Some(&super::projects::ROADMAP_STATUS),
+        "projects.roadmap_status_refresh" => Some(&super::projects::ROADMAP_STATUS_REFRESH),
         "projects.overview_refresh" => Some(&super::projects::OVERVIEW_REFRESH),
         "projects.overview" => Some(&super::projects::OVERVIEW),
         "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),

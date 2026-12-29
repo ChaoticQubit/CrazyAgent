@@ -1038,6 +1038,18 @@ pub trait Host {
     /// Calls projects.roadmap_reject (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_roadmap_reject(&self, project: alloc::string::String) -> Result<(), Refusal>;
 
+    /// Calls projects.roadmap_status (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<projects::RoadmapStatus, Refusal>;
+
+    /// Calls projects.roadmap_status_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_roadmap_status_refresh(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls projects.overview_refresh (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_overview_refresh(&self, project: alloc::string::String) -> Result<(), Refusal>;
 

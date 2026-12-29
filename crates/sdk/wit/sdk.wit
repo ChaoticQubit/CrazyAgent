@@ -1728,6 +1728,13 @@ interface projects-types {
     when-unedited,
   }
 
+  enum roadmap-item-status {
+    pending,
+    in-progress,
+    done,
+    tested,
+  }
+
   type home-pick = u64;
 
   record project-view {
@@ -1799,6 +1806,26 @@ interface projects-types {
     refresh: refresh-settings,
   }
 
+  record roadmap-item-state {
+    section: string,
+    text: string,
+    status: roadmap-item-status,
+    evidence: string,
+  }
+
+  record roadmap-item-page {
+    items: list<roadmap-item-state>,
+  }
+
+  record roadmap-status {
+    pages: list<roadmap-item-page>,
+    checked-ms: option<u64>,
+    running: bool,
+    stale: bool,
+    refresh: refresh-when,
+    problem: option<string>,
+  }
+
   record roadmap {
     text: list<u8>,
     version: u64,
@@ -1827,6 +1854,7 @@ interface projects {
     projects-home-moved,
     refresh-settings,
     roadmap as projects-roadmap,
+    roadmap-status as projects-roadmap-status,
     setup-fields,
   };
 
@@ -1861,6 +1889,10 @@ interface projects {
   ) -> result<u64, refusal>;
 
   roadmap-reject: func(project: string) -> result<_, refusal>;
+
+  roadmap-status: func(project: string) -> result<projects-roadmap-status, refusal>;
+
+  roadmap-status-refresh: func(project: string) -> result<_, refusal>;
 
   overview-refresh: func(project: string) -> result<_, refusal>;
 
