@@ -165,7 +165,7 @@ test("Account added offers a pool and puts the account in the picked one", async
   await press(plugin, ["add-open", "add-pick:claude", "signin-start"]);
   await draw(plugin);
   await plugin.act("add-pool-open");
-  await plugin.act("add-pool", { "add-pool-choice": "a" });
+  await plugin.act("add-pool", { "add-pool-choice": "p0" });
   assert.deepEqual(called(plugin, "model.save_pool")[0].pool.members, ["1"]);
   assert.ok((await shown(plugin)).includes("Added to Team."));
 });
