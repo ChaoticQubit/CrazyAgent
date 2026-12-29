@@ -15,6 +15,8 @@ use super::{
 use crate::layout::project_shell;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
 use kernel_sandbox::policy::AgentAccess;
+#[cfg(target_os = "macos")]
+use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
 
 use super::reach;
 
@@ -58,8 +60,13 @@ pub(crate) enum Action {
         rows: u16,
         cols: u16,
     },
-    /// Shows the terminal of an agent that already runs on one.
-    Attach { id: String, rows: u16, cols: u16 },
+    /// Shows the terminal of an agent of the named project that already runs on one.
+    Attach {
+        id: String,
+        project: String,
+        rows: u16,
+        cols: u16,
+    },
     /// Starts a new agent of a harness in a project as an interactive session.
     Session {
         project: String,
@@ -158,10 +165,31 @@ pub(super) fn shimmed(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// The words of a launch on macOS, where one under `sandbox-exec -f <profile>` starts its
+/// program through [`PANE_SHIM`], which forks the run's warden on the same terminal. Input:
+/// the command. Output: the words after its program.
+#[cfg(target_os = "macos")]
+fn warded(command: &Command) -> Vec<&OsStr> {
+    let mut words: Vec<&OsStr> = command.get_args().collect();
+    if command.get_program() == SANDBOX_EXEC && words.first().is_some_and(|word| *word == "-f") {
+        assert!(
+            words.len() > 2,
+            "a confined launch names a profile and a program"
+        );
+        words.splice(2..2, PANE_SHIM.iter().map(OsStr::new));
+    }
+    words
+}
+
+#[cfg(not(target_os = "macos"))]
+fn warded(command: &Command) -> Vec<&OsStr> {
+    command.get_args().collect()
+}
+
 /// The same launch started through the terminal shim. Input: the command.
 fn on_terminal(command: &Command) -> Command {
     let mut wrapped = shimmed(command.get_program());
-    wrapped.args(command.get_args()).env_clear();
+    wrapped.args(warded(command)).env_clear();
     for (name, value) in command.get_envs() {
         if let Some(value) = value {
             wrapped.env(name, value);
@@ -302,7 +330,12 @@ impl AgentCaps {
             } => self
                 .project_session(project, harness, size(rows, cols))
                 .inspect_err(|refusal| start_refused("project_session", refusal)),
-            Action::Attach { id, rows, cols } => self.attach(id, size(rows, cols)),
+            Action::Attach {
+                id,
+                project,
+                rows,
+                cols,
+            } => self.attach(id, &project, size(rows, cols)),
             Action::Session {
                 project,
                 harness,
@@ -345,7 +378,7 @@ impl AgentCaps {
             Action::Close { id } => {
                 let mut held = self.held();
                 if let Some(Shell { run, .. }) = held.shells.remove(&id) {
-                    let _ = self.runs.stop(run.0, run.1);
+                    self.end_run(run.0, run.1)?;
                 } else {
                     self.opened(&held, &id)?;
                     self.halt(&mut held, &id)?;
@@ -400,6 +433,9 @@ impl AgentCaps {
         }
         if record.state == State::Running {
             return Err(rejected("agents_already_running"));
+        }
+        if !super::session::has_folder(&record) {
+            return Err(rejected("agents_copy_missing"));
         }
         self.reopen(&mut held, &id, size)?;
         Ok(Answer::Opened(id))

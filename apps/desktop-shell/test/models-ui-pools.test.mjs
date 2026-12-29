@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
-const account = (id, label) => ({ id, provider: "openai_api", label, limited: false, signed_in: false });
+const account = (id, label) => ({ id, provider: "openai_api", label, limited: false, five_hour: null, weekly: null, signed_in: false });
 const pool = (id, name, members, more = {}) =>
   ({ id, name, members, projects: ["p1"], strategy: "balanced", fallback_allowed: true, ...more });
 const MAIN = pool("main", "Main\u202e", ["1", "2"]);
@@ -88,6 +88,8 @@ test("a pool is deleted only after yes", async () => {
   await plugin.act("delete-yes");
   assert.equal(last("model.remove_pool"), undefined);
   await plugin.act("delete:main");
+  const asked = (await plugin.render({ page: "pools" })).page;
+  assert.equal(asked.nodes.find((node) => node.component.kind === "dialog").component.close, "delete-no");
   await plugin.act("delete-no");
   await plugin.act("delete-yes");
   assert.equal(last("model.remove_pool"), undefined);

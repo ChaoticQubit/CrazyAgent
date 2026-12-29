@@ -1,0 +1,116 @@
+import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import { setReset } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import type { Account, WindowUse } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+
+const NEAR_LIMIT_PERCENT = 80;
+const WEEKDAY_REACH_MS = 6 * 86_400_000;
+const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
+const WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "short" });
+
+let editing: { readonly account: string; readonly window: string } | null = null;
+let notice: { readonly words: string; readonly tone: "success" | "danger" } | null = null;
+
+const pad = (value: number): string => String(value).padStart(2, "0");
+
+/** A time on the clock: alone for today, with the weekday under six days away, else with
+ * the date. Inputs: the time and now. Output: the words. */
+function atText(atMs: number, now: number): string {
+  const at = new Date(atMs);
+  const time = `${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  if (at.toDateString() === new Date(now).toDateString()) return time;
+  if (Math.abs(atMs - now) < WEEKDAY_REACH_MS) return `${WEEKDAY.format(at)} ${time}`;
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
+}
+
+/** What one window says. Inputs: its name, what was read of it, and now. Output: the line. */
+function windowLine(label: string, use: WindowUse | null, now: number): string {
+  if (use === null) return `${label}: not reported`;
+  const at = use.resets_at_ms === null ? null : atText(Number(use.resets_at_ms), now);
+  if (use.percent === null) return `${label}: not reported since the reset at ${at}`;
+  if (at === null) return `${label}: ${use.percent}% used when last read, reset time not reported`;
+  return `${label}: ${use.percent}% used, resets ${at}`;
+}
+
+function editor(account: string, window: string): Tree {
+  const field = `at-${account}-${window}`;
+  return row(
+    el({ kind: "field", id: field, label: "Resets at (YYYY-MM-DD HH:MM)", value: "", multiline: false }),
+    button("Save", `save:${account}:${window}`, [field], { look: "primary" }),
+    button("Use provider's time", `clear:${account}:${window}`),
+    button("Cancel", "cancel", [], { look: "quiet" }),
+  );
+}
+
+function windowRows(account: string, window: string, label: string, use: WindowUse | null, now: number): Tree {
+  const near = use !== null && use.percent !== null && use.percent >= NEAR_LIMIT_PERCENT;
+  const said = [
+    text(windowLine(label, use, now)),
+    ...(near ? [el({ kind: "status_chip", text: "Near limit", tone: "warning" })] : []),
+  ];
+  if (!actionable(account)) return row(...said);
+  if (editing?.account === account && editing.window === window) return stack(row(...said), editor(account, window));
+  const set = button("Set reset time", `edit:${account}:${window}`, [], { look: "quiet", icon: "clock" });
+  return row(...said, set);
+}
+
+function accountCard(account: Account, now: number): Tree {
+  const id = String(account.id);
+  const chips = [
+    ...(account.limited ? [el({ kind: "status_chip", text: "At a limit", tone: "warning" })] : []),
+    ...(account.signed_in ? [] : [el({ kind: "status_chip", text: "Not signed in", tone: "muted" })]),
+  ];
+  return el(
+    { kind: "card" },
+    row(heading(clean(account.label)), ...chips),
+    windowRows(id, "five_hour", "5-hour", account.five_hour, now),
+    windowRows(id, "weekly", "Weekly", account.weekly, now),
+  );
+}
+
+/** Each account's card: how much of each usage window is used, when it resets, and the
+ * owner's reset time. Inputs: the accounts and now. Output: the section. */
+export function limitsSection(all: readonly Account[], now: number): Tree[] {
+  return [
+    heading("Account limits"),
+    ...(notice === null ? [] : [el({ kind: "notice", text: notice.words, tone: notice.tone })]),
+    ...(all.length === 0 ? [text("No accounts yet.", "muted")] : all.map((account) => accountCard(account, now))),
+  ];
+}
+
+function typedTime(value: string, now: number): { readonly at: number } | { readonly why: string } {
+  const parts = RESET_TEXT.exec(value.trim());
+  if (parts === null) return { why: "Pick a date and time." };
+  const [year, month, day, hour, minute] = parts.slice(1).map(Number) as [number, number, number, number, number];
+  const at = new Date(year, month - 1, day, hour, minute);
+  if (at.getMonth() !== month - 1 || at.getDate() !== day || hour > 23 || minute > 59) {
+    return { why: "Pick a date and time." };
+  }
+  return at.getTime() > now ? { at: at.getTime() } : { why: "Pick a time in the future." };
+}
+
+async function store(host: Host, account: string, window: string, at: bigint | null): Promise<void> {
+  const saved = await setReset(host, BigInt(account), window, at);
+  if (!saved.ok) {
+    notice = { words: "Couldn't save the reset time.", tone: "danger" };
+    return;
+  }
+  editing = null;
+  notice = { words: at === null ? "Using the provider's reset time." : "Reset time saved.", tone: "success" };
+}
+
+/** One press on a limit card; any other press only drops the last notice. Inputs: the
+ * host, the action id and the typed inputs. */
+export async function limitsAct(host: Host, id: string, inputs: Readonly<Record<string, unknown>>): Promise<void> {
+  const [verb, account = "", window = ""] = id.split(":");
+  notice = null;
+  if (verb === "edit") editing = { account, window };
+  else if (verb === "cancel") editing = null;
+  else if (verb === "clear") await store(host, account, window, null);
+  else if (verb === "save") {
+    const typed = typedTime(String(inputs[`at-${account}-${window}`] ?? ""), Date.now());
+    if ("why" in typed) notice = { words: typed.why, tone: "danger" };
+    else await store(host, account, window, BigInt(typed.at));
+  }
+}

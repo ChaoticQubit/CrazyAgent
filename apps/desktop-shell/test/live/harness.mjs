@@ -15,7 +15,10 @@ const ROOT = resolve(HERE, "../../../..");
 const OWNER = userInfo().homedir;
 const STEP_MS = 30_000;
 const QUIET_READS = 7;
-export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8" });
+const CHANGES_SHOWN = 6;
+const CHANGE_CHARS = 160;
+const LIST_BYTES_MAX = 64 * 1024 * 1024;
+export const run = (program, args) => execFileSync(program, args, { cwd: ROOT, encoding: "utf8", maxBuffer: LIST_BYTES_MAX });
 run("cargo", ["build", "--locked", "-p", "crazyagent-host", "-p", "crazyagent-desktop-shell"]);
 export const built = join(JSON.parse(run("cargo", ["metadata", "--format-version=1", "--no-deps"])).target_directory, "debug");
 
@@ -31,13 +34,32 @@ export const until = (what, read) => waitUntil(what, read, Boolean, STEP_MS);
 export async function settled(app) {
   let last = null;
   let same = 0;
-  await until("the page to settle", async () => {
+  let reads = 0;
+  const changes = [];
+  const read = async () => {
+    reads += 1;
     const now = await app.page(`
     return JSON.stringify([innerWidth, innerHeight, document.documentElement.dataset.theme, document.body.innerHTML])`);
+    if (last !== null && now !== last) changes.push(changed(last, now));
     same = now === last ? same + 1 : 0;
     last = now;
     return same >= QUIET_READS;
+  };
+  await until("the page to settle", read).catch((error) => {
+    console.error(`the page changed ${changes.length} times in ${reads} reads, last:\n${changes.slice(-CHANGES_SHOWN).join("\n")}`);
+    throw error;
   });
+}
+
+/** The part of a page that differs between two reads, with a little before it. Inputs: the two
+ * reads. Output: one line naming the place, the old text and the new. */
+function changed(before, after) {
+  let start = 0;
+  while (start < before.length && before[start] === after[start]) start += 1;
+  let end = 0;
+  while (end < Math.min(before.length, after.length) - start && before.at(-1 - end) === after.at(-1 - end)) end += 1;
+  const cut = (text) => text.slice(start, text.length - end).slice(0, CHANGE_CHARS);
+  return `after ${before.slice(Math.max(0, start - CHANGE_CHARS), start)} | ${cut(before)} | ${cut(after)}`;
 }
 
 /** The one keychain of the throwaway home, so a typed key never reaches the owner's. */

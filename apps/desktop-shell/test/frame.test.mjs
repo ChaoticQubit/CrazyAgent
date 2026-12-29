@@ -247,7 +247,7 @@ test("S154: a storage that throws never breaks the route", () => {
 
 test("the frame names no markup writer and sets no style attribute", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const name of ["frame.js", "places.js", "route.js", "keys.js"]) {
+  for (const name of ["frame.js", "sections.js", "keep.js", "places.js", "route.js", "keys.js"]) {
     const text = readFileSync(new URL(name, FRONTEND), "utf8");
     for (const banned of ["innerHTML", "outerHTML", "insertAdjacentHTML", "setAttribute(\"style\"", "cssText", "document.write"]) {
       assert.ok(!text.includes(banned), `${name} uses ${banned}`);

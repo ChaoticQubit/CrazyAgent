@@ -1,6 +1,7 @@
 events "Follow your accounts and pools"
 
-type Account { id: u64, provider: text, label: text, limited: bool, signed_in: bool }
+type WindowUse { percent: option<u16>, resets_at_ms: option<u64> }
+type Account { id: u64, provider: text, label: text, limited: bool, signed_in: bool, five_hour: option<WindowUse>, weekly: option<WindowUse> }
 type AccountPage { items: list<Account>, more: bool }
 type Pick { account: u64, model: text }
 type Usage { account: u64, input_tokens: u64, output_tokens: u64, cents: u64 }

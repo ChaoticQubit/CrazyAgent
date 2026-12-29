@@ -846,9 +846,37 @@ fn a_terminal_run_is_its_childs_controlling_terminal_and_takes_a_new_size() {
     assert_eq!(runs.resize(owner, id, 24, SIZE_MAX + 1), Err(SIZE_INVALID));
     assert_eq!(runs.resize(Owner(2), id, 30, 90), Err(RUN_UNKNOWN));
     runs.resize(owner, id, 30, 90).expect("resized");
-    seen("resized");
     runs.write(owner, id, b"hello\r").expect("written");
     let all = seen("got hello");
+    assert!(all.contains("resized"), "{all:?}");
     assert!(all.contains("30 90"), "{all:?}");
     runs.stop(owner, id).expect("stopped");
+}
+
+/// A containment that never confirms.
+struct Unconfirming;
+
+impl Containment for Unconfirming {
+    fn end(self: Box<Self>) -> Result<(), &'static str> {
+        Err("still_running")
+    }
+}
+
+fn unconfirming(
+    command: &mut Command,
+) -> std::io::Result<(std::process::Child, Option<Box<dyn Containment>>)> {
+    let child = crate::spawn_gate::spawn(command)?;
+    Ok((child, Some(Box::new(Unconfirming))))
+}
+
+#[test]
+fn a_stop_of_a_run_not_confirmed_ended_is_refused() {
+    let runs = Runs::contained(unconfirming);
+    let owner = Owner(1);
+    let running = started(&runs, owner, "say");
+    assert_eq!(runs.stop(owner, running), Err(CLEANUP_UNCONFIRMED));
+    let ended = started(&runs, owner, "say");
+    drained(&runs, owner, ended);
+    assert_eq!(runs.stop(owner, ended), Err(CLEANUP_UNCONFIRMED));
+    assert_eq!(runs.stop(owner, ended), Err(RUN_UNKNOWN));
 }
