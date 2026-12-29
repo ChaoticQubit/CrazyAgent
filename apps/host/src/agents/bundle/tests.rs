@@ -2,12 +2,17 @@ use crate::agents::reach::Reach;
 use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::ports::{PROXY_PORTS, REMOTES_MAX};
+use kernel_security::secret::SecretString;
 use sdk::launch::{Bundle, FolderId, Hook, Key, Runs, Section, Server, Skill, ToolOff};
 
 use super::*;
 use crate::layout::HostLayout;
 #[cfg(unix)]
 use crate::sdk_folders::STORE;
+
+fn unsaved(_: &str, _: &str) -> Option<SecretString> {
+    None
+}
 
 fn command(name: &str) -> Server {
     Server {
@@ -55,7 +60,7 @@ fn mode(file: &std::path::Path) -> u32 {
 #[test]
 fn a_launch_without_an_ask_channel_still_gets_the_plugins_servers() {
     let home = tempfile::tempdir().expect("a folder");
-    let given = Servers::of(None, &[command("notes"), url("docs")]);
+    let given = Servers::of(None, &[command("notes"), url("docs")], false, unsaved);
 
     let mut claude = words(&["--mcp-config", "{\"mcpServers\":{}}", "--model", "m"]);
     given
@@ -97,7 +102,7 @@ fn a_launch_without_an_ask_channel_still_gets_the_plugins_servers() {
 #[test]
 fn a_launch_with_no_server_keeps_its_words_and_writes_nothing() {
     let home = tempfile::tempdir().expect("a folder");
-    let none = Servers::of(None, &[]);
+    let none = Servers::of(None, &[], false, unsaved);
     for codex in [false, true] {
         let mut kept = words(&[
             "--mcp-config",
@@ -117,7 +122,7 @@ fn a_launch_with_no_server_keeps_its_words_and_writes_nothing() {
 #[test]
 fn words_that_do_not_name_one_empty_list_are_refused() {
     let home = tempfile::tempdir().expect("a folder");
-    let given = Servers::of(None, &[command("notes")]);
+    let given = Servers::of(None, &[command("notes")], false, unsaved);
     for codex in [false, true] {
         let twice = [CLAUDE_NONE, CLAUDE_NONE, CODEX_NONE, CODEX_NONE].concat();
         for mut bad in [words(&[]), words(&["mcp_servers={}"]), words(&twice)] {
@@ -138,11 +143,11 @@ fn a_server_that_needs_a_key_is_left_out_and_the_list_holds_names_only() {
         }],
         ..command("vault")
     };
-    let given = Servers::of(None, &[command("notes"), keyed]);
+    let given = Servers::of(None, &[command("notes"), keyed], false, unsaved);
     let listed = given.listed(&Packs::default());
     assert_eq!(
         listed,
-        "\n## Given at launch\n\n- notes\n- vault: left out, its keys cannot be handed over yet\n"
+        "\n## Given at launch\n\n- notes\n- vault: left out, a key it needs is not saved\n"
     );
     let home = tempfile::tempdir().expect("a folder");
     let mut claude = words(&CLAUDE_NONE);
@@ -923,7 +928,7 @@ fn a_launch_that_gives_nothing_is_word_for_word_as_before() {
         let mut argv = launch.clone();
         packs.apply(codex, &home, &mut argv).expect("applied");
         assert_eq!(argv, launch);
-        assert_eq!(Servers::of(None, &[]).listed(&packs), "");
+        assert_eq!(Servers::of(None, &[], false, unsaved).listed(&packs), "");
     }
     assert_eq!(std::fs::read_dir(home).expect("read").count(), 0);
 }
@@ -935,7 +940,7 @@ fn a_tool_switched_off_reaches_both_harnesses_and_the_kept_text() {
         server: server.to_owned(),
         tool: tool.to_owned(),
     };
-    let given = Servers::of(None, &[command("notes")])
+    let given = Servers::of(None, &[command("notes")], false, unsaved)
         .switched(&[off("notes", "drop.all"), off("absent", "x")]);
     let mut claude = claude_launch();
     given
@@ -972,7 +977,7 @@ fn a_server_by_url_is_given_only_where_the_network_choice_reaches_it() {
         command("notes"),
     ];
     let named = |choice| {
-        let listed = Servers::of(None, &all)
+        let listed = Servers::of(None, &all, false, unsaved)
             .reached(choice)
             .listed(&Packs::default());
         ["web", "port", "local", "name", "notes"]
@@ -1023,7 +1028,7 @@ fn a_sandbox_is_opened_to_a_servers_port_on_this_computer_and_never_to_the_apps_
         proxy: None,
         direct: false,
     };
-    let listed = Servers::of(None, &all)
+    let listed = Servers::of(None, &all, false, unsaved)
         .reached(Some(AgentNetwork::Open))
         .opening(&mut reach)
         .listed(&Packs::default());
@@ -1063,7 +1068,7 @@ fn a_server_whose_program_is_gone_is_left_out_with_a_line() {
         *program = "/nowhere/at/all".to_owned();
     }
     assert_eq!(
-        Servers::of(None, &[gone]).listed(&Packs::default()),
+        Servers::of(None, &[gone], false, unsaved).listed(&Packs::default()),
         "\n## Given at launch\n\n- old: left out, its program is gone\n"
     );
 }
@@ -1189,7 +1194,7 @@ fn a_hook_runs_however_it_names_its_folder_when_the_agent_home_has_a_space() {
 #[test]
 fn claude_code_is_told_a_switched_off_tool_by_its_own_spelling() {
     let home = tempfile::tempdir().expect("a folder");
-    let given = Servers::of(None, &[command("notes")]).switched(&[ToolOff {
+    let given = Servers::of(None, &[command("notes")], false, unsaved).switched(&[ToolOff {
         server: "notes".to_owned(),
         tool: "drop\u{1f600}\u{e9}".to_owned(),
     }]);
@@ -1291,5 +1296,20 @@ fn the_page_refuses_exactly_the_ports_no_port_grant_may_take() {
             kernel_sandbox::grants::reserved_port(port),
             "{port}"
         );
+    }
+}
+
+#[test]
+fn claude_code_is_not_given_a_key_whose_value_it_would_fill_in() {
+    let mut keyed = command("vault");
+    keyed.secrets = vec![Key {
+        name: "TOKEN".to_owned(),
+        kept: Some("key-1".to_owned()),
+    }];
+    let value = |_: &str, _: &str| SecretString::new(b"ab${HOME}".to_vec()).ok();
+    let why = "vault: left out, a key of it holds text Claude Code would fill in";
+    for (codex, left_out) in [(false, true), (true, false)] {
+        let listed = Servers::of(None, &[keyed.clone()], codex, value).listed(&Packs::default());
+        assert_eq!(listed.contains(why), left_out, "{codex}: {listed}");
     }
 }

@@ -54,6 +54,7 @@ struct Spawned {
     memory: Option<(kept::Kind, Option<&'static str>)>,
     /// Whether a terminal run continues the kept conversation.
     continued: bool,
+    key_files: bundle::KeyFiles,
 }
 
 impl AgentCaps {
@@ -112,6 +113,7 @@ impl AgentCaps {
                 channel,
                 memory,
                 continued,
+                key_files,
             }) => {
                 if let Some((_, Some(lost))) = memory {
                     held.records.note_conversation(&record.id, Some(lost));
@@ -163,6 +165,7 @@ impl AgentCaps {
                 held.live.insert(
                     record.id.clone(),
                     Live {
+                        key_files: Some(key_files),
                         account: Some(picked.id),
                         run,
                         read_to: 0,
@@ -279,7 +282,9 @@ impl AgentCaps {
             .transpose()?
             .unwrap_or_default();
         let bounded = (access != AgentAccess::Full).then_some(choice);
-        let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers)
+        let saved = |id: &str, kept: &str| self.desk.as_deref()?.server_key(id, kept);
+        let ask = channel.as_ref().map(Channel::server);
+        let servers = bundle::Servers::of(ask, &added.servers, codex, saved)
             .reached(bounded)
             .switched(&added.off);
         let servers = match bounded {
@@ -365,7 +370,7 @@ impl AgentCaps {
                 .hand_over(codex, &leaves.home, &mut argv)
                 .map_err(unwritten)?;
         }
-        packs
+        let key_files = packs
             .apply(codex, &leaves.home, &mut argv)
             .and_then(|()| servers.apply(codex, &worktree, &leaves.home, &mut argv))
             .map_err(unapplied)?;
@@ -444,6 +449,7 @@ impl AgentCaps {
                 proxy,
                 memory,
                 continued: resume,
+                key_files,
             });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
@@ -460,6 +466,7 @@ impl AgentCaps {
                 proxy: reach.proxy,
                 memory,
                 continued: resume,
+                key_files,
             }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);

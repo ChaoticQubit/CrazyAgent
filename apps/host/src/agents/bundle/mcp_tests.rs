@@ -57,18 +57,28 @@ const CODEX: &str = "#!/bin/sh\n\
     /bin/mv seen.part seen\n\
     while read -r line; do :; done\n";
 
-struct Owner {
-    case: Case,
-    dispatch: Dispatch,
+pub(super) struct Owner {
+    pub(super) case: Case,
+    pub(super) dispatch: Dispatch,
 }
 
 impl Owner {
     fn new() -> Self {
+        Self::with([CLAUDE, CODEX], |desk, _| desk)
+    }
+
+    /// A host over stand-in harnesses. Inputs: Claude Code's and Codex's scripts, and what
+    /// is added to the desk, given the state folder.
+    pub(super) fn with(
+        [claude, codex]: [&str; 2],
+        desk_of: impl FnOnce(HostDesk, &Path) -> HostDesk,
+    ) -> Self {
         let mut case = Case::new();
-        case.fake("claude", CLAUDE);
-        case.fake("codex", CODEX);
+        case.fake("claude", claude);
+        case.fake("codex", codex);
         let serving = Arc::new(Serving::new());
         let desk = HostDesk::new(case.state_root(), Arc::clone(&serving));
+        let desk = desk_of(desk, &case.state_root());
         case.caps = case.restarted().with_desk(Arc::new(desk));
         let writer = store::open(&case.state_root()).expect("the store");
         let switches = HostSwitches::load(&writer);
@@ -82,7 +92,7 @@ impl Owner {
         Self { case, dispatch }
     }
 
-    fn call(
+    pub(super) fn call(
         &self,
         plugin: &'static str,
         capability: &str,
@@ -97,7 +107,7 @@ impl Owner {
         serde_json::from_slice(&reply).expect("a reply")
     }
 
-    fn page(&self, capability: &str, input: &Value) {
+    pub(super) fn page(&self, capability: &str, input: &Value) {
         let confirmed = capability == "mcp.approve";
         let reply = self.call("mcp-ui", capability, input, confirmed);
         assert!(reply.get("output").is_some(), "{capability}: {reply}");

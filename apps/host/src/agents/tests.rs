@@ -146,7 +146,7 @@ pub(crate) struct Case {
     pub(super) project: PathBuf,
     pub(super) accounts: Counted,
     bin: PathBuf,
-    env: Vec<(&'static str, OsString)>,
+    pub(super) env: Vec<(&'static str, OsString)>,
     _scope: LayoutScope,
     _root: tempfile::TempDir,
 }
@@ -344,7 +344,7 @@ fn save(state_root: &Path, settings: sandbox::SandboxSettings) {
     tx.commit().expect("committed");
 }
 
-fn layout_of(env: &[(&'static str, OsString)]) -> HostLayout {
+pub(super) fn layout_of(env: &[(&'static str, OsString)]) -> HostLayout {
     HostLayout::from_env(|name| {
         env.iter()
             .find(|(key, _)| *key == name)

@@ -10,21 +10,27 @@ use kernel_sandbox::net::{SandboxNetwork, SandboxRemote};
 use kernel_sandbox::policy::AgentNetwork;
 use kernel_sandbox::ports::{BRIDGE_PORT_MIN, REMOTES_MAX};
 use kernel_sandbox::profile::installed::InstalledSandbox;
+use kernel_security::secret::{SecretString, Zeroizing};
 use sdk::Refusal;
 use sdk::launch::{Bundle, Runs, Server, ToolOff};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::briefed::{WORD_BYTES_MAX, toml_text};
 use super::channel::tool::SERVER_NAME;
 use super::reach::Reach;
 
 mod codex_hooks;
+mod keys;
+#[cfg(all(test, unix))]
+mod keys_tests;
 #[cfg(all(test, unix))]
 mod mcp_tests;
 mod packs;
 #[cfg(test)]
 mod tests;
 
+pub(super) use keys::KeyFiles;
+use keys::Keyed;
 pub(super) use packs::Packs;
 
 /// The most servers, skills, hooks and switched-off tools one launch is given.
@@ -62,6 +68,9 @@ const CLAUDE_SERVERS: &str = "crazyagent-mcp.json";
 /// The seconds a plugin's server has to start, and one call of it to answer, under Codex.
 const START_SECONDS: u64 = 60;
 const CALL_SECONDS: u64 = 600;
+
+/// The file in a Codex agent's home its servers' values are read from.
+const CODEX_SETTINGS: &str = "config.toml";
 
 /// The word each harness's launch names an empty server list with, after its flag.
 const CLAUDE_NONE: [&str; 2] = ["--mcp-config", "{\"mcpServers\":{}}"];
@@ -248,6 +257,8 @@ pub(super) enum Unapplied {
 /// The servers of one launch.
 pub(super) struct Servers {
     given: Vec<Entry>,
+    /// The saved values of those that are given keys.
+    keys: Vec<Keyed>,
     /// The names of those not given, each with why.
     left_out: Vec<(String, &'static str)>,
     /// The tools switched off.
@@ -255,25 +266,55 @@ pub(super) struct Servers {
 }
 
 impl Servers {
-    /// Gathers a launch's servers. Inputs: the ask channel's, when the run has one, and the
-    /// bundle's. Output: them, those that need a saved key or whose program is gone left
-    /// out.
-    pub(super) fn of(channel: Option<Entry>, servers: &[Server]) -> Self {
+    /// Gathers a launch's servers. Inputs: the ask channel's, when the run has one, the
+    /// bundle's, whether it is Codex, and the reader of a saved value by server id and the
+    /// name it is stored under. Output: them, those whose program is gone or one of whose
+    /// keys has no value left out.
+    pub(super) fn of(
+        channel: Option<Entry>,
+        servers: &[Server],
+        codex: bool,
+        value: impl Fn(&str, &str) -> Option<SecretString>,
+    ) -> Self {
         let mut given: Vec<Entry> = channel.into_iter().collect();
         let mut left_out = Vec::new();
+        let mut keys = Vec::new();
         for server in servers {
             let gone = matches!(&server.runs, Runs::Command { program, .. }
                 if Path::new(program).is_absolute() && !Path::new(program).is_file());
-            if !server.secrets.is_empty() {
-                left_out.push((server.name.clone(), "its keys cannot be handed over yet"));
-            } else if gone {
+            if gone {
                 left_out.push((server.name.clone(), "its program is gone"));
-            } else {
-                given.push(Entry::of(server));
+                continue;
             }
+            let values: Option<Vec<_>> = server
+                .secrets
+                .iter()
+                .map(|key| {
+                    let kept = key.kept.as_deref()?;
+                    Some((key.name.clone(), value(&server.id, kept)?))
+                })
+                .collect();
+            let Some(values) = values else {
+                left_out.push((server.name.clone(), "a key it needs is not saved"));
+                continue;
+            };
+            let filled = |(_, value): &(String, SecretString)| value.expose().contains(VARIABLE);
+            if !codex && values.iter().any(filled) {
+                let why = "a key of it holds text Claude Code would fill in";
+                left_out.push((server.name.clone(), why));
+                continue;
+            }
+            if !values.is_empty() {
+                keys.push(Keyed {
+                    server: server.name.clone(),
+                    values,
+                });
+            }
+            given.push(Entry::of(server));
         }
         Self {
             given,
+            keys,
             left_out,
             off: Vec::new(),
         }
@@ -411,19 +452,26 @@ impl Servers {
 
     /// Names the servers to the harness: Claude Code's word for its empty list becomes the
     /// path of a file only the owner's account reads, and Codex's setting of an empty list
-    /// becomes one that holds them. Inputs: whether it is Codex, the agent's worktree and
-    /// home and the launch words. Output: nothing, with no server nothing is changed, or why
-    /// not.
+    /// becomes one that holds them. Saved values go to files of the home only the owner's
+    /// account reads, never to a word. Inputs: whether it is Codex, the agent's worktree and
+    /// home and the launch words. Output: the files that hold values, which go when it is
+    /// dropped, or why not; with no server nothing is changed.
     pub(super) fn apply(
         &self,
         codex: bool,
         folder: &Path,
         home: &Path,
         words: &mut Vec<String>,
-    ) -> Result<(), Unapplied> {
+    ) -> Result<KeyFiles, Unapplied> {
+        let mut files = KeyFiles::default();
         if self.given.is_empty() {
-            return Ok(());
+            return Ok(files);
         }
+        let keyed: Vec<&Keyed> = self
+            .keys
+            .iter()
+            .filter(|keyed| self.given.iter().any(|entry| entry.name == keyed.server))
+            .collect();
         let none = if codex { CODEX_NONE } else { CLAUDE_NONE };
         let mut found = (0..words.len().saturating_sub(1)).filter(|&at| words[at..at + 2] == none);
         let (Some(at), None) = (found.next(), found.next()) else {
@@ -436,16 +484,19 @@ impl Servers {
                 return Err(Unapplied::TooLong);
             }
             words[at + 1] = setting;
-            return Ok(());
+            if !keyed.is_empty() {
+                let file = home.join(CODEX_SETTINGS);
+                files.0.push(file.clone());
+                private(&file, keys::codex_tables(&keyed).as_slice())
+                    .map_err(|_| Unapplied::Unwritten)?;
+            }
+            return Ok(files);
         }
         let file = home.join(CLAUDE_SERVERS);
-        let servers: Map<String, Value> = self
-            .given
-            .iter()
-            .map(|entry| (entry.name.clone(), entry.claude.clone()))
-            .collect();
-        private(&file, &json!({ "mcpServers": servers }).to_string())
-            .map_err(|_| Unapplied::Unwritten)?;
+        if !keyed.is_empty() {
+            files.0.push(file.clone());
+        }
+        private(&file, self.claude_servers(&keyed).as_slice()).map_err(|_| Unapplied::Unwritten)?;
         words[at + 1] = file.to_str().ok_or(Unapplied::Unwritten)?.to_owned();
         let denied: Vec<String> = self
             .given
@@ -462,7 +513,46 @@ impl Servers {
                 .ok_or(Unapplied::Unnamed)?;
             words.splice(at + 1..at + 1, denied);
         }
-        Ok(())
+        Ok(files)
+    }
+
+    /// Claude Code's file of servers. Input: the values of those that have keys. Output: the
+    /// text, wiped when dropped.
+    fn claude_servers(&self, keyed: &[&Keyed]) -> Zeroizing<Vec<u8>> {
+        let entries: Vec<(String, String)> = self
+            .given
+            .iter()
+            .map(|entry| {
+                (
+                    Value::from(entry.name.as_str()).to_string(),
+                    entry.claude.to_string(),
+                )
+            })
+            .collect();
+        let room: usize = entries
+            .iter()
+            .map(|(name, value)| name.len() + value.len() + 2)
+            .sum();
+        let mut out = Zeroizing::new(Vec::with_capacity(room + keys::room(keyed) + 32));
+        out.extend_from_slice(br#"{"mcpServers":{"#);
+        for (at, ((name, value), entry)) in entries.iter().zip(&self.given).enumerate() {
+            if at > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(name.as_bytes());
+            out.push(b':');
+            match keyed.iter().find(|keyed| keyed.server == entry.name) {
+                None => out.extend_from_slice(value.as_bytes()),
+                Some(keyed) => {
+                    let open = value.strip_suffix('}').expect("a server is an object");
+                    out.extend_from_slice(open.as_bytes());
+                    keys::claude_env(&mut out, keyed);
+                    out.push(b'}');
+                }
+            }
+        }
+        out.extend_from_slice(b"}}");
+        out
     }
 
     /// The `mcp_servers` setting that holds every server, each with the keys a project could
@@ -556,7 +646,7 @@ fn claude_tool(tool: &str) -> String {
 }
 
 /// Writes a new file that only the owner's account reads, in place of any there.
-fn private(file: &Path, text: &str) -> io::Result<()> {
+fn private(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
     match std::fs::remove_file(file) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
@@ -565,5 +655,5 @@ fn private(file: &Path, text: &str) -> io::Result<()> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(file)?.write_all(text.as_bytes())
+    options.open(file)?.write_all(text.as_ref())
 }
