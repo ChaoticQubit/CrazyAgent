@@ -182,3 +182,6 @@ pub fn summarize(
     assert_eq!(summaries.len(), pools.len());
     summaries
 }
+
+#[cfg(test)]
+mod tests;
