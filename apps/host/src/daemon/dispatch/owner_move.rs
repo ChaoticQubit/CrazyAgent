@@ -62,7 +62,7 @@ enum Settled {
 type Ends = Vec<(ProjectPending, Result<Settled, &'static str>)>;
 
 /// Puts a move on record, before the disk changes. A folder that will be renamed is on record
-/// with it; a copy's is once it is about to take its name.
+/// with it; for a copy it is the projects folder, and the copy's own folder once it is made.
 pub(super) fn record(
     db: &mut Connection,
     project: &str,
@@ -90,6 +90,10 @@ pub(super) fn record(
     if mode == MoveMode::Move {
         let mark = FolderMark::of(&pending.origin).ok_or("projects_move_missing")?;
         landing::record(&tx, exchange, &mark).map_err(store_failed)?;
+    } else {
+        let home = pending.target.parent().and_then(FolderMark::of);
+        let home = home.ok_or("projects_home_missing")?;
+        landing::record_home(&tx, exchange, &home).map_err(store_failed)?;
     }
     tx.commit().map_err(|_| crate::session::STORE_FAILED)?;
     Ok(pending)
@@ -175,8 +179,8 @@ fn clear(db: &mut Connection, pending: &ProjectPending) -> Result<(), &'static s
 }
 
 /// Ends one move on record by what the disk shows: finished when its own folder is at the
-/// target, kept when that folder is at neither place, else forgotten with what a stopped copy
-/// left, and the project still where it was. Its copy must not be running. A step that fails
+/// target, kept while its disk is away or that folder is at neither place, else forgotten with
+/// what a stopped copy left, and the project still where it was. Its copy must not be running. A step that fails
 /// leaves the move on record for another try.
 fn settle(
     db: &mut Connection,
@@ -188,8 +192,9 @@ fn settle(
         if landing::unseen(db, pending).map_err(store_failed)? {
             return Ok(Settled::Away(unseen_code(pending)));
         }
-        if let Some(home) = pending.target.parent() {
-            add::sweep_move(home, pending.exchange);
+        let made = landing::recorded(db, pending.exchange).map_err(store_failed)?;
+        if let (Some(home), Some(made)) = (pending.target.parent(), made) {
+            add::sweep_move(home, pending.exchange, &made);
         }
         clear(db, pending)?;
         return Ok(Settled::Stayed);

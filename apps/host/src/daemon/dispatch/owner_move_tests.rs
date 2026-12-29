@@ -7,7 +7,8 @@ use crate::poll_support::poll_until;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
 use kernel_storage::fs_home::add;
-use kernel_storage::fs_home::home::{self, MoveMode};
+use kernel_storage::fs_home::home::{self, MoveMode, ProjectPending};
+use kernel_storage::fs_home::landing::{self, FolderMark};
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::agents::Provide;
 use sdk::generated::storage;
@@ -186,6 +187,35 @@ impl Rig {
         let pending = record(&mut db, "p1", kept, target.clone(), MoveMode::Move).unwrap();
         super::land(&db, &self.home, &pending).unwrap();
         target
+    }
+
+    /// Puts a copy on record. Output: it and the folder it is to become.
+    fn copying(&self) -> (ProjectPending, PathBuf) {
+        let target = self.home.join("project");
+        let mut db = self.db();
+        let kept = self.kept.clone();
+        let pending = record(&mut db, "p1", kept, target.clone(), MoveMode::Copy).unwrap();
+        (pending, target)
+    }
+
+    /// Leaves the hidden folder of a copy as a host that ends half way does. Output: it.
+    fn half_copied(&self, db: &Connection, pending: &ProjectPending) -> PathBuf {
+        let name = format!(
+            ".crazyagent-adding-p{:016x}-0123456789abcdef",
+            pending.exchange
+        );
+        let folder = self.home.join(name);
+        fs::create_dir(&folder).unwrap();
+        landing::record(db, pending.exchange, &FolderMark::of(&folder).unwrap()).unwrap();
+        fs::write(folder.join("half"), "x").unwrap();
+        folder
+    }
+
+    /// Takes the disk with the projects folder away. Output: where it is until it is back.
+    fn unplug(&self) -> PathBuf {
+        let away = self.home.with_file_name("away");
+        fs::rename(&self.home, &away).unwrap();
+        away
     }
 
     fn pending(&self) -> bool {
@@ -532,17 +562,21 @@ fn a_stopped_copy_leaves_nothing_of_its_own_and_everything_else() {
     let mut db = rig.db();
     let kept = rig.kept.clone();
     let pending = record(&mut db, "p1", kept, target.clone(), MoveMode::Copy).unwrap();
+    let own = rig.half_copied(&db, &pending);
     drop(db);
-    let token = "0123456789abcdef";
-    let own = format!(".crazyagent-adding-p{:016x}-{token}", pending.exchange);
-    let other = format!(".crazyagent-adding-{token}");
-    for name in [&own, &other] {
-        fs::create_dir(rig.home.join(name)).unwrap();
-        fs::write(rig.home.join(name).join("half"), "x").unwrap();
+    let lookalike = own.with_file_name(format!(
+        ".crazyagent-adding-p{:016x}-fedcba9876543210",
+        pending.exchange
+    ));
+    let other = rig.home.join(".crazyagent-adding-0123456789abcdef");
+    for name in [&lookalike, &other] {
+        fs::create_dir(name).unwrap();
+        fs::write(name.join("theirs"), "x").unwrap();
     }
     rig.restart();
-    assert!(!rig.home.join(own).exists());
-    assert!(rig.home.join(other).join("half").is_file());
+    assert!(!own.exists());
+    assert!(other.join("theirs").is_file());
+    assert!(lookalike.join("theirs").is_file(), "not made by this copy");
     assert_eq!(rig.state(), "projects_move_stopped");
     assert_eq!(rig.folder(), Ok(rig.kept.clone()));
 }
@@ -673,4 +707,53 @@ fn a_copy_on_record_that_nothing_is_running_is_not_said_to_be_copying() {
     let kept = rig.kept.clone();
     record(&mut rig.db(), "p1", kept, target, MoveMode::Copy).unwrap();
     assert_eq!(rig.state(), "projects_move_interrupted");
+}
+
+#[test]
+fn a_finished_copy_on_a_disk_that_is_away_is_the_project_once_the_disk_is_back() {
+    let rig = rig();
+    let before = files(&rig.kept);
+    let (pending, target) = rig.copying();
+    super::land(&rig.db(), &rig.home, &pending).unwrap();
+    let away = rig.unplug();
+    rig.restart();
+    assert_eq!(rig.state(), "projects_copy_disk_away");
+    assert_eq!(rig.plan()["refused"], "projects_copy_disk_away");
+    fs::rename(&away, &rig.home).unwrap();
+    rig.dispatch.project_mover()().unwrap();
+    assert_eq!(rig.folder(), Ok(target.clone()));
+    assert_eq!(files(&target), before);
+    assert_eq!(files(&rig.kept), before);
+    assert_eq!(rig.state(), "projects_move_finished");
+}
+
+#[test]
+fn a_half_copy_on_a_disk_that_is_away_is_cleaned_up_once_the_disk_is_back() {
+    let rig = rig();
+    let (pending, _) = rig.copying();
+    let half = rig.half_copied(&rig.db(), &pending);
+    let away = rig.unplug();
+    rig.restart();
+    assert!(rig.pending());
+    fs::rename(&away, &rig.home).unwrap();
+    assert!(half.is_dir());
+    rig.dispatch.project_mover()().unwrap();
+    assert_eq!(fs::read_dir(&rig.home).unwrap().count(), 0);
+    assert_eq!(rig.folder(), Ok(rig.kept.clone()));
+    assert_eq!(rig.state(), "projects_move_stopped");
+}
+
+#[test]
+fn an_empty_folder_where_the_disk_was_is_not_taken_for_the_projects_folder() {
+    let rig = rig();
+    let (pending, target) = rig.copying();
+    super::land(&rig.db(), &rig.home, &pending).unwrap();
+    let away = rig.unplug();
+    fs::create_dir(&rig.home).unwrap();
+    rig.restart();
+    assert_eq!(rig.state(), "projects_copy_disk_away");
+    fs::remove_dir(&rig.home).unwrap();
+    fs::rename(&away, &rig.home).unwrap();
+    rig.restart();
+    assert_eq!(rig.folder(), Ok(target));
 }

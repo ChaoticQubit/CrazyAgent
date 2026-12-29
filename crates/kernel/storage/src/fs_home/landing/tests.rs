@@ -37,6 +37,8 @@ fn a_folder_is_the_same_by_its_inode_with_its_device_or_the_time_it_was_made() {
     for (mark, same) in [
         (MARK, true),
         (other(u64::MAX, 7, None), true),
+        (other(u64::MAX, 7, Some(8)), true),
+        (other(u64::MAX, 7, Some(10)), false),
         (other(1, 7, Some(9)), true),
         (other(1, 7, Some(8)), false),
         (other(1, 7, None), false),

@@ -201,18 +201,24 @@ fn a_moves_copy_names_its_folder_before_that_takes_the_name() {
     assert_eq!(refusal.0, "told");
     assert!(!target.exists() && case.staging_left() == 0);
 
-    let told = std::cell::Cell::new(None);
+    let told = std::cell::RefCell::new(Vec::new());
     copy_for_move(&case.home, &checked, 7, &|mark| {
         assert!(!target.exists());
-        told.set(Some(mark));
+        let hidden = fs::read_dir(&case.home).unwrap().next().unwrap().unwrap();
+        let empty = fs::read_dir(hidden.path()).unwrap().next().is_none();
+        told.borrow_mut().push((mark, empty));
         Ok(())
     })
     .unwrap();
-    let mark = told.get().expect("told once");
+    let told = told.into_inner();
+    assert!(told[0].1, "on record before anything is in it");
+    let (mark, empty) = told.last().unwrap();
+    assert!(!empty);
     assert!(mark.same(&FolderMark::of(&target).unwrap()));
     assert!(!mark.same(&FolderMark::of(&source).unwrap()));
 }
 
+#[cfg(unix)]
 #[test]
 fn only_the_staging_of_the_named_move_is_removed() {
     let case = case();
@@ -228,7 +234,11 @@ fn only_the_staging_of_the_named_move_is_removed() {
         fs::create_dir(case.home.join(name)).unwrap();
         fs::write(case.home.join(name).join("file"), "x").unwrap();
     }
-    assert_eq!(super::sweep_move(&case.home, 7), 1);
+    let mark = |name| super::FolderMark::of(&case.home.join(name)).unwrap();
+    let other = mark("project");
+    assert_eq!(super::sweep_move(&case.home, 7, &other), 0);
+    assert!(case.home.join(mine).join("file").is_file());
+    assert_eq!(super::sweep_move(&case.home, 7, &mark(mine)), 1);
     assert!(!case.home.join(mine).exists());
     for name in kept {
         assert!(case.home.join(name).join("file").is_file(), "{name}");

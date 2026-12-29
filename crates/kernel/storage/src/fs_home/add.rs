@@ -2,6 +2,7 @@ use super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress};
 use super::held::{self, Held};
 #[cfg(unix)]
 use super::landing::FolderMark;
+#[cfg(unix)]
 use super::move_home::staging_of;
 use super::platform::Tree;
 use super::refused;
@@ -218,12 +219,14 @@ pub fn copy_in(home: &Path, source: &Source) -> Result<(), StorageError> {
 }
 
 /// The staging prefix of the copy a project move makes, which no other copy uses.
+#[cfg(unix)]
 fn move_staging(exchange: u64) -> String {
     format!("{ADD_STAGING}p{exchange:016x}-")
 }
 
-/// Copies as [`copy_in`] for one project move, and tells which folder is about to take the
-/// name once it is checked whole, so the move has it on record before the name shows.
+/// Copies as [`copy_in`] for one project move, and tells which folder it copies into: once
+/// it is made and still empty, once it is filled, and right before it takes the name, so the
+/// move has it on record before the name shows and after a stop.
 ///
 /// Inputs: the projects folder, the folder, the move's exchange and what is told.
 ///
@@ -246,17 +249,22 @@ pub fn copy_for_move(
     })
 }
 
-/// Removes the staging folders a stopped copy of one project move left in the projects
-/// folder, by the names only that move gives, never through a link. No copy of that move may
-/// be running. Inputs: the projects folder and the move's exchange. Output: how many were
-/// removed.
-pub fn sweep_move(home: &Path, exchange: u64) -> usize {
-    std::fs::canonicalize(home)
-        .ok()
-        .and_then(|home| tree(&owned(&home).ok()?, &home).ok())
-        .map_or(0, |tree| {
-            walk::sweep(&tree, &staging_of(move_staging(exchange)))
-        })
+/// Removes the staging folder a stopped copy of one project move left in the projects folder:
+/// the one with a name only that move gives that is also the folder the move has on record,
+/// never through a link. No copy of that move may be running. Inputs: the projects folder,
+/// the move's exchange and the folder on record. Output: how many were removed.
+#[cfg(unix)]
+pub fn sweep_move(home: &Path, exchange: u64, made: &FolderMark) -> usize {
+    let Ok(home) = std::fs::canonicalize(home) else {
+        return 0;
+    };
+    let named = staging_of(move_staging(exchange));
+    let ours = |name: &str| {
+        named(name) && FolderMark::of(&home.join(name)).is_some_and(|at| made.same(&at))
+    };
+    owned(&home)
+        .and_then(|held| tree(&held, &home))
+        .map_or(0, |tree| walk::sweep(&tree, &ours))
 }
 
 fn copy_through(

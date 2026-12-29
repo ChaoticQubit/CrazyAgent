@@ -128,6 +128,7 @@ test("a move that cannot go on says what stands in the way and offers no dead bu
   const said = {
     projects_move_disk_away: "The disk with this project is not there. Connect it and the move finishes by itself.",
     projects_move_lost: "This project's folder is neither where it was nor in your projects folder. Put it back in one of those places and the move finishes by itself.",
+    projects_copy_disk_away: "The disk with your projects folder is not there. Connect it and the copy is finished or cleaned up by itself.",
     projects_move_interrupted: "The copy stopped before it was done. CrazyAgent tidies up within a minute, and the project stays where it was.",
   };
   for (const [code, words] of Object.entries(said)) {
