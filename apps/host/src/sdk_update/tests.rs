@@ -121,6 +121,7 @@ fn update_orders_are_answered_for_the_app_to_carry_out() {
     );
     assert_eq!(caps.install("screen", "999.0.0".to_owned()), Ok(()));
     assert_eq!(caps.restart("screen"), Ok(()));
+    assert_eq!(caps.restart_engine("screen"), Ok(()));
     let refused = |version: &str| match caps.install("screen", version.to_owned()) {
         Err(Refusal::Failed { code }) => code,
         other => panic!("{version}: {other:?}"),

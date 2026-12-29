@@ -10,8 +10,7 @@ import { draw as drawSandbox, forget as forgetSandbox, save as saveSandbox } fro
 import { draw as drawService, fix as repairService, forget as forgetService } from "./service.ts";
 import {
   change as changeChannel, check as checkUpdates, draw as drawUpdates, forget as forgetUpdates,
-  install as installUpdate, linkTerminal, restart as restartApp,
-} from "./updates.ts";
+  install as installUpdate, linkTerminal, restart as restartApp, restartEngine } from "./updates.ts";
 
 const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome, profile: drawProfile, plugins: drawPlugins } as const;
 
@@ -34,6 +33,7 @@ export async function act(host: Host, action: { readonly id: string; readonly in
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
   else if (action.id === "updates:install") await installUpdate(host);
   else if (action.id === "updates:restart") await restartApp(host);
+  else if (action.id === "updates:restart_engine") await restartEngine(host);
   else if (action.id === "updates:cli") await linkTerminal(host);
   else if (action.id === "service:repair") await repairService(host);
   else if (action.id === "home:set") await changeHome(host, false);

@@ -1687,7 +1687,7 @@ return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, 
 
 const __m16 = (() => {
 const { checkUpdate, setChannel } = __m3;
-const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, settings: readUpdates } = __m15;
+const { install: installVersion, linkCli, progress: readProgress, restart: restartApp, restartEngine: restartEngineCall, settings: readUpdates } = __m15;
 const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { codeOf, failed, noted, top, unread } = __m4;
 const CHANNELS                                                = [["stable", "Stable"], ["dev", "Dev"]];
@@ -1787,6 +1787,17 @@ function status(progress                )         {
 const busy = (progress                )          =>
   progress.stage === "downloading" || progress.stage === "installing" || progress.stage === "installed";
 
+function engine(progress                )         {
+  if (progress.stage === "unavailable" || busy(progress)) return [];
+  return [
+    heading("Engine"),
+    list(listRow("terminal", row(
+      text("The engine runs your agents and terminals in the background."),
+      button("Restart the engine", "updates:restart_engine"),
+    ))),
+  ];
+}
+
 async function draw(host      )                {
   const title = top("Updates", "Which CrazyAgent you run and how it gets new versions.");
   const read = await readUpdates(host);
@@ -1806,6 +1817,7 @@ async function draw(host      )                {
     el({ kind: "card" }, heading(clean(`CrazyAgent ${current_version}`)), ...status(progress)),
     ...noted(note),
     list(listRow(null, ...switcher)),
+    ...engine(progress),
     heading("Command line tool"),
     list(listRow("terminal", row(
       text("Use crazyagent in Terminal to open this app's terminal screens."),
@@ -1835,6 +1847,11 @@ async function restart(host      )                {
   note = done.ok ? null : refusedNote(note, "Couldn't restart.", done.refusal);
 }
 
+async function restartEngine(host      )                {
+  const done = await restartEngineCall(host);
+  note = done.ok ? { tone: "success", text: "The engine is restarting." } : refusedNote(note, "Couldn't restart the engine.", done.refusal);
+}
+
 async function linkTerminal(host      )                {
   const done = await linkCli(host);
   terminal = done.ok
@@ -1857,7 +1874,7 @@ function forget()       {
   note = null;
   terminal = null;
 }
-return { draw, check, install, restart, linkTerminal, change, forget };
+return { draw, check, install, restart, restartEngine, linkTerminal, change, forget };
 })();
 
 const { reply } = __m0;
@@ -1868,7 +1885,7 @@ const { draw: drawProfile, forget: forgetProfile, save: saveProfile } = __m9;
 const { draw: drawQuitting, forget: forgetQuitting, save: saveQuitting } = __m10;
 const { draw: drawSandbox, forget: forgetSandbox, save: saveSandbox } = __m12;
 const { draw: drawService, fix: repairService, forget: forgetService } = __m14;
-const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp } = __m16;
+const { change: changeChannel, check: checkUpdates, draw: drawUpdates, forget: forgetUpdates, install: installUpdate, linkTerminal, restart: restartApp, restartEngine } = __m16;
 
 const PAGES = { notify: drawNotify, quit: drawQuitting, sandbox: drawSandbox, updates: drawUpdates, service: drawService, home: drawHome, profile: drawProfile, plugins: drawPlugins }         ;
 
@@ -1887,6 +1904,7 @@ async function act(host      , action                                           
   else if (action.id === "updates:channel") await changeChannel(host, action.inputs);
   else if (action.id === "updates:install") await installUpdate(host);
   else if (action.id === "updates:restart") await restartApp(host);
+  else if (action.id === "updates:restart_engine") await restartEngine(host);
   else if (action.id === "updates:cli") await linkTerminal(host);
   else if (action.id === "service:repair") await repairService(host);
   else if (action.id === "home:set") await changeHome(host, false);

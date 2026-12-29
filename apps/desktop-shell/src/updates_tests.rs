@@ -96,6 +96,24 @@ fn a_restart_waits_for_an_installed_update() {
 }
 
 #[test]
+fn an_engine_restart_is_refused_while_an_update_installs_or_waits() {
+    let (updates, orders) = recording();
+    assert_eq!(updates.answered(RESTART_ENGINE, &json!({}), ok()), ok());
+    assert_eq!(*orders.lock().unwrap(), [Order::RestartEngine]);
+    updates.answered(INSTALL, &version("9.0.0"), ok());
+    assert_eq!(
+        updates.answered(RESTART_ENGINE, &json!({}), ok())["reply"],
+        refused("busy")["reply"]
+    );
+    updates.tracker.finished(Ok(()));
+    assert_eq!(
+        updates.answered(RESTART_ENGINE, &json!({}), ok())["reply"],
+        refused("update_restart_pending")["reply"]
+    );
+    assert_eq!(orders.lock().unwrap().len(), 2);
+}
+
+#[test]
 fn progress_answers_with_the_apps_stage_and_redraws_a_watching_page_once() {
     let (updates, _) = recording();
     let host = json!({ "reply": { "ok": { "stage": "unavailable" } }, "uncertain": false });
