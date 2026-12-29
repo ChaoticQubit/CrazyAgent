@@ -1,3 +1,4 @@
+use super::git_helper::helper_value;
 use super::{SecretRef, Store, checked_name, parts, reference};
 use crate::error::StoreError;
 use crate::secret::Piece::{Hex, Plain};
@@ -32,6 +33,7 @@ const _: () = assert!(PUT_LINE_MAX <= SECURITY_LINE_MAX);
 pub struct Keychain {
     namespace: String,
     keychain: PathBuf,
+    helper: PathBuf,
 }
 
 struct Ran {
@@ -78,7 +80,15 @@ impl Keychain {
         Ok(Self {
             namespace: namespace.to_owned(),
             keychain: keychain.to_path_buf(),
+            helper: std::env::current_exe().map_err(|_| unavailable())?,
         })
+    }
+
+    /// Names the program git runs as the helper in place of this process's own. Input: the
+    /// absolute program. Output: the store.
+    pub fn helper_program(mut self, program: &Path) -> Self {
+        self.helper = program.to_path_buf();
+        self
     }
 
     /// The keychain file this store reads and writes. Output: the absolute path.
@@ -218,19 +228,14 @@ impl Store for Keychain {
         reference: &SecretRef,
         username: &str,
     ) -> Result<String, StoreError> {
-        let (service, account) = self.owned_parts(reference)?;
-        if username.is_empty()
-            || username.len() > 64
-            || !username
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
-        {
-            return Err(StoreError::code("credential_name_invalid"));
-        }
-        Ok(format!(
-            "!f() {{ test \"$1\" = get || exit 0; t=$({SECURITY} find-generic-password -s '{service}' -a '{account}' -w '{}') || exit 1; printf 'username={username}\\npassword=%s\\n' \"$t\"; }}; f",
-            self.keychain_text()
-        ))
+        self.owned_parts(reference)?;
+        helper_value(
+            &self.helper,
+            &self.namespace,
+            reference,
+            username,
+            Some(&self.keychain),
+        )
     }
 }
 

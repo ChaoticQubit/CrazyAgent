@@ -138,6 +138,7 @@ pub fn parts(reference: &SecretRef) -> Result<(&str, &str), StoreError> {
     ))
 }
 
+pub mod git_helper;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
