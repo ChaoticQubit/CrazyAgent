@@ -411,10 +411,28 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./plugin.js",
                 "./press.js",
             ]
+        } else if name == "pages.js" {
+            &[
+                "./dom.js",
+                "./go.js",
+                "./mount.js",
+                "./route.js",
+                "./view.js",
+            ]
+        } else if name == "page-acts.js" {
+            &["./copy.js", "./go.js", "./tag.js", "./terminals.js"]
+        } else if name == "overlays.js" {
+            &["./dom.js", "./route.js"]
+        } else if name == "address.js" {
+            &["./places.js", "./route.js", "./settings.js"]
+        } else if name == "new-project.js" {
+            &["./route.js"]
+        } else if name == "shortcuts.js" {
+            &["./keys.js", "./places.js", "./route.js"]
         } else if name == "frame.js" {
             &[
+                "./address.js",
                 "./ask.js",
-                "./copy.js",
                 "./dom.js",
                 "./freshness.js",
                 "./go.js",
@@ -422,20 +440,21 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./goto-live.js",
                 "./keep.js",
                 "./keys.js",
-                "./mount.js",
+                "./new-project.js",
                 "./notices.js",
+                "./overlays.js",
+                "./page-acts.js",
+                "./pages.js",
                 "./places.js",
                 "./pool.js",
                 "./pull.js",
                 "./route.js",
                 "./sections.js",
                 "./settings.js",
+                "./shortcuts.js",
                 "./switched.js",
-                "./tag.js",
                 "./terminal-settings.js",
                 "./theme.js",
-                "./terminals.js",
-                "./view.js",
             ]
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
@@ -475,8 +494,10 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
     assert!(shell.contains("createFrame("));
     let frame = source("frontend/frame.js");
     assert!(source("frontend/pool.js").contains("openPlugin("));
-    assert!(frame.contains("entry.mount.update(view(shown, entry.scope))"));
-    assert!(frame.contains("event.isTrusted === true"));
+    assert!(frame.contains("createPool("));
+    assert!(source("frontend/pages.js").contains("entry.mount.update(view(shown, entry.scope))"));
+    assert!(source("frontend/overlays.js").contains("event.isTrusted === true"));
+    assert!(source("frontend/keys.js").contains("event.isTrusted !== true"));
     assert!(source("frontend/dom.js").contains("node.textContent = text"));
     assert!(source("frontend/notices.js").contains("event.isTrusted === true"));
     assert!(
