@@ -248,10 +248,16 @@ impl AgentCaps {
                 return Err(failed("agents_copy_terminal_open"));
             }
             if held.unended.may_remain(&record.project) {
-                return Err(failed("agents_copy_terminal_unended"));
+                return Err(failed(match boot() {
+                    Some(_) => "agents_copy_terminal_unended",
+                    None => "agents_copy_end_unknown",
+                }));
             }
             if record.writer.may_remain(boot()) {
-                return Err(failed("agents_copy_still_written"));
+                return Err(failed(match record.writer.restart_tells(boot()) {
+                    true => "agents_copy_still_written",
+                    false => "agents_copy_end_unknown",
+                }));
             }
             let copy = clone_git::Copy {
                 root: &record.root,

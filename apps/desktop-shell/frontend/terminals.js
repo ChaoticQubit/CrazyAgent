@@ -29,6 +29,8 @@ const REFUSED = Object.freeze({
   agents_running_full: "Too many agents are running. Stop one and try again.",
   agents_not_running: "This agent isn't running.",
   agents_copy_missing: "This agent's copy of the project is gone, so its terminal cannot open. Start a new agent.",
+  agents_copy_end_unknown:
+    "The app can't tell whether everything that could change this agent's copy has ended, even after a restart of this computer, so the agent didn't start at Full access. Start a new agent.",
   agents_copy_nested_repository:
     "This agent's copy has another Git repository inside it, whose settings could run programs at Full access, so the agent didn't start. Remove that repository from the copy, or start a new agent.",
   agents_copy_runs_programs:

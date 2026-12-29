@@ -59,8 +59,8 @@ fn worked(case: &Case, lines: &str) -> Agent {
 }
 
 /// The git calls a harness makes without being asked, then a line that says it made them.
-const PLAIN: &str = "#!/bin/sh\nread -r task\ngit status\ngit add -A\n\
-    git commit -q --allow-empty -m plain\ngit log -1\ngit diff\n\
+const PLAIN: &str = "#!/bin/sh\nread -r task\ngit status && git add -A &&\n\
+    git commit -q --allow-empty -m plain && git log -1 && git diff &&\n\
     echo looked-$((1+1))\nwhile read -r line; do :; done\n";
 
 fn raise(case: &Case, saved: &Mutex<AgentPolicy>) {
@@ -172,7 +172,7 @@ fn reopening_the_terminal_runs_no_planted_program() {
     raise(&case, &saved);
     case.fake(
         "claude",
-        "#!/bin/sh\ngit status\necho done > looked.txt\nread -r line\n",
+        "#!/bin/sh\ngit status && echo done > looked.txt\nread -r line\n",
     );
     let opened = case.caps.terminal(Action::Agent {
         id: agent.id.clone(),
@@ -316,6 +316,19 @@ fn an_agent_the_host_left_running_does_not_start_at_full_access() {
         refused, "agents_copy_still_written",
         "a later run settles nothing"
     );
+}
+
+#[test]
+fn a_run_of_a_boot_that_could_not_be_told_is_not_said_to_end_with_a_restart() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    raise(&case, &saved);
+    for kept in ["running", "lost"] {
+        rewritten(&case, &agent, |record| record["writer"][kept] = "".into());
+        let caps = host_again(&case, &saved);
+        let refused = code(caps.restart(PLUGIN, agent.id.clone()));
+        assert_eq!(refused, "agents_copy_end_unknown", "{kept}");
+    }
 }
 
 /// A case whose agent at Own branch ended without being stopped.

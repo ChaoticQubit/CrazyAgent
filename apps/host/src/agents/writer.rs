@@ -42,6 +42,13 @@ impl Writer {
             .any(|then| then.is_empty() || boot.is_none_or(|now| then == now))
     }
 
+    /// Whether a restart of the computer would show that nothing remains. Input: this boot,
+    /// none when it cannot be told.
+    pub(crate) fn restart_tells(&self, boot: Option<&str>) -> bool {
+        let named = |then: &String| !then.is_empty();
+        boot.is_some() && [&self.running, &self.lost].into_iter().flatten().all(named)
+    }
+
     /// The same once a run at a level starts in a boot.
     pub(crate) fn begun(&self, access: AgentAccess, boot: Option<&str>) -> Self {
         let lost = self.may_remain(boot);
@@ -132,6 +139,8 @@ mod tests {
         assert!(crashed.may_remain(Some("a")));
         let unnamed = Writer::default().begun(OWN, None);
         assert!(unnamed.may_remain(Some("a")));
+        assert!(!unnamed.restart_tells(Some("a")));
+        assert!(ran.restart_tells(Some("a")) && !ran.restart_tells(None));
         assert!(!Writer::default().may_remain(Some("a")));
         assert!(
             !Writer::default()
