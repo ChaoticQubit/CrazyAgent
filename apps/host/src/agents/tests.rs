@@ -207,7 +207,7 @@ impl Case {
     }
 
     /// Puts a fake program of a name where the harness is found.
-    pub(super) fn fake(&self, name: &str, script: &str) {
+    pub(crate) fn fake(&self, name: &str, script: &str) {
         fs::write(self.bin.join(name), script).expect("the fake harness");
         fs::set_permissions(self.bin.join(name), fs::Permissions::from_mode(0o755))
             .expect("executable");
@@ -234,7 +234,7 @@ impl Case {
         )
     }
 
-    pub(super) fn worktree(&self, agent: &Agent) -> PathBuf {
+    pub(crate) fn worktree(&self, agent: &Agent) -> PathBuf {
         self.project.join(".crazyagent/worktrees").join(&agent.id)
     }
 

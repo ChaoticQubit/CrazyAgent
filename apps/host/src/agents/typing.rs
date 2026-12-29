@@ -34,11 +34,11 @@ const COLS: u16 = 500;
 const LOOK: Duration = Duration::from_millis(100);
 const QUIET: Duration = Duration::from_secs(1);
 /// The rest between the paste and Enter, so Enter is not read as part of the paste.
-const SETTLE: Duration = Duration::from_millis(500);
+pub(super) const SETTLE: Duration = Duration::from_millis(500);
 
 const PASTE_START: &str = "\x1b[200~";
 const PASTE_END: &str = "\x1b[201~";
-const ENTER: &[u8] = b"\r";
+pub(super) const ENTER: &[u8] = b"\r";
 
 const _: () = {
     let paste = TASK_BYTES_MAX + PASTE_START.len() + PASTE_END.len();
@@ -73,12 +73,30 @@ pub(super) fn paste(text: &str) -> Option<Vec<u8>> {
     Some([PASTE_START, &kept, PASTE_END].concat().into_bytes())
 }
 
+/// A text as one line with nothing in it that presses a key, for a program that would read a
+/// line break as Enter. Input: the text. Output: the bytes, or none when nothing is left.
+pub(super) fn one_line(text: &str) -> Option<Vec<u8>> {
+    let words: Vec<&str> = text
+        .split(char::is_control)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!words.is_empty()).then(|| words.join(" ").into_bytes())
+}
+
+/// A terminal's output drawn on a screen to be read. Input: the output.
+pub(super) fn drawn(output: &[u8]) -> vt100::Parser {
+    let mut screen = vt100::Parser::new(ROWS, COLS, 0);
+    screen.process(output);
+    screen
+}
+
 /// Whether a screen takes a task: its program turned bracketed paste on and its input box is
 /// shown. A question shown in the box's place has no such line. Codex draws a box before it
 /// asks about the folder, so its box counts only with the model and folder line it gets once
 /// it has started, and a narrow screen leaves the shortcuts out of the line under it. Inputs:
 /// whether the harness is Codex and the screen.
-fn ready(codex: bool, screen: &vt100::Screen) -> bool {
+pub(super) fn ready(codex: bool, screen: &vt100::Screen) -> bool {
     if !screen.bracketed_paste() {
         return false;
     }

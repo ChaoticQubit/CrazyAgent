@@ -44,6 +44,7 @@ mod codex;
 mod codex_folder;
 pub(crate) mod desk;
 mod diff;
+mod editor_message;
 mod finished;
 mod git;
 pub(crate) mod host;
