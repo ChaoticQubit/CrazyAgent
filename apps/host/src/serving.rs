@@ -47,8 +47,6 @@ impl Serving {
         self.changed.notify_all();
     }
 
-    /// Waits until the time passes or the host stops, whichever is first. Input: the time.
-    /// Output: whether the host still serves.
     /// Holds or releases the calls that store a pasted secret. Input: whether to hold them.
     pub(crate) fn hold_pastes(&self, held: bool) {
         self.pastes_held.store(held, Ordering::SeqCst);
@@ -59,6 +57,8 @@ impl Serving {
         self.pastes_held.load(Ordering::SeqCst)
     }
 
+    /// Waits until the time passes or the host stops, whichever is first. Input: the time.
+    /// Output: whether the host still serves.
     pub fn wait(&self, every: Duration) -> bool {
         let on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
         let (on, _) = self
@@ -66,6 +66,31 @@ impl Serving {
             .wait_timeout_while(on, every, |on| *on)
             .unwrap_or_else(PoisonError::into_inner);
         *on
+    }
+
+    /// Makes an attempt until one succeeds or the host stops, pausing between tries. Inputs:
+    /// the pause, the attempt and what hears of the first failure. Output: what the attempt
+    /// answered, or none once the host stopped.
+    pub(crate) fn until_done<T, E>(
+        &self,
+        every: Duration,
+        mut attempt: impl FnMut() -> Result<T, E>,
+        failed: impl FnOnce(E),
+    ) -> Option<T> {
+        let mut failed = Some(failed);
+        loop {
+            match attempt() {
+                Ok(done) => return Some(done),
+                Err(error) => {
+                    if let Some(failed) = failed.take() {
+                        failed(error);
+                    }
+                }
+            }
+            if !self.wait(every) {
+                return None;
+            }
+        }
     }
 }
 

@@ -221,17 +221,14 @@ pub(crate) fn start(state_root: &Path, serving: &Arc<Serving>, security: Arc<Sec
 /// Calls [`settle_paste`] until it commits or the host stops, pausing between tries with the
 /// writer free. Inputs: as [`settle_paste`]. Output: whether it committed.
 pub(crate) fn settle_paste_until_stopped(parts: &Parts<'_>, stored: bool) -> bool {
-    let mut logged = false;
-    while let Err(error) = settle_paste(parts, stored) {
-        if !logged {
-            eprintln!("host_github_paste_unsettled {}", error.0);
-            logged = true;
-        }
-        if !parts.serving.wait(RETRY) {
-            return false;
-        }
-    }
-    true
+    parts
+        .serving
+        .until_done(
+            RETRY,
+            || settle_paste(parts, stored),
+            |error| eprintln!("host_github_paste_unsettled {}", error.0),
+        )
+        .is_some()
 }
 
 /// Ends the wait for a paste's write, one a stopped host left behind included, and queues
