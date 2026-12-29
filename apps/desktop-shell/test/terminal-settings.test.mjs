@@ -18,7 +18,7 @@ function element() {
 
 const settle = () => new Promise((done) => setImmediate(done));
 
-function rig(kept = {}, { dark = false, refuse = false } = {}) {
+function rig(kept = {}, { dark = false, refuse = false, drawn = null } = {}) {
   const held = new Map(Object.entries(kept));
   const calls = [];
   const typing = [];
@@ -34,7 +34,7 @@ function rig(kept = {}, { dark = false, refuse = false } = {}) {
     if (command === "terminal_input") typing.push(args.typing);
     else calls.push([command, args]);
     if (refuse) throw new Error("native_terminal_style_invalid");
-    return null;
+    return command === "terminal_style" ? drawn ?? args.font : null;
   };
   const terminal = createTerminalSettings({ doc, storage, invoke, media });
   return { terminal, doc, storage, held, calls, typing, media };
@@ -122,4 +122,29 @@ test("Message box only is kept and tells the shell that typing stays out of the 
   press(section, "Typing", "Both");
   await settle();
   assert.deepEqual(typing, [true, false, true]);
+});
+
+test("a kept font that is gone shows the one drawn, says so and stays kept", async () => {
+  const kept = { [TERMINAL_KEY]: JSON.stringify({ font: "Gone Mono", size: 16, colours: "light" }) };
+  const { terminal, held, calls } = rig(kept, { drawn: "JetBrains Mono" });
+  await terminal.send();
+  const section = terminal.section();
+  await settle();
+  assert.deepEqual(calls.at(-1)[1], { font: "Gone Mono", size: 16, colours: "light" });
+  assert.deepEqual(checked(section, "Font"), ["JetBrains Mono"]);
+  assert.match(all(section).find((node) => node.attrs.get("role") === "status").textContent, /Gone Mono isn't installed/u);
+  assert.equal(JSON.parse(held.get(TERMINAL_KEY)).font, "Gone Mono");
+  press(section, "Size", "18");
+  await settle();
+  assert.deepEqual(checked(section, "Font"), ["JetBrains Mono"]);
+  assert.equal(JSON.parse(held.get(TERMINAL_KEY)).font, "Gone Mono");
+});
+
+test("the answer to the shell's font marks the page that was drawn before it", async () => {
+  const kept = { [TERMINAL_KEY]: JSON.stringify({ font: "Gone Mono" }) };
+  const { terminal } = rig(kept, { drawn: "JetBrains Mono" });
+  const section = terminal.section();
+  await settle();
+  await terminal.send();
+  assert.deepEqual(checked(section, "Font"), ["JetBrains Mono"]);
 });

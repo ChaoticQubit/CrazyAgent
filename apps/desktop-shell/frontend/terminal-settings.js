@@ -40,6 +40,9 @@ export function createTerminalSettings({ doc, storage, invoke, media }) {
   };
   const notice = el("p", "frame-error");
   notice.setAttribute("role", "status");
+  let drawn = null;
+  let names = [];
+  let fonts = null;
 
   function light() {
     if (kept.colours !== "app") return kept.colours === "light";
@@ -52,18 +55,31 @@ export function createTerminalSettings({ doc, storage, invoke, media }) {
     const colours = light() ? "light" : "dark";
     if (colours === "light") doc.documentElement?.setAttribute("data-terminal", colours);
     else doc.documentElement?.removeAttribute("data-terminal");
+    const font = kept.font;
     try {
-      await Promise.all([
+      const [, used] = await Promise.all([
         invoke("terminal_input", { typing: kept.input !== "box" }),
-        invoke("terminal_style", { font: kept.font, size: kept.size, colours }),
+        invoke("terminal_style", { font, size: kept.size, colours }),
       ]);
+      if (font !== kept.font) return;
+      drawn = typeof used === "string" && used !== font ? used : null;
+      if (drawn !== null) notice.textContent = `${font} isn't installed, so terminals use ${drawn}.`;
+      paint();
     } catch {
       notice.textContent = NOT_TAKEN;
     }
   }
 
+  /** Draws the font buttons with the one the terminals draw marked. */
+  function paint() {
+    if (fonts === null || names.length === 0) return;
+    const choices = names.map((name) => [name, name]);
+    fonts.replaceChildren(radios(doc, "Font", choices, drawn ?? kept.font, (value) => choose("font", value)));
+  }
+
   function choose(name, value) {
     kept[name] = value;
+    if (name === "font") drawn = null;
     notice.textContent = "";
     try {
       storage.setItem(TERMINAL_KEY, JSON.stringify(kept));
@@ -84,9 +100,10 @@ export function createTerminalSettings({ doc, storage, invoke, media }) {
     if (page !== null) return page;
     page = el("section", "settings-theme settings-terminal");
     page.setAttribute("aria-label", "Terminal");
-    const fonts = el("div", "settings-fonts");
-    Promise.resolve(invoke("terminal_fonts")).then((names) => {
-      fonts.replaceChildren(choice("font", "Font", names.map((name) => [name, name])));
+    fonts = el("div", "settings-fonts");
+    Promise.resolve(invoke("terminal_fonts")).then((listed) => {
+      names = listed;
+      paint();
     }).catch(() => {});
     page.append(
       el("h2", "", "Terminal"),
