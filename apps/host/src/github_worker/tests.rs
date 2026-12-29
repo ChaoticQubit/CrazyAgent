@@ -17,7 +17,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use sdk::Tier;
 use serde_json::Value;
 
-use super::{Worker, spawn};
+use super::{Worker, githubs_own, spawn};
 use crate::daemon::dispatch::{Dispatch, Phase, Security};
 use crate::gateway::bundled_grants;
 use crate::serving::Serving;
@@ -350,4 +350,35 @@ fn the_worker_stops_when_the_host_does() {
     let (done, finished) = channel();
     std::thread::spawn(move || done.send(running.join().is_ok()));
     assert_eq!(finished.recv_timeout(WAIT), Ok(true));
+}
+
+#[test]
+fn github_s_page_opens_once_when_a_sign_in_has_its_code() {
+    let mut rig = rig(&[DEVICE_STARTED, PENDING, GRANTED, USER]);
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&opened);
+    rig.worker.browser = Arc::new(move |url| seen.lock().unwrap().push(url.to_owned()));
+    rig.act("github.sign_in");
+    rig.pass();
+    assert_eq!(*opened.lock().unwrap(), ["https://github.com/login/device"]);
+    rig.drive(1_000, 30_000);
+    assert_eq!(rig.status()["state"], "signed_in");
+    assert_eq!(opened.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn only_a_page_of_github_s_own_is_ever_opened() {
+    assert!(githubs_own("https://github.com/login/device"));
+    for other in [
+        "http://github.com/login/device",
+        "https://github.com.evil.example/login",
+        "https://evil.example/https://github.com/",
+        "https://user@github.com/login/device",
+        "https://github.com:8443/login/device",
+        "file:///etc/passwd",
+        "-a Calculator",
+        "",
+    ] {
+        assert!(!githubs_own(other), "{other}");
+    }
 }
