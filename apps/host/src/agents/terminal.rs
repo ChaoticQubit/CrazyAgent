@@ -409,9 +409,7 @@ impl AgentCaps {
         }
         let mut held = self.held();
         if by_owner {
-            held.records
-                .set_untouched(id, false)
-                .map_err(|_| failed("agents_record_write_failed"))?;
+            Self::typed_in(&mut held, id)?;
         }
         if held.live.contains_key(id) {
             self.renewed(&mut held, id)?;

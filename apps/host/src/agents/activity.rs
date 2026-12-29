@@ -1,0 +1,223 @@
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+
+use super::records::{Record, State};
+use super::terminal::SESSION_TASK;
+
+const FOLDER: &str = "activity";
+const ROWS_MAX: usize = 10_000;
+/// Room for [`ROWS_MAX`] rows of the longest goal and words.
+const FILE_BYTES_MAX: u64 = 16 * 1024 * 1024;
+const GOAL_BYTES_MAX: usize = 120;
+
+/// Why a run stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stop {
+    Failed,
+    Owner,
+    Access,
+    Closed,
+    Crashed,
+}
+
+/// What an agent did that the project's activity keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Event {
+    Started,
+    Resumed,
+    Finished,
+    Stopped(Stop),
+    Accepted,
+    Undone,
+    Discarded,
+    Restored,
+}
+
+impl Event {
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Resumed => "resumed",
+            Self::Finished => "finished",
+            Self::Stopped(Stop::Failed) => "failed",
+            Self::Stopped(_) => "stopped",
+            Self::Accepted => "accepted",
+            Self::Undone => "undone",
+            Self::Discarded => "discarded",
+            Self::Restored => "restored",
+        }
+    }
+
+    fn words(self, name: &str, goal: &str) -> String {
+        let stopped = |why: &str| format!("{name} was stopped on \"{goal}\" because {why}");
+        match self {
+            Self::Started => format!("{name} started \"{goal}\""),
+            Self::Resumed => format!("{name} started again on \"{goal}\""),
+            Self::Finished => format!("{name} finished \"{goal}\""),
+            Self::Stopped(Stop::Failed) => format!("{name} stopped with an error on \"{goal}\""),
+            Self::Stopped(Stop::Owner) => format!("You stopped {name} on \"{goal}\""),
+            Self::Stopped(Stop::Access) => stopped("the project's access was lowered"),
+            Self::Stopped(Stop::Closed) => stopped("CrazyAgent closed"),
+            Self::Stopped(Stop::Crashed) => stopped("CrazyAgent closed unexpectedly"),
+            Self::Accepted => format!("You accepted the changes for \"{goal}\""),
+            Self::Undone => format!("You undid the accept of \"{goal}\""),
+            Self::Discarded => format!("You discarded the changes for \"{goal}\""),
+            Self::Restored => format!("You restored the changes for \"{goal}\""),
+        }
+    }
+}
+
+/// The event a saved record makes. Inputs: the record before and after, and why a run that
+/// stopped did, none when the stop is part of an act that has its own row. Output: the
+/// event, or none. A session's first start is not one: it starts when first typed in.
+pub(super) fn change(before: &Record, after: &Record, stop: Option<Stop>) -> Option<Event> {
+    match (before.state, after.state) {
+        (State::Accepted, State::Accepted) | (State::Discarded, State::Discarded) => None,
+        (State::Accepted, _) => Some(Event::Undone),
+        (_, State::Accepted) => Some(Event::Accepted),
+        (_, State::Discarded) => Some(Event::Discarded),
+        (State::Discarded, State::Stopped) => Some(Event::Restored),
+        (State::Running, State::Finished) => Some(Event::Finished),
+        (State::Running, State::Stopped) => stop.map(Event::Stopped),
+        (State::Stopped | State::Finished, State::Running) => {
+            if before.started_ms != after.started_ms {
+                Some(Event::Resumed)
+            } else {
+                (after.task != SESSION_TASK).then_some(Event::Started)
+            }
+        }
+        _ => None,
+    }
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    at_ms: u64,
+    agent: &'a str,
+    kind: &'static str,
+    goal: String,
+    text: String,
+}
+
+/// The first line of a task that shows anything, without hidden characters, cut short.
+fn goal(task: &str) -> String {
+    let mut line = task
+        .lines()
+        .map(|line| {
+            let shown = ui::without_hidden(line);
+            shown.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    line.truncate(line.floor_char_boundary(GOAL_BYTES_MAX));
+    line
+}
+
+fn file_of(state_root: &Path, project: &str) -> Option<PathBuf> {
+    crazyagent_plugin_context::project_id(project).ok()?;
+    Some(state_root.join(FOLDER).join(format!("{project}.jsonl")))
+}
+
+/// Adds a row to its project's file. Inputs: the host's state folder, the agent's record,
+/// what it did and when. A row that cannot be written is reported and left out.
+pub(super) fn note(state_root: &Path, record: &Record, event: Event, at_ms: u64) {
+    let Some(file) = file_of(state_root, &record.project) else {
+        return;
+    };
+    let name = match record.harness.as_str() {
+        "claude-code" => "Claude Code",
+        "codex" => "Codex",
+        other => other,
+    };
+    let goal = goal(&record.task);
+    let row = Row {
+        at_ms,
+        agent: &record.id,
+        kind: event.kind(),
+        text: event.words(name, &goal),
+        goal,
+    };
+    if let Err(error) = append(&file, &row) {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
+}
+
+/// The end of a regular file, at most [`FILE_BYTES_MAX`], and its whole length.
+fn tail(file: &Path) -> io::Result<(Vec<u8>, u64)> {
+    match fs::symlink_metadata(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+        Err(error) => return Err(error),
+        Ok(found) if !found.is_file() => return Err(io::ErrorKind::InvalidData.into()),
+        Ok(_) => {}
+    }
+    let mut open = fs::File::open(file)?;
+    let length = open.metadata()?.len();
+    open.seek(SeekFrom::Start(length.saturating_sub(FILE_BYTES_MAX)))?;
+    let mut bytes = Vec::new();
+    open.take(FILE_BYTES_MAX).read_to_end(&mut bytes)?;
+    Ok((bytes, length))
+}
+
+fn append(file: &Path, row: &Row<'_>) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(folder)?;
+    }
+    let (mut held, length) = tail(file)?;
+    let mut line = serde_json::to_vec(row)?;
+    line.push(b'\n');
+    let torn = held.last().is_some_and(|byte| *byte != b'\n');
+    let lines = held.iter().filter(|byte| **byte == b'\n').count() + usize::from(torn) + 1;
+    let full = lines > ROWS_MAX || length + line.len() as u64 > FILE_BYTES_MAX;
+    let mut options = OpenOptions::new();
+    options.mode(0o600);
+    if !full {
+        let mut open = options.create(true).append(true).open(file)?;
+        if torn {
+            line.insert(0, b'\n');
+        }
+        return open.write_all(&line);
+    }
+    if torn {
+        held.push(b'\n');
+    }
+    let older = held.split_inclusive(|byte| *byte == b'\n');
+    let dropped = older.clone().count().saturating_sub(ROWS_MAX - 1);
+    let next = file.with_extension("next");
+    let mut open = options
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&next)?;
+    for kept in older.skip(dropped) {
+        open.write_all(kept)?;
+    }
+    open.write_all(&line)?;
+    open.sync_all()?;
+    fs::rename(&next, file)
+}
+
+/// Removes a project's file. Inputs: the host's state folder and the project.
+pub(super) fn forget(state_root: &Path, project: &str) {
+    let Some(file) = file_of(state_root, project) else {
+        return;
+    };
+    for path in [file.with_extension("next"), file] {
+        match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                eprintln!("agents_activity_remove_failed {}", error.kind());
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "activity/tests.rs"]
+mod tests;

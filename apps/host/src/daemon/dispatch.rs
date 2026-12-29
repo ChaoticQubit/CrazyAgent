@@ -280,6 +280,9 @@ impl Dispatch {
             && let Some(agents) = self.agents.as_deref()
         {
             agents.enforce_access();
+            if capability == PROJECT_REMOVE {
+                agents.forget_activity(input);
+            }
         }
         match turn.asked() {
             Some(asker) => asking(reply, asker, &paste::hosts_of(capability, input)),
