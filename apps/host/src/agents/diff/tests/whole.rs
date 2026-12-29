@@ -326,7 +326,7 @@ fn a_write_that_fails_part_way_leaves_the_project_as_it_was() {
     lock(&case, 0o555);
     let refused = accept(&case, &agent, tree.clone());
     lock(&case, 0o755);
-    assert_eq!(refused, Err(failed("agents_your_files_in_the_way")));
+    assert_eq!(refused, Err(failed("agents_landing_write_failed")));
     assert_eq!(on_disk(&case.project), before);
     assert!(!case.project.join("fresh").exists());
     assert_eq!(git(&case.project, &["rev-parse", "HEAD"]), head);

@@ -10,6 +10,10 @@ use kernel_processes::exec::{Owner, RunId, Runs};
 use landing::diff::DIFF_BYTES_MAX;
 use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
+use super::land::below::Below;
+use super::land::list::{Noted, Same};
+use super::land::steps::at;
+use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
@@ -27,6 +31,9 @@ const WAIT_MAX: Duration = Duration::from_secs(120);
 
 /// The wait between two reads of a quiet run.
 const POLL: Duration = Duration::from_millis(2);
+
+/// The lock git holds the owner's index with, below the git folder.
+const INDEX_LOCK: &[u8] = b"index.lock";
 
 /// The settings the host refuses a repository for, because git would start a program they
 /// name while it reads or writes files.
@@ -370,65 +377,84 @@ impl Git<'_> {
 /// in place under git's own `index.lock`, which keeps the owner's git out meanwhile.
 pub(crate) struct OwnerIndex {
     root: PathBuf,
-    folder: PathBuf,
+    git: Below,
+    folder: String,
     lock: fs::File,
     held: bool,
+    left: bool,
 }
 
 impl OwnerIndex {
-    /// Locks the project's index and copies it. Inputs: the project folder, a host-made
-    /// name and the branch checked out. Output: the held index, or `agents_index_locked`
-    /// while another git holds it, or `agents_project_folder_unsafe`.
-    pub(crate) fn take(root: &Path, name: &str, branch: &str) -> Result<Self, &'static str> {
+    /// Locks the project's index and copies it. The change's list names the lock before it is
+    /// in place. Inputs: the project folder and the change's list, on disk. Output: the held
+    /// index, or `agents_index_locked` while another git holds it, or
+    /// `agents_project_folder_unsafe`.
+    pub(crate) fn take(root: &Path, noted: &mut Noted) -> Result<Self, &'static str> {
         const UNSAFE: &str = "agents_project_folder_unsafe";
-        let git = root.join(".git");
-        let plain = |path: &Path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
-        if !plain(&git) {
-            return Err(UNSAFE);
-        }
-        let worktrees = git.join("worktrees");
-        if fs::symlink_metadata(&worktrees).is_err() {
-            fs::create_dir(&worktrees).map_err(|_| UNSAFE)?;
-        }
-        if !plain(&worktrees) {
-            return Err(UNSAFE);
-        }
-        let lock = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(git.join("index.lock"))
-            .map_err(|_| "agents_index_locked")?;
-        let held = Self {
+        const LOCKED: &str = "agents_index_locked";
+        let project = Below::open(root).map_err(|_| UNSAFE)?;
+        let git = project.below(b".git").ok().flatten().ok_or(UNSAFE)?;
+        let name = lease_name(&noted.list.name);
+        let folder = format!("worktrees/{name}");
+        git.make(folder.as_bytes(), |_| None).map_err(|_| UNSAFE)?;
+        let own = format!("{name}.lock").into_bytes();
+        let lock = git.create(&own).map_err(|_| UNSAFE)?;
+        noted.list.lock = Some(Same::of(&lock.metadata().map_err(|_| UNSAFE)?));
+        let mut held = Self {
             root: root.to_path_buf(),
-            folder: worktrees.join(name),
+            git,
+            folder,
             lock,
-            held: true,
+            held: false,
+            left: false,
         };
-        fs::create_dir(&held.folder).map_err(|_| UNSAFE)?;
-        fs::write(
-            held.folder.join("HEAD"),
-            format!("ref: refs/heads/{branch}\n"),
-        )
-        .map_err(|_| UNSAFE)?;
-        fs::write(held.folder.join("commondir"), "../..\n").map_err(|_| UNSAFE)?;
-        let index = git.join("index");
-        if fs::symlink_metadata(&index).is_ok_and(|found| found.is_file()) {
-            fs::copy(&index, held.folder.join("index")).map_err(|_| UNSAFE)?;
+        let placed = noted.write().and_then(|()| {
+            at("noted");
+            held.git
+                .rename(&own, &held.git, INDEX_LOCK)
+                .map_err(|_| LOCKED)
+        });
+        if placed.is_err() {
+            let _ = held.git.remove_own(&own);
+        }
+        placed?;
+        held.held = true;
+        at("locked");
+        let head = format!("ref: refs/heads/{}\n", noted.list.branch);
+        held.write("HEAD", head.as_bytes()).map_err(|_| UNSAFE)?;
+        held.write("commondir", b"../..\n").map_err(|_| UNSAFE)?;
+        if let Some(mut index) = held.git.file(b"index").map_err(|_| UNSAFE)? {
+            let mut bytes = Vec::new();
+            index.read_to_end(&mut bytes).map_err(|_| UNSAFE)?;
+            held.write("index", &bytes).map_err(|_| UNSAFE)?;
         }
         Ok(held)
     }
 
+    fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let path = format!("{}/{name}", self.folder);
+        self.git.create(path.as_bytes())?.write_all(bytes)
+    }
+
     /// The lease that runs git on the owner's files with the private index. Output: it.
     pub(crate) fn lease(&self) -> Lease {
+        self.lease_in(self.root.clone())
+    }
+
+    /// The lease that runs git with the private index on another folder's files.
+    pub(crate) fn lease_in(&self, path: PathBuf) -> Lease {
         Lease {
-            gitdir: self.folder.clone(),
-            path: self.root.clone(),
+            gitdir: self.root.join(".git").join(&self.folder),
+            path,
         }
     }
 
     /// Drops what the private index was copied with, so only what is staged next is in it.
     pub(crate) fn emptied(&self) -> Result<(), &'static str> {
-        match fs::remove_file(self.folder.join("index")) {
+        match self
+            .git
+            .remove_own(format!("{}/index", self.folder).as_bytes())
+        {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 Err("agents_index_write_failed")
             }
@@ -440,8 +466,9 @@ impl OwnerIndex {
     /// Output: done, or `agents_index_write_failed`.
     pub(crate) fn stage(&mut self) -> Result<(), &'static str> {
         const FAILED: &str = "agents_index_write_failed";
-        let bytes = fs::read(self.folder.join("index")).map_err(|_| FAILED)?;
-        self.lock.write_all(&bytes).map_err(|_| FAILED)?;
+        let index = self.git.file(format!("{}/index", self.folder).as_bytes());
+        let mut index = index.ok().flatten().ok_or(FAILED)?;
+        std::io::copy(&mut index, &mut self.lock).map_err(|_| FAILED)?;
         self.lock.sync_all().map_err(|_| FAILED)
     }
 
@@ -449,18 +476,25 @@ impl OwnerIndex {
     /// `agents_index_write_failed`.
     pub(crate) fn install(mut self) -> Result<(), &'static str> {
         const FAILED: &str = "agents_index_write_failed";
-        let git = self.root.join(".git");
-        fs::rename(git.join("index.lock"), git.join("index")).map_err(|_| FAILED)?;
+        self.git.replace(INDEX_LOCK, b"index").map_err(|_| FAILED)?;
         self.held = false;
         Ok(())
+    }
+
+    /// Leaves the lock and the private folder for the change's list to settle.
+    pub(crate) fn leave(mut self) {
+        self.left = true;
     }
 }
 
 impl Drop for OwnerIndex {
     fn drop(&mut self) {
-        if self.held {
-            let _ = fs::remove_file(self.root.join(".git/index.lock"));
+        if self.left || std::thread::panicking() {
+            return;
         }
-        let _ = fs::remove_dir_all(&self.folder);
+        if self.held {
+            let _ = self.git.remove_own(INDEX_LOCK);
+        }
+        let _ = self.git.remove_all_own(self.folder.as_bytes());
     }
 }

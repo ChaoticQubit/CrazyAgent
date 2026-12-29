@@ -258,6 +258,7 @@ impl AgentCaps {
             }),
         };
         caps.settle_cut_off();
+        let _ = caps.settled(&mut caps.held(), None);
         Ok(caps)
     }
 
@@ -897,8 +898,7 @@ impl agents::Provide for AgentCaps {
     ) -> Result<Accepted, Refusal> {
         landing::write::message(&message).map_err(rejected)?;
         let root = self.project_root(&project)?;
-        let _held = self.held();
-        self.owner_committed(&root, message)
+        self.owner_committed(&mut self.held(), &root, message)
     }
 
     fn finished(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
