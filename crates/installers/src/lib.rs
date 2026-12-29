@@ -50,8 +50,16 @@ const GRAPHIFY: ToolPin = ToolPin {
     lock: include_str!("../locks/graphifyy-0.9.9.txt"),
 };
 
+const HEADROOM: ToolPin = ToolPin {
+    id: "headroom",
+    package: "headroom-ai",
+    version: "0.41.0",
+    python: TOOL_PYTHON,
+    lock: include_str!("../locks/headroom-ai-0.41.0.txt"),
+};
+
 /// Every pinned Python tool.
-pub const TOOL_PINS: [ToolPin; 1] = [GRAPHIFY];
+pub const TOOL_PINS: [ToolPin; 2] = [GRAPHIFY, HEADROOM];
 
 /// The pin of a Python package. Input: the package name. Output: the pin, or none.
 pub fn tool_pin(package: &str) -> Option<&'static ToolPin> {
@@ -106,15 +114,17 @@ pub enum Installer {
     Uv,
     Node,
     Graphify,
+    Headroom,
 }
 
 /// Every installer, in id order.
-pub const INSTALLERS: [Installer; 5] = [
+pub const INSTALLERS: [Installer; 6] = [
     Installer::ClaudeCode,
     Installer::Codex,
     Installer::Uv,
     Installer::Node,
     Installer::Graphify,
+    Installer::Headroom,
 ];
 
 /// The installer an id names. Input: the id. Output: the installer, or [`UNKNOWN`].
@@ -125,6 +135,7 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
         "uv" => Ok(Installer::Uv),
         "node" => Ok(Installer::Node),
         "graphify" => Ok(Installer::Graphify),
+        "headroom" => Ok(Installer::Headroom),
         _ => Err(UNKNOWN),
     }
 }
@@ -184,6 +195,7 @@ pub fn recipe(
         Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION)?,
         Installer::Codex => npm("@openai/codex", CODEX_VERSION)?,
         Installer::Graphify => tool(&GRAPHIFY)?,
+        Installer::Headroom => tool(&HEADROOM)?,
     };
     assert_eq!(validate(&recipe), Ok(()));
     Ok(recipe)

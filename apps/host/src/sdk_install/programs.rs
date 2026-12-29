@@ -10,7 +10,9 @@ use crate::layout::{self, HostLayout};
 mod tests;
 
 /// The program names a plugin may ask for.
-pub const PROGRAMS: [&str; 6] = ["claude", "codex", "node", "uv", "git", "graphify"];
+pub const PROGRAMS: [&str; 7] = [
+    "claude", "codex", "node", "uv", "git", "graphify", "headroom",
+];
 
 /// A name the host does not search for.
 pub const UNKNOWN: &str = "programs_unknown";

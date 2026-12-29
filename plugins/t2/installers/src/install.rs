@@ -16,10 +16,10 @@ pub const QUEUE_KEY: &str = "queue";
 pub const RUNNING_KEY: &str = "running";
 
 /// The tools setup installs, after the harnesses in the queue's numbering.
-pub const TOOLS: [&str; 3] = ["uv", "node", "graphify"];
+pub const TOOLS: [&str; 4] = ["uv", "node", "graphify", "headroom"];
 
 /// The tools setup installs with uv, by id, each with its Python package.
-const UV_TOOLS: [(&str, &str); 1] = [("graphify", "graphifyy")];
+const UV_TOOLS: [(&str, &str); 2] = [("graphify", "graphifyy"), ("headroom", "headroom-ai")];
 
 /// The program setup reports but never installs.
 pub const MANUAL_TOOL: &str = "git";

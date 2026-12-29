@@ -963,7 +963,7 @@ const { queued } = __m5;
 const { run, status } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m4;
 const { job, jobLines, marker, refusalWords } = __m6;
-const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["git", "git"]]);
+const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
 const toolName = (id        )         => NAMES.get(id) ?? clean(id);

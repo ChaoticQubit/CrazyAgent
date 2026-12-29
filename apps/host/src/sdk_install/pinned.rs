@@ -273,7 +273,8 @@ fn package_of(cli: installers::Installer) -> &'static str {
         installers::Installer::Codex => CODEX_PACKAGE,
         installers::Installer::Uv
         | installers::Installer::Node
-        | installers::Installer::Graphify => {
+        | installers::Installer::Graphify
+        | installers::Installer::Headroom => {
             unreachable!("only the two CLIs reach an npm run")
         }
     }

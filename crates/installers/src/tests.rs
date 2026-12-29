@@ -93,7 +93,13 @@ fn every_python_tool_lock_pins_its_package_by_hash() {
         .iter()
         .map(|pin| (pin.id, pin.package, pin.version, pin.python))
         .collect();
-    assert_eq!(pins, [("graphify", "graphifyy", "0.9.9", "3.12")]);
+    assert_eq!(
+        pins,
+        [
+            ("graphify", "graphifyy", "0.9.9", "3.12"),
+            ("headroom", "headroom-ai", "0.41.0", "3.12"),
+        ]
+    );
     for pin in TOOL_PINS {
         let head = format!("{}=={} ", pin.package, pin.version);
         let line = pin.lock.lines().find(|line| line.starts_with(&head));

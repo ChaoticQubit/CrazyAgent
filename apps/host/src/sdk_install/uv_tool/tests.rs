@@ -291,3 +291,22 @@ fn only_the_apps_own_uv_file_is_ever_run() {
     assert_eq!(case.run(&graphify()), Err("install_uv_missing"));
     assert!(case.calls().is_empty());
 }
+
+#[test]
+fn headroom_installs_from_its_own_lock_beside_graphify() {
+    let case = Case::new();
+    case.run(&graphify()).expect("graphify installs");
+    let headroom = installers::installer("headroom").expect("headroom is pinned");
+    assert_eq!(
+        case.run(&pinned_tool(headroom)),
+        Ok((0, "installed".to_owned()))
+    );
+
+    let [environment] = case.environments("headroom-ai").try_into().expect("one");
+    let pin = installers::tool_pin("headroom-ai").expect("the headroom pin");
+    let used = fs::read_to_string(environment.join("requirements.txt")).unwrap();
+    assert_eq!(used, pin.lock);
+    let program = environment.join("venv/bin/headroom");
+    assert_eq!(fs::read_link(case.link("headroom")).unwrap(), program);
+    assert!(case.link("graphify").is_file());
+}
