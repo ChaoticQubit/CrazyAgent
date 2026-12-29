@@ -211,10 +211,17 @@ impl AgentCaps {
             Some((relay, account)) => (Some(relay), account),
             None => (None, picked.account.clone()),
         };
+        let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
+        let paths = self.projects.launch_paths(&record.project)?;
+        let access = paths.policy().access;
+        let holds = cfg!(target_os = "macos") && access != AgentAccess::Full;
         let trust = match screen {
-            Some(_) => codex_folder::terminal_trust(&worktree, &record.root).map_err(failed)?,
+            Some(_) => {
+                codex_folder::terminal_trust(&worktree, &record.root, holds).map_err(failed)?
+            }
             None => Trust::Untrusted(vec![text(&worktree)?]),
         };
+        let unread = (codex && trust == Trust::Working).then_some(codex_folder::SETTINGS);
         let built = build(&Launch {
             harness: known_harness(&record.harness).map_err(rejected)?,
             start,
@@ -233,10 +240,7 @@ impl AgentCaps {
             },
         })
         .map_err(rejected)?;
-        let codex = known_harness(&record.harness).map_err(rejected)?.id == "codex";
         let (harness, endpoints) = harness_of(codex, &account, picked.model.as_deref());
-        let paths = self.projects.launch_paths(&record.project)?;
-        let access = paths.policy().access;
         if record.own_branch && access == AgentAccess::Sandboxed {
             return Err(failed("agent_access_lowered"));
         }
@@ -294,6 +298,7 @@ impl AgentCaps {
                 true => Checkout::Own,
                 false => Checkout::Linked,
             },
+            unread,
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");

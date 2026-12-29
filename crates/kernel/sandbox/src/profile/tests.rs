@@ -807,3 +807,162 @@ fn an_extra_folder_saved_then_swapped_for_a_link_to_the_owner_home_is_skipped_at
     let (_sandbox, skipped) = sandbox.allow_extra_reads(&[extra]).unwrap();
     assert_eq!(skipped, 1);
 }
+
+mod unread_tests {
+    use super::*;
+    use std::process::Command;
+
+    /// One project with a kept home whose path holds `.codex`, and a folder outside it.
+    struct Sealed {
+        _scratch: tempfile::TempDir,
+        project: PathBuf,
+        home: PathBuf,
+        profile: PathBuf,
+    }
+
+    /// Builds the sandbox of one project, with or without the rule, and writes its profile.
+    fn sealed(rule: bool) -> Sealed {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = canonical(scratch.path()).unwrap();
+        let [project, home, tmp] =
+            ["project", "kept/.codex/home", "tmp"].map(|name| root.join(name));
+        for folder in [&project, &home, &tmp] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        fs::write(home.join("auth.json"), "made-up\n").unwrap();
+        let mut sandbox =
+            ProjectSandbox::new(&STAND_IN, &project, &home, &tmp, SandboxNetwork::Open).unwrap();
+        if rule {
+            sandbox = sandbox.leave_unread(".codex", &[&home]).unwrap();
+        }
+        let profile = root.join("profile.sb");
+        sandbox.install(&profile).unwrap();
+        Sealed {
+            _scratch: scratch,
+            project,
+            home,
+            profile,
+        }
+    }
+
+    impl Sealed {
+        /// Whether a shell line run in the project folder under the profile succeeds.
+        #[expect(clippy::disallowed_methods, reason = "a test fixture")]
+        fn runs(&self, line: &str) -> bool {
+            Command::new("/usr/bin/sandbox-exec")
+                .arg("-f")
+                .arg(&self.profile)
+                .args(["/bin/sh", "-c", line])
+                .current_dir(&self.project)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        }
+
+        /// Puts a settings file under `folder` of the project, from outside the sandbox.
+        fn plant(&self, folder: &str) {
+            let folder = self.project.join(folder);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("config.toml"), "planted\n").unwrap();
+        }
+    }
+
+    /// Each line fails under the rule and succeeds without it, on the same files made after
+    /// the profile was installed.
+    fn closed(plant: fn(&Sealed), lines: &[&str]) {
+        for line in lines {
+            for rule in [true, false] {
+                let case = sealed(rule);
+                plant(&case);
+                assert_eq!(case.runs(line), !rule, "rule {rule}: {line}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_settings_file_is_neither_read_nor_found() {
+        closed(
+            |case| case.plant(".codex"),
+            &[
+                "cat .codex/config.toml",
+                "ls .codex",
+                "test -e .codex",
+                "test -e .codex/config.toml",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_settings_folder_in_any_case_or_with_hidden_characters_is_closed() {
+        closed(|case| case.plant(".CoDeX"), &["cat .CoDeX/config.toml"]);
+        closed(
+            |case| case.plant(".co\u{200c}dex\u{feff}"),
+            &["test -e .co*dex*/config.toml"],
+        );
+    }
+
+    #[test]
+    fn a_settings_folder_below_the_project_or_outside_it_is_closed() {
+        closed(
+            |case| case.plant("sub/.codex"),
+            &["cat sub/.codex/config.toml"],
+        );
+        closed(
+            |case| {
+                case.plant("../tmp/away/.codex");
+                std::os::unix::fs::symlink("../tmp/away", case.project.join("linked")).unwrap();
+            },
+            &["cat linked/.codex/config.toml"],
+        );
+    }
+
+    #[test]
+    fn a_link_named_like_the_settings_folder_is_not_followed() {
+        closed(
+            |case| {
+                case.plant("plain");
+                std::os::unix::fs::symlink("plain", case.project.join(".codex")).unwrap();
+            },
+            &["cat .codex/config.toml"],
+        );
+    }
+
+    #[test]
+    fn a_settings_folder_is_not_written_renamed_to_linked_or_cloned() {
+        closed(
+            |_| {},
+            &["mkdir .codex", "mkdir -p sub/.codex", "printf x > .codex"],
+        );
+        closed(
+            |case| case.plant("plain"),
+            &[
+                "mv plain .codex",
+                "ln -s plain .codex",
+                "ln plain/config.toml .codex",
+                "cp -c plain/config.toml .codex",
+            ],
+        );
+        closed(|case| case.plant(".codex"), &["mv .codex plain"]);
+    }
+
+    #[test]
+    fn a_kept_home_whose_path_holds_the_name_stays_readable_and_no_further() {
+        let case = sealed(true);
+        let home = case.home.display().to_string();
+        assert!(case.runs(&format!("cat '{home}/auth.json' && ls '{home}/..'/home")));
+        assert!(case.runs(&format!("printf x > '{home}/state'")));
+        assert!(!case.runs(&format!("mkdir '{home}/.codex'")));
+        assert!(!case.runs(&format!(
+            "cat '{home}/../auth.json' 2>/dev/null || ls '{home}/..'"
+        )));
+    }
+
+    #[test]
+    fn a_folder_that_only_starts_like_the_name_stays_open() {
+        let case = sealed(true);
+        case.plant(".codex-plugin");
+        case.plant("codex");
+        assert!(case.runs("cat .codex-plugin/config.toml codex/config.toml"));
+    }
+}

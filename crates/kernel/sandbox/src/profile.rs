@@ -291,6 +291,7 @@ pub struct ProjectSandbox {
     read_only: Vec<PathBuf>,
     fixed: Vec<PathBuf>,
     shared: Vec<PathBuf>,
+    unread: Option<(&'static str, Vec<PathBuf>)>,
     teammates: bool,
     answers: Option<PathBuf>,
     setup: Option<TeammatesSetup>,
@@ -399,6 +400,7 @@ impl ProjectSandbox {
             read_only: Vec::new(),
             fixed: Vec::new(),
             shared: Vec::new(),
+            unread: None,
             teammates: false,
             answers: None,
             setup: None,
@@ -849,6 +851,28 @@ impl ProjectSandbox {
         self.worktrees.push(worktree.to_path_buf());
         assert!(self.worktrees.len() <= WORKTREES_MAX);
         self.confinement_kept()?;
+        Ok(self)
+    }
+
+    /// Keeps the agent from reading, looking up, writing, linking or cloning any path with a
+    /// part of this name, as [`seatbelt::unread_name_deny`] spells it, so a program in the
+    /// sandbox finds no such file or folder. The folders of `kept` stay reachable where their
+    /// own path holds the name. Only the macOS profile holds it. Inputs: the name and the
+    /// folders, each of which must exist. Output: the sandbox.
+    ///
+    /// # Errors
+    ///
+    /// When a kept folder cannot be resolved.
+    pub fn leave_unread(
+        mut self,
+        name: &'static str,
+        kept: &[&Path],
+    ) -> Result<Self, SandboxError> {
+        let kept = kept
+            .iter()
+            .map(|folder| canonical(folder))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.unread = Some((name, kept));
         Ok(self)
     }
 
