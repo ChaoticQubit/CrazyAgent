@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { dispose, home, keepOffGitHub, passProfile, run, settled, start, until } from "./harness.mjs";
+import { dispose, home, keepOffGitHub, offer, passProfile, run, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, addCodexAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, REFUSAL, standIn, watch } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -19,10 +19,13 @@ import { waitUntil } from "./wait.mjs";
  * computer, which refuses every prompt. The run fails when the network is not saved as None,
  * when a sandbox could let an agent past this computer, or when one refused an agent a
  * connection; refused name lookups are printed. macOS only, from a logged-in session, with
- * Claude Code installed: `node apps/desktop-shell/test/live/agents.mjs [folder for pictures]`. */
+ * Claude Code installed: `node apps/desktop-shell/test/live/agents.mjs [folder for pictures]`.
+ * This run starts the installed Claude Code and Codex on purpose. */
 const CLAUDE = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((path) => existsSync(path));
 assert.ok(CLAUDE, "Claude Code is not installed here");
 const CODEX = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find((path) => existsSync(path));
+offer("claude", CLAUDE);
+if (CODEX !== undefined) offer("codex", CODEX);
 const NO_ACCOUNT = "Sign in to an account to start agents.";
 const PICK_A_POOL = "No pool. Pick a pool to start.";
 const MADE = "CrazyAgent made this pool when you had one account";
