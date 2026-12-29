@@ -299,6 +299,19 @@ pub fn authority<I: Eq>(facts: &Authority<'_, I>) -> Result<(), GatewayFailure> 
     Ok(())
 }
 
+/// The checks both kinds of attempt share once health allows one: quota as the policy
+/// reads it, then cooldown, then whether the capabilities asked for are known to be there.
+fn admits(state: &State<'_>, policy: Policy, capable: bool) -> Result<(), GatewayFailure> {
+    let refusal = match (state.quota, policy) {
+        (Quota::Exhausted, _) => Some(GatewayFailure::QuotaExhausted),
+        (Quota::Unknown, Policy::Strict) => Some(GatewayFailure::QuotaUnknown),
+        _ if state.cooldown_until_ms.is_some() => Some(GatewayFailure::Cooldown),
+        _ if !capable => Some(GatewayFailure::CapabilityUnavailable),
+        (Quota::Unknown, Policy::BoundedAttempt) => None,
+    };
+    refusal.map_or(Ok(()), Err)
+}
+
 /// Whether a connection may take an ordinary attempt: ready, quota allowed by the
 /// policy, no cooldown and every capability asked for. Inputs: its state, the
 /// capabilities and the policy. Output: nothing, or why not.
@@ -309,32 +322,17 @@ pub fn eligible(
     policy: Policy,
 ) -> Result<(), GatewayFailure> {
     match state.health {
-        Health::Unknown => return Err(GatewayFailure::HealthUnknown),
-        Health::InvalidAuthentication => return Err(GatewayFailure::InvalidAuthentication),
-        Health::RateLimited => return Err(GatewayFailure::RateLimited),
-        Health::TransientFailure => return Err(GatewayFailure::TransientFailure),
-        Health::Ready => {}
-    }
-    match state.quota {
-        Quota::Unknown if policy == Policy::Strict => {
-            return Err(GatewayFailure::QuotaUnknown);
+        Health::Unknown => Err(GatewayFailure::HealthUnknown),
+        Health::InvalidAuthentication => Err(GatewayFailure::InvalidAuthentication),
+        Health::RateLimited => Err(GatewayFailure::RateLimited),
+        Health::TransientFailure => Err(GatewayFailure::TransientFailure),
+        Health::Ready => {
+            let capable = required
+                .iter()
+                .all(|needed| state.capabilities.contains(needed));
+            admits(state, policy, capable)
         }
-        Quota::Exhausted => return Err(GatewayFailure::QuotaExhausted),
-        Quota::Unknown => {}
     }
-    if state.cooldown_until_ms.is_some() {
-        return Err(GatewayFailure::Cooldown);
-    }
-    if !required
-        .iter()
-        .all(|needed| state.capabilities.contains(needed))
-    {
-        return Err(GatewayFailure::CapabilityUnavailable);
-    }
-    assert_eq!(state.health, Health::Ready);
-    assert_eq!(state.quota, Quota::Unknown);
-    assert_eq!(policy, Policy::BoundedAttempt);
-    Ok(())
 }
 
 /// Whether a connection may take an initial conversation attempt: as an ordinary one
@@ -349,28 +347,12 @@ pub fn initial_eligible(
     now_ms: u64,
 ) -> Result<(), GatewayFailure> {
     if state.health != Health::Unknown {
-        return eligible(state, required, policy);
+        eligible(state, required, policy)
+    } else if state.observed_at_ms.is_some_and(|at| now_ms < at) {
+        Err(GatewayFailure::InitialReadinessStale)
+    } else {
+        admits(state, policy, required.is_empty())
     }
-    if state.observed_at_ms.is_some_and(|at| now_ms < at) {
-        return Err(GatewayFailure::InitialReadinessStale);
-    }
-    match state.quota {
-        Quota::Unknown if policy == Policy::Strict => {
-            return Err(GatewayFailure::QuotaUnknown);
-        }
-        Quota::Exhausted => return Err(GatewayFailure::QuotaExhausted),
-        Quota::Unknown => {}
-    }
-    if state.cooldown_until_ms.is_some() {
-        return Err(GatewayFailure::Cooldown);
-    }
-    if !required.is_empty() {
-        return Err(GatewayFailure::CapabilityUnavailable);
-    }
-    assert_eq!(state.health, Health::Unknown);
-    assert!(required.is_empty());
-    assert_eq!(policy, Policy::BoundedAttempt);
-    Ok(())
 }
 
 /// Whether an earlier attempt lets this one fail over: finished, with no effects, on a
