@@ -26,75 +26,72 @@ pub type MdLine = Vec<(String, Role)>;
 /// Returns lines no wider than the width.
 pub fn render(text: &str, width: usize) -> Vec<MdLine> {
     let width = width.max(8);
-    let clean = sanitize(text);
     let mut lines: Vec<MdLine> = Vec::new();
     let mut fence: Option<(char, usize)> = None;
-    for raw in clean.split('\n') {
-        let trimmed = raw.trim_start();
-        if let Some((marker, run)) = fence {
-            if fence_line(raw).is_some_and(|line| fence_closes(line, marker, run)) {
+    for raw in sanitize(text).split('\n') {
+        match fence {
+            Some((marker, run))
+                if fence_line(raw).is_some_and(|line| fence_closes(line, marker, run)) =>
+            {
                 fence = None;
-            } else {
-                let pieces: Vec<(char, Role)> = raw.chars().map(|c| (c, Role::Code)).collect();
-                lines.extend(wrap(&pieces, width, 0, false));
             }
-            continue;
+            Some(_) => {
+                let code: Vec<(char, Role)> = raw.chars().map(|c| (c, Role::Code)).collect();
+                lines.append(&mut wrap(&code, width, 0, false));
+            }
+            None => match fence_line(raw).and_then(fence_open) {
+                Some(opened) => {
+                    assert!(opened.1 >= 3);
+                    fence = Some(opened);
+                }
+                None => draw_block(raw, width, &mut lines),
+            },
         }
-        if let Some(opened) = fence_line(raw).and_then(fence_open) {
-            assert!(opened.1 >= 3);
-            fence = Some(opened);
-            continue;
-        }
-        if trimmed.is_empty() {
-            lines.push(Vec::new());
-            continue;
-        }
-        if is_rule(trimmed) {
-            lines.push(vec![("\u{2500}".repeat(width), Role::Muted)]);
-            continue;
-        }
-        if let Some(heading) = heading(trimmed) {
-            let pieces = inline(heading, Role::Heading);
-            lines.extend(wrap(&pieces, width, 0, false));
-            continue;
-        }
-        let indent = raw.len() - trimmed.len();
-        let nested = (indent / 2).min(4) * 2;
-        let (prefix, body, role) = if let Some(rest) = bullet(trimmed) {
-            (format!("{}- ", " ".repeat(nested)), rest, Role::Plain)
-        } else if let Some((number, rest)) = ordered(trimmed) {
-            (
-                format!("{}{number}. ", " ".repeat(nested)),
-                rest,
-                Role::Plain,
-            )
-        } else if let Some(rest) = trimmed.strip_prefix('>') {
-            ("\u{2502} ".to_owned(), rest.trim_start(), Role::Muted)
-        } else {
-            (String::new(), trimmed, Role::Plain)
-        };
-        let mut pieces: Vec<(char, Role)> = prefix
-            .chars()
-            .map(|c| {
-                (
-                    c,
-                    if role == Role::Muted {
-                        Role::Muted
-                    } else {
-                        Role::Plain
-                    },
-                )
-            })
-            .collect();
-        let hang = prefix.chars().map(char_width).sum::<usize>().min(width / 2);
-        pieces.extend(inline(body, role));
-        lines.extend(wrap(&pieces, width, hang, true));
     }
-    while lines.last().is_some_and(Vec::is_empty) {
-        lines.pop();
-    }
+    let kept = lines.iter().rposition(|line| !line.is_empty());
+    lines.truncate(kept.map_or(0, |last| last + 1));
     assert!(lines.iter().all(|line| line_width(line) <= width));
     lines
+}
+
+/// Adds the lines of one line of text outside a code fence. Inputs: the raw line, the
+/// width and the lines so far. Output: none.
+fn draw_block(raw: &str, width: usize, lines: &mut Vec<MdLine>) {
+    let content = raw.trim_start();
+    if content.is_empty() {
+        lines.push(Vec::new());
+    } else if is_rule(content) {
+        lines.push(vec![("\u{2500}".repeat(width), Role::Muted)]);
+    } else if let Some(title) = heading(content) {
+        lines.append(&mut wrap(&inline(title, Role::Heading), width, 0, false));
+    } else {
+        let depth = ((raw.len() - content.len()) / 2).min(4) * 2;
+        let (marker, body, tone) = opening(content, depth);
+        let mut pieces: Vec<(char, Role)> = marker.chars().map(|c| (c, tone)).collect();
+        let hang = pieces
+            .iter()
+            .map(|&(c, _)| char_width(c))
+            .sum::<usize>()
+            .min(width / 2);
+        pieces.append(&mut inline(body, tone));
+        lines.append(&mut wrap(&pieces, width, hang, true));
+    }
+}
+
+/// Splits a list item or quote into its marker and body. Inputs: the line without its
+/// indent and the indent to draw before a list marker. Output: the drawn marker, the
+/// body and the role of both.
+fn opening(content: &str, depth: usize) -> (String, &str, Role) {
+    let margin = " ".repeat(depth);
+    if let Some(body) = bullet(content) {
+        (format!("{margin}- "), body, Role::Plain)
+    } else if let Some((number, body)) = ordered(content) {
+        (format!("{margin}{number}. "), body, Role::Plain)
+    } else if let Some(quoted) = content.strip_prefix('>') {
+        ("\u{2502} ".to_owned(), quoted.trim_start(), Role::Muted)
+    } else {
+        (String::new(), content, Role::Plain)
+    }
 }
 
 /// Measures a rendered line.
@@ -143,64 +140,55 @@ fn fence_closes(trimmed: &str, marker: char, run: usize) -> bool {
 /// tag and direction-changing characters as visible escapes. Takes untrusted text.
 /// Returns printable text with newlines kept and tabs expanded to spaces.
 pub fn sanitize(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut characters = text.chars().peekable();
-    while let Some(character) = characters.next() {
+    let mut printable = String::with_capacity(text.len());
+    let mut rest = text.chars();
+    while let Some(character) = rest.next() {
         match character {
-            '\u{1b}' => match characters.peek() {
-                Some('[') => {
-                    characters.next();
-                    for next in characters.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') | Some('P') | Some('_') | Some('^') => {
-                    characters.next();
-                    while let Some(next) = characters.next() {
-                        if next == '\u{7}' {
-                            break;
-                        }
-                        if next == '\u{1b}' && characters.peek() == Some(&'\\') {
-                            characters.next();
-                            break;
-                        }
-                    }
-                }
-                Some(_) => {
-                    characters.next();
-                }
-                None => {}
-            },
-            '\r' => {}
-            '\n' => out.push('\n'),
-            '\t' => out.push_str("    "),
-            c if c.is_control() => {}
-            c => out.push(c),
+            '\u{1b}' => skip_escape(&mut rest),
+            '\n' => printable.push('\n'),
+            '\t' => printable.push_str("    "),
+            other if other.is_control() => {}
+            other => printable.push(other),
         }
     }
-    ::ui::visible_text(&out)
+    ::ui::visible_text(&printable)
+}
+
+/// Passes over what follows an escape character: a control sequence up to its final byte,
+/// a command string up to its end, or else one character. Input: the characters after
+/// the escape. Output: none.
+fn skip_escape(rest: &mut std::str::Chars<'_>) {
+    match rest.next() {
+        Some('[') => {
+            rest.find(|c| ('\u{40}'..='\u{7e}').contains(c));
+        }
+        Some(']' | 'P' | '_' | '^') => {
+            let mut escaped = false;
+            rest.find(|&c| {
+                let ends = c == '\u{7}' || (escaped && c == '\\');
+                escaped = c == '\u{1b}';
+                ends
+            });
+        }
+        _ => {}
+    }
 }
 
 fn is_rule(line: &str) -> bool {
-    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.len() >= 3
-        && (compact.chars().all(|c| c == '-')
-            || compact.chars().all(|c| c == '*')
-            || compact.chars().all(|c| c == '_'))
+    let mut marks = line.chars().filter(|c| !c.is_whitespace());
+    let Some(first @ ('-' | '*' | '_')) = marks.next() else {
+        return false;
+    };
+    marks
+        .try_fold(1_usize, |seen, mark| (mark == first).then_some(seen + 1))
+        .is_some_and(|seen| seen >= 3)
 }
 
 fn heading(line: &str) -> Option<&str> {
-    let hashes = line.chars().take_while(|c| *c == '#').count();
-    if !(1..=6).contains(&hashes) {
-        return None;
-    }
-    let rest = &line[hashes..];
-    if !rest.is_empty() && !rest.starts_with(' ') {
-        return None;
-    }
-    Some(rest.trim().trim_end_matches('#').trim_end())
+    let title = line.trim_start_matches('#');
+    let level = line.len() - title.len();
+    let parted = title.is_empty() || title.starts_with(' ');
+    ((1..=6).contains(&level) && parted).then(|| title.trim().trim_end_matches('#').trim_end())
 }
 
 fn bullet(line: &str) -> Option<&str> {
@@ -211,15 +199,14 @@ fn bullet(line: &str) -> Option<&str> {
 }
 
 fn ordered(line: &str) -> Option<(&str, &str)> {
-    let digits = line.chars().take_while(char::is_ascii_digit).count();
-    if digits == 0 || digits > 4 {
+    let (number, rest) = line.split_at(line.find(|c: char| !c.is_ascii_digit())?);
+    if !(1..=4).contains(&number.len()) {
         return None;
     }
-    let rest = &line[digits..];
-    let rest = rest
-        .strip_prefix(". ")
-        .or_else(|| rest.strip_prefix(") "))?;
-    Some((&line[..digits], rest.trim_start()))
+    let body = [". ", ") "]
+        .iter()
+        .find_map(|stop| rest.strip_prefix(stop))?;
+    Some((number, body.trim_start()))
 }
 
 fn inline(text: &str, base: Role) -> Vec<(char, Role)> {
@@ -508,11 +495,11 @@ fn span_text(code: &[char]) -> &[char] {
 }
 
 fn starts_with(characters: &[char], prefix: &str) -> bool {
-    prefix.chars().enumerate().all(|(index, expected)| {
-        characters
-            .get(index)
-            .is_some_and(|c| c.eq_ignore_ascii_case(&expected))
-    })
+    characters.len() >= prefix.len()
+        && prefix
+            .chars()
+            .zip(characters)
+            .all(|(wanted, found)| found.eq_ignore_ascii_case(&wanted))
 }
 
 /// Whether a backslash at an index escapes the character after it, as CommonMark has it: a
@@ -877,63 +864,63 @@ fn is_gap(character: char) -> bool {
     matches!(character, ' ' | '\t')
 }
 
+/// Breaks styled characters into lines. Inputs: the characters, the width, the cells that
+/// continuation lines are indented by (which also hold no break) and whether to break at
+/// spaces. Output: at least one line.
 fn wrap(pieces: &[(char, Role)], width: usize, hang: usize, words: bool) -> Vec<MdLine> {
-    let prefix = pieces
-        .iter()
-        .scan(0, |used, (c, _)| {
-            *used += char_width(*c);
-            Some(*used)
-        })
-        .take_while(|used| *used <= hang)
-        .count();
+    let held = fitting(pieces, hang);
     let mut lines: Vec<MdLine> = Vec::new();
     let mut start = 0;
     loop {
-        let first = lines.is_empty();
-        let room = if first { width } else { width - hang };
-        let mut used = 0;
-        let mut end = start;
-        let mut space = None;
-        while end < pieces.len() {
-            let size = char_width(pieces[end].0);
-            if used + size > room {
-                break;
-            }
-            if pieces[end].0 == ' ' && end >= prefix {
-                space = Some(end);
-            }
-            used += size;
-            end += 1;
-        }
-        let (cut, next) = if end >= pieces.len() {
-            (end, end)
-        } else if let Some(space) = space.filter(|space| words && *space > start) {
-            (space, space + 1)
-        } else if end == start {
-            (start + 1, start + 1)
-        } else {
-            (end, end)
+        let indent = if lines.is_empty() { 0 } else { hang };
+        let rest = &pieces[start..];
+        let fits = fitting(rest, width - indent);
+        let space = rest[..fits].iter().rposition(|&(c, _)| c == ' ');
+        let (shown, used) = match space {
+            _ if fits == rest.len() => (fits, fits),
+            Some(at) if words && at > 0 && start + at >= held => (at, at + 1),
+            _ => (fits.max(1), fits.max(1)),
         };
-        let mut line: MdLine = Vec::new();
-        if !first && hang > 0 {
-            line.push((" ".repeat(hang), Role::Plain));
-        }
-        for (character, role) in &pieces[start..cut] {
-            match line.last_mut() {
-                Some((text, last)) if last == role => text.push(*character),
-                _ => line.push((character.to_string(), *role)),
-            }
-        }
-        lines.push(line);
-        start = next;
-        while words && start < pieces.len() && pieces[start].0 == ' ' {
-            start += 1;
+        lines.push(merged(indent, &rest[..shown]));
+        start += used;
+        if words {
+            start += pieces[start..]
+                .iter()
+                .take_while(|&&(c, _)| c == ' ')
+                .count();
         }
         if start >= pieces.len() {
-            break;
+            return lines;
         }
     }
-    lines
+}
+
+/// Counts the leading characters that fit a number of cells.
+fn fitting(pieces: &[(char, Role)], cells: usize) -> usize {
+    let mut used = 0;
+    pieces
+        .iter()
+        .take_while(|&&(c, _)| {
+            used += char_width(c);
+            used <= cells
+        })
+        .count()
+}
+
+/// Joins characters into pieces of one role each. Inputs: the indent and the characters.
+/// Output: the line.
+fn merged(indent: usize, pieces: &[(char, Role)]) -> MdLine {
+    let mut line: MdLine = Vec::new();
+    if indent > 0 {
+        line.push((" ".repeat(indent), Role::Plain));
+    }
+    for &(character, role) in pieces {
+        match line.last_mut() {
+            Some((text, last)) if *last == role => text.push(character),
+            _ => line.push((character.into(), role)),
+        }
+    }
+    line
 }
 
 #[cfg(test)]
