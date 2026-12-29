@@ -586,6 +586,19 @@ fn a_full_access_agent_asks_and_hears_the_owners_answer() {
     live.case.printed(&agent, r#"\"answer\":\"red\""#);
 }
 
+/// The instructions of a launch are only read, so a write under way elsewhere never stops an
+/// agent from starting.
+#[test]
+fn an_agent_starts_while_another_write_holds_the_store() {
+    let live = Live::new();
+    let writer = live.database();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let desk = HostDesk::new(live.case.state_root(), Arc::clone(&live.serving));
+    let read = crate::agents::desk::Desk::briefing(&desk, "p1");
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(read.is_ok(), "{:?}", read.err());
+}
+
 /// Prints another process's arguments and environment as the kernel holds them.
 const READER: &str = "#include <stdio.h>\n#include <stdlib.h>\n#include <sys/sysctl.h>\n\
     int main(int c, char **v) { static char b[1 << 20]; size_t n = sizeof b;\n\
