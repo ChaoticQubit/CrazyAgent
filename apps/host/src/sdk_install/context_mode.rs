@@ -104,6 +104,15 @@ pub(super) fn install(
     result
 }
 
+/// Removes every installed version. The caller holds the setup lock. Input: the setup
+/// folders. Output: nothing, or `install_setup_unsafe`, or `install_store_unavailable` when
+/// something stayed.
+pub(super) fn remove(setup: &SetupFolders) -> Result<(), &'static str> {
+    let shelf = shelf(setup);
+    private_folder(&shelf).map_err(|_| "install_setup_unsafe")?;
+    fs::remove_dir_all(shelf).map_err(|_| STORE)
+}
+
 /// Runs npm into `staged`. Output: the exit code and what npm said when it failed, or none.
 fn fetch(
     setup: &SetupFolders,

@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -115,6 +115,25 @@ pub(super) fn install(
         let _ = fs::remove_dir_all(&staged);
     }
     result
+}
+
+/// Removes a tool: the link to its program first, so it is found no more, then every
+/// environment of it. The caller holds the setup lock.
+///
+/// # Errors
+///
+/// `install_setup_unsafe`, or `install_store_unavailable` when something stayed.
+pub(super) fn remove(setup: &SetupFolders, pin: &ToolPin) -> Result<(), &'static str> {
+    let bin = setup.setup.join(PROGRAMS_FOLDER);
+    let home = setup.uv.join("tools").join(pin.package);
+    for folder in [&bin, &home] {
+        private_folder(folder).map_err(|_| "install_setup_unsafe")?;
+    }
+    match fs::remove_file(bin.join(pin.id)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(STORE),
+        _ => {}
+    }
+    fs::remove_dir_all(home).map_err(|_| STORE)
 }
 
 /// Runs the recipe's uv steps into `staged`. Output: the exit code and output of the step

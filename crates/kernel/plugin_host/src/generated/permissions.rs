@@ -2856,7 +2856,7 @@ pub const WORDS: [(&str, &str); 362] = [
     ),
     (
         "process.install",
-        "Install or update a tool on this computer",
+        "Install, update or remove a tool on this computer",
     ),
     (
         "programs.find",

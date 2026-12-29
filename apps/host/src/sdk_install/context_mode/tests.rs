@@ -357,3 +357,16 @@ fn the_app_installs_only_its_own_pin_and_lists_only_that() {
     fs::remove_dir_all(case.setup().node).expect("no Node");
     assert_eq!(run(&recipe), Err("install_node_missing"));
 }
+
+#[test]
+fn a_removed_context_mode_is_found_no_more_and_installs_again() {
+    let mut case = Case::new();
+    let pin = case.publish("1.0.0", b"one");
+    assert_eq!(case.install(&pin).map(|ran| ran.0), Ok(0));
+    let removed = crate::sdk_install::pinned::remove_on(&case.layout, "context-mode");
+    assert_eq!(removed.map(|ran| ran.code), Ok(0));
+    assert!(installed(&case.setup(), &pin).is_none() && case.kept().is_empty());
+    assert!(case.setup().node.join("bin/npm").exists());
+    assert_eq!(case.install(&pin).map(|ran| ran.0), Ok(0));
+    assert!(installed(&case.setup(), &pin).is_some());
+}

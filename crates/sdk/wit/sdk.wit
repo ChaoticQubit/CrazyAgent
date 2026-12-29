@@ -2412,6 +2412,7 @@ interface process-types {
   enum install-verb {
     install,
     update,
+    remove,
   }
 
   enum system-manager {

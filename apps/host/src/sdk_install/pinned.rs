@@ -88,6 +88,48 @@ pub(crate) fn pinned(recipe: &Recipe) -> Result<Ran, &'static str> {
     }
 }
 
+/// The remover behind `InstallCaps::HOST`: takes away one tool the app installed in a folder
+/// of its own, under the setup lock. Input: the tool's package. Output: what was done.
+///
+/// # Errors
+///
+/// `install_layout_unrecorded` with no recorded layout, `installer_unavailable` on Windows,
+/// `installer_unpinned` for any other package, `install_setup_unsafe`, `install_lock_failed`,
+/// or `install_store_unavailable` when a file stayed.
+pub(crate) fn removed(package: &str) -> Result<Ran, &'static str> {
+    let layout = layout::installed_layout().ok_or(LAYOUT_UNRECORDED)?;
+    #[cfg(windows)]
+    {
+        let _ = (&layout, package);
+        Err(installers::UNAVAILABLE)
+    }
+    #[cfg(unix)]
+    {
+        remove_on(&layout, package)
+    }
+}
+
+/// Removes one tool with a given layout; [`removed`] passes the host's own.
+#[cfg(unix)]
+pub(super) fn remove_on(layout: &HostLayout, package: &str) -> Result<Ran, &'static str> {
+    let pin = installers::tool_pin(package);
+    if pin.is_none() && package != installers::CONTEXT_MODE.package {
+        return Err(UNPINNED);
+    }
+    let setup = layout.setup();
+    setup.prepare()?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    match pin {
+        Some(pin) => super::uv_tool::remove(&setup, pin)?,
+        None => super::context_mode::remove(&setup)?,
+    }
+    Ok(Ran {
+        code: 0,
+        output: b"removed".to_vec(),
+        env: Vec::new(),
+    })
+}
+
 /// Which CLI a recipe names and whether the pins give exactly this recipe on a target.
 /// Inputs: the recipe and the target triple. Output: the CLI and its package, or the
 /// refusal.
