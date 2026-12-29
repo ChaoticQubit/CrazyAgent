@@ -11,8 +11,9 @@ use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
 use crate::layout::HOST_HOOKS;
+use crate::project_policy::{self, PROJECT_UNKNOWN};
 use crate::sdk_storage::{HostLog, StorageCaps};
-use crate::{project_policy, store};
+use crate::store;
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
@@ -103,7 +104,12 @@ impl EditorHost {
                     policy,
                 };
                 let (state, project) = (self.state.clone(), launch.project.clone());
-                let records = move || saved(&state, &project).ok();
+                let records = move || {
+                    saved(&state, &project).map_err(|code| match code.as_str() {
+                        PROJECT_UNKNOWN => PROJECT_UNKNOWN,
+                        _ => "editor_project_unreadable",
+                    })
+                };
                 Ok(match self.servers.begin(launch, records)? {
                     Answer::Listening(info) => json!({
                         "address": info.address,
@@ -122,7 +128,7 @@ impl EditorHost {
             },
             Action::Touch { project } => {
                 let running = self.held(&project, true)?;
-                Ok(json!({ "running": running }))
+                Ok(json!({ "running": running, "unsaved": self.servers.unsaved(&project) }))
             }
             Action::Stop { project } => {
                 self.servers.stop(&project)?;
