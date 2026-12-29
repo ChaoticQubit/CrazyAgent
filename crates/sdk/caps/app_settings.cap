@@ -25,3 +25,51 @@ capability app_settings.set_channel(channel: UpdateChannel) -> unit
   access: write
   confirm: owner
   words: "Change which update channel the app follows"
+enum AnswerDetail { terse, detailed }
+enum Initiative { ask_first, act_first }
+type Profile { name: text, role: text, bio: text, preferred_stack: list<text>, detail: AnswerDetail, initiative: Initiative }
+enum TurnOff { refuse_calls, stop_runs }
+capability app_settings.save_profile(profile: Profile) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Change your profile"
+capability app_settings.hide_guide(hide: bool) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Hide or show the learning guide"
+capability app_settings.switch_plugin(id: text, on: bool, stop_runs: bool) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  confirm: owner
+  words: "Turn a plugin on or off"
+capability app_settings.save_when_off(when_off: TurnOff) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Change what happens to runs when a plugin is turned off"
+capability app_settings.trust_plugin(id: text, sha256: text) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  confirm: owner
+  words: "Trust a plugin from outside the app"
+capability app_settings.remove_plugin(id: text) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  confirm: owner
+  words: "Remove a plugin from outside the app"
+capability app_settings.lock_advanced() -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  words: "Turn Advanced off"
+capability app_settings.unlock_essential(on: bool) -> unit
+  tier: t2
+  needs: app_settings.write
+  access: write
+  confirm: owner
+  words: "Change whether essential plugins can be turned off"

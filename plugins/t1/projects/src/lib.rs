@@ -11,7 +11,7 @@ use sdk::generated::project_rows::{self, RowsPage};
 use sdk::generated::projects::{
     self, CardPage, FoundPage, HomePick, HomeStatus, Overview, OverviewTabId, ProjectCard,
     ProjectMoved, ProjectPage, ProjectView, ProjectsChanged, ProjectsHomeMoved, RefreshSettings,
-    Roadmap, Serve, SetupFields,
+    Roadmap, RoadmapStatus, Serve, SetupFields,
 };
 
 mod edit;
@@ -19,6 +19,7 @@ mod overview;
 mod page;
 mod plan;
 mod record;
+mod roadmap_status;
 
 pub use crate::edit::{adopt, home, remove, save_setup, setup};
 pub use crate::overview::overview_propose;
@@ -29,6 +30,10 @@ pub use crate::page::{HEADS_MAX, folder_name, head_key, page};
 pub use crate::plan::{
     overview_refresh, refresh_started, refreshes_wanted, report, report_save,
     research_wish_dropped, roadmap, roadmap_accept, roadmap_propose, roadmap_reject,
+};
+pub use crate::roadmap_status::{
+    roadmap_status, roadmap_status_finish, roadmap_status_landed, roadmap_status_refresh,
+    roadmap_status_started, roadmap_statuses_running, roadmap_statuses_wanted,
 };
 
 /// The page sizes the list takes, the engine's owner page bound.
@@ -402,6 +407,24 @@ impl Serve for Projects {
     }
 
     /// Serves `overview_refresh`.
+    fn roadmap_status(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<RoadmapStatus, Refusal> {
+        roadmap_status(host, project)
+    }
+
+    fn roadmap_status_refresh(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+    ) -> Result<(), Refusal> {
+        roadmap_status_refresh(host, project)
+    }
+
     fn overview_refresh(
         &self,
         host: &dyn sdk::Host,

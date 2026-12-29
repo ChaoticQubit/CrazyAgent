@@ -162,33 +162,17 @@ impl model_store::Provide for ModelRows<'_> {
 
     fn usage_table(&self, caller: &'static str, since_ms: u64) -> Result<ModelSumRows, Refusal> {
         Self::admit(caller)?;
-        let mut statement = self
-            .db
-            .prepare(
-                "SELECT account, model, SUM(input), SUM(output), SUM(cache_read),
-                        SUM(cache_write), SUM(cost_nanos)
-                 FROM model_usage WHERE hour_ms>=?1
-                 GROUP BY account, model ORDER BY account, model LIMIT 65",
-            )
-            .map_err(failed)?;
-        let mut rows = statement
-            .query_map([signed(since_ms)?], |row| {
-                Ok(ModelSums {
-                    account: unsigned(row.get(0)?),
-                    model: row.get(1)?,
-                    input: unsigned(row.get(2)?),
-                    output: unsigned(row.get(3)?),
-                    cache_read: unsigned(row.get(4)?),
-                    cache_write: unsigned(row.get(5)?),
-                    cost_nanos: unsigned(row.get(6)?),
-                })
-            })
-            .map_err(failed)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(failed)?;
-        let more = rows.len() > 64;
-        rows.truncate(64);
-        Ok(ModelSumRows { rows, more })
+        self.sums(None, since_ms)
+    }
+
+    fn project_usage(
+        &self,
+        caller: &'static str,
+        project: String,
+        since_ms: u64,
+    ) -> Result<ModelSumRows, Refusal> {
+        Self::admit(caller)?;
+        self.sums(Some(&project), since_ms)
     }
 
     fn set_reset(
@@ -406,6 +390,39 @@ impl ModelRows<'_> {
             .execute("DELETE FROM model_pools WHERE id=?1", [id])
             .map(|changed| changed == 1)
             .map_err(failed)
+    }
+
+    /// The summed usage of each account and model from `since_ms` on, at most 64 rows.
+    /// Inputs: one project or `None` for every project, and the start. Output: the rows
+    /// and whether more exist.
+    fn sums(&self, project: Option<&str>, since_ms: u64) -> Result<ModelSumRows, Refusal> {
+        let mut statement = self
+            .db
+            .prepare(
+                "SELECT account, model, SUM(input), SUM(output), SUM(cache_read),
+                        SUM(cache_write), SUM(cost_nanos)
+                 FROM model_usage WHERE hour_ms>=?1 AND (?2 IS NULL OR project=?2)
+                 GROUP BY account, model ORDER BY account, model LIMIT 65",
+            )
+            .map_err(failed)?;
+        let mut rows = statement
+            .query_map(params![signed(since_ms)?, project], |row| {
+                Ok(ModelSums {
+                    account: unsigned(row.get(0)?),
+                    model: row.get(1)?,
+                    input: unsigned(row.get(2)?),
+                    output: unsigned(row.get(3)?),
+                    cache_read: unsigned(row.get(4)?),
+                    cache_write: unsigned(row.get(5)?),
+                    cost_nanos: unsigned(row.get(6)?),
+                })
+            })
+            .map_err(failed)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(failed)?;
+        let more = rows.len() > 64;
+        rows.truncate(64);
+        Ok(ModelSumRows { rows, more })
     }
 
     /// Every stored setting in key order, at most [`SETTINGS_MAX`]. Output: them.

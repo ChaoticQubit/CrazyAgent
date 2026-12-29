@@ -6,7 +6,7 @@ use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agents::{Provide, SignIn, SignInState};
 use sdk::{Refusal, Tier};
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use super::{Case, PLUGIN, signed_in};
 use crate::agents::Accounts;
@@ -50,6 +50,16 @@ case "$1 $2" in
 esac
 "#;
 
+/// Keeps the addresses the host would open in the owner's browser.
+fn browsed(case: &Case) -> Arc<Mutex<Vec<String>>> {
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&opened);
+    case.caps.held().sign_ins.browser = Arc::new(move |url: &str| {
+        kept.lock().expect("opened").push(url.to_owned());
+    });
+    opened
+}
+
 fn waits(case: &Case, harness: &str, state: SignInState) -> SignIn {
     let mut last = None;
     let reached = poll_until(Instant::now() + Duration::from_secs(60), || {
@@ -69,12 +79,21 @@ fn waits(case: &Case, harness: &str, state: SignInState) -> SignIn {
 fn a_codex_device_sign_in_shows_the_code_and_can_be_cancelled() {
     let case = Case::new();
     case.fake("codex", CODEX);
+    let opened = browsed(&case);
     case.caps
         .sign_in(PLUGIN, "codex".into(), 3, true)
         .expect("started");
     let shown = waits(&case, "codex", SignInState::Waiting);
     assert_eq!(shown.url, "https://auth.openai.com/device");
     assert_eq!(shown.code, "AB12-CD34");
+    let opened = poll_until(Instant::now() + Duration::from_secs(60), || {
+        !opened.lock().expect("opened").is_empty()
+    })
+    .then(|| opened.lock().expect("opened").clone());
+    assert_eq!(
+        opened,
+        Some(vec!["https://auth.openai.com/device".to_owned()])
+    );
     case.caps
         .sign_in_cancel(PLUGIN, "codex".into(), 3)
         .expect("cancelled");
@@ -87,6 +106,7 @@ fn a_codex_device_sign_in_shows_the_code_and_can_be_cancelled() {
 fn a_codex_address_off_openai_is_never_shown() {
     let case = Case::new();
     case.fake("codex", CODEX);
+    let opened = browsed(&case);
     case.caps
         .sign_in(PLUGIN, "codex".into(), 3, false)
         .expect("started");
@@ -94,6 +114,10 @@ fn a_codex_address_off_openai_is_never_shown() {
     assert!(read.url.is_empty());
     assert_eq!(read.error, "agents_sign_in_failed");
     assert!(flags(&case).is_empty());
+    assert!(
+        opened.lock().expect("opened").is_empty(),
+        "a refused address"
+    );
 }
 
 #[test]
@@ -150,6 +174,7 @@ fn an_account_its_vendor_signed_out_is_marked_and_shows_signed_out() {
 fn a_claude_sign_in_takes_the_code_and_sign_out_removes_the_record() {
     let case = Case::new();
     case.fake("claude", CLAUDE);
+    let opened = browsed(&case);
     case.caps
         .sign_in(PLUGIN, "claude-code".into(), 3, false)
         .expect("started");
@@ -185,6 +210,10 @@ fn a_claude_sign_in_takes_the_code_and_sign_out_removes_the_record() {
         .expect("signed out");
     assert!(!home.join(".credentials.json").exists());
     assert!(recorded(&case, "sign-in 3 false"));
+    assert!(
+        opened.lock().expect("opened").is_empty(),
+        "Claude Code opens its own page, so the host opens none"
+    );
 }
 
 fn recorded(case: &Case, line: &str) -> bool {

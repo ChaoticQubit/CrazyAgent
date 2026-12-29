@@ -152,12 +152,13 @@ pub fn refresh_started(host: &dyn sdk::Host, project: &str) -> Result<(), Refusa
     Ok(())
 }
 
-/// Removes the reports and the wish kept for a project.
+/// Removes the reports, the wish and the roadmap status kept for a project.
 pub(crate) fn forget(host: &dyn sdk::Host, project: &str) -> Result<(), Refusal> {
     let prefix = format!("{REPORT}{project}/");
     let page = storage::keys(host, Some(prefix.clone()))?;
     for key in page.keys.iter().take_while(|key| key.starts_with(&prefix)) {
         storage::remove(host, key.clone())?;
     }
+    crate::roadmap_status::forget(host, project)?;
     refresh_started(host, project)
 }

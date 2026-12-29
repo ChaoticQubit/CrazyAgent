@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 
 mod choices;
 mod files;
+mod readme;
+mod shared;
+#[cfg(all(test, target_os = "macos"))]
+mod shared_tests;
 #[cfg(test)]
 mod tests;
 
@@ -381,7 +385,7 @@ fn checked_hidden(texts: &[String], project: &Path) -> Result<Vec<String>, Refus
 }
 
 /// What the owner reads in the confirmation before a project's agents get Full access.
-const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 /// Whether a policy's JSON asks for Full access. Input: the JSON, none when nothing is
 /// saved. Output: false for a text that does not read.
@@ -464,6 +468,18 @@ impl project_policy::Provide for PolicyCaps<'_> {
         name: String,
     ) -> Result<project_policy::InstructionFile, Refusal> {
         files::read(&project_folder(self.storage, self.state, &project)?, &name)
+    }
+
+    fn readme(
+        &self,
+        _: &'static str,
+        project: String,
+    ) -> Result<Option<project_policy::Readme>, Refusal> {
+        Ok(readme::read(&project_folder(
+            self.storage,
+            self.state,
+            &project,
+        )?))
     }
 
     fn get(

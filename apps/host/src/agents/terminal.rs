@@ -7,10 +7,14 @@ use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
 use sdk::Refusal;
 use serde::Deserialize;
 
-use super::{AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected};
+use super::{
+    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected, start_refused,
+};
 use crate::layout::project_shell;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
 use kernel_sandbox::policy::AgentAccess;
+#[cfg(target_os = "macos")]
+use kernel_sandbox::profile::command::{PANE_SHIM, SANDBOX_EXEC};
 
 use super::reach;
 
@@ -140,10 +144,31 @@ pub(super) fn shimmed(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
+/// The words of a launch on macOS, where one under `sandbox-exec -f <profile>` starts its
+/// program through [`PANE_SHIM`], which forks the run's warden on the same terminal. Input:
+/// the command. Output: the words after its program.
+#[cfg(target_os = "macos")]
+fn warded(command: &Command) -> Vec<&OsStr> {
+    let mut words: Vec<&OsStr> = command.get_args().collect();
+    if command.get_program() == SANDBOX_EXEC && words.first().is_some_and(|word| *word == "-f") {
+        assert!(
+            words.len() > 2,
+            "a confined launch names a profile and a program"
+        );
+        words.splice(2..2, PANE_SHIM.iter().map(OsStr::new));
+    }
+    words
+}
+
+#[cfg(not(target_os = "macos"))]
+fn warded(command: &Command) -> Vec<&OsStr> {
+    command.get_args().collect()
+}
+
 /// The same launch started through the terminal shim. Input: the command.
 fn on_terminal(command: &Command) -> Command {
     let mut wrapped = shimmed(command.get_program());
-    wrapped.args(command.get_args()).env_clear();
+    wrapped.args(warded(command)).env_clear();
     for (name, value) in command.get_envs() {
         if let Some(value) = value {
             wrapped.env(name, value);
@@ -272,18 +297,24 @@ impl AgentCaps {
     /// A refusal with a fixed code.
     pub(crate) fn terminal(&self, action: Action) -> Result<Answer, Refusal> {
         match action {
-            Action::Agent { id, rows, cols } => self.agent_terminal(id, size(rows, cols)),
+            Action::Agent { id, rows, cols } => self
+                .agent_terminal(id, size(rows, cols))
+                .inspect_err(|refusal| start_refused("agent_terminal", refusal)),
             Action::Session {
                 project,
                 harness,
                 rows,
                 cols,
-            } => self.new_terminal(project, harness, size(rows, cols)),
+            } => self
+                .new_terminal(project, harness, size(rows, cols))
+                .inspect_err(|refusal| start_refused("session", refusal)),
             Action::Shell {
                 project,
                 rows,
                 cols,
-            } => self.shell(&project, size(rows, cols)),
+            } => self
+                .shell(&project, size(rows, cols))
+                .inspect_err(|refusal| start_refused("shell", refusal)),
             Action::Read { id, from } => {
                 let (owner, run) = self.opened(&self.held(), &id)?;
                 let read = self.runs.read(owner, run, from).map_err(failed)?;
@@ -316,7 +347,7 @@ impl AgentCaps {
             Action::Close { id } => {
                 let mut held = self.held();
                 if let Some(Shell { run, .. }) = held.shells.remove(&id) {
-                    let _ = self.runs.stop(run.0, run.1);
+                    self.end_run(run.0, run.1)?;
                 } else {
                     self.opened(&held, &id)?;
                     self.halt(&mut held, &id)?;

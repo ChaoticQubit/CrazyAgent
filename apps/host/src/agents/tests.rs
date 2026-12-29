@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use bus_gateway::Grants;
 use crazyagent_plugin_harnesses::launch::Account;
+use crazyagent_plugin_model_access::catalog::NATIVE_MODEL;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
 use kernel_sandbox::net::SandboxNetwork;
@@ -37,6 +38,10 @@ use crate::switches::HostSwitches;
 
 mod account_home;
 mod codex;
+#[cfg(target_os = "macos")]
+pub(crate) mod detached;
+#[cfg(target_os = "macos")]
+mod installed;
 mod keyed;
 pub(in crate::agents) mod policy;
 mod repository;
@@ -45,7 +50,7 @@ mod terminal;
 mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
-pub(super) const PLUGIN: &str = "agents-ui";
+pub(crate) const PLUGIN: &str = "agents-ui";
 
 /// A harness that keeps its task, writes a file and tries to write outside its worktree.
 const HARNESS: &str = "#!/bin/sh\n\
@@ -134,7 +139,7 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
 }
 
 /// A provider over a temp home, a temp repository and the fake harness.
-pub(super) struct Case {
+pub(crate) struct Case {
     pub(super) caps: AgentCaps,
     pub(super) project: PathBuf,
     pub(super) accounts: Counted,
@@ -145,7 +150,7 @@ pub(super) struct Case {
 }
 
 impl Case {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().expect("a temp folder");
         let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
         let home = base.join("home");
@@ -206,12 +211,19 @@ impl Case {
             .expect("executable");
     }
 
+    /// The folder the agent records and the saved landing choices are in.
+    pub(super) fn records_folder(&self) -> PathBuf {
+        layout_of(&self.env)
+            .state_root()
+            .join(super::RECORDS_FOLDER)
+    }
+
     /// The provider a restarted host would build.
-    pub(super) fn restarted(&self) -> AgentCaps {
+    pub(crate) fn restarted(&self) -> AgentCaps {
         provider(&self.env, &self.bin, &self.project, &self.accounts)
     }
 
-    pub(super) fn start(&self) -> Result<Agent, Refusal> {
+    pub(crate) fn start(&self) -> Result<Agent, Refusal> {
         self.caps.start(
             PLUGIN,
             "p1".into(),
@@ -758,10 +770,18 @@ fn the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder() {
     }
 }
 
-/// Starts one agent over a seeded host store. Input: whether the project hides its folder.
-/// Output: what the harness read from it.
-/// A dispatch over a real host store with one project `demo-1`, one signed-in Claude
-/// account and a fake harness. Inputs: the harness script and whether the project hides its
+/// The agents provider over a real host store, and what keeps it alive.
+pub(super) struct Stored {
+    pub(super) agents: AgentCaps,
+    pub(super) state_root: PathBuf,
+    pub(super) bin: PathBuf,
+    writer: Connection,
+    project: PathBuf,
+    root: tempfile::TempDir,
+    scope: LayoutScope,
+}
+
+/// A dispatch over [`stored`]. Inputs: the harness script and whether the project hides its
 /// `private` folder. Output: the dispatch, the project and what keeps them alive.
 fn hosted(
     script: &str,
@@ -776,6 +796,30 @@ fn hosted(
         )])
         .expect("grants")
     });
+    let Stored {
+        agents,
+        state_root,
+        writer,
+        project,
+        root,
+        scope,
+        ..
+    } = stored(script, hide);
+    let dispatch = Dispatch::new(
+        state_root.clone(),
+        grants,
+        HostSwitches::load(&writer),
+        writer,
+        Arc::new(Serving::new()),
+    )
+    .with_agents(agents);
+    (dispatch, project, state_root, root, scope)
+}
+
+/// The agents provider over a real host store with one project `demo-1`, one signed-in
+/// Claude account in its pool and a fake harness. Inputs: the harness script and whether
+/// the project hides its `private` folder. Output: the provider and its folders.
+pub(super) fn stored(script: &str, hide: bool) -> Stored {
     let root = tempfile::tempdir().expect("a temp folder");
     let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
     let [home, data, projects] = ["home", "data", "projects"].map(|name| base.join(name));
@@ -801,11 +845,11 @@ fn hosted(
     let layout = layout_of(&env);
     layout.prepare().expect("prepared");
     let state_root = layout.state_root().to_path_buf();
-    let _scope = LayoutScope::enter(&layout);
+    let scope = LayoutScope::enter(&layout);
     let writer = store::open(&state_root).expect("the store");
     let account = seed(&state_root, &projects, hide.then_some(&private));
     signed_in_as(&state_root, "claude-code", account, u64::MAX / 2);
-    let folders = vec![bin, "/usr/bin".into(), "/bin".into()];
+    let folders = vec![bin.clone(), "/usr/bin".into(), "/bin".into()];
     let places = Places::new(folders, Some(home), host_finding_seed(&layout));
     let agents = AgentCaps::new(
         layout,
@@ -814,15 +858,15 @@ fn hosted(
         Box::new(HostAccounts(state_root.clone(), Box::new(NoKeys))),
     )
     .expect("the provider");
-    let dispatch = Dispatch::new(
-        state_root.clone(),
-        grants,
-        HostSwitches::load(&writer),
+    Stored {
+        agents,
+        state_root,
+        bin,
         writer,
-        Arc::new(Serving::new()),
-    )
-    .with_agents(agents);
-    (dispatch, project, state_root, root, _scope)
+        project,
+        root,
+        scope,
+    }
 }
 
 fn started_agent_reads(hide: bool) -> String {
@@ -952,7 +996,7 @@ fn seed(state_root: &Path, projects: &Path, hidden: Option<&PathBuf>) -> u64 {
                 method: "subscription".into(),
                 name: "Mine".into(),
                 url: None,
-                model: String::new(),
+                model: NATIVE_MODEL.into(),
                 keyed: false,
                 signed_in: true,
             },

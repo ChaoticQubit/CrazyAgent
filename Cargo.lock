@@ -879,6 +879,7 @@ dependencies = [
  "crazyagent-kernel-security",
  "crazyagent-kernel-storage",
  "crazyagent-landing",
+ "crazyagent-macos-fs",
  "crazyagent-plugin-agents",
  "crazyagent-plugin-app-settings",
  "crazyagent-plugin-context",
@@ -910,6 +911,7 @@ version = "2.5.0"
 dependencies = [
  "crazyagent-bus-gateway",
  "crazyagent-kernel-plugin-host",
+ "crazyagent-kernel-processes",
  "serde_json",
  "tempfile",
  "tokio",

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 11] = [
+const PERMISSIONS_ALLOWED: [&str; 12] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
@@ -15,6 +15,7 @@ const PERMISSIONS_ALLOWED: [&str; 11] = [
     "allow-terminal-ask",
     "allow-terminal-close",
     "allow-terminal-list",
+    "allow-terminal-menu",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -701,6 +702,20 @@ fn icons_draw_from_a_fixed_table_with_no_link_script_or_image() {
 }
 
 #[test]
+fn no_page_script_reads_or_writes_the_clipboard() {
+    for (name, text) in frontend_scripts() {
+        for reach in [
+            "navigator.clipboard",
+            "clipboardData",
+            "readText",
+            "execCommand",
+        ] {
+            assert!(!text.contains(reach), "{name} {reach}");
+        }
+    }
+}
+
+#[test]
 fn only_the_terminal_script_calls_a_terminal_command() {
     for (name, text) in frontend_scripts() {
         for command in [
@@ -709,6 +724,7 @@ fn only_the_terminal_script_calls_a_terminal_command() {
             "terminal_ask",
             "terminal_close",
             "terminal_list",
+            "terminal_menu",
         ] {
             if text.contains(&format!("\"{command}\"")) {
                 assert_eq!(name, "terminals.js", "{name} {command}");

@@ -281,6 +281,35 @@ fn a_replaced_pool_keeps_its_new_order() {
     });
 }
 
+/// Asked for one project, usage sums that project's rows alone, and a project name that is
+/// empty or over the kept length is refused.
+#[test]
+fn usage_of_one_project_sums_only_its_rows() {
+    let root = tempfile::tempdir().unwrap();
+    let db = store::open(root.path()).unwrap();
+    seed(&db);
+    db.execute_batch("INSERT INTO model_usage VALUES (1,3600000,'other','m',100,200,0,0,0);")
+        .unwrap();
+    acting(&db, &Names::default(), |call| {
+        let all = call("model.usage_table", r#"{"since_ms":"0"}"#);
+        assert_eq!(all["output"]["rows"][0]["output_tokens"], "207", "{all}");
+        let one = call(
+            "model.project_usage",
+            r#"{"project":"demo","since_ms":"0"}"#,
+        );
+        let row = &one["output"]["rows"][0];
+        assert_eq!(row["input_tokens"], "8", "{one}");
+        assert_eq!(row["output_tokens"], "7", "{one}");
+        assert_eq!(row["cents"], "3", "{one}");
+        assert_eq!(one["output"]["rows"].as_array().unwrap().len(), 1);
+        for name in [String::new(), "p".repeat(129)] {
+            let input = json!({"project": name, "since_ms": "0"}).to_string();
+            let bad = call("model.project_usage", &input);
+            assert_eq!(bad["code"], "usage_project_invalid", "{bad}");
+        }
+    });
+}
+
 /// A spending choice saved reads back, usage sums draw per account and model, and prices
 /// off leaves no cost.
 #[test]

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
 
 use landing::{Lease, Verb};
 use sdk::Refusal;
@@ -22,27 +24,41 @@ struct Saved {
     merge: bool,
 }
 
-fn saved(held: &Held) -> BTreeMap<String, Saved> {
-    fs::read(held.records.folder().join(LANDING_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+/// Every project's saved choice. Output: them, none when no choice was ever saved, or
+/// `agents_landing_unreadable`, which leaves the file as it is.
+fn saved(held: &Held) -> Result<BTreeMap<String, Saved>, Refusal> {
+    let unreadable = || failed("agents_landing_unreadable");
+    match fs::read(held.records.folder().join(LANDING_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| unreadable()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(_) => Err(unreadable()),
+    }
+}
+
+/// Puts the choices in place through a temporary file and a rename, so a write that stops
+/// part way leaves the old file.
+fn replace(folder: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let next = folder.join("landing.next");
+    let mut file = fs::File::create(&next)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&next, folder.join(LANDING_FILE))
 }
 
 impl AgentCaps {
     /// The saved choice of a project; 2.4.4's default, a squash commit on the branch the
-    /// agent started from, when none is saved or readable.
-    pub(super) fn landing_of(held: &Held, project: &str) -> Landing {
-        let found = saved(held).remove(project);
+    /// agent started from, when none is saved. Refused when the saved choices cannot be read.
+    pub(super) fn landing_of(held: &Held, project: &str) -> Result<Landing, Refusal> {
+        let found = saved(held)?.remove(project);
         let merge = found.as_ref().is_some_and(|choice| choice.merge);
-        Landing {
+        Ok(Landing {
             branch: found.and_then(|choice| choice.branch),
             mode: if merge {
                 LandingMode::Merge
             } else {
                 LandingMode::Squash
             },
-        }
+        })
     }
 
     /// Saves a project's choice. A named branch must be a local branch of the project that
@@ -62,15 +78,14 @@ impl AgentCaps {
                 return Err(rejected("agents_landing_branch_invalid"));
             }
         }
-        let mut all = saved(held);
+        let mut all = saved(held)?;
         let merge = landing.mode == LandingMode::Merge;
         all.insert(project, Saved { branch, merge });
         if all.len() > PROJECTS_MAX {
             return Err(rejected("agents_landing_branch_invalid"));
         }
         let bytes = serde_json::to_vec(&all).map_err(|_| failed("agents_record_write_failed"))?;
-        fs::write(held.records.folder().join(LANDING_FILE), bytes)
-            .map_err(|_| failed("agents_record_write_failed"))
+        replace(held.records.folder(), &bytes).map_err(|_| failed("agents_record_write_failed"))
     }
 
     /// Unpacks the agent's commits into a quarantine the host wrote and has git check every
@@ -78,9 +93,9 @@ impl AgentCaps {
     fn checked(
         git: &Git<'_>,
         record: &Record,
-        worktree: &std::path::Path,
-        quarantine: &std::path::Path,
-        file: &std::path::Path,
+        worktree: &Path,
+        quarantine: &Path,
+        file: &Path,
     ) -> Result<(), &'static str> {
         own_branch::quarantine(quarantine, &record.root)?;
         let lease = Lease {

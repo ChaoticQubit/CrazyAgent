@@ -1,4 +1,4 @@
-import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
+import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import { signIn, signInCancel, signInCode, signInStatus } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import type { SignIn } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -20,6 +20,7 @@ export type Panel = {
   readonly provider: string;
   readonly started: boolean;
   readonly codeSent: boolean;
+  readonly cancelled: boolean;
   readonly problem: string;
 };
 
@@ -28,15 +29,30 @@ export const subscriptionProvider = (provider: string): boolean => Object.hasOwn
 export const harnessOf = (provider: string): string => MAKERS[provider]?.harness ?? "";
 
 export const openPanel = (account: bigint, provider: string): Panel =>
-  ({ account, provider, started: false, codeSent: false, problem: "" });
+  ({ account, provider, started: false, codeSent: false, cancelled: false, problem: "" });
+
+let pending = false;
+
+/** Whether a panel drawn since [`forgetWait`] still waits on its vendor. Output: the answer. */
+export const waitsOnSignIn = (): boolean => pending;
+
+/** Starts a draw with no panel waiting. */
+export const forgetWait = (): void => {
+  pending = false;
+};
 
 const cancelButton = (label: string): Tree => button(label, "signin-cancel");
 
-function starts(provider: string): Tree {
+/** The buttons that start a sign-in. Inputs: the provider and the fields each press sends.
+ * Output: the row. */
+export function starts(provider: string, inputs: readonly string[] = []): Tree {
   if (provider === "chatgpt") {
-    return row(button("Get sign-in code", "signin-start"), button("Sign in in this browser instead", "signin-browser"));
+    return row(
+      button("Get sign-in code", "signin-start", inputs),
+      button("Sign in in this browser instead", "signin-browser", inputs),
+    );
   }
-  return row(button("Open Claude sign-in", "signin-start"));
+  return row(button("Open Claude sign-in", "signin-start", inputs));
 }
 
 /** The vendor's address as plain text, whole: nothing in a page follows a link. Input: the
@@ -60,36 +76,46 @@ function waiting(panel: Panel, read: SignIn): readonly Tree[] {
   if (read.wants_code && !panel.codeSent) kids.push(codeForm());
   kids.push(
     text(panel.codeSent ? "Code sent. Waiting for Claude to finish signing in..." : "Waiting for you to finish signing in..."),
-    row(button("Check now", "signin-check"), cancelButton("Cancel sign-in")),
+    row(cancelButton("Cancel sign-in")),
   );
   return kids;
 }
 
 function body(panel: Panel, read: SignIn): readonly Tree[] {
   if (read.state === "starting") {
-    return [text("Starting sign-in..."), row(button("Check now", "signin-check"), cancelButton("Cancel sign-in"))];
+    return [text("Starting sign-in..."), row(cancelButton("Cancel sign-in"))];
   }
   if (read.state === "waiting") return waiting(panel, read);
-  if (read.state === "signed_in") return [text("Signed in.", "success"), row(button("Done", "signin-done"))];
   if (read.state === "failed") {
     return [text("Sign-in didn't finish.", "danger"), starts(panel.provider)];
   }
   return [starts(panel.provider)];
 }
 
+/** Where a panel's sign-in stands, or null before the owner starts it. Inputs: the bound host
+ * and the panel. Output: the read. */
+export async function readSignIn(host: Host, panel: Panel): Promise<Result<SignIn> | null> {
+  return panel.started ? signInStatus(host, harnessOf(panel.provider), panel.account) : null;
+}
+
 /** Draws the sign-in of one account: the way to start it until the owner has, then where the
- * vendor's program says it stands. Inputs: the bound host, the panel and what to add while the
- * account is not signed in. Output: the tree. */
-export async function signInPanel(host: Host, panel: Panel, unfinished: readonly Tree[] = []): Promise<Tree> {
+ * vendor's program says it stands. A sign-in still running, or one that could not be read,
+ * makes [`waitsOnSignIn`] true. Inputs: the panel, its read and what to add while the account
+ * is not signed in. Output: the tree. */
+export function signInPanel(panel: Panel, read: Result<SignIn> | null, unfinished: readonly Tree[] = []): Tree {
   const maker = MAKERS[panel.provider]?.maker ?? "";
   const head = [heading(`Sign in with ${maker}`), ...note(panel.problem, "danger")];
-  if (!panel.started) return stack(...head, starts(panel.provider), ...unfinished);
-  const read = await signInStatus(host, harnessOf(panel.provider), panel.account);
-  if (!read.ok) {
-    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
-    return stack(...head, refused, row(button("Check now", "signin-check")), ...unfinished);
+  if (read === null) {
+    const cancelled = panel.cancelled ? [text("Sign-in cancelled.", "danger")] : [];
+    return stack(...head, ...cancelled, starts(panel.provider), ...unfinished);
   }
-  return stack(...head, ...body(panel, read.value), ...(read.value.state === "signed_in" ? [] : unfinished));
+  if (!read.ok) {
+    pending = true;
+    const refused = el({ kind: "notice", text: why(read.refusal), tone: "danger" });
+    return stack(...head, refused, row(cancelButton("Cancel sign-in")), ...unfinished);
+  }
+  pending = read.value.state === "starting" || read.value.state === "waiting";
+  return stack(...head, ...body(panel, read.value), ...unfinished);
 }
 
 /** Runs one press of a panel. Inputs: the bound host, the panel, the action id and the input
@@ -106,7 +132,7 @@ export async function signInAct(
     const device = panel.provider === "chatgpt" && id === "signin-start";
     const begun = await signIn(host, harness, panel.account, device);
     if (!begun.ok) return { ...panel, problem: why(begun.refusal) };
-    return { ...panel, started: true, codeSent: false, problem: "" };
+    return { ...panel, started: true, codeSent: false, cancelled: false, problem: "" };
   }
   if (id === "signin-send") {
     const code = (inputs["signin-code"] ?? "").trim();
@@ -116,7 +142,7 @@ export async function signInAct(
   }
   if (id === "signin-cancel") {
     const stopped = await signInCancel(host, harness, panel.account);
-    return stopped.ok ? { ...panel, started: false, problem: "" } : { ...panel, problem: why(stopped.refusal) };
+    return stopped.ok ? { ...panel, started: false, cancelled: true, problem: "" } : { ...panel, problem: why(stopped.refusal) };
   }
   return { ...panel, problem: "" };
 }

@@ -1,4 +1,6 @@
 use super::Picking;
+use crate::agents::AgentCaps;
+use crate::agents::tests::{Case, PLUGIN};
 use crate::daemon::dispatch::tests::over;
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::serving::Serving;
@@ -7,6 +9,7 @@ use bus_gateway::Grants;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use kernel_storage::fs_home::home;
 use sdk::Tier;
+use sdk::generated::agents::Provide;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -34,6 +37,8 @@ struct Rig {
     base: PathBuf,
     state: PathBuf,
     dispatch: Dispatch,
+    agents: Arc<AgentCaps>,
+    case: Case,
 }
 
 fn rig() -> Rig {
@@ -43,12 +48,17 @@ fn rig() -> Rig {
     for folder in ["state", "home", "next"] {
         std::fs::create_dir(real.join(folder)).unwrap();
     }
-    let dispatch = over(&state, grants(), &Arc::new(Serving::new()));
+    let case = Case::new();
+    let agents = Arc::new(case.restarted());
+    let dispatch =
+        over(&state, grants(), &Arc::new(Serving::new())).with_agents(Arc::clone(&agents));
     Rig {
         _base: base,
         base: real,
         state,
         dispatch,
+        agents,
+        case,
     }
 }
 
@@ -156,6 +166,57 @@ fn a_planned_move_runs_only_confirmed_and_only_to_its_pick() {
     assert_eq!(read(moved)["output"]["folders"], 1);
     assert!(rig.base.join("next/app").is_dir());
     assert_eq!(rig.saved(), Some(rig.base.join("next")));
+}
+
+/// A token the owner confirmed the planned move with.
+fn confirmed(input: &str) -> bus_gateway::Confirmed {
+    let mut confirms = Confirms::new();
+    let call = input.as_bytes();
+    confirms
+        .mint(b"token", b"session", "projects.move_home", call, 0)
+        .unwrap();
+    confirms
+        .spend(b"token", b"session", "projects.move_home", call, 1)
+        .unwrap()
+}
+
+#[test]
+fn a_move_is_not_planned_while_an_agents_work_is_neither_accepted_nor_discarded() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    rig.case.start().expect("started");
+    let dispatch =
+        over(&rig.state, grants(), &Arc::new(Serving::new())).with_agents(rig.case.restarted());
+    let planned = read(dispatch.pick(Picking::MoveHome, &rig.folder("next")));
+    assert_eq!(planned, json!({"refused": "home_move_agents_open"}));
+}
+
+#[test]
+fn a_planned_move_does_not_run_once_an_agent_has_work_of_its_own() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    rig.pick(Picking::NewFolder, "app");
+    let planned = rig.pick(Picking::MoveHome, &rig.folder("next"));
+    let input = json!({"target": planned["pick"]}).to_string();
+    let call = |input: &str| {
+        read(rig.dispatch.call(
+            "viewer",
+            Phase::Act,
+            "projects.move_home",
+            input.as_bytes(),
+            Some(confirmed(input)),
+        ))
+    };
+    let agent = rig
+        .agents
+        .start(PLUGIN, "p1".into(), "claude-code".into(), "work".into())
+        .expect("started");
+    assert_eq!(call(&input)["refusal"]["code"], "home_move_agents_open",);
+    assert!(rig.base.join("home/app").is_dir());
+    assert_eq!(rig.saved(), Some(rig.base.join("home")));
+    rig.agents.discard(PLUGIN, agent.id).expect("discarded");
+    assert_eq!(call(&input)["output"]["folders"], 1);
+    assert!(rig.base.join("next/app").is_dir());
 }
 
 #[test]
