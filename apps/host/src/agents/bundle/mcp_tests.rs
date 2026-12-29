@@ -1,4 +1,6 @@
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -224,5 +226,53 @@ fn every_character_the_bundle_refuses_is_refused_when_a_server_is_saved() {
             "{:04x}: {reply}",
             u32::from(c)
         );
+    }
+}
+
+/// Asks the address `docs` was given, as either harness would, then one nobody approved.
+const ASKS: &str = "#!/bin/sh\n\
+    prev=\n\
+    for word in \"$@\"; do\n\
+      [ \"$prev\" = --mcp-config ] && url=$(/usr/bin/plutil -extract mcpServers.docs.url raw -o - \"$word\")\n\
+      [ \"$prev\" = -c ] && case $word in mcp_servers=*) url=$(printf '%s' \"$word\" | /usr/bin/sed -n 's/.*docs = { url = \"\\([^\"]*\\)\".*/\\1/p');; esac\n\
+      prev=$word\n\
+    done\n\
+    { /usr/bin/curl -s \"$url\"; /usr/bin/curl -s -m 5 OTHER; } > answered\n\
+    echo \"$url\" > seen\n\
+    while read -r line; do :; done\n";
+
+/// A server on this computer that answers every request with one line.
+fn answering(line: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut asked = [0; 1024];
+            let _ = stream.read(&mut asked);
+            let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(format!("{head}{line}\n").as_bytes());
+        }
+    });
+    format!("http://127.0.0.1:{port}/")
+}
+
+#[test]
+fn an_agent_on_an_open_network_reaches_an_approved_server_on_this_computer_and_no_other() {
+    let owner = Owner::new();
+    let (approved, other) = (answering("reached"), answering("leaked"));
+    for harness in ["claude", "codex"] {
+        owner.case.fake(harness, &ASKS.replace("OTHER", &other));
+    }
+    let draft = json!({ "runs": null, "url": approved });
+    owner.page(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    let input =
+        json!({ "id": "docs", "runs": null, "url": approved, "project": null, "version": "1" });
+    owner.page("mcp.approve", &input);
+    for &harness in HARNESSES {
+        let (_, answered) = owner.started(harness);
+        assert_eq!(answered.as_deref(), Some("reached\n"), "{harness}");
     }
 }
