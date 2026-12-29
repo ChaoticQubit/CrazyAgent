@@ -144,8 +144,47 @@ fn new(at: BorrowedFd<'_>, name: impl Arg) -> Result<File, &'static str> {
         .map_err(|_| UNSAFE)
 }
 
-fn settled(file: &File) -> Result<(), &'static str> {
-    rustix::fs::fsync(file).map_err(|_| UNSAFE)
+/// What was done to keep a new git folder over a stop of the computer, in order.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    /// The file or folder with this number was written out.
+    Settled(u64),
+    /// The new git folder took the place of the old one.
+    Exchanged,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static STEPS: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Writes out an open file, or the names in an open folder.
+pub(super) fn settled(at: impl AsFd) -> Result<(), &'static str> {
+    #[cfg(test)]
+    {
+        let number = rustix::fs::fstat(&at).map_err(|_| UNSAFE)?.st_ino;
+        STEPS.with_borrow_mut(|steps| steps.push(Step::Settled(number)));
+    }
+    rustix::fs::fsync(at).map_err(|_| UNSAFE)
+}
+
+/// Writes out the names in a folder the host made and in every folder below it, each after
+/// those below it.
+pub(super) fn settled_below(at: BorrowedFd<'_>) -> Result<(), &'static str> {
+    for (name, kind) in entries(at)? {
+        if kind == Kind::Folder {
+            settled_below(inside(at, name.as_c_str())?.ok_or(UNSAFE)?.as_fd())?;
+        }
+    }
+    settled(at)
+}
+
+/// Has the disk keep everything written out before, past its own cache.
+pub(super) fn kept(at: BorrowedFd<'_>) -> Result<(), &'static str> {
+    at.try_clone_to_owned()
+        .and_then(|at| File::from(at).sync_all())
+        .map_err(|_| UNSAFE)
 }
 
 /// Writes a new file, never over or through an entry that is there.

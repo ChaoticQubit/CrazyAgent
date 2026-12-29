@@ -112,7 +112,15 @@ impl Copy<'_> {
         let new = files::made(place.as_fd(), GIT)?;
         let done = super::own_branch::settings(new.as_fd(), self.root, self.base)
             .and_then(|()| carried(old.as_fd(), new.as_fd()))
-            .and_then(|()| swapped(place.as_fd(), copy.as_fd(), old.as_fd(), new.as_fd()));
+            .and_then(|()| {
+                swapped(
+                    admin.as_fd(),
+                    place.as_fd(),
+                    copy.as_fd(),
+                    old.as_fd(),
+                    new.as_fd(),
+                )
+            });
         if done.is_err() && holds(place.as_fd(), new.as_fd()) {
             let _ = fs::remove_dir_all(above.join(name));
         }
@@ -134,8 +142,11 @@ fn holds(at: BorrowedFd<'_>, git: BorrowedFd<'_>) -> bool {
 
 /// Exchanges the copy's git folder and the new one in one step, so a stop leaves one of them
 /// whole in the copy, and gives the old one back when it is not the one the work was read
-/// from.
+/// from. The new one is on disk, folders and all, before the exchange, and the exchange and
+/// the old one's place before this answers. Inputs: the agent's admin folder, the place in
+/// it, the copy and the two git folders.
 fn swapped(
+    admin: BorrowedFd<'_>,
     place: BorrowedFd<'_>,
     copy: BorrowedFd<'_>,
     old: BorrowedFd<'_>,
@@ -144,18 +155,19 @@ fn swapped(
     let exchange = || {
         rustix::fs::renameat_with(place, GIT, copy, GIT, RenameFlags::EXCHANGE).map_err(|_| UNSAFE)
     };
-    let full = |at: BorrowedFd<'_>| {
-        at.try_clone_to_owned()
-            .and_then(|at| fs::File::from(at).sync_all())
-            .map_err(|_| UNSAFE)
-    };
-    full(new)?;
+    files::settled_below(new)?;
+    files::kept(new)?;
     exchange()?;
+    #[cfg(test)]
+    files::STEPS.with_borrow_mut(|steps| steps.push(files::Step::Exchanged));
     if !holds(copy, new) || !holds(place, old) {
         let _ = exchange();
         return Err(UNSAFE);
     }
-    full(copy)
+    for changed in [place, copy, admin] {
+        files::settled(changed)?;
+    }
+    files::kept(copy)
 }
 
 /// Refuses a folder with another repository anywhere below it, a `.git` of any kind as the

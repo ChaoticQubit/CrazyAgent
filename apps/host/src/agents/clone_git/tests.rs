@@ -87,11 +87,18 @@ fn a_git_folder_exchanged_for_a_link_meanwhile_is_put_back_and_refused() {
     let place = project.root.join("place");
     fs::create_dir_all(place.join(GIT)).expect("a folder");
     let open = |path: &Path| files::folder(path).expect("a folder");
+    let above = open(&project.root);
     let (at, copy) = (open(&place), open(&project.copy));
     let (new, old) = (open(&place.join(GIT)), open(&project.copy.join(GIT)));
     fs::rename(project.copy.join(GIT), project.copy.join("moved")).expect("moved");
     symlink(&outside, project.copy.join(GIT)).expect("a link");
-    let done = swapped(at.as_fd(), copy.as_fd(), old.as_fd(), new.as_fd());
+    let done = swapped(
+        above.as_fd(),
+        at.as_fd(),
+        copy.as_fd(),
+        old.as_fd(),
+        new.as_fd(),
+    );
     assert_eq!(done, Err(UNSAFE));
     assert!(project.copy.join(GIT).is_symlink());
     assert!(!place.join(GIT).is_symlink());
@@ -185,4 +192,55 @@ fn a_plan_of_gits_own_steps_and_the_split_index_and_borrowed_files_are_kept() {
         assert_eq!(now, text, "{name}");
     }
     assert!(!project.copy.join(GIT).join("index.lock").exists());
+}
+
+/// Every folder and file below a folder and itself, each after all that is in it.
+fn bottom_up(folder: &Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    for name in listed(folder) {
+        let path = folder.join(name);
+        match path.is_dir() {
+            true => all.extend(bottom_up(&path)),
+            false => all.push(path),
+        }
+    }
+    all.push(folder.to_path_buf());
+    all
+}
+
+#[test]
+fn the_new_git_folder_is_written_out_before_it_is_used_and_the_old_ones_place_before_it_is_told() {
+    use std::os::unix::fs::MetadataExt as _;
+    let project = Project::new();
+    for name in [
+        "refs/heads/agent/deep/x",
+        "logs/refs/heads/agent/deep/x",
+        "rebase-merge/onto",
+    ] {
+        let file = project.copy.join(GIT).join(name);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
+        fs::write(file, COMMIT).expect("a file");
+    }
+    files::STEPS.with_borrow_mut(Vec::clear);
+    project.renewed().expect("made anew");
+    let steps = files::STEPS.with_borrow(Clone::clone);
+    let last = |step: files::Step| steps.iter().rposition(|done| *done == step);
+    let settled = |path: &Path| {
+        let number = fs::metadata(path).expect("an entry").ino();
+        last(files::Step::Settled(number)).unwrap_or_else(|| panic!("{} is lost", path.display()))
+    };
+    let exchanged = last(files::Step::Exchanged).expect("exchanged");
+    let git = project.copy.join(GIT);
+    for path in bottom_up(&git) {
+        assert!(settled(&path) < exchanged, "{} is late", path.display());
+        if path != git {
+            let above = path.parent().expect("a folder");
+            assert!(settled(&path) < settled(above), "{}", path.display());
+        }
+    }
+    let admin = project.root.join(".git/worktrees").join(ID);
+    let place = admin.join(&listed(&admin)[0]);
+    for path in [&project.copy, &place, &admin] {
+        assert!(settled(path) > exchanged, "{} is early", path.display());
+    }
 }
