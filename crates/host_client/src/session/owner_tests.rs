@@ -363,6 +363,8 @@ fn the_sheet_for_a_publish_names_the_account_the_repository_and_what_is_sent() {
             "older": [".crazyagent/state"], "older_count": 1, "lines": ".env*\n*.pem",
         });
         let ask = asked("github.publish_approve", input).await;
+        let change = ask["words"].as_str().expect("what it changes");
+        assert!(change.ends_with("are turned on, and the others are turned off."));
         let rows = ask["rows"].as_array().expect("rows");
         for row in [
             json!(["Project", "Shop"]),

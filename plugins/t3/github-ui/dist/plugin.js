@@ -874,9 +874,968 @@ async function cloneAct(host      , id        , inputs                          
 return { clonePage, cloneAct };
 })();
 
+const __m4 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeOverviewTab(value             )       {
+  return {
+    tab: value.tab,
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeOverviewTab(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview_tab");
+  }
+  const record = value                                    ;
+  return {
+    tab: record.tab                 ,
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeOverview(value          )       {
+  return {
+    tabs: value.tabs.map(encodeOverviewTab),
+    refresh: value.refresh,
+  };
+}
+
+function decodeOverview(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview");
+  }
+  const record = value                                    ;
+  return {
+    tabs: (record.tabs                   ).map(decodeOverviewTab),
+    refresh: record.refresh                   ,
+  };
+}
+
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
+const LIST             = {
+  name: "projects.list",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function list(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(host, LIST, { after, limit }, (value) => value               );
+}
+
+const CARDS             = {
+  name: "projects.cards",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function cards(host      , after               , limit        )                            {
+  return call(host, CARDS, { after, limit }, (value) => value            );
+}
+
+const FOUND             = {
+  name: "projects.found",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function found(host      , after               , limit        )                             {
+  return call(host, FOUND, { after, limit }, (value) => value             );
+}
+
+const HOME             = {
+  name: "projects.home",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function home(host      )                              {
+  return call(host, HOME, {}, (value) => value              );
+}
+
+const SETUP             = {
+  name: "projects.setup",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function setup(host      , project        )                               {
+  return call(host, SETUP, { project }, (value) => value               );
+}
+
+const SAVE_SETUP             = {
+  name: "projects.save_setup",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveSetup(host      , project        , setup             )                        {
+  return call(host, SAVE_SETUP, { project, setup }, () => null);
+}
+
+const ADOPT             = {
+  name: "projects.adopt",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function adopt(host      , folder        )                               {
+  return call(host, ADOPT, { folder }, (value) => value               );
+}
+
+const REMOVE             = {
+  name: "projects.remove",
+  tier: "t1",
+  needs: "projects.remove",
+};
+
+function remove(host      , project        )                           {
+  return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const MOVE_PROJECT             = {
+  name: "projects.move_project",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveProject(
+  host      ,
+  project        ,
+  name        ,
+)                                {
+  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+}
+
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
+const MOVE_HOME             = {
+  name: "projects.move_home",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveHome(host      , target          )                                     {
+  return call(host, MOVE_HOME, { target }, (value) => value                     );
+}
+
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW             = {
+  name: "projects.overview",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function overview(host      , project        )                            {
+  return call(host, OVERVIEW, { project }, decodeOverview);
+}
+
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
+const OVERVIEW_SAVE             = {
+  name: "projects.overview_save",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewSave(
+  host      ,
+  project        ,
+  tab               ,
+  text            ,
+  version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_SAVE,
+    {
+      project,
+      tab,
+      text: encodeBytes(text),
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_ACCEPT             = {
+  name: "projects.overview_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewAccept(
+  host      ,
+  project        ,
+  tab               ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_ACCEPT,
+    {
+      project,
+      tab,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_REJECT             = {
+  name: "projects.overview_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewReject(
+  host      ,
+  project        ,
+  tab               ,
+)                        {
+  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
+}
+
+const SAVE_REFRESH             = {
+  name: "projects.save_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveRefresh(
+  host      ,
+  project        ,
+  settings                 ,
+)                        {
+  return call(host, SAVE_REFRESH, { project, settings }, () => null);
+}
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+})();
+
+const __m5 = (() => {
+const { clean, el, text } = __m2;
+const UNKNOWN = "Publishing didn't work. Try again.";
+const PUSH_AGAIN = "Press Try again to send it.";
+
+const SENTENCES                                      = {
+  github_not_signed_in: "You're not signed in to GitHub. Sign in on the GitHub settings page.",
+  github_unreachable: "Couldn't reach GitHub. Check your connection and try again.",
+  github_rate_limited: "GitHub is limiting requests from your account. Wait a few minutes and try again.",
+  github_token_refused: "GitHub no longer accepts your sign-in. Sign out and sign in again on the GitHub settings page.",
+  github_access_refused: "GitHub refused access. If it is an organization, allow this sign-in for it on GitHub, then try again.",
+  github_reply_invalid: "GitHub's answer couldn't be read. Try again in a few minutes.",
+  github_not_granted: "GitHub isn't allowed to do that. Turn the GitHub plugin on and try again.",
+  github_job_stale: "A newer request replaced that one. Press it again.",
+  github_job_invalid: "The app couldn't run that request. Press it again.",
+  github_input_too_large: "Something here is longer than GitHub takes. Shorten it and try again.",
+  github_git_missing: "Git wasn't found on this computer. Install it, then try again.",
+  github_orgs_refused: "GitHub did not list your organizations. Allow this sign-in for them on GitHub, then reopen this form.",
+  github_orgs_cut: "Only the first organizations are listed.",
+  github_scope_missing_read_org: "This sign-in can't see your organizations. Sign in again to publish under one.",
+  github_repo_name_invalid: "Use only letters, digits, dots, dashes and underscores in the name.",
+  github_repo_name_unsupported: "That name isn't supported. Choose another one.",
+  github_repo_name_taken: "A repository with that name is already there. Choose another name.",
+  github_repo_maybe_ours: "A repository with that name is there, and this publish may have made it. Check on GitHub.",
+  github_repo_description_invalid: "The description is too long or has characters GitHub can't take.",
+  github_repo_create_refused: "GitHub refused to create the repository. Check that you may create one under that account.",
+  github_repo_not_found: "GitHub no longer shows that repository to your account.",
+  github_repo_changed: "Another repository now has that name on GitHub, so nothing was sent to it.",
+  github_repo_visibility_mismatch: "GitHub made the repository with another visibility, so nothing was sent to it. Fix or delete it on GitHub.",
+  github_publish_approval_differs: "The project or the plan changed since it was shown. Read it again, then press Publish.",
+  github_publish_busy: "Too many projects are waiting to publish. Try again shortly.",
+  github_publish_running: "This publish is still working. Wait for it to finish.",
+  github_publish_stopped: "Publishing stopped before this step finished.",
+  github_publish_step_invalid: "That step has passed. The card shows where the publish is now.",
+  github_publish_not_started: "There is no publish for this project any more.",
+  github_publish_in_progress: "An earlier publish may already have made its repository. Finish or discard it first.",
+  github_publish_other_account: "You're signed in to GitHub as someone else now. Sign in with the account that started this.",
+  github_publish_project_invalid: "This project can't be published.",
+  github_publish_project_missing: "The project's folder can't be found.",
+  github_publish_private_folder: "A private folder of the app is in the way. Move it out of the project, then check again.",
+  github_publish_unsupported: "Publishing isn't available on this computer yet.",
+  github_publish_unsupported_repository: "This project's git setup isn't one that can be published yet.",
+  github_publish_not_plain_repo: "This project's git folder is linked or unusual, so it can't be published safely.",
+  github_publish_shallow_clone: "This project has only part of its history. Fetch the rest, then check again.",
+  github_publish_nested_repository: "A folder inside this project is its own git repository. Leave it out or remove its .git, then check again.",
+  github_publish_detached: "The project isn't on a branch. Switch to a branch, then check again.",
+  github_publish_head_moved: "The project changed since it was shown, so nothing was sent. Check again.",
+  github_publish_files_not_seen: "Not every file could be read before you approved. Look at the list again, then approve.",
+  github_publish_older_private_files: "Older commits hold files of this app's own that weren't shown. Check again.",
+  github_publish_secret_found: "These files look like they hold secrets, so nothing was published.",
+  github_publish_secret_in_history: "The secret is already in a commit. Remove it from the history, then check again.",
+  github_publish_exclude_invalid: "That file can't be left out this way. Add your own line and check again.",
+  github_publish_ignore_invalid: "The lines have characters git can't take. Fix them and try again.",
+  github_publish_ignore_file_invalid: "An ignore file in the project can't be read. Fix it, then check again.",
+  github_publish_gitignore_invalid: "The project's .gitignore can't be read or is too large. Fix it, then check again.",
+  github_publish_file_invalid: "A file the publish needs to write is a link or a folder. Fix it, then check again.",
+  github_publish_file_changed: "A file changed while it was being read. Try again.",
+  github_publish_unreadable_file: "A file in the project can't be read. Fix its permissions or leave it out, then check again.",
+  github_publish_path_invalid: "A file name in the project can't be published. Rename it or leave it out.",
+  github_publish_identity_invalid: "The GitHub account's name can't be used for a commit. Sign in again.",
+  github_publish_index_locked: "Another git command is running in the project. Try again when it has finished.",
+  github_publish_config_locked: "The project's git settings are in use. Try again in a moment.",
+  github_publish_sandbox_refused: "This computer refused to run git safely, so nothing was done.",
+  github_publish_timed_out: "This took too long and was stopped. Try again.",
+  github_publish_too_large: "The project is too large to publish from here. Leave large folders out.",
+  github_publish_failed: "Git couldn't finish this step. Try again.",
+  github_publish_workflow_scope: "This sign-in may not add GitHub Actions workflows. Sign in again with a token that may.",
+  github_publish_origin_kept: "The project already had a remote, so it was left as it is.",
+  github_publish_origin_invalid: "The repository's address couldn't be saved in the project.",
+  github_publish_left_empty: "You discarded the publish. The empty repository is still on GitHub.",
+  github_publish_left_maybe: "You discarded the publish. A repository may still be on GitHub.",
+  github_publish_left_pushed: "You discarded the publish after your files were sent. They are on GitHub.",
+  github_publish_left_maybe_pushed: "You discarded the publish. Your files may already be on GitHub.",
+  github_rules_busy: "The rules are still being changed. Wait a moment, then try again.",
+  github_rules_not_published: "Publish this project from its Overview first.",
+  github_rule_is_a_file: "That rule is a file written when the project is published.",
+  github_rule_unknown: "That rule isn't one the app knows.",
+  github_push_failed: `GitHub didn't take the push. ${PUSH_AGAIN}`,
+  github_push_stopped: `The push stopped before it finished. ${PUSH_AGAIN}`,
+  github_push_timed_out: `The push took too long and was stopped. ${PUSH_AGAIN}`,
+  github_push_unsupported: "Pushing isn't available on this computer yet.",
+  github_push_commit_invalid: "The commit to send can't be used. Discard and start again.",
+  github_push_commit_not_kept: "The checked commit is no longer kept. The project is being looked at again.",
+};
+
+const WORDS = /(?<=\.) /u;
+
+const codeOf = (refusal         )         => ("code" in refusal ? refusal.code : refusal.kind);
+const sentence = (code        )         => (Object.hasOwn(SENTENCES, code) ? SENTENCES[code]           : UNKNOWN);
+const notice = (words        , tone       = "danger")       => el({ kind: "notice", text: words, tone });
+const prose = (words        , tone       = "normal")                  =>
+  words.split(WORDS).map((part) => text(clean(part), tone));
+
+const RULE_LABELS                                      = {
+  squash_only: "Squash merge only",
+  delete_head_branches: "Delete branches after merge",
+  issues_on: "Issues on",
+  wiki_off: "Wiki off",
+  projects_off: "Projects off",
+  auto_merge_off: "Auto-merge off",
+  pull_request: "Changes go through pull requests",
+  conversation_resolution: "Resolve conversations before merging",
+  no_force_push: "No force pushes to main",
+  no_deletion: "Main can't be deleted",
+  linear_history: "Linear history",
+  required_checks: "Required checks pass before merging",
+  signed_commits: "Signed commits",
+  tag_protection: "Release tags protected",
+  dependabot_alerts: "Dependabot alerts",
+  dependabot_security_updates: "Dependabot security updates",
+  secret_scanning: "Secret scanning",
+  push_protection: "Push protection for secrets",
+  private_vulnerability_reporting: "Private vulnerability reporting",
+  actions_verified_only: "Actions from GitHub and verified creators only",
+  actions_read_only_token: "Read-only token for Actions",
+  actions_outside_pr_approval: "Approval for outside contributors' workflows",
+  codeql_default_setup: "CodeQL code scanning",
+  dependabot_version_updates: "Dependabot version updates",
+  security_policy: "Security policy (SECURITY.md)",
+};
+
+const ruleLabel = (rule        )         => (Object.hasOwn(RULE_LABELS, rule) ? RULE_LABELS[rule]           : clean(rule));
+return { codeOf, sentence, notice, prose, RULE_LABELS, ruleLabel };
+})();
+
+const __m6 = (() => {
+const { el } = __m2;
+const NAMES = ["owner", "name", "description", "visibility", "docs"];
+
+const planInputs = (prefix = "")                    => NAMES.map((name) => `${prefix}${name}`);
+
+const UNSAFE = /[^A-Za-z0-9_.-]+/gu;
+const EDGES = /^[-.]+|[-.]+$/gu;
+const VISIBILITY = [{ value: "private", label: "Private" }, { value: "public", label: "Public" }];
+
+const repositoryName = (name        )         => name.replace(UNSAFE, "-").slice(0, 100).replace(EDGES, "");
+
+const startingPlan = (owner        , project        )       =>
+  ({ owner, name: repositoryName(project), description: "", is_private: true, docs: false });
+
+function planFields(logins                   , plan      , prefix = "")                  {
+  const offered = logins.includes(plan.owner) ? logins : [plan.owner, ...logins];
+  return [
+    el({ kind: "select", id: `${prefix}owner`, label: "Account or organization",
+      choices: offered.map((login) => ({ value: login, label: login })), selected: offered.indexOf(plan.owner) }),
+    el({ kind: "field", id: `${prefix}name`, label: "Repository name", value: plan.name, multiline: false }),
+    el({ kind: "field", id: `${prefix}description`, label: "Description (optional)", value: plan.description, multiline: false }),
+    el({ kind: "segmented", id: `${prefix}visibility`, label: "Who can see it", choices: VISIBILITY, selected: plan.is_private ? 0 : 1 }),
+    el({ kind: "switch", id: `${prefix}docs`, label: "Also publish the docs folder", on: plan.docs }),
+  ];
+}
+
+function readPlan(inputs                                  , prefix = "")       {
+  const sent = (name        )         => inputs[`${prefix}${name}`] ?? "";
+  return {
+    owner: sent("owner"),
+    name: sent("name").trim(),
+    description: sent("description").trim(),
+    is_private: sent("visibility") !== "public",
+    docs: sent("docs") === "true",
+  };
+}
+return { planInputs, repositoryName, startingPlan, planFields, readPlan };
+})();
+
+const __m7 = (() => {
+const { answerPrompt, owners, ownersLoad, prompt, publish, publishApprove, publishContinue, publishDiscard, publishExclude, publishRecheck, publishStart, status } = __m1;
+const { list: projects } = __m4;
+const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const { codeOf, notice, prose, ruleLabel, sentence } = __m5;
+const { planFields, planInputs, readPlan, startingPlan } = __m6;
+const KINDS = ["github.GithubChanged"];
+const PROJECT_PAGES_MAX = 20;
+const FINDING_KINDS                                      = {
+  token: "looks like an access token",
+  private_key: "looks like a private key",
+  named_value: "looks like a secret value",
+};
+const BUSY                                      = {
+  not_started: "Working...",
+  lines: "Looking at the project...",
+  blocked: "Looking at the project...",
+  checking: "Checking for secrets, then committing...",
+  committed: "Creating the repository on GitHub...",
+  creating: "Creating the repository on GitHub...",
+  created: "Pushing to GitHub...",
+  pushed: "Setting the branch rules...",
+  done: "Finishing...",
+};
+
+const held = new Map              ();
+
+function openOf(project        )       {
+  const open = held.get(project) ?? { shown: null, form: null, discarding: false, note: "" };
+  held.set(project, open);
+  return open;
+}
+
+const card = (...kids                 )       => el({ kind: "card", action: null }, ...kids);
+const fold = (title        , ...kids                 )       => el({ kind: "fold", title, open: false }, ...kids);
+const press = (label        , verb        , project        , look                                        = null, inputs                    = [])       =>
+  button(label, `publish-${verb}:${project}`, inputs, look === null ? {} : { look });
+const discard = (project        )       => press("Discard", "discard", project, "danger");
+
+async function projectName(host      , project        )                  {
+  let after                = null;
+  for (let walked = 0; walked < PROJECT_PAGES_MAX; walked += 1) {
+    const page                                                                                                                =
+      await projects(host, after, 32);
+    if (!page.ok) return "";
+    const found = page.value.items.find((one) => one.id === project);
+    if (found !== undefined) return found.name;
+    const last = page.value.items.at(-1);
+    if (!page.value.more || last === undefined) return "";
+    after = last.id;
+  }
+  return "";
+}
+
+async function formCard(host      , project        , form              )                           {
+  const cancel = press("Cancel", "cancel", project, "quiet");
+  const signed = await status(host);
+  if (!signed.ok) return [notice("Couldn't load your GitHub sign-in."), row(cancel)];
+  if (signed.value.state !== "signed_in" || signed.value.login === null) {
+    return [text("Sign in to GitHub first. Then come back here."),
+      row(button("Open GitHub settings", "go:settings:github", [], { look: "primary" }), cancel)];
+  }
+  const accounts = await owners(host);
+  const logins = accounts.ok ? accounts.value.logins : [];
+  const problem = accounts.ok ? accounts.value.problem : codeOf(accounts.refusal);
+  const plan = form === "new" ? startingPlan(signed.value.login, await projectName(host, project)) : form;
+  return [
+    ...planFields(logins, plan),
+    ...(accounts.ok && accounts.value.loading ? [text("Reading your organizations...", "muted")] : []),
+    ...(accounts.ok && accounts.value.more ? [text("Only the first organizations are listed.", "muted")] : []),
+    ...(problem === null ? [] : [notice(sentence(problem), "warning")]),
+    text("Nothing is sent until you have seen it and pressed Publish.", "muted"),
+    row(press("Check what will be sent", "start", project, "primary", planInputs()), cancel),
+  ];
+}
+
+const target = (plan      )         => `${plan.owner}/${plan.name}`;
+
+function chips(plan      )       {
+  return row(
+    text(clean(target(plan)), "accent"),
+    el({ kind: "status_chip", tone: plan.is_private ? "muted" : "warning", text: plan.is_private ? "Private" : "Public" }),
+  );
+}
+
+function named(title        , names                   , count        )       {
+  const more = count - names.length;
+  return fold(title, ...names.map((name) => text(clean(name), "muted")), ...(more > 0 ? [text(`and ${more} more`, "muted")] : []));
+}
+
+function approval(project        , shown         , plan      )                  {
+  const count = shown.file_count;
+  const lines = shown.lines.split("\n").map((line) => clean(line)).join("\n");
+  return [
+    ...(shown.stopped === null ? [] : [notice(sentence(shown.stopped), "warning")]),
+    chips(plan),
+    text(`Signed in as ${clean(shown.account ?? "")}`, "muted"),
+    ...(plan.description === "" ? [] : [text(clean(plan.description))]),
+    text(`Docs folder: ${plan.docs ? "included" : "left out"}`),
+    ...prose(shown.sends),
+    count === null
+      ? text("The project has too many files to list.", "muted")
+      : named(`Files in the project now (${count})`, shown.files, count),
+    ...(shown.older_count === 0 ? [] : [
+      notice(`${shown.older_count} older files of this app's own are in the history and will be published.`, "warning"),
+      named("Older files", shown.older, shown.older_count),
+    ]),
+    fold(`Rules that will be turned on (${shown.rules.length})`,
+      ...shown.rules.map((rule) => text(ruleLabel(rule))),
+      text("Rules not listed here are turned off.", "muted")),
+    el({ kind: "field", id: "lines", label: "Files to leave out, one .gitignore line each", value: lines, multiline: true }),
+    row(
+      press("Publish", "approve", project, "primary", ["lines"]),
+      press("Check again", "recheck", project),
+      ...(shown.full_name === null ? [press("Change", "change", project, "quiet")] : []),
+      discard(project),
+    ),
+  ];
+}
+
+function found(finding         )         {
+  const where = finding.line === 0 ? "" : `, line ${finding.line}`;
+  const kind = FINDING_KINDS[finding.kind] ?? "looks like a secret";
+  return `${clean(finding.path)}${where}: ${kind}`;
+}
+
+const hasHistory = (shown         )          => !shown.sends.startsWith("Every file");
+
+function blocked(project        , shown         )                  {
+  const history = hasHistory(shown);
+  return [
+    notice(sentence("github_publish_secret_found")),
+    ...shown.findings.map((finding, at) => stack(
+      text(found(finding)),
+      ...(history ? [] : [row(button("Leave this file out", `publish-exclude:${project}:${at}`))]),
+    )),
+    ...(shown.more ? [text("There are more. Check again after these.", "muted")] : []),
+    ...(history ? [text("This is already in a commit, so leaving the file out would not remove it. Remove it from the history, then check again.")] : []),
+    row(press("Check again", "recheck", project, "primary"), press("Change", "change", project, "quiet"), discard(project)),
+  ];
+}
+
+function stopped(project        , shown         )                  {
+  const again = press("Try again", shown.step === "lines" ? "recheck" : "continue", project, "primary");
+  const unmade = shown.full_name === null && (shown.step === "lines" || shown.step === "committed");
+  const made = shown.step === "created" && shown.full_name !== null;
+  return [
+    ...(shown.stopped === null ? [] : [notice(sentence(shown.stopped))]),
+    ...(made ? [text(`${clean(shown.full_name ?? "")} is on GitHub. Your files may not all be there yet.`)] : []),
+    ...(shown.step === "creating" ? [text("The repository may already be on GitHub.", "muted")] : []),
+    row(
+      again,
+      ...(unmade ? [press("Change", "change", project, "quiet")] : []),
+      discard(project),
+    ),
+  ];
+}
+
+function finished(shown         )                  {
+  const name = clean(shown.full_name ?? "");
+  const gone = shown.stopped === "github_repo_not_found" || shown.stopped === "github_repo_changed";
+  return [
+    ...(gone ? [] : [notice(`This project is on GitHub as ${name}.`, "success")]),
+    text(`https://github.com/${name}`, "muted"),
+    ...(shown.stopped === null ? [] : [notice(sentence(shown.stopped), "warning")]),
+  ];
+}
+
+function inProgress(project        , open      , shown         )                  {
+  if (shown.busy) {
+    return [row(el({ kind: "status_chip", tone: "accent", text: "Working" }), text(BUSY[shown.step])),
+      text("You can leave this page; it carries on.", "muted")];
+  }
+  if (shown.step === "done") return finished(shown);
+  if (open.discarding) {
+    return [text("Discard this publish?"),
+      ...(shown.full_name === null ? [] : [text(`${clean(shown.full_name)} stays on GitHub.`, "muted")]),
+      row(press("Discard", "discard-yes", project, "danger"), press("Keep it", "keep", project))];
+  }
+  if (shown.step === "lines" && shown.ready && shown.plan !== null) return approval(project, shown, shown.plan);
+  if (shown.step === "blocked") return blocked(project, shown);
+  return stopped(project, shown);
+}
+
+function leftBehind(stopped               , name        )         {
+  if (stopped === "github_publish_left_pushed") return `Your files are on GitHub in ${name}. Delete it there if you don't want it.`;
+  if (stopped === "github_publish_left_maybe_pushed") return `${name} may hold your files. Check on GitHub, and delete it if you don't want it.`;
+  if (stopped === "github_publish_left_maybe") return `${name} may be on GitHub. Check there, and delete it if you don't want it.`;
+  return `The empty repository ${name} is still on GitHub. Delete it there if you don't want it.`;
+}
+
+async function unpublished(host      , project        , shown         )                           {
+  const left = shown.left === null ? [] : [notice(leftBehind(shown.stopped, clean(shown.left)), "warning")];
+  const offer = await prompt(host, project);
+  if (!offer.ok || !offer.value) return [...left, row(press("Publish to GitHub", "open", project, "quiet"))];
+  return [
+    ...left,
+    text("This project is not on GitHub. Publish it?"),
+    row(press("Publish", "open", project, "primary"), press("Not now", "later", project), press("Don't ask again", "never", project, "quiet")),
+  ];
+}
+
+async function publishPage(host      , input             )                       {
+  if (input.target.kind !== "project") return reply(stack(), KINDS);
+  const project = input.target.id;
+  const open = openOf(project);
+  const read = await publish(host, project);
+  open.shown = read.ok ? read.value : null;
+  if (!read.ok) {
+    return reply(card(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load this project's publishing." })), KINDS);
+  }
+  const shown = read.value;
+  const body = open.form !== null
+    ? await formCard(host, project, open.form)
+    : shown.step === "not_started" ? await unpublished(host, project, shown) : inProgress(project, open, shown);
+  return reply(card(heading("GitHub"), ...(open.note === "" ? [] : [notice(sentence(open.note))]), ...body), KINDS);
+}
+
+async function carry(host      , verb        , project        , at        , open      , inputs                                  )                                  {
+  const shown = open.shown;
+  if (verb === "later") return answerPrompt(host, project, "not_now");
+  if (verb === "never") return answerPrompt(host, project, "never");
+  if (verb === "recheck") return publishRecheck(host, project);
+  if (verb === "continue") return publishContinue(host, project);
+  if (verb === "discard-yes") return publishDiscard(host, project);
+  if (verb === "start") {
+    const plan = readPlan(inputs);
+    const done = await publishStart(host, project, plan);
+    open.form = done.ok ? null : plan;
+    return done;
+  }
+  if (verb === "exclude") {
+    const finding = shown?.findings[Number(at)];
+    return finding === undefined ? null : publishExclude(host, project, finding.path);
+  }
+  if (verb !== "approve" || shown === null || shown.plan === null) return null;
+  const plan = shown.plan;
+  return publishApprove(host, project, shown.account ?? "", target(plan), plan.is_private, plan.description,
+    plan.docs, shown.sends, shown.older, shown.older_count, inputs["lines"] ?? shown.lines);
+}
+
+async function publishAct(host      , id        , inputs                                  )                {
+  const [name = "", project = "", at = ""] = id.split(":");
+  const verb = name.slice("publish-".length);
+  const open = openOf(project);
+  open.note = "";
+  open.discarding = verb === "discard";
+  if (verb === "cancel") open.form = null;
+  if (verb === "change") open.form = open.shown?.plan ?? "new";
+  if (verb === "open" || verb === "change") {
+    open.form ??= "new";
+    await ownersLoad(host);
+    return;
+  }
+  const done = await carry(host, verb, project, at, open, inputs);
+  if (done !== null && !done.ok && codeOf(done.refusal) !== "owner_declined") open.note = codeOf(done.refusal);
+}
+return { publishPage, publishAct };
+})();
+
+const __m8 = (() => {
+const { defaults, saveDefaults } = __m1;
+const { button, el, heading, row, text } = __m2;
+const { codeOf, notice, ruleLabel, sentence } = __m5;
+const NOT_STANDARD = "signed_commits";
+
+let note = "";
+
+async function defaultsCard(host      )                           {
+  const read = await defaults(host);
+  if (read.ok && read.value.length === 0) return [];
+  const kids                  = read.ok
+    ? [
+      text("A project you publish starts with these branch rules.", "muted"),
+      ...read.value.map(({ rule, on }) => el({
+        kind: "switch", id: `default.${rule}`, label: ruleLabel(rule), on,
+        change: { id: `rules-default:${rule}`, inputs: [`default.${rule}`] },
+      })),
+      row(button("Use the standard setup", "rules-standard")),
+    ]
+    : [notice("Couldn't load the rules for new repositories.")];
+  return [el({ kind: "card", action: null }, heading("New repositories"), ...(note === "" ? [] : [notice(sentence(note))]), ...kids)];
+}
+
+async function standard(host      )                                           {
+  const read = await defaults(host);
+  return read.ok ? read.value.map(({ rule }) => ({ rule, on: rule !== NOT_STANDARD })) : read.refusal;
+}
+
+async function defaultsAct(host      , id        , inputs                                  )                {
+  note = "";
+  const [verb, rule = ""] = id.split(":");
+  const rules = verb === "rules-standard" ? await standard(host) : [{ rule, on: inputs[`default.${rule}`] === "true" }];
+  if (!Array.isArray(rules)) {
+    note = codeOf(rules           );
+    return;
+  }
+  const done = await saveDefaults(host, rules                         );
+  if (!done.ok) note = codeOf(done.refusal);
+}
+return { defaultsCard, defaultsAct };
+})();
+
+const __m9 = (() => {
+const { rules, rulesLoad, setRule } = __m1;
+const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const { codeOf, notice, prose, ruleLabel, sentence } = __m5;
+const KINDS = ["github.GithubChanged"];
+const FILES                    = ["dependabot_version_updates", "security_policy"];
+
+const notes = new Map                ();
+
+function words(one           , checks                   )                  {
+  const message = one.message === null ? [] : prose(one.message, one.state === "refused" ? "danger" : "muted");
+  const named = one.rule === "required_checks" && checks.length > 0
+    ? [text(`Checks required: ${checks.map((each) => clean(each)).join(", ")}`, "muted")] : [];
+  return [...message, ...named];
+}
+
+function ruleRow(project        , one           , checks                   )       {
+  const label = ruleLabel(one.rule);
+  if (FILES.includes(one.rule) || one.state === "not_applicable") {
+    const reason = one.message === null ? [text("Written when the project is published.", "muted")] : words(one, checks);
+    return stack(text(label), ...reason);
+  }
+  const toggle = el({
+    kind: "switch", id: `rule.${one.rule}`, label, on: one.on === true,
+    change: { id: `rules-set:${project}:${one.rule}`, inputs: [`rule.${one.rule}`] },
+  });
+  const said = words(one, checks);
+  return said.length === 0 ? toggle : stack(toggle, ...said);
+}
+
+const load = (label        , project        , look                     )       =>
+  row(button(label, `rules-load:${project}`, [], { look }));
+
+function body(project        , report            )                  {
+  if (report.full_name === null) {
+    return [text("Publish this project from its Overview first. Its branch rules show here then."),
+      row(button("Go to Overview", `go:project:overview:${project}`, [], { look: "primary" }))];
+  }
+  const head = text(`${clean(report.full_name)}, ${report.is_private ? "Private" : "Public"}. A switch changes the repository on GitHub, after you confirm it.`);
+  const problem = report.problem === null ? [] : [notice(sentence(report.problem))];
+  if (report.loading) {
+    return [head, row(el({ kind: "status_chip", tone: "accent", text: "Working" }), text("Talking to GitHub. This can take a few minutes."))];
+  }
+  if (report.rules.length === 0) return [head, ...problem, load("Read the rules from GitHub", project, "primary")];
+  return [head, ...problem, ...report.rules.map((one) => ruleRow(project, one, report.checks)), load("Read again", project, "quiet")];
+}
+
+async function rulesPage(host      , input             )                       {
+  if (input.target.kind !== "project") return reply(stack(), KINDS);
+  const project = input.target.id;
+  const read = await rules(host, project);
+  const note = notes.get(project);
+  const kids = read.ok ? body(project, read.value) : [el({ kind: "load_error", text: "Couldn't load this project's branch rules." })];
+  return reply(el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids), KINDS);
+}
+
+async function rulesAct(host      , id        , inputs                                  )                {
+  const [verb, project = "", rule = ""] = id.split(":");
+  notes.delete(project);
+  const done = verb === "rules-set"
+    ? await setRule(host, project, rule, inputs[`rule.${rule}`] === "true")
+    : await rulesLoad(host, project);
+  if (!done.ok && codeOf(done.refusal) !== "owner_declined") notes.set(project, codeOf(done.refusal));
+}
+return { rulesPage, rulesAct };
+})();
+
 const { cancelSignIn, reposLoad, saveToken, signIn, signOut, status } = __m1;
 const { button, clean, el, heading, reply, row, stack, text } = __m2;
 const { cloneAct, clonePage } = __m3;
+const { publishAct, publishPage } = __m7;
+const { defaultsAct, defaultsCard } = __m8;
+const { rulesAct, rulesPage } = __m9;
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -972,15 +1931,21 @@ function body(read        , client        )                  {
 
 async function render(host      , input             )                       {
   if (input.page === "clone") return clonePage(host);
+  if (input.page === "publish") return publishPage(host, input);
+  if (input.page === "rules") return rulesPage(host, input);
   const read = await status(host);
   if (!read.ok) {
     return reply(stack(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." })), KINDS);
   }
-  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client));
+  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client), ...(read.value.state === "signed_in" ? await defaultsCard(host) : []));
   return reply(tree, KINDS, toClone ? { go: "go:clone" } : {});
 }
 
 async function act(host      , press                                                                             )                {
+  if (press.id.startsWith("publish-")) return publishAct(host, press.id, press.inputs ?? {});
+  const inputs = press.inputs ?? {};
+  if (press.id.startsWith("rules-default:") || press.id === "rules-standard") return defaultsAct(host, press.id, inputs);
+  if (press.id.startsWith("rules-")) return rulesAct(host, press.id, inputs);
   failed = "";
   toClone = press.id === "clone-open";
   if (toClone) await reposLoad(host, 1);

@@ -3,6 +3,7 @@ tier = "t3"
 kind = "ui"
 version = 1
 permissions = [
+  "github.publish",
   "harness.events",
   "harness.read",
   "installer.events",

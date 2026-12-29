@@ -29,7 +29,7 @@ impl Case {
         listed.lines().map(str::to_owned).collect()
     }
 
-    fn attach(&self, commit: &str) -> Result<bool, String> {
+    pub(super) fn attach(&self, commit: &str) -> Result<bool, String> {
         self.attach_named("octo", "site", "main", commit)
     }
 
@@ -51,6 +51,17 @@ impl Case {
             )
         })
         .map_err(code)
+    }
+
+    pub(super) fn attach_through(
+        &self,
+        publish: &GitPublish<'_>,
+        commit: &str,
+    ) -> Result<bool, String> {
+        let [owner, name, branch] = ["octo", "site", "main"].map(Into::into);
+        publish
+            .attach(CALLER, PROJECT.into(), owner, name, branch, commit.into())
+            .map_err(code)
     }
 
     fn config(&self) -> String {
@@ -129,6 +140,8 @@ fn a_pushed_project_gets_its_origin_its_upstream_and_its_remote_branch() {
     case.write("app.txt", "one\n");
     let commit = case.commit(&[]).expect("committed");
     case.git(&["config", "alias.kept", "status"]);
+    let place = case.project.join(".git/config");
+    fs::set_permissions(&place, fs::Permissions::from_mode(0o600)).expect("mode");
     assert_eq!(case.attach(&commit), Ok(true));
     for (name, value) in [
         ("remote.origin.url", ORIGIN),
@@ -144,6 +157,8 @@ fn a_pushed_project_gets_its_origin_its_upstream_and_its_remote_branch() {
         case.git(&["status", "-sb"]).lines().next(),
         Some("## main...origin/main")
     );
+    let mode = fs::metadata(&place).expect("a config").permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
     assert!(!case.kept(&commit).exists());
     let config = case.config();
     assert_eq!(case.attach(&commit), Ok(true));
@@ -192,4 +207,59 @@ fn a_config_in_use_or_a_name_that_reads_as_more_changes_nothing() {
     assert_eq!(done, Err("github_publish_config_locked".into()));
     assert_eq!(fs::read_to_string(&lock).unwrap(), "theirs");
     assert_eq!(case.config(), config);
+}
+
+#[test]
+fn the_config_is_locked_only_to_put_a_change_of_what_it_still_is() {
+    let case = Case::repository();
+    case.write("app.txt", "one\n");
+    let commit = case.commit(&[]).expect("committed");
+    let at = |now: &str| {
+        if now == "computed" {
+            case.git(&["config", "alias.mine", "status"]);
+        }
+    };
+    let done = case.with_steps(&|| false, &at, |publish| {
+        case.attach_through(publish, &commit)
+    });
+    assert_eq!(done, Err("github_publish_config_locked".into()));
+    assert_eq!(case.git(&["config", "alias.mine"]), "status");
+    assert!(!case.config().contains("origin"));
+    assert_eq!(case.attach(&commit), Ok(true));
+    assert_eq!(case.git(&["config", "alias.mine"]), "status");
+}
+
+#[test]
+fn a_host_that_is_stopping_starts_no_change_of_the_config() {
+    let case = Case::repository();
+    case.write("app.txt", "one\n");
+    let commit = case.commit(&[]).expect("committed");
+    let config = case.config();
+    let done = case.with(|publish| {
+        publish.installs.close(|_| Ok(())).expect("closed");
+        case.attach_through(publish, &commit)
+    });
+    assert_eq!(done, Err("github_publish_stopped".into()));
+    assert_eq!(case.config(), config);
+}
+
+#[test]
+fn a_kept_commit_is_dropped_alone_and_only_by_its_whole_id() {
+    let case = Case::repository();
+    case.write("app.txt", "one\n");
+    let first = case.commit(&[]).expect("committed");
+    case.write(".gitignore", "*.log\n");
+    let second = case.commit(&[".gitignore"]).expect("committed");
+    let drop = |commit: &str| {
+        case.with(|publish| publish.drop(CALLER, commit.into()))
+            .map_err(code)
+    };
+    for other in ["", "..", "HEAD", &first[..39]] {
+        assert_eq!(drop(other), Err("github_publish_failed".into()));
+    }
+    assert!(case.kept(&first).exists());
+    assert_eq!(drop(&first), Ok(()));
+    assert_eq!(drop(&first), Ok(()));
+    assert!(!case.kept(&first).exists());
+    assert!(case.kept(&second).exists());
 }
