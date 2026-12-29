@@ -136,6 +136,7 @@ interface agent-desk-types {
   record given-text {
     chunks: list<string>,
     more: bool,
+    unsent: bool,
   }
 
   record agents-changed {
@@ -354,6 +355,7 @@ interface agents-types {
   record given-text {
     chunks: list<string>,
     more: bool,
+    unsent: bool,
   }
 
   record repository {

@@ -618,7 +618,11 @@ impl agents::Provide for AgentCaps {
         let mut chunks = crazyagent_plugin_context::chunks(&kept);
         let more = chunks.len() > sdk::LIST_ITEMS_MAX;
         chunks.truncate(sdk::LIST_ITEMS_MAX);
-        Ok(GivenText { chunks, more })
+        Ok(GivenText {
+            chunks,
+            more,
+            unsent: typing::is_unsent(self.layout.state_root(), &id),
+        })
     }
 
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {

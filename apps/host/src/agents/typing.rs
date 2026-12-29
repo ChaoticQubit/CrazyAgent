@@ -51,6 +51,12 @@ pub(super) fn note_file(state_root: &Path, id: &str) -> PathBuf {
     state_root.join(RECORDS_FOLDER).join(format!("{id}.unsent"))
 }
 
+/// Whether an agent's last run was left without its task. Inputs: the host's state folder and
+/// the id of an agent held.
+pub(super) fn is_unsent(state_root: &Path, id: &str) -> bool {
+    note_file(state_root, id).is_file()
+}
+
 /// The bytes of one paste of a text. Every control character but tab and line breaks is
 /// dropped, so no text can end the paste, and line breaks become carriage returns, as a
 /// terminal sends them. Input: the text. Output: the bytes, or none when nothing is left.

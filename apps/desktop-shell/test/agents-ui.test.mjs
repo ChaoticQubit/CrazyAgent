@@ -345,7 +345,7 @@ test("a read that cannot answer leaves the box to say what is wrong", async () =
 
 test("Show instructions draws what the host kept for the agent, and hides again", async () => {
   const plugin = await loadPlugin("agents-ui", fixtures({
-    "agent_desk.given": ok({ chunks: ["# Project rules\n", "Use tabs.\n"], more: false }),
+    "agent_desk.given": ok({ chunks: ["# Project rules\n", "Use tabs.\n"], more: false, unsent: false }),
   }));
   assert.ok(actions(await draw(plugin)).includes("given:ag-2"));
   await plugin.act("given:ag-2");
