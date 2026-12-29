@@ -25,15 +25,15 @@ fn sandboxed(profile: &Path, program: &str, arguments: &[&Path]) -> bool {
         .success()
 }
 
-fn reads(installed: &InstalledSandbox, path: &Path) -> bool {
+pub(super) fn reads(installed: &InstalledSandbox, path: &Path) -> bool {
     sandboxed(installed.profile(), "/bin/cat", &[path])
 }
 
-fn writes(installed: &InstalledSandbox, path: &Path) -> bool {
+pub(super) fn writes(installed: &InstalledSandbox, path: &Path) -> bool {
     sandboxed(installed.profile(), "/usr/bin/touch", &[path])
 }
 
-fn git(project: &Path, args: &[&str]) {
+pub(super) fn git(project: &Path, args: &[&str]) {
     let done = Command::new("git")
         .args(["-c", "user.name=row", "-c", "user.email=row@localhost"])
         .args(args)
@@ -45,7 +45,7 @@ fn git(project: &Path, args: &[&str]) {
 
 const LOCAL: [&str; 4] = ["data/x", "models/x", "src/cache/x", "loose"];
 
-fn prepared() -> Folders {
+pub(super) fn prepared() -> Folders {
     let folders = folders();
     let project = &folders.project;
     for folder in ["data", "models", "src/cache"] {
@@ -62,7 +62,7 @@ fn prepared() -> Folders {
     folders
 }
 
-fn choice(scope: SharedScope, access: SharedAccess, chosen: &[&str]) -> LaunchPaths {
+pub(super) fn choice(scope: SharedScope, access: SharedAccess, chosen: &[&str]) -> LaunchPaths {
     LaunchPaths::under(AgentPolicy {
         shared_folders: SharedFolders {
             scope,
@@ -259,7 +259,7 @@ fn a_project_shell_reads_everything_whatever_agents_share() {
     }
 }
 
-fn repository(at: &Path, file: &str) {
+pub(super) fn repository(at: &Path, file: &str) {
     fs::create_dir_all(at.join(file).parent().unwrap()).unwrap();
     git(at, &["init", "-q"]);
     fs::write(at.join(file), "value").unwrap();
@@ -313,7 +313,7 @@ fn read_write_never_opens_a_folder_that_holds_another_checkout() {
     assert!(writes(&installed, &project.join("models/x")));
 }
 
-fn put(project: &Path, file: &str) {
+pub(super) fn put(project: &Path, file: &str) {
     fs::create_dir_all(project.join(file).parent().unwrap()).unwrap();
     fs::write(project.join(file), "value").unwrap();
 }

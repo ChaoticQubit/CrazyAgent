@@ -21,4 +21,13 @@ pub struct AccessHooks {
     /// with a closing `/`, and each submodule's folder without one. Input: the project folder.
     /// Output: the paths, or `None` when git cannot list them or the system has no such list.
     pub untracked: fn(&Path) -> Option<Vec<String>>,
+    /// The top-level names of a project folder git tracks something in, as the disk spells
+    /// them. Input: the project folder. Output: the names, or `None` when git cannot list
+    /// them.
+    pub tracked: fn(&Path) -> Option<Vec<String>>,
+    /// Every path the linked parts and hooks paths of the repositories in a project folder
+    /// pass through, submodules and other checkouts included, each link and every folder on
+    /// its way. Input: the project folder, canonical. Output: the paths, or `None` when a
+    /// repository or a path cannot be read.
+    pub led_to: fn(&Path) -> Option<Vec<PathBuf>>,
 }

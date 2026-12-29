@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 mod choices;
 mod files;
 #[cfg(all(test, target_os = "macos"))]
+mod led_tests;
+#[cfg(all(test, target_os = "macos"))]
 mod reach_tests;
 mod readme;
 mod shared;
@@ -30,7 +32,7 @@ mod shared_tests;
 mod tests;
 
 pub use self::files::{NAME_REFUSED, PROJECT_FILES};
-pub(crate) use self::shared::{Reader, refusal, untracked};
+pub(crate) use self::shared::{Reader, led_to, refusal, tracked, untracked};
 
 /// The namespace of the saved policies. A plugin id cannot hold `_`, so no plugin's
 /// `storage.*` calls reach it.
