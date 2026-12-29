@@ -43,6 +43,15 @@ pub(super) fn subject(task: &str) -> String {
 }
 
 impl AgentCaps {
+    /// Keeps every agent as it is while the caller holds the answer, so project folders can
+    /// move. Output: the hold, or none while an agent's work is neither accepted nor
+    /// discarded.
+    pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
+        let held = self.held();
+        let busy = held.records.all().any(|record| open(record).is_ok());
+        (!busy).then_some(held)
+    }
+
     /// Commits everything in a working copy over `parent` without moving any branch.
     /// Inputs: the git, the copy, the parent and the message. Output: the commit and its tree.
     fn snapshot(
