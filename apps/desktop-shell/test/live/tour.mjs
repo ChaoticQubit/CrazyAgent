@@ -73,6 +73,7 @@ try {
   await shot("home-empty");
   await step("choosing the projects folder", async () => {
     await passProfile(app);
+    await settled(app);
     await press("Choose folder", ".frame-main");
   });
   await step("leaving the first run", () => press("Skip for now", ".frame-main"));
