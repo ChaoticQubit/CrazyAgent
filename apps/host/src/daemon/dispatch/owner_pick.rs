@@ -306,12 +306,12 @@ impl Dispatch {
         input: &[u8],
         confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
+        let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let still = (capability == MOVE_HOME).then(|| self.agents_closed());
         if let Some(Err(code)) = still {
             let code = code.to_owned();
             return super::reply(Err::<Vec<u8>, _>(Refusal::Rejected { code }), true);
         }
-        let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let fs = FsCaps::new(&db, None, &super::TICKETS).with_home_move(&PICKS, &self.state_root);
         let providers = Providers {
             fs: &fs,
