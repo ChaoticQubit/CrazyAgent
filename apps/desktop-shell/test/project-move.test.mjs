@@ -33,7 +33,7 @@ test("a project inside it offers neither", async () => {
 });
 
 test("with the projects folder away a project says why it offers no Move", async () => {
-  const away = "Your projects folder can't be found, so nothing can be moved into it now. If it is on a disk, connect that disk.";
+  const away = "No projects folder can be found, so nothing can be moved into it now. If yours is on a disk, connect the disk. If you have none yet, choose one first.";
   const drawn = await page(await open({ "project_policy.placed_outside": refused("fs_home_unset") }));
   assert.ok(texts(drawn).includes(away));
   for (const placed of [ok(true), ok(false), moving]) {
@@ -51,6 +51,8 @@ test("a refused Copy says that nothing was copied", async () => {
     assert.doesNotMatch(copied, /nothing was moved/i);
     await plugin.act("move-project");
     assert.match(texts(await page(plugin)).join("\n"), /nothing was moved/i);
+    const ended = texts(await page(await open({ "project_policy.move_state": ok(code) }))).join("\n");
+    assert.doesNotMatch(ended, /nothing was copied/i, "what ended may have been a move");
   }
 });
 
@@ -127,10 +129,10 @@ test("no reason a copy may fail for is shown as a code", async () => {
   for (const code of codes) {
     const shown = texts(await page(await open({ "project_policy.move_state": ok(code) }))).join("\n");
     assert.ok(!shown.includes("home_") && !shown.includes("projects_"), `${code}: ${shown}`);
-    assert.ok(!shown.includes("wasn't copied ("), `${code}: ${shown}`);
+    assert.ok(!shown.includes("wasn't moved or copied ("), `${code}: ${shown}`);
   }
   const other = texts(await page(await open({ "project_policy.move_state": ok("something_new") }))).join("\n");
-  assert.ok(other.includes("The folder wasn't copied (something_new)."), other);
+  assert.ok(other.includes("The folder wasn't moved or copied (something_new)."), other);
 });
 
 test("what a move said stays with its project, and a done one is no warning", async () => {

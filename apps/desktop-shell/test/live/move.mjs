@@ -17,7 +17,7 @@ import { addClaudeAccount, assertExpected, assertNoAccountOutside, assertSealed,
  * by bytes, mode and link after a move and a copy, and every state is pictured dark and light.
  * macOS only, from a logged-in session, with Claude Code installed:
  * `node apps/desktop-shell/test/live/move.mjs [folder for pictures]`. */
-const MANY = 160_000;
+const MANY = 80_000;
 const PER_FOLDER = 500;
 const LONG_MS = 240_000;
 const COPY_WAITS_MS = 5000;

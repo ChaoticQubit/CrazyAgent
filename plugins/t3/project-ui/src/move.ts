@@ -49,7 +49,7 @@ const COPIED: Readonly<Record<string, string>> = {
   projects_move_changed: "The folders changed since you were asked. Nothing was copied.",
   projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was copied.",
 };
-const NO_HOME = "Your projects folder can't be found, so nothing can be moved into it now. If it is on a disk, connect that disk.";
+const NO_HOME = "No projects folder can be found, so nothing can be moved into it now. If yours is on a disk, connect the disk. If you have none yet, choose one first.";
 
 /** The states a move can stay in for good, where the owner may say which folder is the project. */
 const UNSEEN: readonly string[] = ["projects_move_lost", "projects_move_disk_away", "projects_copy_disk_away"];
@@ -70,11 +70,12 @@ const CHOSEN: Readonly<Record<string, string>> = {
 type Said = { readonly words: string; readonly tone: "success" | "warning" };
 let note: (Said & { readonly project: string }) | null = null;
 
-/** What a code of a move, a copy or a choice says. Inputs: the code and what was asked for. */
-function said(code: string, asked: "moved" | "copied" | "chosen"): Said {
+/** What a code of a move, a copy or a choice says. Inputs: the code and what was
+ * asked for, or that it tells how something ended. */
+function said(code: string, asked: "moved" | "copied" | "chosen" | "ended"): Said {
   const table = asked === "chosen" ? CHOSEN : asked === "copied" ? COPIED : {};
   const own = Object.hasOwn(table, code) ? table[code] : undefined;
-  const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]! : `The folder wasn't ${asked} (${clean(code)}).`);
+  const words = own ?? (Object.hasOwn(WORDS, code) ? WORDS[code]! : `The folder wasn't ${asked === "ended" ? "moved or copied" : asked} (${clean(code)}).`);
   return { words, tone: words === DONE ? "success" : "warning" };
 }
 
@@ -85,7 +86,7 @@ export async function moveSection(host: Host, project: string): Promise<Tree> {
   const [placed, state] = await Promise.all([placedOutside(host, project), moveState(host, project)]);
   const outside = placed.ok && placed.value;
   const code = state.ok ? state.value : null;
-  const line = note?.project === project ? note : code === null ? null : said(code, "copied");
+  const line = note?.project === project ? note : code === null ? null : said(code, "ended");
   const unfinished = code === UNFINISHED;
   if (!placed.ok && line === null && codeOf(placed.refusal) === "fs_home_unset") {
     return stack(heading("Move into your projects folder"), text(NO_HOME, "muted"));
