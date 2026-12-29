@@ -3,10 +3,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { close, dispose, home, settled, start, until } from "./harness.mjs";
 
-/** Starts the real desktop shell and its host on a throwaway home, saves the pool order through
+/** Starts the real desktop shell and its host on a throwaway home, checks that the page runs
+ * while nothing is asked of it, saves the pool order through
  * the Pools screen, closes the window, starts again against the host
  * that stayed, reads it back, then makes a project, opens a shell terminal in it and closes. The app never takes focus. macOS only, from a logged-in session: `node apps/desktop-shell/test/live/app.mjs`,
  * with an optional folder for page snapshots. */
+const UNASKED_MS = 5000;
+const BEAT_MS = 100;
 const SAVED = "The account with the least weekly use goes first.";
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 
@@ -19,6 +22,12 @@ try {
   app = await start(shots, answers);
   const status = await app.page(`return window.__TAURI__.core.invoke("shell_status")`);
   assert.equal(status.state, "connected");
+  await app.page(`globalThis.beats = 0; globalThis.beating = setInterval(() => { beats += 1; }, ${BEAT_MS}); return null`);
+  const left = Date.now();
+  await until("the time the page is left alone", () => Date.now() - left >= UNASKED_MS);
+  const beats = await app.page(`clearInterval(beating); return beats`);
+  console.log(`the page's timer ran ${beats} times in ${UNASKED_MS} ms with nothing asked of the page`);
+  assert.ok(beats > UNASKED_MS / BEAT_MS / 2, "the page runs by itself, as one the owner sees does");
   await app.page(`location.hash = "#/settings/pools"; return null`);
   await app.shows("How every pool picks an account");
   assert.ok(!(await app.text()).includes(SAVED), "a fresh home has another order");
