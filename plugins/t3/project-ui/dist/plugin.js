@@ -290,6 +290,28 @@ function decodeAgentList(value      )            {
   };
 }
 
+function encodeGraph(value       )       {
+  return {
+    state: value.state,
+    built_ms: value.built_ms === null ? null : encodeU64(value.built_ms),
+    commit: value.commit,
+    reason: value.reason,
+  };
+}
+
+function decodeGraph(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_graph");
+  }
+  const record = value                                    ;
+  return {
+    state: record.state              ,
+    built_ms: record.built_ms === null ? null : decodeU64(record.built_ms),
+    commit: record.commit                 ,
+    reason: record.reason                 ,
+  };
+}
+
 function encodeAgentOutput(value             )       {
   return {
     data: encodeBytes(value.data),
@@ -642,6 +664,26 @@ function saveLanding(host      , project        , landing         )             
   return call(host, SAVE_LANDING, { project, landing }, () => null);
 }
 
+const GRAPH             = {
+  name: "agent_desk.graph",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function graph(host      , project        )                         {
+  return call(host, GRAPH, { project }, decodeGraph);
+}
+
+const SAVE_GRAPH             = {
+  name: "agent_desk.save_graph",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveGraph(host      , project        , on         )                        {
+  return call(host, SAVE_GRAPH, { project, on }, () => null);
+}
+
 const CLEANUP             = {
   name: "agent_desk.cleanup",
   tier: "t2",
@@ -710,7 +752,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeGraph, decodeGraph, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, GRAPH, graph, SAVE_GRAPH, saveGraph, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m3 = (() => {
@@ -3810,6 +3852,7 @@ const WORDS                                      = {
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
   agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
+  agents_graph_write_failed: "Your choice couldn't be saved. Check that the disk has room, then try again.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
@@ -3906,6 +3949,84 @@ return { words, failed, leftOutWords };
 })();
 
 const __m21 = (() => {
+const { graph, saveGraph } = __m2;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { words } = __m20;
+const { ago } = __m10;
+const { titled } = __m8;
+const NEXT_COMMIT = "It's tried again after the next commit.";
+const LATER = "It's tried again in a while.";
+
+const WHY_NOT                                      = {
+  graph_no_commit: "This project has no commit yet, and the graph is built from committed files.",
+  graph_files_unreadable: `The project's committed files couldn't be read. ${NEXT_COMMIT}`,
+  graph_project_too_large: `The project has more files than a graph is built from: over 50,000, or over 512 MB. ${NEXT_COMMIT}`,
+  graph_took_too_long: `It took longer than 10 minutes, so it was ended. ${NEXT_COMMIT}`,
+  graph_needed_too_much_memory: `It needed more than 2 GB of memory, so it was ended. ${NEXT_COMMIT}`,
+  graph_build_failed: `Graphify stopped without making a graph. ${NEXT_COMMIT}`,
+  graph_not_kept: `It couldn't be saved. Check that the disk has room. ${LATER}`,
+  graph_sandbox_refused: `The sandbox it's built in couldn't start. ${LATER}`,
+};
+
+let note = "";
+let saved = false;
+
+const built = (found       )                => found.built_ms === null ? null
+  : `${ago(Number(found.built_ms), Date.now()).toLowerCase()}${found.commit === null ? "" : ` from commit ${clean(found.commit.slice(0, 7))}`}`;
+
+function standing(found       )         {
+  const when = built(found);
+  const until = when === null ? [] : [text(`Until then new agents get the graph built ${when}.`, "muted")];
+  switch (found.state) {
+    case "off": return [text("Agents work without a graph.", "muted")];
+    case "unsupported": return [text("CrazyAgent builds graphs on macOS only for now.", "muted")];
+    case "not_installed": return [
+      text("Graphify isn't installed, so no graph is built."),
+      row(button("Install it in Settings", "go:settings:harnesses")),
+    ];
+    case "waiting": return [text("No graph yet. It's built in the background soon.")];
+    case "building": return [text("Building it now."), ...until];
+    case "ready": return [text(when === null ? "Built." : `Built ${when}.`)];
+    default: return [
+      el({ kind: "notice", text: `The graph couldn't be built. ${WHY_NOT[found.reason ?? ""] ?? NEXT_COMMIT}`, tone: "warning" }),
+      ...until,
+    ];
+  }
+}
+
+async function graphSection(host      , project        )                {
+  const read = await graph(host, project);
+  if (!read.ok) {
+    return stack(
+      heading("Code graph"),
+      el({ kind: "load_error", text: `Couldn't load the code graph. ${words(read.refusal)}` }),
+      button("Try again", "retry:graph"),
+    );
+  }
+  return stack(
+    titled("Code graph", saved),
+    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    el({ kind: "card" }, el({
+      kind: "switch", id: "graph-on", label: "Build a code graph for agents", on: read.value.state !== "off",
+      change: { id: "graph", inputs: ["graph-on"] },
+    })),
+    text("A map of the code that agents can ask instead of reading every file. It's built on this computer from committed files, without hidden folders.", "muted"),
+    ...standing(read.value),
+  );
+}
+
+async function graphAct(host      , project        , id        , inputs                                    )                {
+  note = "";
+  saved = false;
+  if (id !== "graph") return;
+  const done = await saveGraph(host, project, inputs["graph-on"] === "true");
+  saved = done.ok;
+  note = done.ok ? "" : words(done.refusal);
+}
+return { graphSection, graphAct };
+})();
+
+const __m22 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { words } = __m20;
@@ -3957,11 +4078,12 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m22 = (() => {
+const __m23 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { landingAct, landingSection } = __m21;
+const { graphAct, graphSection } = __m21;
+const { landingAct, landingSection } = __m22;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -3995,6 +4117,7 @@ async function generalSection(host      , project        )                {
   return stack(
     ...(read.ok ? details(read.value) : [heading("General"), ...unread("project details", read.refusal)]),
     await landingSection(host, project),
+    await graphSection(host, project),
     text(`Project id for support: ${clean(project)}`, "muted"),
   );
 }
@@ -4022,11 +4145,12 @@ async function generalAct(host      , project        , id        , inputs       
     }));
   }
   await landingAct(host, project, id, inputs);
+  await graphAct(host, project, id, inputs);
 }
 return { generalSection, generalAct };
 })();
 
-const __m23 = (() => {
+const __m24 = (() => {
 const { moveState, placedOutside } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4113,7 +4237,7 @@ async function moveAct(host      , project        , id        )                {
 return { moveSection, moveAct };
 })();
 
-const __m24 = (() => {
+const __m25 = (() => {
 const { rename } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, projectName } = __m8;
@@ -4144,7 +4268,7 @@ async function renameAct(host      , project        , inputs                    
 return { nameSection, renameAct };
 })();
 
-const __m25 = (() => {
+const __m26 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4195,7 +4319,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m26 = (() => {
+const __m27 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -4217,10 +4341,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m27 = (() => {
+const __m28 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m26;
+const { ELSEWHERE, UNWRITTEN, picks } = __m27;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -4329,7 +4453,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m28 = (() => {
+const __m29 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4394,16 +4518,16 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m29 = (() => {
+const __m30 = (() => {
 const { actionable, button, el, row, stack, text } = __m0;
 const { accessAct, accessSection } = __m18;
 const { foldersAct, foldersSection } = __m19;
-const { generalAct, generalSection } = __m22;
-const { moveAct, moveSection } = __m23;
-const { nameSection, renameAct } = __m24;
-const { poolSection, savePoolChoice } = __m25;
-const { refreshAct, refreshSection } = __m27;
-const { removeAct, removeSection } = __m28;
+const { generalAct, generalSection } = __m23;
+const { moveAct, moveSection } = __m24;
+const { nameSection, renameAct } = __m25;
+const { poolSection, savePoolChoice } = __m26;
+const { refreshAct, refreshSection } = __m28;
+const { removeAct, removeSection } = __m29;
 let poolNote = "";
 
 const SECTIONS                     = [
@@ -4456,7 +4580,7 @@ return { isSettings, settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage, pickedTab } = __m17;
-const { isSettings, settingsAct, settingsPage } = __m29;
+const { isSettings, settingsAct, settingsPage } = __m30;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 

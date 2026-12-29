@@ -17,6 +17,7 @@ const WORDS: { readonly [code: string]: string } = {
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
   agent_access_unavailable: "The saved access level can't run on this computer. Pick another under Agent access in the project's Settings.",
   agent_policy_invalid: "The project's saved access can't be read. Save it again under Agent access in the project's Settings.",
+  agents_graph_write_failed: "Your choice couldn't be saved. Check that the disk has room, then try again.",
   agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
   agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
   agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",

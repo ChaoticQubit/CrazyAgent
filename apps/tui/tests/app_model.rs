@@ -41,6 +41,8 @@ fn answer(capability: &str) -> Value {
         "projects.setup" => json!({ "ok": { "about": "", "tech_stack": [], "platforms": ["cli"],
             "research": [], "pool": null } }),
         "agent_desk.landing" => json!({ "ok": { "branch": null, "mode": "squash" } }),
+        "agent_desk.graph" => json!({ "ok": { "state": "waiting", "built_ms": null,
+            "commit": null, "reason": null } }),
         _ => json!({ "refused": { "kind": "failed", "code": "not_played" } }),
     }
 }
