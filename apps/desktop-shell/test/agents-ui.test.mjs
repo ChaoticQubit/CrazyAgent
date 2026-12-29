@@ -247,7 +247,7 @@ test("bad days save nothing, and a refused read or save says so", async () => {
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.save_cleanup"));
   assert.ok(texts(await settings(plugin)).includes("Enter a whole number of days from 1 to 365."));
   await plugin.act("cleanup", { mode: "manual", days: "2" });
-  assert.ok(texts(await settings(plugin)).includes("That didn't work (agents_record_write_failed)."));
+  assert.ok(texts(await settings(plugin)).includes("The app couldn't save its record. Check that the disk has room, then try again."));
   const down = await loadPlugin("agents-ui", { "agent_desk.cleanup": refused() });
   assert.ok(texts(await settings(down)).includes("Couldn't load the finished agents setting."));
 });
