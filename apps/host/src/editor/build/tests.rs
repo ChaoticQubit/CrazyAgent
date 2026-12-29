@@ -245,6 +245,9 @@ fn a_step_that_fails_on_a_full_disk_says_so() {
     assert_eq!(builds.fetch(&pin), failed("editor_build_patch_failed"));
     builds.patience.room = u64::MAX;
     assert_eq!(builds.fetch(&pin), failed("editor_build_storage"));
+    let mut other = pin;
+    other.sha256 = "0".repeat(64);
+    assert_eq!(builds.fetch(&other), failed("editor_build_hash_mismatch"));
 }
 
 #[test]

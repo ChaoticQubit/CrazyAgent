@@ -336,7 +336,8 @@ impl Builds {
         let listing = builds.join(".listing");
         clear(&[&archive, &staging, &listing]);
         let mut result = self.staged(pin, &archive, &staging, &listing);
-        if result.is_err() && self.out_of_room() {
+        let unfit = [Err(MISMATCH), Err(TOO_LARGE)].contains(&result);
+        if result.is_err() && !unfit && self.out_of_room() {
             result = Err(STORE);
         }
         clear(&[&archive, &staging, &listing]);
