@@ -922,7 +922,7 @@ fn a_ui_manifest_refuses_another_tier_a_wasm_module_or_a_permission_outside_its_
     assert_eq!(refused(&net), Err("plugin_manifest_invalid"));
 }
 
-const UI_SET: [&str; 42] = [
+const UI_SET: [&str; 43] = [
     "agent_desk.confirm",
     "agent_desk.read",
     "agent_desk.write",
@@ -932,6 +932,7 @@ const UI_SET: [&str; 42] = [
     "context.settings_write",
     "github.account",
     "github.clone",
+    "github.publish",
     "github.read",
     "harness.read",
     "harness.write",
