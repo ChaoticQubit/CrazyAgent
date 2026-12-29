@@ -476,21 +476,37 @@ mod macos {
             .stdout(Stdio::piped());
         let mut asking =
             kernel_processes::spawn_gate::spawn(&mut lookup).map_err(|_| UNREADABLE)?;
-        let status = exit_within(&mut asking, SECURITY_TIME).ok_or(UNREADABLE)?;
-        let limit = RECORD_BYTES_MAX + 1;
-        let mut record = Zeroizing::new(Vec::with_capacity(limit));
-        if let Some(printed) = asking.stdout.take() {
-            printed
-                .take(limit as u64)
-                .read_to_end(&mut record)
-                .map_err(|_| UNREADABLE)?;
-        }
-        if !status.success() || record.len() > RECORD_BYTES_MAX {
-            return Err(MISSING);
-        }
+        let mut record = printed(&mut asking)?;
         let kept = record.iter().rposition(|byte| *byte != b'\n');
         record.truncate(kept.map_or(0, |last| last + 1));
         Ok(record)
+    }
+
+    /// What a run prints, taken as it prints so that a long record cannot stop it. Input: the
+    /// run, which ends what it prints with one newline. Output: the bytes, or the failure of
+    /// a run that prints more than the bound.
+    fn printed(asking: &mut Child) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+        const TAKEN_MAX: usize = RECORD_BYTES_MAX + 2;
+        let mut printed = asking.stdout.take().ok_or(UNREADABLE)?;
+        std::thread::scope(|scope| {
+            let taking = scope.spawn(move || {
+                let mut record = Zeroizing::new(Vec::with_capacity(TAKEN_MAX));
+                let read = printed
+                    .by_ref()
+                    .take(TAKEN_MAX as u64)
+                    .read_to_end(&mut record);
+                read.map(|_| record)
+            });
+            let status = exit_within(asking, SECURITY_TIME);
+            let taken = taking.join().map_err(|_| UNREADABLE)?;
+            let record = taken.map_err(|_| UNREADABLE)?;
+            match status {
+                Some(_) if record.len() == TAKEN_MAX => Err(UNREADABLE),
+                Some(status) if status.success() => Ok(record),
+                Some(_) => Err(MISSING),
+                None => Err(UNREADABLE),
+            }
+        })
     }
 
     /// The child's exit status, or none after killing and reaping one that outlasts `limit`

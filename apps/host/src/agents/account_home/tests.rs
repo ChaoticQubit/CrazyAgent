@@ -75,12 +75,20 @@ mod keychain {
     }
 
     #[test]
-    fn a_long_record_is_read_whole() {
+    fn a_record_is_read_whole_up_to_the_bound_and_not_past_it() {
         let (_dir, base) = scratch();
-        let home = home(&base, "long");
-        let value = "a".repeat(40_000);
-        filed(&home, &value);
-        assert_eq!(read(&home), Ok(value.into_bytes()));
+        for (at, long) in [40_000, RECORD_BYTES_MAX].into_iter().enumerate() {
+            let home = home(&base, &format!("long-{at}"));
+            let value = "a".repeat(long);
+            filed(&home, &value);
+            assert!(read(&home) == Ok(value.into_bytes()), "{long}");
+        }
+        let home = home(&base, "longer");
+        filed(&home, &"a".repeat(RECORD_BYTES_MAX + 1));
+        assert_eq!(
+            read(&home).map(|record| record.len()),
+            Err("agents_sign_in_unreadable")
+        );
     }
 
     #[test]
