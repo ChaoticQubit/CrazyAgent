@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::launch::{Asked, Bundle, Runs, Server};
+use sdk::launch::{Asked, Bundle, Key, Runs, Server};
 
 use crate::servers::{Store, approved, records};
 
@@ -13,6 +13,15 @@ pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Bundle, Refu
         .into_iter()
         .filter(|(_, record)| record.reaches(asked.project) && approved(record))
         .filter_map(|(id, record)| {
+            let secrets = record
+                .form
+                .keys
+                .iter()
+                .map(|name| Key {
+                    name: name.clone(),
+                    kept: None,
+                })
+                .collect();
             let runs = match (record.form.runs, record.form.url) {
                 (Some(words), None) => {
                     let mut words = words.into_iter();
@@ -28,7 +37,7 @@ pub(crate) fn given(store: &dyn Store, asked: &Asked<'_>) -> Result<Bundle, Refu
                 id: id.clone(),
                 name: id,
                 runs,
-                secrets: Vec::new(),
+                secrets,
             })
         })
         .collect();

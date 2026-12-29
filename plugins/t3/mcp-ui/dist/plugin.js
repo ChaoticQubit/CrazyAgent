@@ -200,6 +200,7 @@ function encodeServer(value        )       {
     project: value.project,
     runs: value.runs,
     url: value.url,
+    keys: value.keys,
     on: value.on,
     on_here: value.on_here,
     state: value.state,
@@ -217,6 +218,7 @@ function decodeServer(value      )         {
     project: record.project                 ,
     runs: record.runs                            ,
     url: record.url                 ,
+    keys: record.keys                        ,
     on: record.on           ,
     on_here: record.on_here           ,
     state: record.state               ,
@@ -300,10 +302,23 @@ function approve(
   id        ,
   runs                          ,
   url               ,
+  keys                   ,
   project               ,
   version        ,
 )                        {
-  return call(host, APPROVE, { id, runs, url, project, version: encodeU64(version) }, () => null);
+  return call(
+    host,
+    APPROVE,
+    {
+      id,
+      runs,
+      url,
+      keys,
+      project,
+      version: encodeU64(version),
+    },
+    () => null,
+  );
 }
 
 const MCP_EVENT_KINDS = ["McpChanged"]         ;
@@ -748,14 +763,16 @@ const field = (id        , label        , value        , multiline = false)     
   el({ kind: "field", id, label, value, multiline });
 
 function drafted(inputs                                  )        {
-  if (inputs["kind"] === "url") return { runs: null, url: (inputs["url"] ?? "").trim() };
-  const lines = (inputs["args"] ?? "").split("\n").map((line) => line.replace(/\r$/u, ""));
-  return { runs: [(inputs["command"] ?? "").trim(), ...lines.filter((line) => line.trim() !== "")], url: null };
+  if (inputs["kind"] === "url") return { runs: null, url: (inputs["url"] ?? "").trim(), keys: [] };
+  const lines = (id        )           => (inputs[id] ?? "").split("\n").map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.trim() !== "");
+  const keys = lines("keys").map((name) => name.trim());
+  return { runs: [(inputs["command"] ?? "").trim(), ...lines("args")], url: null, keys };
 }
 
 function formTree({ server, kind, typed: kept }      , said                 )       {
   const runs = server?.runs ?? [];
-  const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args"])];
+  const ids = [...(server === null ? ["name"] : []), "kind", ...(kind === "url" ? ["url"] : ["command", "args", "keys"])];
   const fields = kind === "url"
     ? [field("url", "URL", kept["url"] ?? server?.url ?? ""), text("An https address, or http://127.0.0.1 for a server on this computer. Agents reach one on this computer when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")]
     : [
@@ -763,6 +780,8 @@ function formTree({ server, kind, typed: kept }      , said                 )   
       text("The full path, such as /opt/homebrew/bin/npx. Sandboxed agents can then read the folder it is in. One placed straight in your home folder, in a folder with keys or behind a linked folder may not start for them.", "muted"),
       field("args", "Arguments", kept["args"] ?? runs.slice(1).join("\n"), true),
       text("One per line. Agents run it exactly as written, inside their sandbox, or with your own permissions in a project with Full access.", "muted"),
+      field("keys", "Key names", kept["keys"] ?? (server?.keys ?? []).map((key) => key.name).join("\n"), true),
+      text("One per line, such as API_KEY. The server is run with each in its environment. You type each value after saving; agents that use this server can read it.", "muted"),
     ];
   const name = server !== null ? []
     : [field("name", "Name", kept["name"] ?? ""), text("Lowercase letters, digits, - or _, such as github.", "muted")];
@@ -866,7 +885,12 @@ const SENTENCES                                   = {
   mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
   mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
-  mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+  mcp_key_name_invalid: "A key name starts with a letter or _ and has letters, digits, _ or -, such as API_KEY.",
+  mcp_key_duplicate: "Each key needs its own name.",
+  mcp_key_limit: "A server can have up to 16 keys.",
+  mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_key_missing: "This key was removed.",
   plugin_off: "MCP servers are turned off under App plugins.",
 };
 
@@ -939,7 +963,7 @@ async function approving(host      , version        , id        )               
     problem = CHANGED;
     return;
   }
-  report(await approve(host, server.id, server.runs, server.url, server.project, server.version));
+  report(await approve(host, server.id, server.runs, server.url, server.keys.map((key) => key.name), server.project, server.version));
 }
 
 async function saving(host      , open      , inputs                                  )                {

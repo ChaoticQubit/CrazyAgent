@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const command = (over = {}) => ({
-  id: "docs", project: null, runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null,
+  id: "docs", project: null, runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null, keys: [],
   on: true, on_here: true, state: "needs_approval", version: "3", ...over,
 });
 const settings = { page: "settings", target: { kind: "none" } };
@@ -26,7 +26,7 @@ test("a waiting server shows its full command and Approve sends exactly that tex
   assert.ok(actions(desktop.page).includes("approve:3:docs"));
   await plugin.act("approve:3:docs");
   assert.deepEqual(writes(plugin), [["mcp.approve", {
-    id: "docs", runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null, project: null, version: "3",
+    id: "docs", runs: ["/usr/local/bin/docs", "--root", "/srv/my docs"], url: null, keys: [], project: null, version: "3",
   }]]);
 });
 
@@ -67,7 +67,7 @@ test("adding a command sends the program and one argument per line, for the page
     assert.ok(kinds(form).some((part) => part.kind === "field" && part.id === "args" && part.multiline));
     await plugin.act("save", { name: " docs ", kind: "command", command: " /bin/docs ", args: "--port\n8 1\n\n" });
     assert.deepEqual(writes(plugin), [["mcp.add", {
-      id: "docs", project: scope, draft: { runs: ["/bin/docs", "--port", "8 1"], url: null },
+      id: "docs", project: scope, draft: { runs: ["/bin/docs", "--port", "8 1"], url: null, keys: [] },
     }]]);
     const after = await plugin.render(input);
     assert.ok(!kinds(after).some((part) => part.kind === "form"), "the form closes");
@@ -84,13 +84,13 @@ test("adding an address sends it, after the type is switched", async () => {
   assert.ok(!kinds(form).some((part) => part.id === "command"));
   await plugin.act("save", { name: "web", kind: "url", url: "https://example.com/mcp" });
   assert.deepEqual(writes(plugin), [["mcp.add", {
-    id: "web", project: null, draft: { runs: null, url: "https://example.com/mcp" },
+    id: "web", project: null, draft: { runs: null, url: "https://example.com/mcp", keys: [] },
   }]]);
 });
 
 test("a refused save keeps the form open and says why in plain words", async () => {
   const sentences = {
-    mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+    mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
     mcp_command_invalid: "Enter the full path to the command, starting with /.",
     mcp_name_taken: "An MCP server with this name already exists.",
   };
@@ -113,11 +113,11 @@ test("changing a server starts from what it runs and sends the version it starte
   await plugin.act("edit:docs");
   const form = await plugin.render(settings);
   const values = Object.fromEntries(kinds(form).filter((part) => part.kind === "field").map((part) => [part.id, part.value]));
-  assert.deepEqual(values, { command: "/usr/local/bin/docs", args: "--root\n/srv/my docs" });
+  assert.deepEqual(values, { command: "/usr/local/bin/docs", args: "--root\n/srv/my docs", keys: "" });
   assert.ok(texts(form.page).includes("A change means you approve it again."));
   await plugin.act("save", { kind: "command", command: "/usr/local/bin/docs", args: "--root\n/srv/other" });
   assert.deepEqual(writes(plugin), [["mcp.change", {
-    id: "docs", draft: { runs: ["/usr/local/bin/docs", "--root", "/srv/other"], url: null }, version: "3",
+    id: "docs", draft: { runs: ["/usr/local/bin/docs", "--root", "/srv/other"], url: null, keys: [] }, version: "3",
   }]]);
 });
 

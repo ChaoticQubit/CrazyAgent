@@ -105,8 +105,7 @@ impl Owner {
 
     fn approve(&self, arg: &str, version: &str) {
         let runs = json!([SERVER, "served", arg]);
-        let input =
-            json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": version });
+        let input = json!({ "id": "docs", "runs": runs, "url": null, "keys": [], "project": null, "version": version });
         self.page("mcp.approve", &input);
     }
 
@@ -152,7 +151,7 @@ impl Owner {
 #[test]
 fn an_approved_server_reaches_both_harnesses_and_a_waiting_or_changed_one_never_does() {
     let owner = Owner::new();
-    let draft = |arg: &str| json!({ "runs": [SERVER, "served", arg], "url": null });
+    let draft = |arg: &str| json!({ "runs": [SERVER, "served", arg], "url": null, "keys": [] });
     owner.page(
         "mcp.add",
         &json!({ "id": "docs", "project": null, "draft": draft("first") }),
@@ -165,7 +164,7 @@ fn an_approved_server_reaches_both_harnesses_and_a_waiting_or_changed_one_never_
         &json!({ "id": "docs", "draft": draft("second"), "version": "1" }),
     );
     owner.given(None, "changed");
-    let stale = json!({ "id": "docs", "runs": [SERVER, "served", "first"], "url": null, "project": null, "version": "1" });
+    let stale = json!({ "id": "docs", "runs": [SERVER, "served", "first"], "url": null, "keys": [], "project": null, "version": "1" });
     let refused = owner.call("mcp-ui", "mcp.approve", &stale, true);
     assert_eq!(
         refused["refusal"]["code"], "mcp_server_changed",
@@ -205,12 +204,12 @@ fn a_server_started_from_a_folder_outside_the_project_reads_that_folder_and_no_k
     .expect("written");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("set");
     let runs = json!([program, "served", "first"]);
-    let draft = json!({ "runs": runs, "url": null });
+    let draft = json!({ "runs": runs, "url": null, "keys": [] });
     owner.page(
         "mcp.add",
         &json!({ "id": "docs", "project": null, "draft": draft }),
     );
-    let input = json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": "1" });
+    let input = json!({ "id": "docs", "runs": runs, "url": null, "keys": [], "project": null, "version": "1" });
     owner.page("mcp.approve", &input);
     for &harness in HARNESSES {
         let (_, answered) = owner.started(harness);
@@ -229,12 +228,11 @@ fn only_the_owners_page_holds_a_way_to_change_servers_and_approving_needs_the_sh
         assert_eq!(holders, ["mcp-ui"], "{permission}");
     }
     let owner = Owner::new();
-    let add = json!({ "id": "docs", "project": null, "draft": { "runs": [SERVER], "url": null } });
+    let add = json!({ "id": "docs", "project": null, "draft": { "runs": [SERVER], "url": null, "keys": [] } });
     let other = owner.call("settings-ui", "mcp.add", &add, false);
     assert_eq!(other["refusal"]["kind"], "not_granted", "{other}");
     owner.page("mcp.add", &add);
-    let approve =
-        json!({ "id": "docs", "runs": [SERVER], "url": null, "project": null, "version": "1" });
+    let approve = json!({ "id": "docs", "runs": [SERVER], "url": null, "keys": [], "project": null, "version": "1" });
     let unasked = owner.call("mcp-ui", "mcp.approve", &approve, false);
     assert!(unasked.get("output").is_none(), "{unasked}");
     owner.given(None, "never approved");
@@ -251,7 +249,7 @@ fn every_character_the_bundle_refuses_is_refused_when_a_server_is_saved() {
         before != code.checked_sub(1) || after != Some(code + 1)
     });
     for (_, &c) in edges.chain([(0, &'\n'), (0, &'\t')].iter().copied()) {
-        let draft = json!({ "runs": [SERVER, format!("a{c}b")], "url": null });
+        let draft = json!({ "runs": [SERVER, format!("a{c}b")], "url": null, "keys": [] });
         let add = json!({ "id": "docs", "project": null, "draft": draft });
         let reply = owner.call("mcp-ui", "mcp.add", &add, false);
         assert!(
@@ -296,13 +294,12 @@ fn an_agent_on_an_open_network_reaches_an_approved_server_on_this_computer_and_n
     for harness in ["claude", "codex"] {
         owner.case.fake(harness, &ASKS.replace("OTHER", &other));
     }
-    let draft = json!({ "runs": null, "url": approved });
+    let draft = json!({ "runs": null, "url": approved, "keys": [] });
     owner.page(
         "mcp.add",
         &json!({ "id": "docs", "project": null, "draft": draft }),
     );
-    let input =
-        json!({ "id": "docs", "runs": null, "url": approved, "project": null, "version": "1" });
+    let input = json!({ "id": "docs", "runs": null, "url": approved, "keys": [], "project": null, "version": "1" });
     owner.page("mcp.approve", &input);
     for &harness in HARNESSES {
         let (_, answered) = owner.started(harness);
@@ -321,10 +318,10 @@ fn tool_in(folder: &Path) -> std::path::PathBuf {
 /// Adds and approves `docs` as this program with two words.
 fn approved_tool(owner: &Owner, program: &Path) {
     let runs = json!([program, "served", "first"]);
-    let draft = json!({ "runs": runs, "url": null });
+    let draft = json!({ "runs": runs, "url": null, "keys": [] });
     let add = json!({ "id": "docs", "project": null, "draft": draft });
     owner.page("mcp.add", &add);
-    let input = json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": "1" });
+    let input = json!({ "id": "docs", "runs": runs, "url": null, "keys": [], "project": null, "version": "1" });
     owner.page("mcp.approve", &input);
 }
 

@@ -1125,10 +1125,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(host.mcp_set_on(p0, p1, p2).map(mcp::SetOnOutput::from))
         }
         "mcp.approve" => {
-            let (p0, p1, p2, p3, p4) =
+            let (p0, p1, p2, p3, p4, p5) =
                 crate::wire::call_input::<mcp::ApproveInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.mcp_approve(p0, p1, p2, p3, p4)
+                host.mcp_approve(p0, p1, p2, p3, p4, p5)
                     .map(mcp::ApproveOutput::from),
             )
         }

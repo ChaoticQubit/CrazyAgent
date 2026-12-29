@@ -91,6 +91,42 @@ pub(crate) fn name(name: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// The most keys one server is given.
+const KEYS_PER_SERVER: usize = 16;
+
+/// Checks one key's name, which is the variable a server is run with: 1 to 64 letters,
+/// digits, `_` or `-`, starting with a letter or `_`.
+fn key_name(name: &str) -> bool {
+    (1..=NAME_BYTES_MAX).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+}
+
+/// Checks the keys a server is added with. Inputs: the names and whether the server is
+/// reached by URL, which takes none yet. Output: Ok, or the refusal.
+pub(crate) fn keys(names: &[String], url: bool) -> Result<(), Refusal> {
+    if url && !names.is_empty() {
+        return Err(refused("mcp_url_keys"));
+    }
+    if names.len() > KEYS_PER_SERVER {
+        return Err(refused("mcp_key_limit"));
+    }
+    for (at, name) in names.iter().enumerate() {
+        if !key_name(name) {
+            return Err(refused("mcp_key_name_invalid"));
+        }
+        if names[..at].contains(name) {
+            return Err(refused("mcp_key_duplicate"));
+        }
+    }
+    Ok(())
+}
+
 /// Checks what a server runs or where it is, as it is saved, approved and launched. Input:
 /// the program and its arguments, or the address. Output: Ok for exactly one of the two in a
 /// shape a harness takes as written and with no key in it, or the refusal, which never holds

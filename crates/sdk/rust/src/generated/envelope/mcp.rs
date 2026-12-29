@@ -8,6 +8,7 @@ pub struct Server {
     pub project: core::option::Option<alloc::string::String>,
     pub runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
     pub url: core::option::Option<alloc::string::String>,
+    pub keys: alloc::vec::Vec<super::super::mcp::ServerKey>,
     pub on: bool,
     pub on_here: bool,
     pub state: super::super::mcp::ServerState,
@@ -23,6 +24,7 @@ impl core::convert::From<super::super::mcp::Server> for Server {
             project: value.project,
             runs: value.runs,
             url: value.url,
+            keys: value.keys,
             on: value.on,
             on_here: value.on_here,
             state: value.state,
@@ -40,6 +42,7 @@ impl core::convert::From<Server> for super::super::mcp::Server {
             project: value.project,
             runs: value.runs,
             url: value.url,
+            keys: value.keys,
             on: value.on,
             on_here: value.on_here,
             state: value.state,
@@ -208,6 +211,7 @@ pub struct ApproveInput {
     pub id: alloc::string::String,
     pub runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
     pub url: core::option::Option<alloc::string::String>,
+    pub keys: alloc::vec::Vec<alloc::string::String>,
     pub project: core::option::Option<alloc::string::String>,
     pub version: crate::wire::U64,
 }
@@ -221,10 +225,18 @@ impl ApproveInput {
         alloc::string::String,
         core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         core::option::Option<alloc::string::String>,
+        alloc::vec::Vec<alloc::string::String>,
         core::option::Option<alloc::string::String>,
         u64,
     ) {
-        (self.id, self.runs, self.url, self.project, self.version.0)
+        (
+            self.id,
+            self.runs,
+            self.url,
+            self.keys,
+            self.project,
+            self.version.0,
+        )
     }
 }
 

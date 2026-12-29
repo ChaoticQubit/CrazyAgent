@@ -3,13 +3,13 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::mcp::{Draft, Server, ServerState};
+use sdk::generated::mcp::{Draft, Server, ServerKey, ServerState};
 use sdk::json::{self, Json};
 
 use crate::rules::{self, refused};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Where each server's record is stored, before its name.
 const KEY: &str = "server.";
@@ -33,6 +33,8 @@ pub(crate) trait Store {
 pub(crate) struct Form {
     pub(crate) runs: Option<Vec<String>>,
     pub(crate) url: Option<String>,
+    /// The names of the keys a command server is given, each a variable it is run with.
+    pub(crate) keys: Vec<String>,
 }
 
 /// One server as stored.
@@ -62,6 +64,7 @@ impl Record {
 pub(crate) fn approved(record: &Record) -> bool {
     record.approved.as_ref() == Some(&record.form)
         && rules::form(record.form.runs.as_deref(), record.form.url.as_deref()).is_ok()
+        && rules::keys(&record.form.keys, record.form.url.is_some()).is_ok()
 }
 
 fn optional(text: Option<&str>) -> Json {
@@ -72,7 +75,12 @@ fn form_json(form: &Form) -> Json {
     let runs = form.runs.as_ref().map_or_else(Json::null, |words| {
         Json::list(words.iter().map(|word| Json::text(word)))
     });
-    Json::object([("runs", runs), ("url", optional(form.url.as_deref()))])
+    let keys = Json::list(form.keys.iter().map(|key| Json::text(key)));
+    Json::object([
+        ("runs", runs),
+        ("url", optional(form.url.as_deref())),
+        ("keys", keys),
+    ])
 }
 
 fn written(record: &Record) -> Vec<u8> {
@@ -118,6 +126,7 @@ fn form_of(value: &Json) -> Option<Form> {
             false => Some(texts(runs)?),
         },
         url: text_or_none(value.field("url")?)?,
+        keys: value.field("keys").map_or(Some(Vec::new()), texts)?,
     })
 }
 
@@ -156,7 +165,7 @@ pub(crate) fn records(store: &dyn Store) -> Result<Vec<(String, Record)>, Refusa
     Ok(found)
 }
 
-fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
+pub(crate) fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
     rules::name(id)?;
     store
         .get(&format!("{KEY}{id}"))?
@@ -164,7 +173,7 @@ fn record(store: &dyn Store, id: &str) -> Result<Record, Refusal> {
         .ok_or_else(|| refused("mcp_server_missing"))
 }
 
-fn save(store: &mut dyn Store, id: &str, record: &Record) -> Result<(), Refusal> {
+pub(crate) fn save(store: &mut dyn Store, id: &str, record: &Record) -> Result<(), Refusal> {
     store.put(&format!("{KEY}{id}"), written(record))
 }
 
@@ -194,6 +203,12 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
             runs: record.form.runs,
             url: record.form.url,
             version: record.version,
+            keys: record
+                .form
+                .keys
+                .into_iter()
+                .map(|name| ServerKey { saved: false, name })
+                .collect(),
         })
         .collect())
 }
@@ -210,6 +225,7 @@ pub(crate) fn add(
         project_id(project)?;
     }
     rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
+    rules::keys(&draft.keys, draft.url.is_some())?;
     let key = format!("{KEY}{id}");
     if store.get(&key)?.is_some() {
         return Err(refused("mcp_name_taken"));
@@ -222,6 +238,7 @@ pub(crate) fn add(
         form: Form {
             runs: draft.runs,
             url: draft.url,
+            keys: draft.keys,
         },
         on: true,
         off_in: Vec::new(),
@@ -243,9 +260,11 @@ pub(crate) fn change(
         return Err(refused("mcp_server_changed"));
     }
     rules::form(draft.runs.as_deref(), draft.url.as_deref())?;
+    rules::keys(&draft.keys, draft.url.is_some())?;
     let form = Form {
         runs: draft.runs,
         url: draft.url,
+        keys: draft.keys,
     };
     if form == record.form {
         return Ok(());
@@ -314,6 +333,7 @@ pub(crate) fn approve(
         return Err(refused("mcp_server_changed"));
     }
     rules::form(shown.runs.as_deref(), shown.url.as_deref())?;
+    rules::keys(&shown.keys, shown.url.is_some())?;
     record.approved = Some(shown);
     save(store, id, &record)
 }

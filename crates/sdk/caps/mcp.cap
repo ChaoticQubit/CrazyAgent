@@ -1,7 +1,8 @@
 events "Follow your MCP servers"
 enum ServerState { needs_approval, approved }
-type Draft { runs: option<list<text>>, url: option<text> }
-type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, on: bool, on_here: bool, state: ServerState, version: u64 }
+type Draft { runs: option<list<text>>, url: option<text>, keys: list<text> }
+type ServerKey { name: text, saved: bool }
+type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, keys: list<ServerKey>, on: bool, on_here: bool, state: ServerState, version: u64 }
 capability mcp.servers(project: option<text>) -> list<Server>
   tier: t2
   needs: mcp.read
@@ -31,7 +32,7 @@ capability mcp.set_on(id: text, project: option<text>, on: bool) -> unit
   access: write
   words: "Turn an MCP server on or off"
   emits: McpChanged { changed: bool }
-capability mcp.approve(id: text, runs: option<list<text>>, url: option<text>, project: option<text>, version: u64) -> unit
+capability mcp.approve(id: text, runs: option<list<text>>, url: option<text>, keys: list<text>, project: option<text>, version: u64) -> unit
   tier: t2
   needs: mcp.confirm
   access: write

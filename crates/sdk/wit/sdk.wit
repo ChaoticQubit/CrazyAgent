@@ -1477,6 +1477,12 @@ interface mcp-types {
   record draft {
     runs: option<list<string>>,
     url: option<string>,
+    keys: list<string>,
+  }
+
+  record server-key {
+    name: string,
+    saved: bool,
   }
 
   record server {
@@ -1484,6 +1490,7 @@ interface mcp-types {
     project: option<string>,
     runs: option<list<string>>,
     url: option<string>,
+    keys: list<server-key>,
     on: bool,
     on-here: bool,
     state: server-state,
@@ -1513,6 +1520,7 @@ interface mcp {
     id: string,
     runs: option<list<string>>,
     url: option<string>,
+    keys: list<string>,
     project: option<string>,
     version: u64,
   ) -> result<_, refusal>;

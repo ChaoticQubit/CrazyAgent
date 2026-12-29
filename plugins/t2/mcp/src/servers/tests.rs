@@ -7,7 +7,7 @@ use super::*;
 use crate::launch::given;
 
 #[derive(Default)]
-struct Kept(BTreeMap<String, Vec<u8>>);
+pub(crate) struct Kept(BTreeMap<String, Vec<u8>>);
 
 impl Store for Kept {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal> {
@@ -33,8 +33,9 @@ fn words(words: &[&str]) -> Option<Vec<String>> {
     Some(words.iter().map(|word| word.to_string()).collect())
 }
 
-fn command(run: &[&str]) -> Draft {
+pub(crate) fn command(run: &[&str]) -> Draft {
     Draft {
+        keys: Vec::new(),
         runs: words(run),
         url: None,
     }
@@ -42,6 +43,7 @@ fn command(run: &[&str]) -> Draft {
 
 fn url(url: &str) -> Draft {
     Draft {
+        keys: Vec::new(),
         runs: None,
         url: Some(url.into()),
     }
@@ -55,6 +57,7 @@ fn approve_shown(store: &mut Kept, id: &str) -> Result<(), Refusal> {
     let form = Form {
         runs: shown.runs,
         url: shown.url,
+        keys: shown.keys.into_iter().map(|key| key.name).collect(),
     };
     approve(store, id, form, shown.project.as_deref(), shown.version)
 }
@@ -77,7 +80,7 @@ fn state(store: &Kept) -> ServerState {
     list(store, None).expect("listed")[0].state
 }
 
-fn code(refusal: Result<(), Refusal>) -> String {
+pub(crate) fn code(refusal: Result<(), Refusal>) -> String {
     match refusal {
         Err(Refusal::Rejected { code }) => code,
         other => panic!("not refused: {other:?}"),
@@ -150,6 +153,7 @@ fn approving_takes_only_exactly_what_is_stored() {
     let shown = |run: &[&str]| Form {
         runs: words(run),
         url: None,
+        keys: Vec::new(),
     };
     let stale = approve(&mut store, "docs", shown(&["/bin/docs", "a"]), None, 2);
     assert_eq!(code(stale), "mcp_server_changed");
@@ -269,6 +273,7 @@ fn a_form_a_harness_would_not_take_as_written_is_refused() {
     let both = Draft {
         runs: words(&["/bin/x"]),
         url: Some("https://example.com".into()),
+        keys: Vec::new(),
     };
     assert_eq!(code(add(&mut store, "e", None, both)), "mcp_server_empty");
 }

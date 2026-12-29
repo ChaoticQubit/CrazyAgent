@@ -994,6 +994,7 @@ pub trait Host {
         id: alloc::string::String,
         runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         url: core::option::Option<alloc::string::String>,
+        keys: alloc::vec::Vec<alloc::string::String>,
         project: core::option::Option<alloc::string::String>,
         version: u64,
     ) -> Result<(), Refusal>;

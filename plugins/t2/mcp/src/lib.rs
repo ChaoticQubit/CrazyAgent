@@ -133,10 +133,11 @@ impl Serve for Mcp {
         id: String,
         runs: Option<Vec<String>>,
         url: Option<String>,
+        keys: Vec<String>,
         project: Option<String>,
         version: u64,
     ) -> Result<(), Refusal> {
-        let shown = Form { runs, url };
+        let shown = Form { runs, url, keys };
         told(
             host,
             servers::approve(&mut Live(host), &id, shown, project.as_deref(), version),

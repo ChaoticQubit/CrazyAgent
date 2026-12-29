@@ -24,7 +24,12 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
   mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
-  mcp_looks_like_key: "That looks like a key, so nothing was saved. Keys can't be added here yet.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+  mcp_key_name_invalid: "A key name starts with a letter or _ and has letters, digits, _ or -, such as API_KEY.",
+  mcp_key_duplicate: "Each key needs its own name.",
+  mcp_key_limit: "A server can have up to 16 keys.",
+  mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_key_missing: "This key was removed.",
   plugin_off: "MCP servers are turned off under App plugins.",
 };
 
@@ -101,7 +106,7 @@ async function approving(host: Host, version: string, id: string): Promise<void>
     problem = CHANGED;
     return;
   }
-  report(await approve(host, server.id, server.runs, server.url, server.project, server.version));
+  report(await approve(host, server.id, server.runs, server.url, server.keys.map((key) => key.name), server.project, server.version));
 }
 
 async function saving(host: Host, open: Form, inputs: Readonly<Record<string, string>>): Promise<void> {

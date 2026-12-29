@@ -1277,6 +1277,7 @@ impl mcp::Serve for Unserved {
         _id: alloc::string::String,
         _runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         _url: core::option::Option<alloc::string::String>,
+        _keys: alloc::vec::Vec<alloc::string::String>,
         _project: core::option::Option<alloc::string::String>,
         _version: u64,
     ) -> Result<(), Refusal> {
@@ -5998,16 +5999,17 @@ impl sdk::Host for Bound<'_, '_> {
         id: alloc::string::String,
         runs: core::option::Option<alloc::vec::Vec<alloc::string::String>>,
         url: core::option::Option<alloc::string::String>,
+        keys: alloc::vec::Vec<alloc::string::String>,
         project: core::option::Option<alloc::string::String>,
         version: u64,
     ) -> Result<(), Refusal> {
         self.caller.serve(
             &mcp::APPROVE,
-            (id, runs, url, project, version),
-            |(id, runs, url, project, version)| {
-                mcp::check_approve_input(id, runs, url, project, version)
+            (id, runs, url, keys, project, version),
+            |(id, runs, url, keys, project, version)| {
+                mcp::check_approve_input(id, runs, url, keys, project, version)
             },
-            |provider, (id, runs, url, project, version)| {
+            |provider, (id, runs, url, keys, project, version)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -6019,6 +6021,7 @@ impl sdk::Host for Bound<'_, '_> {
                     id,
                     runs,
                     url,
+                    keys,
                     project,
                     version,
                 )
