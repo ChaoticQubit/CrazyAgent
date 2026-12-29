@@ -9,7 +9,15 @@ use crate::fake::{COMMIT, Fake, Fault, HEAD, NOW_MS, PROJECT, Repo, SEEN};
 
 impl Fake {
     pub(crate) fn start_publish(&mut self) {
-        start(self, PROJECT, plan()).unwrap();
+        self.start_named("shop");
+    }
+
+    pub(crate) fn start_named(&mut self, name: &str) {
+        let plan = Plan {
+            name: name.into(),
+            ..plan()
+        };
+        start(self, PROJECT, plan).unwrap();
     }
 
     pub(crate) fn shown(&self) -> Publish {
@@ -630,6 +638,7 @@ fn another_account_after_the_push_leaves_a_way_back_and_a_renamed_one_goes_on() 
         (Step::NotStarted, stop("octo/shop"))
     );
     assert_eq!(shown.stopped, stop("github_publish_left_pushed"));
+    assert_eq!(shown.full_name, stop("octo/shop"));
     assert!(fake.attached.is_empty());
     start(&mut fake, PROJECT, plan()).unwrap();
 
