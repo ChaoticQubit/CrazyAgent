@@ -13,10 +13,10 @@ use crate::{catalog, order, serve};
 
 /// The most accounts of one pool.
 pub const MEMBERS_MAX: usize = 15;
-/// The most projects of one pool.
-const PROJECTS_MAX: usize = 32;
-/// The most bytes of a pool or project id.
-const ID_MAX: usize = 64;
+/// The most projects of one pool, as many as one reply lists.
+const PROJECTS_MAX: usize = sdk::LIST_ITEMS_MAX;
+/// The most bytes of a pool or project id, the bound of a project's own id.
+const ID_MAX: usize = 128;
 /// The most accounts a schedule or ranking read covers.
 const ACCOUNTS_MAX: usize = 64;
 
@@ -29,7 +29,7 @@ fn rejected(code: &str) -> Refusal {
     Refusal::Rejected { code: code.into() }
 }
 
-/// A pool or project id: 1 to 64 letters, digits, `-`, `_` or `.`. Input: the text.
+/// A pool or project id: 1 to 128 letters, digits, `-`, `_` or `.`. Input: the text.
 /// Output: the answer.
 fn id(text: &str) -> bool {
     !text.is_empty()
