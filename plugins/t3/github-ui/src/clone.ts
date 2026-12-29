@@ -38,6 +38,7 @@ const SENTENCES: { readonly [code: string]: string } = {
   github_git_missing: "Git isn't installed on this computer. Install git, then try again.",
   clone_destination_exists: "Your projects folder already has a folder with this repository's name. Rename or move that folder, then clone again.",
   projects_home_unset: "Choose your projects folder first, then clone again.",
+  home_move_in_progress: "Your projects folder is being moved. Wait for that to finish, then clone again.",
   projects_home_missing: "Your projects folder isn't there. Choose it again, then clone again.",
   cap_provider_absent: `This computer can't clone from inside the app yet. ${BY_HAND}`,
 };

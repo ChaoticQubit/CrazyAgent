@@ -157,6 +157,7 @@ impl Serve for AgentDesk {
         Ok(GivenText {
             chunks: read.chunks,
             more: read.more,
+            unsent: read.unsent,
         })
     }
 

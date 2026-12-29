@@ -10,7 +10,8 @@ use sdk::Refusal;
 use sdk::generated::agent_desk::{self, AgentsChanged};
 
 use super::AgentCaps;
-use super::records::{Records, State};
+use super::records::State;
+use super::{Held, typing};
 use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -22,9 +23,9 @@ const PLUGIN: &str = "agents";
 /// How long the watcher rests between two looks.
 const EVERY: Duration = Duration::from_secs(1);
 
-/// One agent as a look found it: its id, its state, when its run started and whether it is
-/// an untouched session.
-type Seen = (String, State, u64, bool);
+/// One agent as a look found it: its id, its state, when its run started, whether it is an
+/// untouched session and whether its running terminal was left without the task.
+type Seen = (String, State, u64, bool, bool);
 
 /// What the last look found, and whether pages are still to be told of it.
 struct Watcher {
@@ -37,13 +38,13 @@ impl Watcher {
     fn new(agents: &AgentCaps) -> Self {
         let held = agents.held();
         Self {
-            seen: states(&held.records),
+            seen: states(agents, &held),
             owed: false,
         }
     }
 
-    /// Records how each ended run ended and sends one `AgentsChanged` when an id, a state
-    /// or a start time differs from the last look. The agents lock is let go before the store is written.
+    /// Records how each ended run ended and sends one `AgentsChanged` when an id, a state,
+    /// a start time or an untyped task differs from the last look. The agents lock is let go before the store is written.
     /// Inputs: the agents, the store's writer, the switches and the serving flag.
     ///
     /// # Errors
@@ -62,7 +63,7 @@ impl Watcher {
             let reaped = agents
                 .reap(&mut held)
                 .and_then(|()| agents.end_unseen(&mut held, Instant::now()));
-            (reaped, states(&held.records))
+            (reaped, states(agents, &held))
         };
         if found != self.seen {
             self.seen = found;
@@ -78,16 +79,21 @@ impl Watcher {
     }
 }
 
-fn states(records: &Records) -> Vec<Seen> {
+fn states(agents: &AgentCaps, held: &Held) -> Vec<Seen> {
+    let records = &held.records;
     records
         .all()
         .map(|record| {
             let untouched = records.untouched(&record.id);
+            let unsent = record.state == State::Running
+                && record.terminal
+                && typing::is_unsent(agents.layout.state_root(), &record.id);
             (
                 record.id.clone(),
                 record.state,
                 record.started_ms,
                 untouched,
+                unsent,
             )
         })
         .collect()
@@ -131,6 +137,7 @@ mod tests {
     use sdk::generated::agents::{Agent, Provide};
 
     use super::*;
+    use crate::agents::records::Records;
     use crate::agents::tests::Case;
     use crate::poll_support::poll_until;
     use crate::sdk_emit::tests::logged;
@@ -283,6 +290,32 @@ mod tests {
         writer.pass(&mut watcher, &case.caps).expect("a look");
         writer.pass(&mut watcher, &case.caps).expect("a look");
         assert_eq!(told(&other), 1);
+    }
+
+    #[test]
+    fn a_task_left_untyped_is_told_once() {
+        let mut case = harness(WAITS);
+        case.caps.ready_within = Duration::from_secs(2);
+        let mut writer = Writer::new(&case);
+        let agent = case
+            .caps
+            .open(
+                "agents",
+                "p1".into(),
+                "claude-code".into(),
+                "fix the thing".into(),
+            )
+            .expect("started");
+        let mut watcher = Watcher::new(&case.caps);
+        writer.pass(&mut watcher, &case.caps).expect("a look");
+        assert_eq!(told(&writer.db), 0);
+        let given = || case.caps.given("agents", agent.id.clone()).expect("read");
+        assert!(!given().unsent);
+        assert!(poll_until(Instant::now() + PATIENCE, || given().unsent));
+        for _ in 0..2 {
+            writer.pass(&mut watcher, &case.caps).expect("a look");
+        }
+        assert_eq!(told(&writer.db), 1);
     }
 
     #[test]

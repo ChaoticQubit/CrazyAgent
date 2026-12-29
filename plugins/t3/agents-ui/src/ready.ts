@@ -1,13 +1,10 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import type { Agent } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { accounts, pick, pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import { actionable, button, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { words } from "./words.ts";
 
-const SESSION_TASK = "Interactive session";
-const RUNNING_MAX = 8;
 const ACCOUNTS_PAGE = 32;
 const NO_POOL = "model_rows_pool";
 const NO_ACCOUNT = "model_pick_none";
@@ -51,15 +48,14 @@ async function missing(host: Host, project: string, codes: ReadonlySet<string>):
     : button("Open project settings", `go:project:settings:${project}`));
 }
 
-/** What stops the project's terminal from starting: a session that already runs stops nothing,
- * then the number of agents at work, a harness, an account and the project's pool. A read that
- * cannot answer stops nothing, so the terminal box says what the host refuses. Inputs: the
- * bound host, the project id and its running and stopped agents. Output: the sentence with at
- * most one button, or null when a terminal can start. */
-export async function blocker(host: Host, project: string, agents: readonly Agent[]): Promise<Tree | null> {
-  const working = agents.filter((agent) => agent.state === "running");
-  if (working.some((agent) => agent.task === SESSION_TASK)) return null;
-  if (working.length >= RUNNING_MAX) return blocked(refused("agents_running_full"));
+/** The installed harnesses as the last read found them, empty before one. Output: the ids. */
+export const installedNow = (): readonly string[] => installed;
+
+/** What stops an agent or the project's terminal from starting: a harness, an account or the
+ * project's pool. A read that cannot answer stops nothing, so the terminal box or the start
+ * says what the host refuses. Inputs: the bound host and the project id. Output: the sentence
+ * with its button, or null when one can start. */
+export async function blocker(host: Host, project: string): Promise<Tree | null> {
   if (installed.length > 0 && await refusals(host, installed, project) === null) return null;
   const listed = await list(host);
   if (!listed.ok) return null;
