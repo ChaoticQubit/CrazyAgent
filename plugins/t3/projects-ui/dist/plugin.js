@@ -150,6 +150,317 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 
 const __m1 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeRunView(value         )       {
+  return {
+    run: encodeU64(value.run),
+    project: value.project,
+    workflow: value.workflow,
+    block: value.block,
+    step: value.step,
+    state: encodeBytes(value.state),
+    paused: value.paused,
+    gaps: value.gaps,
+  };
+}
+
+function decodeRunView(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_run_view");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    project: record.project          ,
+    workflow: record.workflow          ,
+    block: record.block                 ,
+    step: record.step          ,
+    state: decodeBytes(record.state),
+    paused: record.paused                 ,
+    gaps: record.gaps          ,
+  };
+}
+
+function encodeRunItem(value         )       {
+  return {
+    run: encodeU64(value.run),
+    gaps: value.gaps,
+  };
+}
+
+function decodeRunItem(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_run_item");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    gaps: record.gaps          ,
+  };
+}
+
+function encodeRunPage(value         )       {
+  return {
+    runs: value.runs.map(encodeRunItem),
+    more: value.more,
+  };
+}
+
+function decodeRunPage(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_run_page");
+  }
+  const record = value                                    ;
+  return {
+    runs: (record.runs                   ).map(decodeRunItem),
+    more: record.more           ,
+  };
+}
+
+function encodeRecoveryItem(value              )       {
+  return {
+    run: encodeU64(value.run),
+    project: value.project,
+    workflow: value.workflow,
+    block: value.block,
+    reason: value.reason,
+    retry: value.retry,
+  };
+}
+
+function decodeRecoveryItem(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_recovery_item");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    project: record.project          ,
+    workflow: record.workflow          ,
+    block: record.block          ,
+    reason: record.reason          ,
+    retry: record.retry           ,
+  };
+}
+
+function encodeRecoveryBanner(value                )       {
+  return {
+    runs: value.runs.map(encodeRecoveryItem),
+  };
+}
+
+function decodeRecoveryBanner(value      )                 {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_recovery_banner");
+  }
+  const record = value                                    ;
+  return {
+    runs: (record.runs                   ).map(decodeRecoveryItem),
+  };
+}
+
+const START             = {
+  name: "workflow.start",
+  tier: "t3",
+  needs: "workflow.start",
+};
+
+function start(
+  host      ,
+  project        ,
+  workflow        ,
+  input            ,
+)                          {
+  return call(host, START, { project, workflow, input: encodeBytes(input) }, decodeU64);
+}
+
+const STATUS             = {
+  name: "workflow.status",
+  tier: "t1",
+  needs: "workflow.read",
+};
+
+function status(host      , run        )                           {
+  return call(host, STATUS, { run: encodeU64(run) }, decodeRunView);
+}
+
+const RUNS             = {
+  name: "workflow.runs",
+  tier: "t1",
+  needs: "workflow.read",
+};
+
+function runs(host      , after               , limit        )                           {
+  return call(
+    host,
+    RUNS,
+    {
+      after: after === null ? null : encodeU64(after),
+      limit,
+    },
+    decodeRunPage,
+  );
+}
+
+const BLOCK_DONE             = {
+  name: "workflow.block_done",
+  tier: "t2",
+  needs: "workflow.block",
+};
+
+function blockDone(
+  host      ,
+  run        ,
+  step        ,
+  block        ,
+  item               ,
+  outcome         ,
+  output            ,
+)                             {
+  return call(
+    host,
+    BLOCK_DONE,
+    {
+      run: encodeU64(run),
+      step,
+      block,
+      item,
+      outcome,
+      output: encodeBytes(output),
+    },
+    (value) => value             ,
+  );
+}
+
+const CANCEL             = {
+  name: "workflow.cancel",
+  tier: "t3",
+  needs: "workflow.cancel",
+};
+
+function cancel(host      , run        )                        {
+  return call(host, CANCEL, { run: encodeU64(run) }, () => null);
+}
+
+const RESUME             = {
+  name: "workflow.resume",
+  tier: "t1",
+  needs: "workflow.resume",
+};
+
+function resume(host      )                          {
+  return call(host, RESUME, {}, (value) => value          );
+}
+
+const RECOVERY             = {
+  name: "workflow.recovery",
+  tier: "t1",
+  needs: "workflow.read",
+};
+
+function recovery(host      , project        )                                  {
+  return call(host, RECOVERY, { project }, decodeRecoveryBanner);
+}
+
+const RETRY             = {
+  name: "workflow.retry",
+  tier: "t3",
+  needs: "workflow.recover",
+};
+
+function retry(host      , run        )                        {
+  return call(host, RETRY, { run: encodeU64(run) }, () => null);
+}
+
+const DISMISS             = {
+  name: "workflow.dismiss",
+  tier: "t3",
+  needs: "workflow.recover",
+};
+
+function dismiss(host      , run        )                        {
+  return call(host, DISMISS, { run: encodeU64(run) }, () => null);
+}
+
+function decodeWorkflowRunStarted(value      )                     {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_run_started");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    project: record.project          ,
+    workflow: record.workflow          ,
+  };
+}
+
+function decodeWorkflowBlockStarted(value      )                       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_block_started");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    step: record.step          ,
+    block: record.block          ,
+    kind: record.kind          ,
+    index: record.index                 ,
+    item: record.item                 ,
+  };
+}
+
+function decodeWorkflowStepped(value      )                  {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_stepped");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    step: record.step          ,
+    block: record.block          ,
+    outcome: record.outcome           ,
+    item: record.item                 ,
+    delta: record.delta          ,
+  };
+}
+
+function decodeWorkflowRunEnded(value      )                   {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_workflow_run_ended");
+  }
+  const record = value                                    ;
+  return {
+    run: decodeU64(record.run),
+    reason: record.reason          ,
+    gaps: record.gaps          ,
+  };
+}
+
+const WORKFLOW_EVENT_KINDS = [
+  "WorkflowRunStarted",
+  "WorkflowBlockStarted",
+  "WorkflowStepped",
+  "WorkflowRunEnded",
+]         ;
+
+function decodeWorkflowEvent(kind        , body      )                       {
+  switch (kind) {
+    case "WorkflowRunStarted":
+      return { kind: "WorkflowRunStarted", body: decodeWorkflowRunStarted(body) };
+    case "WorkflowBlockStarted":
+      return { kind: "WorkflowBlockStarted", body: decodeWorkflowBlockStarted(body) };
+    case "WorkflowStepped":
+      return { kind: "WorkflowStepped", body: decodeWorkflowStepped(body) };
+    case "WorkflowRunEnded":
+      return { kind: "WorkflowRunEnded", body: decodeWorkflowRunEnded(body) };
+    default:
+      return null;
+  }
+}
+return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
+})();
+
+const __m2 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeStatus(value        )       {
   return {
     state: value.state,
@@ -524,7 +835,7 @@ function decodeGithubEvent(kind        , body      )                     {
 return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
 })();
 
-const __m2 = (() => {
+const __m3 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeOverviewTab(value             )       {
   return {
@@ -945,7 +1256,7 @@ function decodeProjectsEvent(kind        , body      )                       {
 return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
-const __m3 = (() => {
+const __m4 = (() => {
 const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
 const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
 const TEXT_MAX = 256;
@@ -986,7 +1297,7 @@ function reply(root      , kinds                    = [], asks       = {})      
 return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
 
-const __m4 = (() => {
+const __m5 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeAgent(value       )       {
   return {
@@ -1488,7 +1799,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
 return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -2189,8 +2500,8 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m6 = (() => {
-const { list } = __m2;
+const __m7 = (() => {
+const { list } = __m3;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -2246,10 +2557,10 @@ function fromUtf8(bytes            )         {
 return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
-const __m7 = (() => {
-const { pools, savePool } = __m5;
-const { actionable, button, clean, el, heading, stack, text } = __m3;
-const { codeOf } = __m6;
+const __m8 = (() => {
+const { pools, savePool } = __m6;
+const { actionable, button, clean, el, heading, stack, text } = __m4;
+const { codeOf } = __m7;
 const NONE = ":none";
 
 async function poolSection(host      , project        )                {
@@ -2297,8 +2608,8 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m8 = (() => {
-const { button, clean, el, heading, stack, text } = __m3;
+const __m9 = (() => {
+const { button, clean, el, heading, stack, text } = __m4;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
 }
@@ -2317,10 +2628,10 @@ const unread = (sentence        )       =>
 return { codeOf, failed, top, noted, unread };
 })();
 
-const __m9 = (() => {
-const { home } = __m2;
-const { button, stack, text } = __m3;
-const { codeOf, failed, noted, top, unread } = __m8;
+const __m10 = (() => {
+const { home } = __m3;
+const { button, stack, text } = __m4;
+const { codeOf, failed, noted, top, unread } = __m9;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -2401,320 +2712,336 @@ function forget()       {
 return { chooseFolder, draw, change, end, forget };
 })();
 
-const __m10 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
-function encodeRunView(value         )       {
-  return {
-    run: encodeU64(value.run),
-    project: value.project,
-    workflow: value.workflow,
-    block: value.block,
-    step: value.step,
-    state: encodeBytes(value.state),
-    paused: value.paused,
-    gaps: value.gaps,
-  };
-}
-
-function decodeRunView(value      )          {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_run_view");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    project: record.project          ,
-    workflow: record.workflow          ,
-    block: record.block                 ,
-    step: record.step          ,
-    state: decodeBytes(record.state),
-    paused: record.paused                 ,
-    gaps: record.gaps          ,
-  };
-}
-
-function encodeRunItem(value         )       {
-  return {
-    run: encodeU64(value.run),
-    gaps: value.gaps,
-  };
-}
-
-function decodeRunItem(value      )          {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_run_item");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    gaps: record.gaps          ,
-  };
-}
-
-function encodeRunPage(value         )       {
-  return {
-    runs: value.runs.map(encodeRunItem),
-    more: value.more,
-  };
-}
-
-function decodeRunPage(value      )          {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_run_page");
-  }
-  const record = value                                    ;
-  return {
-    runs: (record.runs                   ).map(decodeRunItem),
-    more: record.more           ,
-  };
-}
-
-function encodeRecoveryItem(value              )       {
-  return {
-    run: encodeU64(value.run),
-    project: value.project,
-    workflow: value.workflow,
-    block: value.block,
-    reason: value.reason,
-    retry: value.retry,
-  };
-}
-
-function decodeRecoveryItem(value      )               {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_recovery_item");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    project: record.project          ,
-    workflow: record.workflow          ,
-    block: record.block          ,
-    reason: record.reason          ,
-    retry: record.retry           ,
-  };
-}
-
-function encodeRecoveryBanner(value                )       {
-  return {
-    runs: value.runs.map(encodeRecoveryItem),
-  };
-}
-
-function decodeRecoveryBanner(value      )                 {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_recovery_banner");
-  }
-  const record = value                                    ;
-  return {
-    runs: (record.runs                   ).map(decodeRecoveryItem),
-  };
-}
-
-const START             = {
-  name: "workflow.start",
-  tier: "t3",
-  needs: "workflow.start",
-};
-
-function start(
-  host      ,
-  project        ,
-  workflow        ,
-  input            ,
-)                          {
-  return call(host, START, { project, workflow, input: encodeBytes(input) }, decodeU64);
-}
-
-const STATUS             = {
-  name: "workflow.status",
-  tier: "t1",
-  needs: "workflow.read",
-};
-
-function status(host      , run        )                           {
-  return call(host, STATUS, { run: encodeU64(run) }, decodeRunView);
-}
-
-const RUNS             = {
-  name: "workflow.runs",
-  tier: "t1",
-  needs: "workflow.read",
-};
-
-function runs(host      , after               , limit        )                           {
-  return call(
-    host,
-    RUNS,
-    {
-      after: after === null ? null : encodeU64(after),
-      limit,
-    },
-    decodeRunPage,
-  );
-}
-
-const BLOCK_DONE             = {
-  name: "workflow.block_done",
+const __m11 = (() => {
+const { call, encodeU64 } = __m0;
+const LIST             = {
+  name: "harness.list",
   tier: "t2",
-  needs: "workflow.block",
+  needs: "harness.read",
 };
 
-function blockDone(
+function list(host      )                                         {
+  return call(host, LIST, {}, (value) => value                         );
+}
+
+const VERSIONS             = {
+  name: "harness.versions",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function versions(host      , id        )                                   {
+  return call(host, VERSIONS, { id }, (value) => value                   );
+}
+
+const FIND             = {
+  name: "harness.find",
+  tier: "t2",
+  needs: "harness.read",
+};
+
+function find(host      , id        )                                {
+  return call(host, FIND, { id }, (value) => value                );
+}
+
+const CHOOSE_PATH             = {
+  name: "harness.choose_path",
+  tier: "t3",
+  needs: "harness.write",
+};
+
+function choosePath(
   host      ,
-  run        ,
-  step        ,
-  block        ,
-  item               ,
-  outcome         ,
-  output            ,
-)                             {
+  id        ,
+  path               ,
+)                                {
+  return call(host, CHOOSE_PATH, { id, path }, (value) => value                );
+}
+
+const SIGN_IN             = {
+  name: "harness.sign_in",
+  tier: "t2",
+  needs: "harness.write",
+};
+
+function signIn(
+  host      ,
+  harness        ,
+  account        ,
+  device_code         ,
+)                          {
   return call(
     host,
-    BLOCK_DONE,
+    SIGN_IN,
     {
-      run: encodeU64(run),
-      step,
-      block,
-      item,
-      outcome,
-      output: encodeBytes(output),
+      harness,
+      account: encodeU64(account),
+      device_code,
     },
-    (value) => value             ,
+    (value) => value          ,
   );
 }
 
-const CANCEL             = {
-  name: "workflow.cancel",
-  tier: "t3",
-  needs: "workflow.cancel",
+const SIGN_IN_STATUS             = {
+  name: "harness.sign_in_status",
+  tier: "t2",
+  needs: "harness.read",
 };
 
-function cancel(host      , run        )                        {
-  return call(host, CANCEL, { run: encodeU64(run) }, () => null);
+function signInStatus(
+  host      ,
+  harness        ,
+  account        ,
+)                          {
+  return call(
+    host,
+    SIGN_IN_STATUS,
+    {
+      harness,
+      account: encodeU64(account),
+    },
+    (value) => value          ,
+  );
 }
 
-const RESUME             = {
-  name: "workflow.resume",
-  tier: "t1",
-  needs: "workflow.resume",
+const SIGN_IN_CODE             = {
+  name: "harness.sign_in_code",
+  tier: "t2",
+  needs: "harness.write",
 };
 
-function resume(host      )                          {
-  return call(host, RESUME, {}, (value) => value          );
+function signInCode(
+  host      ,
+  harness        ,
+  account        ,
+  code        ,
+)                        {
+  return call(host, SIGN_IN_CODE, { harness, account: encodeU64(account), code }, () => null);
 }
 
-const RECOVERY             = {
-  name: "workflow.recovery",
-  tier: "t1",
-  needs: "workflow.read",
+const SIGN_IN_CANCEL             = {
+  name: "harness.sign_in_cancel",
+  tier: "t2",
+  needs: "harness.write",
 };
 
-function recovery(host      , project        )                                  {
-  return call(host, RECOVERY, { project }, decodeRecoveryBanner);
+function signInCancel(host      , harness        , account        )                        {
+  return call(host, SIGN_IN_CANCEL, { harness, account: encodeU64(account) }, () => null);
 }
 
-const RETRY             = {
-  name: "workflow.retry",
-  tier: "t3",
-  needs: "workflow.recover",
+const SIGN_OUT             = {
+  name: "harness.sign_out",
+  tier: "t2",
+  needs: "harness.write",
 };
 
-function retry(host      , run        )                        {
-  return call(host, RETRY, { run: encodeU64(run) }, () => null);
+function signOut(host      , harness        , account        )                        {
+  return call(host, SIGN_OUT, { harness, account: encodeU64(account) }, () => null);
 }
 
-const DISMISS             = {
-  name: "workflow.dismiss",
-  tier: "t3",
-  needs: "workflow.recover",
-};
+const HARNESS_EVENT_KINDS = ["HarnessPathChosen"]         ;
 
-function dismiss(host      , run        )                        {
-  return call(host, DISMISS, { run: encodeU64(run) }, () => null);
-}
-
-function decodeWorkflowRunStarted(value      )                     {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_workflow_run_started");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    project: record.project          ,
-    workflow: record.workflow          ,
-  };
-}
-
-function decodeWorkflowBlockStarted(value      )                       {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_workflow_block_started");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    step: record.step          ,
-    block: record.block          ,
-    kind: record.kind          ,
-    index: record.index                 ,
-    item: record.item                 ,
-  };
-}
-
-function decodeWorkflowStepped(value      )                  {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_workflow_stepped");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    step: record.step          ,
-    block: record.block          ,
-    outcome: record.outcome           ,
-    item: record.item                 ,
-    delta: record.delta          ,
-  };
-}
-
-function decodeWorkflowRunEnded(value      )                   {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_workflow_run_ended");
-  }
-  const record = value                                    ;
-  return {
-    run: decodeU64(record.run),
-    reason: record.reason          ,
-    gaps: record.gaps          ,
-  };
-}
-
-const WORKFLOW_EVENT_KINDS = [
-  "WorkflowRunStarted",
-  "WorkflowBlockStarted",
-  "WorkflowStepped",
-  "WorkflowRunEnded",
-]         ;
-
-function decodeWorkflowEvent(kind        , body      )                       {
+function decodeHarnessEvent(kind        , body      )                      {
   switch (kind) {
-    case "WorkflowRunStarted":
-      return { kind: "WorkflowRunStarted", body: decodeWorkflowRunStarted(body) };
-    case "WorkflowBlockStarted":
-      return { kind: "WorkflowBlockStarted", body: decodeWorkflowBlockStarted(body) };
-    case "WorkflowStepped":
-      return { kind: "WorkflowStepped", body: decodeWorkflowStepped(body) };
-    case "WorkflowRunEnded":
-      return { kind: "WorkflowRunEnded", body: decodeWorkflowRunEnded(body) };
+    case "HarnessPathChosen":
+      return { kind: "HarnessPathChosen", body: body                      };
     default:
       return null;
   }
 }
-return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
+return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m11 = (() => {
-const { createRepository, repository } = __m4;
-const { button, clean, heading, row, text } = __m3;
+const __m12 = (() => {
+const { button, el, stack, text } = __m4;
+const WORDS                                      = {
+  agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
+  agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
+  agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",
+  agent_access_unavailable: "The saved access level can't run on this computer. Pick another in Project settings.",
+  agent_policy_invalid: "The project's saved access can't be read. Save it again in Project settings.",
+  agents_landing_branch_invalid: "Choose a branch your project has, not an agent's own.",
+  agents_landing_branch_gone: "The branch set under Land on is no longer there. Choose another in the project's Settings.",
+  agents_merge_needs_shared_history: "A merge commit would bring in commits that branch doesn't have. Choose Squash in the project's Settings.",
+  agents_target_checked_out_elsewhere: "That branch is checked out in another folder, so it wasn't moved.",
+  agents_own_branch_failed: "The agent's own branch couldn't be set up.",
+  agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
+  agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_account_choice_refused: "The project's pool couldn't be read, so the agent didn't start. Try again.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
+  agents_account_key_missing: "This account has no saved key. Add it again on Models.",
+  agents_account_key_refused: "The saved key can't be sent to this account's address. Add the account again.",
+  agents_key_relay_unavailable: "A saved key can't be used on this computer right now, so the agent didn't start.",
+  agents_account_key_unserved: "Agents can't run on this account with this tool.",
+  agents_endpoint_refused: "The model's address isn't one an agent may reach.",
+  agents_repository_changed: "The files changed since you were asked. Check the list and confirm again.",
+  agents_repository_exists: "This project already has a repository with a commit.",
+  agents_repository_failed: "The repository couldn't be made.",
+  agents_repository_name_unsupported: "A file name in this folder has a line break or isn't text. Rename it and try again.",
+  agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
+  agents_harness_unserved: "This build can't run that harness yet.",
+  agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
+  agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
+  agents_message_invalid: "Write a message of 8 KB or less.",
+  agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
+  agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
+  agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
+  agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  shared_folders_missing: "A folder chosen for agents is no longer in the project folder under that name, so nothing started. Choose the shared folders again.",
+  shared_folders_link: "A folder chosen for agents is now a link, so nothing started. Make it a real folder or choose the shared folders again.",
+  shared_folders_unlisted: "Git couldn't list the project's local folders, so nothing started. Check the repository, or share all folders read-only.",
+  shared_folders_too_many: "This project has too many local files and folders to keep apart, so nothing started. Share all folders read-only, or tidy the project folder.",
+  shared_folders_refused: "The sandbox couldn't apply the shared folders choice, so nothing started.",
+  shared_folders_need_macos: "Only all folders, read-only, can start on this system. Change the shared folders choice.",
+  agents_project_missing: "The project folder is missing.",
+  agents_project_unknown: "This project is no longer listed.",
+  agents_head_detached: "Your project is not on a branch. Check one out and try again.",
+  agents_unknown: "That agent is no longer listed.",
+  agents_not_running: "That agent is not running.",
+  agents_already_closed: "Those changes were already accepted or discarded.",
+  agents_still_open: "Accept or discard this agent's changes first.",
+  agents_leftover_unknown: "That copy is no longer there.",
+  agents_nothing_to_accept: "This agent changed nothing.",
+  agents_still_running: "Stop the agent first.",
+  agents_nothing_to_commit: "You have no uncommitted files.",
+  agents_nothing_to_restore: "There is nothing to restore.",
+  agents_nothing_to_undo: "There is nothing to undo.",
+  agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
+  agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
+  agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
+  agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
+  agents_branch_moved: "Your branch moved since then, so nothing changed.",
+  agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
+  agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
+  agents_after_invalid: "That part of the diff is no longer there.",
+  cap_input_too_large: "That text is too long. Use 8 KB or less.",
+  capability_needs_owner: "Nothing was done. This needs your confirmation.",
+};
+
+function words(refusal         )         {
+  if (refusal.kind === "plugin_off") return "Agents are turned off in Settings.";
+  if (refusal.kind !== "rejected" && refusal.kind !== "failed") return "This screen isn't allowed to do that.";
+  return WORDS[refusal.code] ?? `That didn't work (${refusal.code.replace(/[^a-z0-9_]/gu, "").slice(0, 64)}).`;
+}
+
+function failed(what        , refusal         )       {
+  return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
+    button("Try again", `retry:${what.replaceAll(" ", "-")}`));
+}
+return { words, failed };
+})();
+
+const __m13 = (() => {
+const { list } = __m11;
+const { accounts, pick, pools } = __m6;
+const { actionable, button, row, stack, text } = __m4;
+const { words } = __m12;
+const HARNESS = "claude-code";
+const ACCOUNTS_PAGE = 32;
+const NO_POOL = "model_rows_pool";
+const NO_ACCOUNT = "model_pick_none";
+
+const SENTENCES                                   = {
+  exec_program_missing: "Claude Code wasn't found on this computer.",
+  workflow_run_failed: "A step of this run failed.",
+  workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
+  workflow_agent_refused: "The agent couldn't be started.",
+  workflow_agent_lost: "The agent was lost when the app stopped.",
+  workflow_agent_output_lost: "Part of what the agent wrote was lost, so its reply couldn't be used.",
+  workflow_agent_output_too_long: "The agent wrote more on one line than can be read.",
+  workflow_agent_ended_without_a_result: "The agent stopped before it replied.",
+  workflow_agent_reported_an_error: "Claude Code reported an error instead of a reply.",
+  workflow_reply_empty: "The agent sent back an empty reply.",
+  workflow_reply_has_no_roadmap: "The agent's reply had no roadmap.",
+  workflow_reply_has_no_release_process: "The agent's reply had no release process.",
+  workflow_reply_has_no_tab: "The agent's reply had no Overview text.",
+  workflow_reply_too_long: "The agent's reply was too long to keep.",
+  workflow_research_kind_unknown: "This build doesn't know that kind of research.",
+  workflow_role_unknown: "This build doesn't know that kind of agent.",
+  overview_off: "Overview tabs are off in Project settings.",
+  roadmap_status_off: "The roadmap is off in Project settings.",
+};
+
+const FIXES                                = {
+  agents_project_no_pool: "pool",
+  agents_no_account: "pools",
+  agents_account_choice_refused: "pools",
+  agents_sign_in_missing: "accounts",
+  agents_sign_in_expired: "accounts",
+  agents_account_key_missing: "accounts",
+  agents_account_key_refused: "accounts",
+  exec_program_missing: "harnesses",
+  agents_program_unreadable: "harnesses",
+  agents_program_path_not_text: "harnesses",
+  agent_access_unavailable: "settings",
+  agent_policy_invalid: "settings",
+  shared_folders_missing: "settings",
+  shared_folders_link: "settings",
+  shared_folders_too_many: "settings",
+  shared_folders_need_macos: "settings",
+  overview_off: "settings",
+  roadmap_status_off: "settings",
+};
+
+const PAGES                                                             = {
+  pools: button("Open Pools", "go:settings:pools"),
+  accounts: button("Open Accounts", "go:settings:accounts"),
+  harnesses: button("Open Harnesses", "go:settings:harnesses"),
+};
+
+function sentence(code        )         {
+  return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : words({ kind: "rejected", code });
+}
+
+const settings = (project        )       => button("Open project settings", `go:project:settings:${project}`);
+
+async function poolButton(host      , project        )                {
+  const made = await pools(host);
+  return made.ok && made.value.pools.length > 0 && actionable(project) ? settings(project) : PAGES.pools;
+}
+
+async function fix(host      , project        , code        )                       {
+  const where = Object.hasOwn(FIXES, code) ? FIXES[code]  : null;
+  if (where === null) return null;
+  if (where === "pool") return poolButton(host, project);
+  if (where === "settings") return actionable(project) ? settings(project) : null;
+  return PAGES[where];
+}
+
+const blocked = (said        , opens      )       => stack(text(said, "warning"), row(opens));
+const signIn = ()       => blocked("Sign in to an account to start agents.", PAGES.accounts);
+
+async function blocker(host      , project        )                       {
+  const listed = await list(host);
+  if (listed.ok && !listed.value.some((harness) => harness.id === HARNESS && harness.path !== null)) {
+    return blocked("Install Claude Code to run research and planning.", PAGES.harnesses);
+  }
+  const picked = await pick(host, HARNESS, null, project, "");
+  if (picked.ok || !("code" in picked.refusal)) return null;
+  const { code } = picked.refusal;
+  if (code !== NO_POOL && code !== NO_ACCOUNT) return null;
+  const held = await accounts(host, null, ACCOUNTS_PAGE);
+  if (!held.ok) return null;
+  if (code === NO_ACCOUNT) {
+    if (!held.value.items.some((account) => account.signed_in)) return signIn();
+    return blocked(sentence("agents_no_account"), PAGES.pools);
+  }
+  if (held.value.items.length === 0) return signIn();
+  return blocked("No pool. Pick a pool to start.", await poolButton(host, project));
+}
+return { sentence, fix, blocker };
+})();
+
+const __m14 = (() => {
+const { createRepository, repository } = __m5;
+const { button, clean, heading, row, text } = __m4;
 let drawn                                                                 = null;
 
 const listed = (title        , lines                   )         =>
@@ -2754,12 +3081,13 @@ async function makeCommit(host      , project        )                          
 return { gitStep, makeCommit };
 })();
 
-const __m12 = (() => {
-const { setup } = __m2;
-const { cancel, dismiss, recovery, retry, runs, start, status } = __m10;
-const { gitStep, makeCommit } = __m11;
-const { actionable, button, clean, el, heading, row, stack, text } = __m3;
-const { codeOf, utf8 } = __m6;
+const __m15 = (() => {
+const { setup } = __m3;
+const { cancel, dismiss, recovery, retry, runs, start, status } = __m1;
+const { gitStep, makeCommit } = __m14;
+const { actionable, button, clean, el, heading, row, stack, text } = __m4;
+const { codeOf, utf8 } = __m7;
+const { blocker, fix, sentence } = __m13;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
   research: "Research",
@@ -2770,7 +3098,6 @@ const SENTENCES                                   = {
   workflow_runs_full: "Too many runs are open. Cancel or dismiss one, then try again.",
   workflow_run_unknown: "That run has already ended.",
   workflow_recovery_not_retryable: "That run can't be tried again. Dismiss it instead.",
-  workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
 };
 const RESEARCH_FIELD = 0;
 const LIST_VALUE = 3;
@@ -2818,24 +3145,33 @@ async function runsSection(host      , project        )                {
     lines.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent",
       button("Cancel", `run:cancel:${item.run}`)));
   }
+  const known = listed.ok && failed.ok;
+  const offered = known && actionable(project);
+  const research = offered && !open.has("research") && picked.ok && picked.value.research.length > 0;
+  const planning = offered && !open.has("planning");
+  const block = actionable(project) && (research || planning || stuck.length > 0) ? await blocker(host, project) : null;
+  const fixes = new Set        ();
   for (const each of stuck) {
+    const opens = block === null ? await fix(host, project, each.reason) : null;
+    const shownAlready = fixes.has(JSON.stringify(opens));
+    fixes.add(JSON.stringify(opens));
     lines.push(
       line(title(each.workflow), "Failed", "warning",
-        ...(each.retry ? [button("Retry", `run:retry:${each.run}`)] : []), button("Dismiss", `run:dismiss:${each.run}`)),
-      text(clean(each.reason), "muted"),
+        ...(each.retry && block === null ? [button("Retry", `run:retry:${each.run}`)] : []),
+        button("Dismiss", `run:dismiss:${each.run}`)),
+      text(sentence(each.reason), "muted"),
+      ...(opens === null || shownAlready ? [] : [row(opens)]),
     );
   }
-  const known = listed.ok && failed.ok;
   if (!known) lines.push(text("Couldn't read this project's research and planning.", "warning"));
   const starts         = [];
-  if (known && actionable(project)) {
-    if (!open.has("research") && picked.ok && picked.value.research.length > 0) {
-      lines.push(text("Research is not running.", "muted"));
-      starts.push(button("Start research", `run:research:${project}`));
-    }
-    if (!open.has("planning")) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  if (research) {
+    lines.push(text("Research is not running.", "muted"));
+    starts.push(button("Start research", `run:research:${project}`));
   }
-  if (starts.length > 0) lines.push(row(...starts));
+  if (planning) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  if (block !== null) lines.push(block);
+  else if (starts.length > 0) lines.push(row(...starts));
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
@@ -2863,6 +3199,11 @@ async function runAct(host      , id        )                {
       : { project: rest, text: said("Couldn't make the first commit.", refusal) };
     return;
   }
+  const starting = verb === "research" || verb === "planning" ? rest : verb === "retry" ? shown : null;
+  if (starting !== null && await blocker(host, starting) !== null) {
+    problem = null;
+    return;
+  }
   let done;
   let what = "Couldn't start it.";
   if (verb === "research" || verb === "planning") {
@@ -2878,19 +3219,20 @@ async function runAct(host      , id        )                {
     ? null
     : { project: verb === "research" || verb === "planning" ? rest : shown, text: said(what, done.refusal) };
 }
-return { startInput, runsSection, runAct };
+return { startInput, title, runsSection, runAct };
 })();
 
-const __m13 = (() => {
-const { createRepository, repository } = __m4;
-const { pools } = __m5;
-const { adopt, home, saveSetup } = __m2;
-const { assignPool } = __m7;
-const { actionable, button, clean, el, heading, row, stack, text } = __m3;
-const { PLATFORMS, codeOf, prose } = __m6;
-const { chooseFolder } = __m9;
-const { startInput } = __m12;
-const { start } = __m10;
+const __m16 = (() => {
+const { createRepository, repository } = __m5;
+const { pools } = __m6;
+const { adopt, home, saveSetup } = __m3;
+const { assignPool } = __m8;
+const { actionable, button, clean, el, heading, row, stack, text } = __m4;
+const { PLATFORMS, codeOf, prose } = __m7;
+const { chooseFolder } = __m10;
+const { blocker } = __m13;
+const { startInput } = __m15;
+const { start } = __m1;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
   { value: "competitor_research", label: "Competitor research" },
@@ -3043,6 +3385,7 @@ async function finish(host      , draft       , project       )                {
   const committed = await firstCommit(host, project.id);
   const wanted = draft.research.length > 0;
   const researched = wanted && committed && pooled !== null && pooled.ok
+    && await blocker(host, project.id) === null
     && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
   return { step: "created", id: project.id, name: project.name, missed, note, open: true };
@@ -3083,9 +3426,9 @@ async function createAct(host      , id        , inputs                         
 return { creating, createPage, createAct };
 })();
 
-const __m14 = (() => {
-const { adopt } = __m2;
-const { button, clean, el, heading, row, stack, text } = __m3;
+const __m17 = (() => {
+const { adopt } = __m3;
+const { button, clean, el, heading, row, stack, text } = __m4;
 const SENTENCES                                   = {
   projects_home_unset: "Choose your projects folder first, on Home.",
   home_source_missing: "That folder isn't there anymore. Choose it again.",
@@ -3164,7 +3507,7 @@ async function existingAct(host      , id        )                {
 return { adding, existingPage, existingAct };
 })();
 
-const __m15 = (() => {
+const __m18 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeNewQuestion(value             )       {
   return {
@@ -3466,11 +3809,11 @@ function decodeQuestionsEvent(kind        , body      )                        {
 return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
 })();
 
-const __m16 = (() => {
-const { counts: running } = __m4;
-const { list } = __m2;
-const { counts: waiting } = __m15;
-const { actionable, clean, el, stack, text } = __m3;
+const __m19 = (() => {
+const { counts: running } = __m5;
+const { list } = __m3;
+const { counts: waiting } = __m18;
+const { actionable, clean, el, stack, text } = __m4;
 const NAV_KINDS = [
   "projects.ProjectsChanged",
   "agent_desk.AgentsChanged",
@@ -3565,13 +3908,15 @@ async function navPage(host      )                {
 return { NAV_KINDS, CARDS_PER_PAGE, read, opens, agentsRunning, questionsWaiting, liveParts, navPage };
 })();
 
-const { reposLoad } = __m1;
-const { found, home } = __m2;
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m3;
-const { createAct, createPage, creating } = __m13;
-const { adding, existingAct, existingPage } = __m14;
-const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m16;
-const { runAct, runsSection } = __m12;
+const { recovery } = __m1;
+const { reposLoad } = __m2;
+const { found, home } = __m3;
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m4;
+const { createAct, createPage, creating } = __m16;
+const { adding, existingAct, existingPage } = __m17;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m19;
+const { sentence } = __m13;
+const { runAct, runsSection, title } = __m15;
 
 const KINDS = ["projects.ProjectsChanged"];
 const RUN_KINDS = [
@@ -3579,9 +3924,10 @@ const RUN_KINDS = [
   "workflow.WorkflowBlockStarted",
   "workflow.WorkflowStepped",
   "workflow.WorkflowRunEnded",
+  "model.ModelChanged",
 ];
 
-const HOME_KINDS = [...NAV_KINDS, "window.Focused"];
+const HOME_KINDS = [...NAV_KINDS, ...RUN_KINDS, "window.Focused"];
 
 const COLUMNS = 3;
 const FOLDERS_PAGE = 64;
@@ -3609,7 +3955,13 @@ async function folderless(host      , cards                 )                   
   return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
 }
 
-function card(project      , agents               , asked        , gone         )       {
+async function failures(host      , project        )                  {
+  const read = await recovery(host, project);
+  if (!read.ok) return [];
+  return read.value.runs.map((run) => text(`${title(run.workflow)} failed. ${sentence(run.reason)}`, "warning"));
+}
+
+function card(project      , agents               , asked        , gone         , stuck                 )       {
   const action = actionable(project.id) ? { id: opens(project.id) } : null;
   const working = agents?.get(project.id) ?? 0;
   const lost = gone
@@ -3620,6 +3972,7 @@ function card(project      , agents               , asked        , gone         
     { kind: "card", action },
     heading(clean(project.name)),
     ...lost,
+    ...stuck,
     ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
     ...(live.length > 0 ? [row(...live)] : []),
     text("Open project", "muted"),
@@ -3651,7 +4004,11 @@ async function grid(host      )                {
   const agents = await agentsRunning(host);
   const questions = await questionsWaiting(host);
   const gone = await folderless(host, page.cards);
-  const cards = page.cards.map((project) => card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name)));
+  const cards         = [];
+  for (const project of page.cards) {
+    const stuck = await failures(host, project.id);
+    cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name), stuck));
+  }
   return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }
 

@@ -5,6 +5,7 @@ import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { codeOf, utf8 } from "../../project-ui/src/common.ts";
+import { blocker, fix, sentence } from "./reasons.ts";
 
 const RUNS_PAGE = 64;
 const TITLES: Readonly<Record<string, string>> = {
@@ -16,7 +17,6 @@ const SENTENCES: Readonly<Record<string, string>> = {
   workflow_runs_full: "Too many runs are open. Cancel or dismiss one, then try again.",
   workflow_run_unknown: "That run has already ended.",
   workflow_recovery_not_retryable: "That run can't be tried again. Dismiss it instead.",
-  workflow_graph_changed: "This build changed how that run works. Dismiss it and start again.",
 };
 const RESEARCH_FIELD = 0;
 const LIST_VALUE = 3;
@@ -44,15 +44,16 @@ export function startInput(kinds: readonly string[] | null): Uint8Array {
   return Uint8Array.from(out);
 }
 
-const title = (workflow: string): string => (Object.hasOwn(TITLES, workflow) ? TITLES[workflow]! : clean(workflow));
+export const title = (workflow: string): string => (Object.hasOwn(TITLES, workflow) ? TITLES[workflow]! : clean(workflow));
 
 const line = (name: string, state: string, tone: "accent" | "warning", ...buttons: Tree[]): Tree =>
   row(text(name), el({ kind: "status_chip", text: state, tone }), ...buttons);
 
 /** The research and planning of one project: the runs still open, over at most 64 runs, each
- * with Cancel, the failed ones with their reason, Retry where it can be and Dismiss, and the
- * buttons that start the kinds with no run open, saying that picked research is not running.
- * A project with no commit gets that step first. Inputs: the bound host and the project id.
+ * with Cancel, the failed ones with their reason in words and the button that fixes it, Retry
+ * where it can be and Dismiss, and the buttons that start the kinds with no run open, saying
+ * that picked research is not running. While no agent could start, what is missing stands in
+ * place of Start and Retry. A project with no commit gets that step first. Inputs: the bound host and the project id.
  * Output: the section. */
 export async function runsSection(host: Host, project: string): Promise<Tree> {
   shown = project;
@@ -72,24 +73,33 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
     lines.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent",
       button("Cancel", `run:cancel:${item.run}`)));
   }
+  const known = listed.ok && failed.ok;
+  const offered = known && actionable(project);
+  const research = offered && !open.has("research") && picked.ok && picked.value.research.length > 0;
+  const planning = offered && !open.has("planning");
+  const block = actionable(project) && (research || planning || stuck.length > 0) ? await blocker(host, project) : null;
+  const fixes = new Set<string>();
   for (const each of stuck) {
+    const opens = block === null ? await fix(host, project, each.reason) : null;
+    const shownAlready = fixes.has(JSON.stringify(opens));
+    fixes.add(JSON.stringify(opens));
     lines.push(
       line(title(each.workflow), "Failed", "warning",
-        ...(each.retry ? [button("Retry", `run:retry:${each.run}`)] : []), button("Dismiss", `run:dismiss:${each.run}`)),
-      text(clean(each.reason), "muted"),
+        ...(each.retry && block === null ? [button("Retry", `run:retry:${each.run}`)] : []),
+        button("Dismiss", `run:dismiss:${each.run}`)),
+      text(sentence(each.reason), "muted"),
+      ...(opens === null || shownAlready ? [] : [row(opens)]),
     );
   }
-  const known = listed.ok && failed.ok;
   if (!known) lines.push(text("Couldn't read this project's research and planning.", "warning"));
   const starts: Tree[] = [];
-  if (known && actionable(project)) {
-    if (!open.has("research") && picked.ok && picked.value.research.length > 0) {
-      lines.push(text("Research is not running.", "muted"));
-      starts.push(button("Start research", `run:research:${project}`));
-    }
-    if (!open.has("planning")) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  if (research) {
+    lines.push(text("Research is not running.", "muted"));
+    starts.push(button("Start research", `run:research:${project}`));
   }
-  if (starts.length > 0) lines.push(row(...starts));
+  if (planning) starts.push(button("Plan roadmap now", `run:planning:${project}`));
+  if (block !== null) lines.push(block);
+  else if (starts.length > 0) lines.push(row(...starts));
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
@@ -118,6 +128,11 @@ export async function runAct(host: Host, id: string): Promise<void> {
     const refusal = await makeCommit(host, rest);
     problem = refusal === null || codeOf(refusal) === "owner_declined" ? null
       : { project: rest, text: said("Couldn't make the first commit.", refusal) };
+    return;
+  }
+  const starting = verb === "research" || verb === "planning" ? rest : verb === "retry" ? shown : null;
+  if (starting !== null && await blocker(host, starting) !== null) {
+    problem = null;
     return;
   }
   let done;

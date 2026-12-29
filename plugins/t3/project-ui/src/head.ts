@@ -32,7 +32,9 @@ const LEVELS: { readonly [access: string]: string } = {
   full: "Full access",
 };
 
-type Running = { readonly ids: readonly string[]; readonly more: boolean };
+type Running = { readonly ids: readonly string[]; readonly sessions: number; readonly more: boolean };
+
+const SESSION_TASK = "Interactive session";
 
 let project: string | null = null;
 let asking = false;
@@ -51,15 +53,18 @@ const chip = (words: string, tone: "success" | "warning"): Tree => el({ kind: "s
 
 async function runningAgents(host: Host, id: string): Promise<Running | null> {
   const ids: string[] = [];
+  let sessions = 0;
   let after = 0;
   for (let page = 0; page < AGENT_PAGES; page += 1) {
     const read = await list(host, id, after);
     if (!read.ok) return null;
-    ids.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agent.id));
+    const running = read.value.items.filter((agent) => agent.state === "running");
+    ids.push(...running.map((agent) => agent.id));
+    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
     after += read.value.items.length;
-    if (!read.value.more || read.value.items.length === 0) return { ids, more: false };
+    if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }
-  return { ids, more: true };
+  return { ids, sessions, more: true };
 }
 
 async function waitingIn(host: Host, id: string): Promise<number | null> {
@@ -145,16 +150,39 @@ function menu(id: string, running: Running | null): Tree {
   );
 }
 
+function stopWords(running: Running): { readonly title: string; readonly body: string; readonly confirm: string } {
+  const agents = running.ids.length - running.sessions;
+  const count = many(agents, "agent");
+  if (running.sessions === 0) {
+    return {
+      title: "Stop all agents?",
+      body: `This stops ${count} in this project, open terminal sessions included. Their changes are kept.`,
+      confirm: `Stop ${count}`,
+    };
+  }
+  if (agents === 0) {
+    return {
+      title: "Stop the terminal?",
+      body: "This stops the project's terminal session. Its changes are kept.",
+      confirm: "Stop terminal",
+    };
+  }
+  return {
+    title: "Stop all?",
+    body: `This stops ${count} and the project's terminal session. Their changes are kept.`,
+    confirm: "Stop all",
+  };
+}
 function question(running: Running): Tree {
-  const count = many(running.ids.length, "agent");
+  const ask = stopWords(running);
   return el(
-    { kind: "dialog", title: "Stop all agents?", close: "head:stop-cancel" },
-    text(`This stops ${count} in this project, open terminal sessions included. Their changes are kept.`),
+    { kind: "dialog", title: ask.title, close: "head:stop-cancel" },
+    text(ask.body),
     ...(running.more ? [text("More are running. Choose Stop all again for the rest.", "muted")] : []),
     line(
       2,
       button("Cancel", "head:stop-cancel"),
-      button(`Stop ${count}`, "head:stop-confirm", [], { look: "danger" }),
+      button(ask.confirm, "head:stop-confirm", [], { look: "danger" }),
     ),
   );
 }

@@ -243,13 +243,13 @@ impl Records {
         self.held.values()
     }
 
-    /// The running agents of each project, without untouched sessions. Output: the project
-    /// ids in order with their counts, none with zero.
+    /// The agents at work in each project: its running agents, its terminal session not
+    /// counted. Output: the project ids in order with their counts, none with zero.
     pub(crate) fn running(&self) -> BTreeMap<&str, u32> {
         let mut counted = BTreeMap::new();
         let work = self
             .all()
-            .filter(|record| record.state == State::Running && !self.untouched(&record.id));
+            .filter(|record| record.state == State::Running && record.task != SESSION_TASK);
         for record in work {
             *counted.entry(record.project.as_str()).or_insert(0) += 1;
         }

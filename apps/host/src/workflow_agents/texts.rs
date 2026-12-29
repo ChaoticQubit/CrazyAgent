@@ -4,7 +4,6 @@ use crazyagent_plugin_projects as plugin;
 use crazyagent_plugin_workflow::AgentStep;
 use sdk::Refusal;
 use sdk::generated::projects;
-use sdk::generated::workflow::Outcome;
 
 use super::Store;
 use super::bindings::Binding;
@@ -76,14 +75,19 @@ pub(super) fn task(store: &Store<'_>, step: &AgentStep) -> Result<String, Refusa
 }
 
 /// Keeps a reply as the text its role writes, before the step finishes; keeping the same
-/// reply again changes nothing. Output: how the step ended: failed for a reply without its
-/// role's shape or a project that refuses it, or the store's refusal, to try again.
-pub(super) fn keep(store: &Store<'_>, binding: &Binding, reply: &str) -> Result<Outcome, Refusal> {
+/// reply again changes nothing. Output: none for a step that is done, the code for one that
+/// failed on a reply without its role's shape or a project that refuses it, or the store's
+/// refusal, to try again.
+pub(super) fn keep(
+    store: &Store<'_>,
+    binding: &Binding,
+    reply: &str,
+) -> Result<Option<String>, Refusal> {
     let shaped = match roles::parse(&binding.role, binding.item_text.as_deref(), reply) {
         Ok(shaped) => shaped,
         Err(code) => {
             eprintln!("workflow_reply_refused run={} {code}", binding.run);
-            return Ok(Outcome::Failed);
+            return Ok(Some(code.to_owned()));
         }
     };
     let project = binding.project.as_str();
@@ -95,10 +99,10 @@ pub(super) fn keep(store: &Store<'_>, binding: &Binding, reply: &str) -> Result<
         Reply::Roadmap(text) => plugin::roadmap_propose(host, project, text),
     });
     match kept {
-        Ok(()) => Ok(Outcome::Done),
+        Ok(()) => Ok(None),
         Err(Refusal::Rejected { code }) => {
             eprintln!("workflow_reply_refused run={} {code}", binding.run);
-            Ok(Outcome::Failed)
+            Ok(Some(code))
         }
         Err(refusal) => Err(refusal),
     }

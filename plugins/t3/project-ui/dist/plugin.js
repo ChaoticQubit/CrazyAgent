@@ -2365,6 +2365,8 @@ const LEVELS                                        = {
   full: "Full access",
 };
 
+const SESSION_TASK = "Interactive session";
+
 let project                = null;
 let asking = false;
 let drawn                    = [];
@@ -2382,15 +2384,18 @@ const chip = (words        , tone                       )       => el({ kind: "s
 
 async function runningAgents(host      , id        )                          {
   const ids           = [];
+  let sessions = 0;
   let after = 0;
   for (let page = 0; page < AGENT_PAGES; page += 1) {
     const read = await list(host, id, after);
     if (!read.ok) return null;
-    ids.push(...read.value.items.filter((agent) => agent.state === "running").map((agent) => agent.id));
+    const running = read.value.items.filter((agent) => agent.state === "running");
+    ids.push(...running.map((agent) => agent.id));
+    sessions += running.filter((agent) => agent.task === SESSION_TASK).length;
     after += read.value.items.length;
-    if (!read.value.more || read.value.items.length === 0) return { ids, more: false };
+    if (!read.value.more || read.value.items.length === 0) return { ids, sessions, more: false };
   }
-  return { ids, more: true };
+  return { ids, sessions, more: true };
 }
 
 async function waitingIn(host      , id        )                         {
@@ -2476,16 +2481,39 @@ function menu(id        , running                )       {
   );
 }
 
+function stopWords(running         )                                                                              {
+  const agents = running.ids.length - running.sessions;
+  const count = many(agents, "agent");
+  if (running.sessions === 0) {
+    return {
+      title: "Stop all agents?",
+      body: `This stops ${count} in this project, open terminal sessions included. Their changes are kept.`,
+      confirm: `Stop ${count}`,
+    };
+  }
+  if (agents === 0) {
+    return {
+      title: "Stop the terminal?",
+      body: "This stops the project's terminal session. Its changes are kept.",
+      confirm: "Stop terminal",
+    };
+  }
+  return {
+    title: "Stop all?",
+    body: `This stops ${count} and the project's terminal session. Their changes are kept.`,
+    confirm: "Stop all",
+  };
+}
 function question(running         )       {
-  const count = many(running.ids.length, "agent");
+  const ask = stopWords(running);
   return el(
-    { kind: "dialog", title: "Stop all agents?", close: "head:stop-cancel" },
-    text(`This stops ${count} in this project, open terminal sessions included. Their changes are kept.`),
+    { kind: "dialog", title: ask.title, close: "head:stop-cancel" },
+    text(ask.body),
     ...(running.more ? [text("More are running. Choose Stop all again for the rest.", "muted")] : []),
     line(
       2,
       button("Cancel", "head:stop-cancel"),
-      button(`Stop ${count}`, "head:stop-confirm", [], { look: "danger" }),
+      button(ask.confirm, "head:stop-confirm", [], { look: "danger" }),
     ),
   );
 }

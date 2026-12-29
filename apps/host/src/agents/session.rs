@@ -390,15 +390,22 @@ mod tests {
     }
 
     #[test]
-    fn an_untouched_session_is_no_running_work_until_typed_in() {
+    fn a_session_is_no_agent_and_is_running_work_once_typed_in() {
         let case = case();
         let id = id_of(open(&case.caps, None));
         assert_eq!(case.caps.counts(PLUGIN).expect("counts").items, []);
         assert_eq!(case.caps.running().expect("running"), 0);
         typed(&case, &id);
-        assert_eq!(case.caps.counts(PLUGIN).expect("counts").items.len(), 1);
+        assert_eq!(case.caps.counts(PLUGIN).expect("counts").items, []);
         assert_eq!(case.caps.running().expect("running"), 1);
         assert!(case.caps.close(false).is_err());
+        case.start().expect("an agent starts");
+        let counts = case.caps.counts(PLUGIN).expect("counts").items;
+        assert_eq!(
+            counts.iter().map(|each| each.running).collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(case.caps.running().expect("both"), 2);
         case.caps.close(true).expect("closed");
     }
 
