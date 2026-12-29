@@ -190,6 +190,8 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The project's folder moves. Nothing in it is deleted." [];
     "owner.copy_project" "Copy this project into your projects folder"
         "The project's folder is copied, checked against the original." [];
+    "owner.choose_project_folder" "Use this folder as the project"
+        "The project is this folder from now on. No folder is moved or deleted." [];
 ];
 
 /// The sheet's words for a capability. Input: its name. Output: its row, none when the shell

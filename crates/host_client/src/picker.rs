@@ -16,6 +16,7 @@ pub enum Title {
     CopyIn,
     KeepPlace,
     KeepCopy,
+    FindProject,
 }
 
 #[cfg(target_os = "macos")]
@@ -36,6 +37,9 @@ fn dialog(title: Title) -> Option<Command> {
         Title::KeepCopy => {
             "POSIX path of (choose folder with prompt \"Choose the folder to keep a copy of.\")"
         }
+        Title::FindProject => {
+            "POSIX path of (choose folder with prompt \"Choose this project's folder.\")"
+        }
     };
     let mut command = Command::new("/usr/bin/osascript");
     command.args(["-e", script]);
@@ -50,6 +54,7 @@ fn dialog(title: Title) -> Option<Command> {
         Title::CopyIn => "--title=Choose the folder to copy into your projects.",
         Title::KeepPlace => "--title=Choose the folder to add as a project.",
         Title::KeepCopy => "--title=Choose the folder to keep a copy of.",
+        Title::FindProject => "--title=Choose this project's folder.",
     };
     let program = ["/usr/bin", "/usr/local/bin", "/run/current-system/sw/bin"]
         .iter()
@@ -69,6 +74,7 @@ fn dialog(title: Title) -> Option<Command> {
         Title::CopyIn => "Choose the folder to copy into your projects.",
         Title::KeepPlace => "Choose the folder to add as a project.",
         Title::KeepCopy => "Choose the folder to keep a copy of.",
+        Title::FindProject => "Choose the folder of this project.",
     };
     let script = format!(
         "Add-Type -AssemblyName System.Windows.Forms; \

@@ -449,6 +449,7 @@ fn askable() -> BTreeSet<&'static str> {
         Folder::KeepCopy,
         Folder::MoveProject,
         Folder::CopyProject,
+        Folder::FindProject,
     ]
     .map(|folder| {
         let name = match folder {
@@ -462,6 +463,8 @@ fn askable() -> BTreeSet<&'static str> {
             Folder::KeepCopy => "owner.keep_folder",
             Folder::MoveProject => "owner.move_project",
             Folder::CopyProject => "owner.copy_project",
+            Folder::FindProject => "owner.choose_project_folder",
+            Folder::UseProject => unreachable!("no page asks for it"),
         };
         assert_eq!(Folder::of(name), Some(folder));
         name
@@ -1168,5 +1171,92 @@ fn a_plugin_switch_says_what_happens_to_running_work() {
             json!([["Built-in plugin", "github"], ["Change", "Turn on"]])
         );
         assert_eq!(ask["open"], false);
+    });
+}
+
+#[test]
+fn only_the_owners_dialog_names_the_folder_of_a_lost_move_and_a_sheet_shows_it_first() {
+    block_on(async {
+        let planned = r#"{"project":"p1","folder":"/picked","made":[1,2],"others":[
+            {"path":"/Users/a/code/shop","there":true},
+            {"path":"/Users/a/CrazyAgent/shop","there":false}]}"#;
+        let stub = Stub::start(move |request| match request["picking"].as_str() {
+            Some("plan_project_folder") => Reply::Text(planned.to_owned()),
+            Some("use_project_folder") => Reply::Say(r#"{"done":true}"#),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = picking(&stub);
+        let capability = "owner.choose_project_folder";
+        for named in [
+            json!({ "project": "p1", "folder": "/etc" }),
+            json!({ "folder": "/etc" }),
+        ] {
+            let reply = ask_of(&session, capability, named).await;
+            assert_eq!(reply["reply"]["refused"]["code"], "sdk_input_invalid");
+        }
+        let answer = ask_of(&session, capability, json!({ "project": "p1" })).await;
+        assert_eq!(answer["ask"]["kind"], "folder");
+        assert_eq!(stub.count("pick"), 0, "nothing is sent before the owner");
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        session.choose(ticket).await;
+        let shown = session.settle(ticket, true, None).await;
+        assert_eq!(shown["ask"]["kind"], "confirm");
+        assert_eq!(shown["ask"]["detail"], "/picked");
+        assert_eq!(
+            shown["ask"]["rows"],
+            json!([
+                ["This project", "/picked"],
+                [
+                    "Not used",
+                    "/Users/a/code/shop. The folder there stays as it is."
+                ],
+                [
+                    "Not used",
+                    "/Users/a/CrazyAgent/shop. No folder is there now."
+                ],
+            ])
+        );
+        let seen = stub.seen.lock().unwrap().clone();
+        assert!(
+            seen.iter()
+                .all(|request| request["picking"] != "use_project_folder")
+        );
+        let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
+        assert_eq!(pick["value"], r#"["p1","/picked"]"#);
+        let second = shown["ask"]["ticket"].as_u64().unwrap();
+        assert!(session.type_folder(second, "/etc")["path"].is_null());
+        assert_eq!(session.choose(second).await, json!({ "cancelled": true }));
+        let done = session.settle(second, true, None).await;
+        assert_eq!(done["reply"]["ok"], json!({}));
+        let seen = stub.seen.lock().unwrap().clone();
+        let used = seen
+            .iter()
+            .find(|request| request["picking"] == "use_project_folder")
+            .unwrap();
+        let sent: Value = serde_json::from_str(used["value"].as_str().unwrap()).unwrap();
+        assert_eq!(sent, serde_json::from_str::<Value>(planned).unwrap());
+    });
+}
+
+#[test]
+fn a_folder_the_host_refuses_for_a_lost_move_raises_no_sheet() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["op"].as_str() {
+            Some("pick") => Reply::Say(r#"{"refused":"projects_folder_renamed"}"#),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = picking(&stub);
+        let input = json!({ "project": "p1" });
+        let answer = ask_of(&session, "owner.choose_project_folder", input).await;
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        session.choose(ticket).await;
+        let refused = session.settle(ticket, true, None).await;
+        assert!(refused["ask"].is_null());
+        assert_eq!(
+            refused["reply"]["refused"]["code"],
+            "projects_folder_renamed"
+        );
     });
 }
