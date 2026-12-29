@@ -1,7 +1,8 @@
 import { createAnswers } from "./answers.js";
 import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
-import { copyForAction, hashForAction } from "./go.js";
+import { copyPressed } from "./copy.js";
+import { hashForAction } from "./go.js";
 import { createGoTo, goToTargets, listedProjects } from "./goto.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
@@ -310,14 +311,14 @@ export function createFrame(env) {
     const entry = { id: idOf(index), target: targetOf(place), scope: `pg${index}`, place, wrap, note, mount: null, plugin: null, warning: null };
     entry.mount = createMount(doc, container, {
       retry: () => reopen(entry.plugin),
-      act: (id, inputs, pick = false, offered = null) => {
+      act: (id, inputs, pick = false, offered = null, pressed = null) => {
         if ((entry.plugin.quiet || presses.late()) && !pick) return false;
         const hash = hashForAction(id);
         if (hash !== null) {
           goHash(hash);
           return true;
         }
-        copyForAction(id, doc, entry.note);
+        if (copyPressed(place.plugin, id, pressed, doc, entry.note)) return true;
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         if (env.terminals?.run(place.plugin, id, {
           ask: (plan) => ask.open(plan, entry.plugin),

@@ -2841,6 +2841,7 @@ const REASONS                                                   = {
   not_a_program: "it does not start with a program's name.",
 };
 
+const UNSEEN = /(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const OFF = "Running commands is turned off for this project.";
 const ELSEWHERE = "To run a command, use the desktop app.";
 const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
@@ -2871,13 +2872,15 @@ async function commandsSection(host      , project        , selected        , de
   const { run, why } = !offered ? { run: false, why: [] }
     : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
     : await offer(host, project, desktop);
-  const rows = items.map((item, at) =>
-    listRow("terminal", row(
-      text(item.text),
+  const rows = items.map((item, at) => {
+    const shown = UNSEEN.test(item.text) ? clean(item.text) : item.text;
+    return listRow("terminal", row(
+      text(shown),
+      ...(desktop && shown === item.text ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
         : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
-    )),
-  );
+    ));
+  });
   return [
     stack(
       heading("Commands"),
