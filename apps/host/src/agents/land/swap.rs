@@ -8,11 +8,14 @@ use landing::diff::{RawChange, Status};
 use super::super::git::Git;
 use super::below::{Below, Mark, Names, Stood, beside, folders_of};
 use super::in_the_way::{IN_THE_WAY, SUBMODULE};
-use super::list::{Bytes, Entry, Folder, List, Now, Same, Was};
+use super::list::{Bytes, Entry, Folder, List, Now, Was};
 use super::steps::at;
 
 /// The refusal when a file changed between the look at it and its turn.
 pub(super) const CHANGED: &str = "agents_your_files_changed";
+
+/// The refusal when a file git wrote for a change is not the one the list names any more.
+const NEW_CHANGED: &str = "agents_new_files_changed";
 
 /// The refusal when the disk or a folder does not take a file.
 pub(super) const UNWRITTEN: &str = "agents_landing_write_failed";
@@ -286,14 +289,30 @@ impl<'a> Swap<'a> {
                 .map_or(Ok(()), |folder| {
                     self.project.make(folder, |path| modes.get(path).copied())
                 })
-                .and_then(|()| match entry.now {
-                    Now::Thing(_) => self.project.rename(&self.staged(path), &self.project, path),
-                    _ => Ok(()),
-                });
-            placed.map_err(|error| stage_error(&error))?;
+                .map_err(|error| stage_error(&error));
+            placed?;
+            if let Now::Thing(ours) = entry.now {
+                self.placed(path, ours)?;
+            }
             at("placed");
         }
         Ok(())
+    }
+
+    /// Moves one file git wrote into the project when it is the one the list names, and checks
+    /// that it is what stands there then, written to by the owner since or not.
+    fn placed(&self, path: &[u8], ours: Mark) -> Result<(), &'static str> {
+        let staged = self.staged(path);
+        let failed = |error: io::Error| stage_error(&error);
+        if self.project.stood(&staged).map_err(failed)? != Stood::Thing(ours) {
+            return Err(NEW_CHANGED);
+        }
+        let moved = self.project.rename(&staged, &self.project, path);
+        moved.map_err(failed)?;
+        match self.project.stood(path).map_err(failed)? {
+            Stood::Thing(found) if found.one_file(&ours) => Ok(()),
+            _ => Err(CHANGED),
+        }
     }
 
     /// Moves one file of the owner's out, and checks that it is the one git looked at. A
@@ -548,18 +567,37 @@ impl<'a> Swap<'a> {
 
     /// Whether the project's index lock is the one this change made.
     pub(super) fn lock_ours(&self) -> bool {
-        let found = self.git.file(LOCK).ok().flatten();
-        let found = found.and_then(|lock| lock.metadata().ok());
-        found.is_some_and(|found| Some(Same::of(&found)) == self.list.lock)
+        self.list.lock.is_some_and(|lock| lock.is(&self.git, LOCK))
     }
 
     /// Puts the index in the lock in place of the owner's when the lock is the change's own.
-    pub(super) fn install(&self) {
+    /// Output: whether the project's index is the change's now, true for a change that has
+    /// none.
+    pub(super) fn install(&self) -> bool {
+        let Some(lock) = self.list.lock else {
+            return true;
+        };
         if self.lock_ours()
             && let Err(error) = self.git.replace(LOCK, b"index")
         {
             eprintln!("agents_index_write_failed {}", error.kind());
         }
+        lock.is(&self.git, b"index")
+    }
+
+    /// Whether the project's index holds a path of the change in another way than its commit
+    /// does. One that cannot be read counts as such.
+    pub(super) fn index_differs(&self, git: &Git<'_>) -> bool {
+        let Some(new) = &self.list.new else {
+            return false;
+        };
+        let commit = new.clone();
+        let Ok(names) = git.output(&Verb::StagedNames { commit }) else {
+            return true;
+        };
+        let names: BTreeSet<&[u8]> = names.split(|byte| *byte == 0).collect();
+        let mut entries = self.list.entries.iter();
+        entries.any(|entry| names.contains(entry.path.0.as_slice()))
     }
 
     /// Removes the locks the change left: its own index lock and a branch lock that holds

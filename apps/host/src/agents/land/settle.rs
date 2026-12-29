@@ -15,10 +15,16 @@ use super::{change_id, in_the_way};
 use in_the_way::{IN_THE_WAY, Tracked};
 
 /// The refusal while an earlier change of the project is neither done nor undone.
-const UNSETTLED: &str = "agents_landing_unsettled";
+pub(super) const UNSETTLED: &str = "agents_landing_unsettled";
 
 /// The failure of a change that stopped part way and could not put the project back.
 const LEFT_CHANGED: &str = "agents_project_left_changed";
+
+/// The refusal when the project's index lock is no longer the change's own.
+const LOCK_TAKEN: &str = "agents_index_lock_taken";
+
+/// The failure of a change that is on its branch while the project's index is an older one.
+pub(crate) const INDEX_LEFT: &str = "agents_index_left_old";
 
 /// The failure of a change that was undone while newer files of the owner's were kept.
 const SET_ASIDE: &str = "agents_files_set_aside";
@@ -90,20 +96,50 @@ fn moved(git: &Git<'_>, list: &List) -> Result<bool, &'static str> {
     Ok(landing::check::held(held)? != list.back)
 }
 
+/// Moves the branch of a change to its commit. Inputs: the git, the change's list, why and
+/// the name its reflog line gets. Output: done, or why the branch has not moved, which is
+/// `agents_landing_unsettled` when that cannot be told.
+pub(super) fn advanced(
+    git: &Git<'_>,
+    list: &List,
+    why: Why,
+    id: String,
+) -> Result<(), &'static str> {
+    let (Some(old), Some(new)) = (&list.old, &list.new) else {
+        return Err(UNSETTLED);
+    };
+    let ran = git.run(&Verb::MoveBranch {
+        branch: list.branch.clone(),
+        new: new.clone(),
+        old: old.clone(),
+        why,
+        id,
+        identity: git.owner_identity()?,
+    });
+    if matches!(&ran, Ok(ran) if ran.code == 0) {
+        return Ok(());
+    }
+    match moved(git, list) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ran.map_or_else(|why| why, |_| not_moved(git, list))),
+        Err(_) => Err(UNSETTLED),
+    }
+}
+
 impl AgentCaps {
     /// Moves a branch, and the project's files and index with it when the project has it
     /// checked out, then saves the agent's record. A branch another working copy has checked
     /// out is not moved. What is to be done is on the disk before the first step, so a stop
     /// at any moment is finished or undone by [`Self::settled`]. Inputs: what is held, the
-    /// git, the move and the record once it is done. Output: done, or the refusal with the
-    /// project as it was.
+    /// git, the move and the record once it is done. Output: whether the project's index is up
+    /// to date, or the refusal with the project as it was.
     pub(super) fn landed(
         &self,
         held: &mut Held,
         git: &Git<'_>,
         to: &Move<'_>,
         record: Record,
-    ) -> Result<(), Refusal> {
+    ) -> Result<bool, Refusal> {
         let id = change_id(&record.id);
         let mut list = List::new(git.root, to.branch, Some(to.old));
         list.new = Some(to.new.to_owned());
@@ -116,22 +152,10 @@ impl AgentCaps {
             Self::free(git, to.branch)
         };
         let ran = ready.and_then(|()| {
-            let ran = git.run(&Verb::MoveBranch {
-                branch: to.branch.to_owned(),
-                new: to.new.to_owned(),
-                old: to.old.to_owned(),
-                why: to.why,
-                id,
-                identity: git.owner_identity()?,
-            });
-            if matches!(&ran, Ok(ran) if ran.code == 0) {
-                return Ok(());
+            if noted.list.lock.is_some() && !Swap::open(&noted.list)?.lock_ours() {
+                return Err(LOCK_TAKEN);
             }
-            match moved(git, &noted.list) {
-                Ok(true) => Ok(()),
-                Ok(false) => Err(ran.map_or_else(|why| why, |_| not_moved(git, &noted.list))),
-                Err(_) => Err(UNSETTLED),
-            }
+            advanced(git, &noted.list, to.why, id)
         });
         match ran {
             Ok(()) => {
@@ -214,13 +238,13 @@ impl AgentCaps {
     /// record, and the older files, of which one written to meanwhile is kept. From its first
     /// step the list says that the branch has moved, so nothing is taken back any more. A
     /// record that cannot be written now is held in memory and its list stays for the next
-    /// time.
+    /// time. Output: whether the project's index is up to date.
     fn finished_change(
         &self,
         held: &mut Held,
         git: &Git<'_>,
         mut noted: Noted,
-    ) -> Result<(), &'static str> {
+    ) -> Result<bool, &'static str> {
         noted.keep = true;
         if noted.list.stage == Stage::Open {
             noted.list.stage = Stage::Moved;
@@ -228,7 +252,10 @@ impl AgentCaps {
         }
         let list = &noted.list;
         let swap = Swap::open(list).map_err(|_| UNSETTLED)?;
-        swap.install();
+        let indexed = swap.install() || !swap.index_differs(git);
+        if !indexed {
+            self.told(list, Told::OldIndex);
+        }
         swap.unlock();
         at("installed");
         let mut saved = true;
@@ -258,7 +285,7 @@ impl AgentCaps {
             noted.keep_only(&left.unsettled);
         }
         at("swept");
-        Ok(())
+        Ok(indexed)
     }
 
     /// Adds a row on a change to its project's activity, none for the owner's own commit.

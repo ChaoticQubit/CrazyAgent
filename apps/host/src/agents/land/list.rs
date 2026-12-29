@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::super::records::Record;
-use super::below::{Mark, folders_of};
+use super::below::{Below, Mark, folders_of};
 
 const FOLDER: &str = "landings";
 const UNWRITTEN: &str = "agents_record_write_failed";
@@ -50,6 +50,13 @@ impl Same {
             number: found.ino(),
             made: made.map(|since| (since.as_secs(), since.subsec_nanos())),
         }
+    }
+
+    /// Whether the file at a path is this one. Inputs: the folder it is below and the path.
+    pub(crate) fn is(&self, below: &Below, path: &[u8]) -> bool {
+        let found = below.file(path).ok().flatten();
+        let found = found.and_then(|file| file.metadata().ok());
+        found.is_some_and(|found| Self::of(&found) == *self)
     }
 }
 
