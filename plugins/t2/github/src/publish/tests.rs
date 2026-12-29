@@ -570,7 +570,7 @@ fn a_discarded_publish_names_what_it_left_and_a_pushed_one_stays() {
     discard(&mut fake, PROJECT).unwrap();
     let shown = fake.shown();
     assert_eq!(shown.left, stop("octo/shop"));
-    assert_eq!(shown.stopped, stop("github_publish_left_empty"));
+    assert_eq!(shown.stopped, stop("github_publish_left_maybe_pushed"));
     assert_eq!(fake.repos.len(), 1, "nothing is deleted");
     start(&mut fake, PROJECT, plan()).unwrap();
     assert_eq!(fake.shown().left, None);
@@ -579,6 +579,91 @@ fn a_discarded_publish_names_what_it_left_and_a_pushed_one_stays() {
     fake.approved();
     assert_eq!(refused(discard(&mut fake, PROJECT)), INVALID);
     assert_eq!(refused(go_on(&mut fake, PROJECT)), INVALID);
+}
+
+/// A publish whose commit is on GitHub while the project does not name the repository yet.
+fn pushed_only() -> Fake {
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Pushed {
+        assert!(fake.step());
+    }
+    fake
+}
+
+#[test]
+fn another_account_after_the_push_leaves_a_way_back_and_a_renamed_one_goes_on() {
+    let mut fake = pushed_only();
+    fake.sign_in("evil", 9, &[]);
+    let stopped = (Step::Pushed, stop("github_publish_other_account"));
+    assert_eq!(fake.drain(), stopped);
+    assert_eq!(fake.continued(), stopped);
+    let code = refused(start(&mut fake, PROJECT, plan()));
+    assert_eq!(code, "github_publish_in_progress");
+    discard(&mut fake, PROJECT).unwrap();
+    let shown = fake.shown();
+    assert_eq!(
+        (shown.step, shown.left),
+        (Step::NotStarted, stop("octo/shop"))
+    );
+    assert_eq!(shown.stopped, stop("github_publish_left_pushed"));
+    assert!(fake.attached.is_empty());
+    start(&mut fake, PROJECT, plan()).unwrap();
+
+    let mut fake = pushed_only();
+    fake.sign_in("octo-renamed", 7, &["repo", "workflow"]);
+    assert_eq!(fake.drain(), (Step::Done, None));
+    let mut fake = Fake::new().started();
+    fake.sign_in("octo-renamed", 7, &["repo", "workflow"]);
+    assert_eq!(fake.approved(), (Step::Done, None));
+}
+
+#[test]
+fn a_repository_is_called_empty_only_while_no_push_can_have_reached_it() {
+    let maybe = "github_publish_left_maybe_pushed";
+    let empty = "github_publish_left_empty";
+    for (code, told) in [("github_push_failed", maybe), (NOT_KEPT, empty)] {
+        let mut fake = Fake::new().started();
+        fake.push_refusals.push(code);
+        fake.approved();
+        discard(&mut fake, PROJECT).unwrap();
+        assert_eq!(fake.shown().stopped, stop(told), "{code}");
+    }
+
+    let mut fake = Fake::new().started();
+    fake.push_refusals.push("github_push_failed");
+    fake.approved();
+    fake.push_refusals.push(NOT_KEPT);
+    assert_eq!(fake.continued(), (Step::Lines, stop(NOT_KEPT)));
+    discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(
+        fake.shown().stopped,
+        stop(maybe),
+        "the first push still counts"
+    );
+
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Created {
+        assert!(fake.step());
+    }
+    take(&mut fake, NOW_MS).unwrap().expect("the push");
+    assert_eq!(take(&mut fake, NOW_MS).unwrap(), None);
+    discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(fake.shown().stopped, stop(maybe), "a push cut short");
+
+    let mut fake = Fake::new().started();
+    let approval = fake.approval();
+    approve(&mut fake, PROJECT, approval).unwrap();
+    while fake.shown().step != Step::Created {
+        assert!(fake.step());
+    }
+    fake.repos[0].is_private = false;
+    assert_eq!(fake.drain(), (Step::Created, stop("github_repo_changed")));
+    discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(fake.shown().stopped, stop(empty), "stopped before the push");
 }
 
 #[test]

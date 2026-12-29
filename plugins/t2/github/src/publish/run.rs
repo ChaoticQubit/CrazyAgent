@@ -10,7 +10,7 @@ use sdk::generated::git_publish::Approved;
 use sdk::generated::github::{Ended, Step, Work};
 use sdk::json::Json;
 
-use super::{Files, Publisher, Row, SECRET_FOUND, current, lines_of, short, signed_in};
+use super::{Files, NOT_KEPT, Publisher, Row, SECRET_FOUND, current, lines_of, short, signed_in};
 use crate::account::{Account, number};
 use crate::create::{self, Made, Unmade, Wanted};
 use crate::ignore;
@@ -247,7 +247,8 @@ fn create(kernel: &mut dyn Publisher, row: &Row, account: &Account) -> Learned {
 }
 
 /// Sends the commit to the repository this publish made and to no other. git says only that it
-/// failed, so GitHub is asked again to tell a lost network or a refused token apart.
+/// failed, so GitHub is asked again to tell a lost network or a refused token apart. A failure
+/// after git was started says that the commit may have been sent.
 fn push(kernel: &mut dyn Publisher, row: &Row) -> Learned {
     let made = Made {
         full_name: row.made.clone(),
@@ -256,14 +257,18 @@ fn push(kernel: &mut dyn Publisher, row: &Row) -> Learned {
     let repository = repos::split(&row.made).ok_or_else(|| stopped(repos::NAME_INVALID))?;
     create::still(kernel, &made, row.plan.is_private).map_err(stopped)?;
     let token = repos::token(kernel).map_err(stopped)?;
-    let sent = kernel.push(repository, &row.commit, &row.branch, token);
-    match sent.map_err(code_of) {
+    let sent = |code: String| (code, Json::object([("sent", Json::bool(true))]));
+    match kernel
+        .push(repository, &row.commit, &row.branch, token)
+        .map_err(code_of)
+    {
         Ok(()) => Ok(Json::object([])),
+        Err(code) if code == NOT_KEPT => Err(stopped(code)),
         Err(code) if code == PUSH_FAILED => {
-            create::still(kernel, &made, row.plan.is_private).map_err(stopped)?;
-            Err(stopped(code))
+            create::still(kernel, &made, row.plan.is_private).map_err(sent)?;
+            Err(sent(code))
         }
-        Err(code) => Err(stopped(code)),
+        Err(code) => Err(sent(code)),
     }
 }
 

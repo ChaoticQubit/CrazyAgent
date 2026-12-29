@@ -218,6 +218,8 @@ struct Row {
     tried: bool,
     made: String,
     made_id: u64,
+    /// The pushes into the repository that may have reached it.
+    pushes: u64,
     /// Whether the project names the repository as its origin, once that was tried.
     origin: Option<bool>,
     stopped: String,
@@ -296,6 +298,7 @@ impl Row {
                 tried: flag(&value, "tried"),
                 made: text_of(&value, "made"),
                 made_id: number_of(&value, "made_id"),
+                pushes: number_of(&value, "pushes"),
                 origin: value.field("origin").and_then(Json::as_bool),
                 stopped: text_of(&value, "stopped"),
                 left: text_of(&value, "left"),
@@ -335,6 +338,7 @@ impl Row {
             ("tried", Json::bool(self.tried)),
             ("made", Json::text(&self.made)),
             ("made_id", number(self.made_id)),
+            ("pushes", number(self.pushes)),
             ("origin", self.origin.map_or_else(Json::null, Json::bool)),
             ("stopped", Json::text(&self.stopped)),
             ("left", Json::text(&self.left)),
@@ -367,6 +371,7 @@ impl Row {
             tried: false,
             made: String::new(),
             made_id: 0,
+            pushes: 0,
             origin: None,
             stopped: String::new(),
             left: String::new(),
@@ -393,8 +398,9 @@ impl Row {
         }
     }
 
+    /// Whether an account is the one the publish was started with, under any name.
     fn is_of(&self, account: &Account) -> bool {
-        self.user_id == account.user_id && self.account == account.login
+        self.user_id == account.user_id
     }
 
     /// Goes back to the owner's approval, with a fresh look at the project first. What was
@@ -730,23 +736,24 @@ pub(crate) fn go_on(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refusa
     due(kernel, project, row)
 }
 
-/// Forgets a publish that has not been pushed. Nothing on GitHub or in the project changes; a
-/// repository it made, or may have made, is named. Inputs: the kernel and the project. Output:
-/// nothing.
+/// Forgets a publish that is not done. Nothing on GitHub or in the project changes; a
+/// repository it made, or may have made, is named, with whether it is empty. Inputs: the kernel
+/// and the project. Output: nothing.
 ///
 /// # Errors
 ///
-/// `github_publish_running`, `github_publish_step_invalid` once pushed, or the kernel's
-/// refusal.
+/// `github_publish_running`, `github_publish_step_invalid` once done, or the kernel's refusal.
 pub(crate) fn discard(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refusal> {
     let row = still(kernel, project)?;
-    if matches!(row.step, Step::Pushed | Step::Done) {
-        return Err(rejected(INVALID));
-    }
-    let (left, stopped) = match (row.made.is_empty(), row.step == Step::Creating) {
-        (false, _) => (row.made.clone(), "github_publish_left_empty"),
-        (true, true) => (row.full_name(), "github_publish_left_maybe"),
-        (true, false) => (String::new(), ""),
+    let (left, stopped) = match row.step {
+        Step::Done => return Err(rejected(INVALID)),
+        Step::Pushed => (row.made.clone(), "github_publish_left_pushed"),
+        _ if !row.made.is_empty() => match row.pushes {
+            0 => (row.made.clone(), "github_publish_left_empty"),
+            _ => (row.made.clone(), "github_publish_left_maybe_pushed"),
+        },
+        Step::Creating => (row.full_name(), "github_publish_left_maybe"),
+        _ => (String::new(), ""),
     };
     kernel.remove(&lines_key(project))?;
     kernel.remove(&paths_key(project))?;
@@ -791,6 +798,9 @@ pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>,
             if !row.tried {
                 row.sent_ms = now_ms.max(1);
             }
+        }
+        if row.step == Step::Created {
+            row.pushes = row.pushes.saturating_add(1);
         }
         if row.step == Step::Pushed && row.origin.is_some() {
             rules::starting(kernel, &project, &row.published(), now_ms)?;
@@ -839,7 +849,7 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
         Step::Lines => looked(kernel, &project, &mut row, &output, &code)?,
         Step::Checking => checked(&mut row, &output, &code),
         Step::Creating => created(&mut row, &output, &code),
-        Step::Created => pushed(&mut row, &code),
+        Step::Created => pushed(&mut row, &output, &code),
         Step::Pushed if row.origin.is_none() => settled(&mut row, &output, &code),
         Step::Pushed => {
             let learned = (&output, code.as_str());
@@ -962,9 +972,13 @@ fn created(row: &mut Row, output: &Json, code: &str) -> bool {
     false
 }
 
-/// Records the push. A commit no longer kept is checked again; the repository stays its own.
-fn pushed(row: &mut Row, code: &str) -> bool {
+/// Records the push, and takes it back from the count when nothing was sent. A commit no longer
+/// kept is checked again; the repository stays its own.
+fn pushed(row: &mut Row, output: &Json, code: &str) -> bool {
     row.stopped = code.into();
+    if !code.is_empty() && !flag(output, "sent") {
+        row.pushes = row.pushes.saturating_sub(1);
+    }
     match code {
         "" => {
             row.step = Step::Pushed;

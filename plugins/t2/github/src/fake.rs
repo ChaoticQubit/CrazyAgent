@@ -550,7 +550,7 @@ impl Publisher for Fake {
         approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal> {
-        assert_eq!((account.login.as_str(), account.user_id), ("octo", 7));
+        assert_eq!(account.user_id, 7);
         refusal(&mut self.commit_refusals)?;
         if approved.digest.is_none() {
             return Err(Refusal::Failed {
