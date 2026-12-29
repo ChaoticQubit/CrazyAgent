@@ -3,7 +3,7 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { actionable, button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 /** The project's Terminals tab. It calls nothing: the button's action id and the terminal
- * node are the desktop frame's, which opens, lists and closes the terminals itself, so no
+ * node are the desktop frame's, which opens the node's shell when the tab appears, lists and closes the terminals itself, so no
  * terminal byte reaches this plugin. Inputs: the host and the page's project. */
 export async function render(_host: Host, input: RenderInput): Promise<RenderReply> {
   const target = input.target;
@@ -12,7 +12,7 @@ export async function render(_host: Host, input: RenderInput): Promise<RenderRep
     heading("Terminals"),
     text("A login shell confined to the project. It keeps running while you look elsewhere.", "muted"),
     ...(project === null ? [] : [row(button("New shell", `term:shell:${project}`))]),
-    el({ kind: "desktop_only", feature: "terminal", title: "Terminal" }),
+    el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "shell" }),
   ));
 }
 

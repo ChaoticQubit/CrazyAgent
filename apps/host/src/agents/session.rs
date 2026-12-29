@@ -1,0 +1,536 @@
+//! The one terminal session of a project: found again, started by the host itself, and given
+//! up while nobody has typed into it.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crazyagent_plugin_harnesses::spec::{catalog, harness as known_harness};
+use kernel_processes::exec::Size;
+use sdk::Refusal;
+
+use super::records::{Record, State};
+use super::terminal::{Answer, SESSION_TASK};
+use super::{AgentCaps, Asked, Driver, Held, Picked, RUNNING_MAX, failed, rejected};
+use crate::sdk_exec::PROGRAM_MISSING;
+
+/// How long an untouched session runs after its terminal was last read.
+const UNSEEN_FOR: Duration = Duration::from_secs(15 * 60);
+
+/// Whether the folder a session works in is still there.
+pub(super) fn has_folder(record: &Record) -> bool {
+    AgentCaps::worktree(record).join(".git").exists()
+}
+
+impl AgentCaps {
+    /// The terminal of a project's session: the running one, else the newest stopped one
+    /// started again, else a new one. Inputs: the project, the harness the caller wants, or
+    /// none for the host's choice, and the size. Output: [`Answer::Running`] for a session
+    /// that already ran, [`Answer::Opened`] for one this call started.
+    ///
+    /// # Errors
+    ///
+    /// A refusal with a fixed code, with nothing left behind.
+    pub(super) fn project_session(
+        &self,
+        project: String,
+        harness: Option<String>,
+        size: Size,
+    ) -> Result<Answer, Refusal> {
+        if let Some(named) = &harness {
+            known_harness(named).map_err(rejected)?;
+        }
+        let root = self.project_root(&project)?;
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        let found = held
+            .records
+            .all()
+            .filter(|record| record.project == project && record.root == root)
+            .filter(|record| record.task == SESSION_TASK)
+            .filter(|record| !matches!(record.state, State::Accepted | State::Discarded))
+            .filter(|record| {
+                let asked = harness
+                    .as_ref()
+                    .is_none_or(|named| *named == record.harness);
+                record.state == State::Running || (asked && has_folder(record))
+            })
+            .max_by_key(|record| {
+                (
+                    record.state == State::Running,
+                    record.started_ms,
+                    &record.id,
+                )
+            })
+            .cloned();
+        match found {
+            Some(record) if record.state == State::Running => {
+                if has_folder(&record) || !held.records.untouched(&record.id) {
+                    return self.seen(&mut held, record.id, size);
+                }
+                self.halt(&mut held, &record.id)?;
+            }
+            Some(record) => match self.reopen(&mut held, &record.id, size) {
+                Ok(()) => return Ok(Answer::Opened(record.id)),
+                Err(Refusal::Failed { code }) if code == PROGRAM_MISSING && harness.is_none() => {}
+                Err(refusal) => return Err(refusal),
+            },
+            None => {}
+        }
+        let picked = self.session_account(&held, &project, harness)?;
+        let account = picked.1.id;
+        self.start_in_own_copy(&mut held, project, root, picked, size)
+            .inspect_err(|_| self.accounts.release(account))
+    }
+
+    /// The terminal of an agent that runs on one. Starts nothing. Inputs: the agent, the
+    /// project it must belong to and the size. Output: [`Answer::Running`].
+    ///
+    /// # Errors
+    ///
+    /// `agents_unknown`, `agents_not_running`, or `terminal_unknown` for a run with no
+    /// terminal.
+    pub(super) fn attach(&self, id: String, project: &str, size: Size) -> Result<Answer, Refusal> {
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        let record = Self::record(&held, &id)?;
+        if record.project != project {
+            return Err(rejected("agents_unknown"));
+        }
+        if record.state != State::Running {
+            return Err(rejected("agents_not_running"));
+        }
+        self.seen(&mut held, id, size)
+    }
+
+    /// Takes a running terminal as looked at and gives it the looker's size.
+    fn seen(&self, held: &mut Held, id: String, size: Size) -> Result<Answer, Refusal> {
+        let live = held
+            .live
+            .get_mut(&id)
+            .filter(|live| matches!(live.driver, Driver::Terminal))
+            .ok_or_else(|| rejected("terminal_unknown"))?;
+        live.read_at = Instant::now();
+        self.runs
+            .resize(live.leaves.owner, live.run, size.rows, size.cols)
+            .map_err(rejected)?;
+        Ok(Answer::Running(id))
+    }
+
+    /// The harness of a new session and an account for it: the one named, else that of the
+    /// project's newest agent, of the newest agent anywhere, or the first in the catalog,
+    /// whichever is installed and has an account ready.
+    fn session_account(
+        &self,
+        held: &Held,
+        project: &str,
+        named: Option<String>,
+    ) -> Result<(String, Picked), Refusal> {
+        let newest = |here: bool| {
+            held.records
+                .all()
+                .filter(|record| !here || record.project == project)
+                .max_by_key(|record| (record.started_ms, &record.id))
+                .map(|record| record.harness.as_str())
+        };
+        let wanted: Vec<&str> = match &named {
+            Some(named) => vec![named],
+            None => newest(true)
+                .into_iter()
+                .chain(newest(false))
+                .chain(catalog().iter().map(|harness| harness.id))
+                .collect(),
+        };
+        let mut refused = None;
+        for id in wanted {
+            let installed = known_harness(id).ok().is_some_and(|spec| {
+                let program = spec.programs.first().expect("a harness names a program");
+                self.exec.found(program).is_ok()
+            });
+            if !installed {
+                continue;
+            }
+            match self.accounts.pick(id, project, SESSION_TASK) {
+                Ok(picked) => return Ok((id.to_owned(), picked)),
+                Err(code) => {
+                    refused.get_or_insert(code);
+                }
+            }
+        }
+        Err(failed(refused.unwrap_or(PROGRAM_MISSING)))
+    }
+
+    /// Starts a project's new session, untouched. This is the one place that says where a
+    /// session the host starts works: a copy of the project of its own.
+    fn start_in_own_copy(
+        &self,
+        held: &mut Held,
+        project: String,
+        root: PathBuf,
+        (harness, picked): (String, Picked),
+        size: Size,
+    ) -> Result<Answer, Refusal> {
+        let asked = Asked {
+            project,
+            root,
+            harness,
+            task: SESSION_TASK.to_owned(),
+        };
+        let agent = self.started(held, asked, &picked, Some(size))?;
+        held.records
+            .set_untouched(&agent.id, true)
+            .map_err(|_| failed("agents_record_write_failed"))?;
+        Ok(Answer::Opened(agent.id))
+    }
+
+    /// Ends the untouched session seen longest ago when every place is taken.
+    pub(super) fn make_room(&self, held: &mut Held) -> Result<(), Refusal> {
+        let taken = held.live.values().filter(|live| live.account.is_some());
+        if taken.count() < RUNNING_MAX {
+            return Ok(());
+        }
+        let oldest = held
+            .live
+            .iter()
+            .filter(|(id, live)| live.account.is_some() && held.records.untouched(id))
+            .min_by_key(|(_, live)| live.read_at)
+            .map(|(id, _)| id.clone());
+        match oldest {
+            Some(id) => self.halt(held, &id),
+            None => Ok(()),
+        }
+    }
+
+    /// Ends every untouched session whose terminal nothing has read for [`UNSEEN_FOR`].
+    /// Input: the time now.
+    pub(super) fn end_unseen(&self, held: &mut Held, now: Instant) -> Result<(), Refusal> {
+        let unseen: Vec<String> = held
+            .live
+            .iter()
+            .filter(|(id, live)| live.account.is_some() && held.records.untouched(id))
+            .filter(|(_, live)| now.saturating_duration_since(live.read_at) >= UNSEEN_FOR)
+            .map(|(id, _)| id.clone())
+            .collect();
+        unseen.iter().try_for_each(|id| self.halt(held, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::thread;
+    use std::time::Instant;
+
+    use sdk::generated::agents::Provide;
+
+    use super::*;
+    use crate::agents::records::State;
+    use crate::agents::terminal::Action;
+    use crate::agents::tests::{Case, PLUGIN};
+    use crate::layout::LayoutScope;
+    use crate::poll_support::poll_until;
+
+    /// A harness that waits to be typed to.
+    const WAITS: &str = "#!/bin/sh\necho ready\nwhile read -r line; do echo got; done\n";
+
+    fn case() -> Case {
+        let case = Case::new();
+        case.fake("codex", WAITS);
+        case
+    }
+
+    fn open(caps: &AgentCaps, harness: Option<&str>) -> Result<Answer, Refusal> {
+        caps.terminal(Action::Project {
+            project: "p1".into(),
+            harness: harness.map(str::to_owned),
+            rows: 24,
+            cols: 80,
+        })
+    }
+
+    fn id_of(answer: Result<Answer, Refusal>) -> String {
+        match answer.expect("answered") {
+            Answer::Opened(id) | Answer::Running(id) => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn attach(case: &Case, id: &str) -> Result<Answer, Refusal> {
+        case.caps.terminal(Action::Attach {
+            id: id.to_owned(),
+            project: "p1".to_owned(),
+            rows: 24,
+            cols: 80,
+        })
+    }
+
+    fn code(result: Result<Answer, Refusal>) -> String {
+        match result {
+            Err(Refusal::Rejected { code } | Refusal::Failed { code }) => code,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn record(case: &Case, id: &str) -> Record {
+        AgentCaps::record(&case.caps.held(), id).expect("a record")
+    }
+
+    fn untouched(case: &Case, id: &str) -> bool {
+        case.caps.held().records.untouched(id)
+    }
+
+    fn typed(case: &Case, id: &str) {
+        let answer = case.caps.terminal(Action::Input {
+            id: id.to_owned(),
+            data_hex: "0d".into(),
+        });
+        assert_eq!(answer.expect("typed"), Answer::Done);
+    }
+
+    fn full_of_real_agents(case: &Case, count: usize) -> Vec<Result<String, Refusal>> {
+        (0..count)
+            .map(|_| case.start().map(|agent| agent.id))
+            .collect()
+    }
+
+    #[test]
+    fn two_opens_at_once_give_one_id_and_one_worktree() {
+        let case = case();
+        let caps = &case.caps;
+        let layout = &case.caps.layout;
+        let (first, second) = thread::scope(|scope| {
+            let one = || {
+                let _scope = LayoutScope::enter(layout);
+                open(caps, None)
+            };
+            let first = scope.spawn(one);
+            let second = scope.spawn(one);
+            (first.join().expect("first"), second.join().expect("second"))
+        });
+        let answers = [first.expect("opened"), second.expect("opened")];
+        let opened = answers.iter().filter(|a| matches!(a, Answer::Opened(_)));
+        assert_eq!(opened.count(), 1, "{answers:?}");
+        let [first, second] = answers.map(|answer| id_of(Ok(answer)));
+        assert_eq!(first, second);
+        let copies = fs::read_dir(case.project.join(".crazyagent/worktrees")).expect("copies");
+        assert_eq!(copies.count(), 1);
+        assert_eq!(case.caps.held().records.all().count(), 1);
+    }
+
+    #[test]
+    fn attach_on_an_agent_that_has_no_running_terminal_starts_nothing() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        assert_eq!(
+            attach(&case, &id).expect("seen"),
+            Answer::Running(id.clone())
+        );
+        case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+        assert_eq!(code(attach(&case, &id)), "agents_not_running");
+        assert!(case.caps.held().live.is_empty());
+        assert_eq!(record(&case, &id).state, State::Stopped);
+        let headless = case.start().expect("started").id;
+        assert_eq!(code(attach(&case, &headless)), "terminal_unknown");
+        assert_eq!(code(attach(&case, "ag-none")), "agents_unknown");
+        let foreign = case.caps.terminal(Action::Attach {
+            id: id.clone(),
+            project: "p2".to_owned(),
+            rows: 24,
+            cols: 80,
+        });
+        assert_eq!(code(foreign), "agents_unknown");
+    }
+
+    #[test]
+    fn an_agent_whose_copy_is_gone_is_said_and_starts_nothing() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+        let copy = AgentCaps::worktree(&record(&case, &id));
+        std::fs::remove_dir_all(copy).expect("removed");
+        let again = case.caps.terminal(Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        });
+        assert_eq!(code(again), "agents_copy_missing");
+        assert!(case.caps.held().live.is_empty());
+    }
+
+    #[test]
+    fn an_untouched_session_gives_its_place_to_a_real_agent() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        let reply = case.caps.terminal(Action::Reply {
+            id: id.clone(),
+            data_hex: "1b5b303b3052".into(),
+        });
+        assert_eq!(reply.expect("replied"), Answer::Done);
+        assert!(
+            untouched(&case, &id),
+            "a terminal's own answer is no typing"
+        );
+        let started = full_of_real_agents(&case, RUNNING_MAX);
+        assert!(started.iter().all(Result::is_ok), "{started:?}");
+        assert_eq!(record(&case, &id).state, State::Stopped);
+        case.caps.close(true).expect("closed");
+    }
+
+    #[test]
+    fn a_session_typed_in_keeps_its_place() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        typed(&case, &id);
+        assert!(!untouched(&case, &id));
+        let started = full_of_real_agents(&case, RUNNING_MAX);
+        assert!(started.last().expect("the last").is_err(), "{started:?}");
+        assert_eq!(record(&case, &id).state, State::Running);
+        case.caps.close(true).expect("closed");
+    }
+
+    #[test]
+    fn an_untouched_session_is_no_running_work_until_typed_in() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        assert_eq!(case.caps.counts(PLUGIN).expect("counts").items, []);
+        assert_eq!(case.caps.running().expect("running"), 0);
+        typed(&case, &id);
+        assert_eq!(case.caps.counts(PLUGIN).expect("counts").items.len(), 1);
+        assert_eq!(case.caps.running().expect("running"), 1);
+        assert!(case.caps.close(false).is_err());
+        case.caps.close(true).expect("closed");
+    }
+
+    #[test]
+    fn a_stop_of_the_host_needs_no_word_for_an_untouched_session() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        case.caps.close(false).expect("closed");
+        assert_eq!(record(&case, &id).state, State::Stopped);
+    }
+
+    #[test]
+    fn only_an_untouched_session_ends_after_the_time_out_of_sight() {
+        let case = case();
+        let kept = id_of(open(&case.caps, None));
+        typed(&case, &kept);
+        let idle = id_of(open(&case.caps, Some("codex")));
+        assert_eq!(
+            idle, kept,
+            "a running session is answered whatever is named"
+        );
+        case.caps.stop(PLUGIN, kept.clone()).expect("stopped");
+        let idle = id_of(open(&case.caps, Some("codex")));
+        assert_ne!(idle, kept);
+        let soon = Instant::now() + UNSEEN_FOR / 2;
+        case.caps
+            .end_unseen(&mut case.caps.held(), soon)
+            .expect("looked");
+        assert_eq!(record(&case, &idle).state, State::Running);
+        let typed_in = id_of(open(&case.caps, Some("codex")));
+        assert_eq!(typed_in, idle);
+        let late = Instant::now() + UNSEEN_FOR;
+        case.caps
+            .end_unseen(&mut case.caps.held(), late)
+            .expect("ended");
+        assert_eq!(record(&case, &idle).state, State::Stopped);
+        let again = id_of(open(&case.caps, None));
+        assert_eq!(again, idle);
+        typed(&case, &again);
+        let late = Instant::now() + UNSEEN_FOR;
+        case.caps
+            .end_unseen(&mut case.caps.held(), late)
+            .expect("kept");
+        assert_eq!(record(&case, &again).state, State::Running);
+    }
+
+    #[test]
+    fn a_restarted_host_opens_the_same_session_and_keeps_what_was_typed_in_it() {
+        for touch in [false, true] {
+            let case = case();
+            let id = id_of(open(&case.caps, None));
+            if touch {
+                typed(&case, &id);
+            }
+            let restarted = case.restarted();
+            let answer = open(&restarted, None);
+            assert_eq!(answer.expect("opened"), Answer::Opened(id.clone()));
+            assert_eq!(restarted.held().records.untouched(&id), !touch);
+            restarted.close(true).expect("closed");
+            case.caps.close(true).expect("closed");
+        }
+    }
+
+    #[test]
+    fn a_session_that_ended_by_itself_opens_again() {
+        for exit in [0, 3] {
+            let case = case();
+            case.fake("claude", &format!("#!/bin/sh\nread -r line\nexit {exit}\n"));
+            let id = id_of(open(&case.caps, None));
+            typed(&case, &id);
+            let ended = poll_until(Instant::now() + Duration::from_secs(60), || {
+                let mut held = case.caps.held();
+                case.caps.reap(&mut held).expect("reaped");
+                AgentCaps::record(&held, &id).expect("a record").state != State::Running
+            });
+            assert!(ended);
+            case.fake("claude", WAITS);
+            let answer = open(&case.caps, None);
+            assert_eq!(answer.expect("opened"), Answer::Opened(id.clone()));
+            case.caps.close(true).expect("closed");
+        }
+    }
+
+    #[test]
+    fn a_session_whose_copy_was_removed_gives_way_to_a_new_one() {
+        let case = case();
+        let first = id_of(open(&case.caps, None));
+        typed(&case, &first);
+        case.caps.stop(PLUGIN, first.clone()).expect("stopped");
+        let copies = case.project.join(".crazyagent/worktrees");
+        fs::remove_dir_all(copies.join(&first)).expect("removed by hand");
+        let second = id_of(open(&case.caps, None));
+        assert_ne!(second, first);
+        assert!(copies.join(&second).is_dir());
+        fs::remove_dir_all(copies.join(&second)).expect("removed while running");
+        let third = id_of(open(&case.caps, None));
+        assert_ne!(third, second);
+        assert_eq!(record(&case, &second).state, State::Stopped);
+        typed(&case, &third);
+        fs::remove_dir_all(copies.join(&third)).expect("removed while running");
+        assert_eq!(id_of(open(&case.caps, None)), third);
+        case.caps.close(true).expect("closed");
+    }
+
+    #[test]
+    fn naming_a_harness_again_opens_the_session_it_already_has() {
+        let case = case();
+        let mut opened = Vec::new();
+        for harness in ["claude-code", "codex", "claude-code", "codex"] {
+            let id = id_of(open(&case.caps, Some(harness)));
+            case.caps.stop(PLUGIN, id.clone()).expect("stopped");
+            opened.push(id);
+        }
+        assert_ne!(opened[0], opened[1]);
+        assert_eq!(opened[2..], opened[..2]);
+        assert_eq!(case.caps.held().records.all().count(), 2);
+    }
+
+    #[test]
+    fn an_uninstalled_harness_gives_another_or_a_refusal() {
+        let case = case();
+        let bin = case.project.with_file_name("home").join(".local/bin");
+        let first = id_of(open(&case.caps, Some("claude-code")));
+        case.caps.stop(PLUGIN, first.clone()).expect("stopped");
+        fs::remove_file(bin.join("claude")).expect("uninstalled");
+        let named = open(&case.caps, Some("claude-code"));
+        assert_eq!(code(named), "exec_program_missing");
+        let second = id_of(open(&case.caps, None));
+        assert_eq!(record(&case, &second).harness, "codex");
+        case.caps.stop(PLUGIN, second).expect("stopped");
+        fs::remove_file(bin.join("codex")).expect("uninstalled");
+        assert_eq!(code(open(&case.caps, None)), "exec_program_missing");
+        assert_eq!(case.caps.held().records.all().count(), 2);
+        assert!(case.caps.held().live.is_empty());
+        assert_eq!(code(open(&case.caps, Some("other"))), "harness_unknown");
+    }
+}

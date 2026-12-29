@@ -30,6 +30,23 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn open(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _harness: alloc::string::String,
+        _task: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Agent, Refusal> {
+        Err(unprovided())
+    }
+
+    fn counts(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::agents::AgentCounts, Refusal> {
+        Err(unprovided())
+    }
+
     fn list(
         &self,
         _caller: &'static str,

@@ -1,10 +1,10 @@
-export const SLOTS = Object.freeze(["nav", "tabs", "main", "overlay"]);
+export const SLOTS = Object.freeze(["nav", "head", "tabs", "main", "overlay"]);
 export const TARGETS = Object.freeze(["id", "tab", "area"]);
 export const KEYS_HELP = Object.freeze({ plugin: "keys-help", page: "keys-help" });
 const PLACES_MAX = 64;
 const TEXT_MAX = 64;
 const PLUGIN = /^[a-z0-9-]{1,64}$/u;
-const ROUTE = /^(\*|home|metrics|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
+const ROUTE = /^(\*|home|metrics|project\/\*|(project|settings)\/[a-z0-9][a-z0-9-]{0,63})$/u;
 const KEYS = ["route", "slot", "plugin", "page", "label", "target"];
 
 /** The order of a project's tabs, the only place it is set: Overview first, Settings last. A
@@ -14,8 +14,15 @@ export const PROJECT_TAB_ORDER = Object.freeze([
   "terminals", "metrics", "settings",
 ]);
 
+/** The icon each project tab carries, by name from the shell's icon table. */
+export const PROJECT_TAB_ICONS = Object.freeze({
+  overview: "house", conversation: "message-square", agents: "bot", changes: "git-branch", ide: "file-code",
+  questions: "inbox", context: "folder-open", process: "list-checks", terminals: "square-terminal",
+  metrics: "trending-up", settings: "settings",
+});
+
 /** The project tabs that have a page, in the order shown. Input: a checked placement table.
- * Output: each tab's segment and label. */
+ * Output: each tab's segment, label and icon. */
 export function projectTabs(places) {
   const found = new Map();
   const rank = (place) => PROJECT_TAB_ORDER.indexOf(place.route.split("/")[1]);
@@ -23,7 +30,7 @@ export function projectTabs(places) {
     const [family, segment] = place.route.split("/");
     if (family !== "project" || found.has(segment)) continue;
     if (!places.some((other) => other.slot === "main" && other.route === place.route)) continue;
-    found.set(segment, { segment, label: place.label });
+    found.set(segment, { segment, label: place.label, icon: PROJECT_TAB_ICONS[segment] });
   }
   return [...found.values()];
 }
@@ -65,7 +72,8 @@ export function checkPlaces(places) {
 }
 
 /** The frozen placement table. Each row puts one bundled plugin's page in a slot on a route:
- * nav (sidebar), tabs (a tab's label), main (the column) or overlay (opened on demand). */
+ * nav (sidebar), head (above the tabs), tabs (a tab's label), main (the column) or overlay (opened on
+ * demand). The route "project/*" covers every tab of a project. */
 export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({
     route: "*", slot: "overlay", plugin: "keys-help", page: "keys-help", label: "Keyboard shortcuts", target: null,

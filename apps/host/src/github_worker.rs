@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bus_gateway::{Gateway, Grants, Switches};
-use crazyagent_plugin_github::{GITHUB, UNWANTED_JOB};
+use crazyagent_plugin_github::{GITHUB, PASTE_SETTLED_JOB};
 use kernel_storage::StorageError;
 use kernel_storage::state_log::Clock;
 use rusqlite::{Connection, TransactionBehavior};
@@ -36,6 +36,9 @@ const HOST_CALLER: &str = "host";
 
 /// How often the queue is looked at.
 const EVERY: Duration = Duration::from_secs(1);
+
+/// The pause between two tries of a write or an open that the store refused.
+const RETRY: Duration = Duration::from_secs(1);
 
 /// What every call needs: the store's writer, the grants, the plugin switches and the serving
 /// flag every write is fenced by.
@@ -207,14 +210,18 @@ fn githubs_own(address: &str) -> bool {
 
 /// Runs the worker on a thread of its own until the host stops. The host does not wait for
 /// it: a job stuck in the secret store or the network must not hold a stop up, and what it
-/// leaves is what a crash leaves, which the next host finishes. Input: the worker. Output:
-/// the thread's handle.
+/// leaves is what a crash leaves, which the next host finishes. A paste a stopped host left
+/// behind is settled before the first job; while the store refuses that, pastes are held and
+/// the thread tries again. Input: the worker. Output: the thread's handle.
 pub(crate) fn spawn(worker: Worker) -> std::thread::JoinHandle<()> {
+    let settled = !worker.switches.is_on(PLUGIN) || settle_paste(&worker.parts(), true).is_ok();
+    worker.serving.hold_pastes(!settled);
     std::thread::spawn(move || {
-        if worker.switches.is_on(PLUGIN)
-            && let Err(error) = delete_unwanted(&worker.parts())
-        {
-            eprintln!("host_github_worker_failed {}", error.0);
+        if !settled {
+            if !settle_paste_until_stopped(&worker.parts(), true) {
+                return;
+            }
+            worker.serving.hold_pastes(false);
         }
         while worker.serving.wait(EVERY) {
             if let Err(error) = worker.pass(&|| Clock::System.now_ms()) {
@@ -224,52 +231,71 @@ pub(crate) fn spawn(worker: Worker) -> std::thread::JoinHandle<()> {
     })
 }
 
-/// Starts the worker of the host over a write connection of its own. Inputs: the state
-/// folder, the serving flag and the dispatcher's secret store, egress and capture rules.
-/// Output: nothing.
-///
-/// # Errors
-///
-/// The store's refusal to open.
-pub(crate) fn start(
-    state_root: &Path,
-    serving: &Arc<Serving>,
-    security: Arc<Security>,
-) -> Result<(), StorageError> {
-    let writer = store::open(state_root)?;
+/// Starts the worker of the host over a write connection of its own. While the store will
+/// not open, pastes are held and a thread of its own tries again until the host stops, so
+/// this returns at once. Inputs: the state folder, the serving flag and the dispatcher's
+/// secret store, egress and capture rules. Output: nothing.
+pub(crate) fn start(state_root: &Path, serving: &Arc<Serving>, security: Arc<Security>) {
     let grants = bundled_grants();
-    drop(spawn(Worker::new(
-        state_root, writer, grants, serving, security,
-    )));
-    Ok(())
+    match store::open(state_root) {
+        Ok(writer) => drop(spawn(Worker::new(
+            state_root, writer, grants, serving, security,
+        ))),
+        Err(error) => {
+            eprintln!("host_github_worker_unavailable {}", error.0);
+            serving.hold_pastes(true);
+            let state_root = state_root.to_path_buf();
+            let serving = Arc::clone(serving);
+            std::thread::spawn(move || {
+                while serving.wait(RETRY) {
+                    if let Ok(writer) = store::open(&state_root) {
+                        drop(spawn(Worker::new(
+                            &state_root,
+                            writer,
+                            grants,
+                            &serving,
+                            security,
+                        )));
+                        return;
+                    }
+                }
+            });
+        }
+    }
 }
 
-/// Queues the deletion of a token that no sign-in and no account wants. Input: the parts.
-/// Output: nothing.
+/// Calls [`settle_paste`] until it commits or the host stops, pausing between tries with the
+/// writer free. Inputs: as [`settle_paste`]. Output: whether it committed.
+pub(crate) fn settle_paste_until_stopped(parts: &Parts<'_>, stored: bool) -> bool {
+    let mut logged = false;
+    while let Err(error) = settle_paste(parts, stored) {
+        if !logged {
+            eprintln!("host_github_paste_unsettled {}", error.0);
+            logged = true;
+        }
+        if !parts.serving.wait(RETRY) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Ends the wait for a paste's write, one a stopped host left behind included, and queues
+/// the deletion of a token that no sign-in and no account wants. Inputs: the parts and
+/// whether the write kept the token. Output: nothing.
 ///
 /// # Errors
 ///
 /// The refusal code of the store, the gateway or the plugin.
-pub(crate) fn delete_unwanted(parts: &Parts<'_>) -> Result<(), StorageError> {
+fn settle_paste(parts: &Parts<'_>, stored: bool) -> Result<(), StorageError> {
     let ended = Ended {
-        job: UNWANTED_JOB.to_owned(),
+        job: PASTE_SETTLED_JOB.to_owned(),
         project: None,
-        code: None,
+        code: (!stored).then(|| "github_token_unsaved".to_owned()),
         output: Vec::new(),
         ended_ms: 0,
     };
     finish(parts, ended)
-}
-
-/// Cancels the sign-in under way. Input: the parts. Output: nothing.
-///
-/// # Errors
-///
-/// The refusal code of the store, the gateway or the plugin.
-pub(crate) fn cancel(parts: &Parts<'_>) -> Result<(), StorageError> {
-    write(parts, &github::CANCEL_SIGN_IN, |host| {
-        GITHUB.cancel_sign_in(host, HOST_CALLER)
-    })
 }
 
 fn finish(parts: &Parts<'_>, ended: Ended) -> Result<(), StorageError> {

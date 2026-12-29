@@ -109,7 +109,7 @@ function confirmDelete(pool: Pool): Tree {
   const name = clean(pool.name);
   const projects = `${count} ${count === 1 ? "project" : "projects"}`;
   return el(
-    { kind: "dialog", title: `Delete ${name}?` },
+    { kind: "dialog", title: `Delete ${name}?`, close: "delete-no" },
     stack(
       text(count === 0 ? "Its accounts stay in your list. Only the pool goes away."
         : `Used by ${projects}. ${count === 1 ? "It" : "They"} will have no pool until you pick one. Its accounts stay in your list.`),

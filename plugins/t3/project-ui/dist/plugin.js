@@ -888,6 +888,24 @@ return { roadmapSection, roadmapAct };
 
 const __m7 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
+function encodeWindowUse(value           )       {
+  return {
+    percent: value.percent,
+    resets_at_ms: value.resets_at_ms === null ? null : encodeU64(value.resets_at_ms),
+  };
+}
+
+function decodeWindowUse(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_window_use");
+  }
+  const record = value                                    ;
+  return {
+    percent: record.percent                 ,
+    resets_at_ms: record.resets_at_ms === null ? null : decodeU64(record.resets_at_ms),
+  };
+}
+
 function encodeAccount(value         )       {
   return {
     id: encodeU64(value.id),
@@ -895,6 +913,8 @@ function encodeAccount(value         )       {
     label: value.label,
     limited: value.limited,
     signed_in: value.signed_in,
+    five_hour: value.five_hour === null ? null : encodeWindowUse(value.five_hour),
+    weekly: value.weekly === null ? null : encodeWindowUse(value.weekly),
   };
 }
 
@@ -909,6 +929,8 @@ function decodeAccount(value      )          {
     label: record.label          ,
     limited: record.limited           ,
     signed_in: record.signed_in           ,
+    five_hour: record.five_hour === null ? null : decodeWindowUse(record.five_hour),
+    weekly: record.weekly === null ? null : decodeWindowUse(record.weekly),
   };
 }
 
@@ -1155,6 +1177,7 @@ function encodeModelUsage(value            )       {
     input_tokens: encodeU64(value.input_tokens),
     output_tokens: encodeU64(value.output_tokens),
     cents: encodeU64(value.cents),
+    unpriced_tokens: encodeU64(value.unpriced_tokens),
   };
 }
 
@@ -1169,6 +1192,7 @@ function decodeModelUsage(value      )             {
     input_tokens: decodeU64(record.input_tokens),
     output_tokens: decodeU64(record.output_tokens),
     cents: decodeU64(record.cents),
+    unpriced_tokens: decodeU64(record.unpriced_tokens),
   };
 }
 
@@ -1498,7 +1522,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m8 = (() => {
@@ -1515,6 +1539,8 @@ const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFra
 const tokens = (row                        )         => (row === undefined ? 0n : row.input_tokens + row.output_tokens);
 const cents = (row                        )         => row?.cents ?? 0n;
 const dollars = (value        )         => `$${value / 100n}.${String(value % 100n).padStart(2, "0")}`;
+const unpriced = (row                        )         => row?.unpriced_tokens ?? 0n;
+const costText = (row                        )         => (cents(row) === 0n && unpriced(row) > 0n ? "no price" : dollars(cents(row)));
 const desc = (a        , b        )         => (a > b ? -1 : a < b ? 1 : 0);
 const key = (row            )         => `${row.account} ${row.model}`;
 
@@ -1546,7 +1572,7 @@ function table(today                       , week                       , all   
     .map((id) => ({ day: now.get(id), week: long.get(id), of: (long.get(id) ?? now.get(id))               }))
     .sort((a, b) => desc(tokens(a.week), tokens(b.week)) || desc(cents(a.week), cents(b.week)))
     .slice(0, ROWS_MAX);
-  const span = (row                        )           => [COMPACT.format(tokens(row)), ...(priced ? [dollars(cents(row))] : [])];
+  const span = (row                        )           => [COMPACT.format(tokens(row)), ...(priced ? [costText(row)] : [])];
   const columns = ["Account", "Model", "Tokens today", ...(priced ? ["Cost today"] : []), "Tokens, 7 days", ...(priced ? ["Cost, 7 days"] : [])];
   return el({
     kind: "table",
@@ -1575,8 +1601,11 @@ async function usageCard(host      , project        )                {
     return card(text("No agent used tokens in the last 7 days.", "muted"));
   }
   const cut = today.value.more || week.value.more;
+  const priced = choices.value.prices !== "off";
+  const left = priced ? week.value.rows.reduce((total, row) => total + row.unpriced_tokens, 0n) : 0n;
   return card(
-    table(today.value.rows, week.value.rows, all, choices.value.prices !== "off"),
+    table(today.value.rows, week.value.rows, all, priced),
+    ...(left > 0n ? [text(`${COMPACT.format(left)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
     ...(cut ? [text("There are more rows than this card shows, so it is partial.", "muted")] : []),
   );
 }
@@ -2012,6 +2041,58 @@ return { forgetAccess, accessSection, accessAct };
 
 const __m12 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeAgent(value       )       {
+  return {
+    id: value.id,
+    project: value.project,
+    harness: value.harness,
+    task: value.task,
+    state: value.state,
+    branch: value.branch,
+    base: value.base,
+    target: value.target,
+    terminal: value.terminal,
+    started_ms: encodeU64(value.started_ms),
+  };
+}
+
+function decodeAgent(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    project: record.project          ,
+    harness: record.harness          ,
+    task: record.task          ,
+    state: record.state          ,
+    branch: record.branch          ,
+    base: record.base          ,
+    target: record.target          ,
+    terminal: record.terminal           ,
+    started_ms: decodeU64(record.started_ms),
+  };
+}
+
+function encodeAgentList(value           )       {
+  return {
+    items: value.items.map(encodeAgent),
+    more: value.more,
+  };
+}
+
+function decodeAgentList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAgent),
+    more: record.more           ,
+  };
+}
+
 function encodeAgentOutput(value             )       {
   return {
     data: encodeBytes(value.data),
@@ -2074,7 +2155,32 @@ function start(
   harness        ,
   task        ,
 )                         {
-  return call(host, START, { project, harness, task }, (value) => value         );
+  return call(host, START, { project, harness, task }, decodeAgent);
+}
+
+const OPEN             = {
+  name: "agent_desk.open",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function open(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, OPEN, { project, harness, task }, decodeAgent);
+}
+
+const COUNTS             = {
+  name: "agent_desk.counts",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function counts(host      )                               {
+  return call(host, COUNTS, {}, (value) => value               );
 }
 
 const LIST             = {
@@ -2084,7 +2190,7 @@ const LIST             = {
 };
 
 function list(host      , project        , after        )                             {
-  return call(host, LIST, { project, after }, (value) => value             );
+  return call(host, LIST, { project, after }, decodeAgentList);
 }
 
 const GIVEN             = {
@@ -2284,7 +2390,7 @@ const FINISHED             = {
 };
 
 function finished(host      , project        , after        )                             {
-  return call(host, FINISHED, { project, after }, (value) => value             );
+  return call(host, FINISHED, { project, after }, decodeAgentList);
 }
 
 const REMOVE             = {
@@ -2360,7 +2466,18 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+
+const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
+
+function decodeAgentDeskEvent(kind        , body      )                        {
+  switch (kind) {
+    case "AgentsChanged":
+      return { kind: "AgentsChanged", body: body                  };
+    default:
+      return null;
+  }
+}
+return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m13 = (() => {
@@ -2395,6 +2512,7 @@ const WORDS                                      = {
   agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
   agents_message_invalid: "Write a message of 8 KB or less.",
   agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
@@ -2743,7 +2861,7 @@ const { el, reply } = __m0;
 const { overviewAct, overviewPage } = __m9;
 const { settingsAct, settingsPage } = __m17;
 
-const KINDS = ["projects.ProjectsChanged"];
+const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
 let page = "overview";
 

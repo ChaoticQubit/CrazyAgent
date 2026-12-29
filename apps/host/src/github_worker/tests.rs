@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kernel_plugin_host::generated::permissions::BUNDLED_HOSTS;
 use kernel_sandbox::egress::Curl;
@@ -12,10 +13,10 @@ use kernel_security::net::request::{Egress, RawReply, Sealed};
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
 use kernel_security::store::{SecretRef, Store, reference};
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::TransactionBehavior;
 use serde_json::Value;
 
-use super::{Worker, githubs_own, spawn};
+use super::{Worker, githubs_own, spawn, start};
 use crate::daemon::dispatch::{Dispatch, Phase, Security};
 use crate::gateway::bundled_grants;
 use crate::serving::Serving;
@@ -29,6 +30,7 @@ const SLOW_DOWN: &str = r#"{"error":"slow_down","interval":12}"#;
 const GRANTED: &str = r#"{"access_token":"gho_Sekr3tT0kenValue","token_type":"bearer"}"#;
 const USER: &str = r#"{"login":"octocat","id":583231}"#;
 const PASTED: &str = "gho_PastedCanary4711";
+const NEWER: &str = "gho_NewerCanary0815";
 const WAIT: Duration = Duration::from_secs(20);
 /// The bundled settings page, whose own manifest grants its calls.
 const PAGE: &str = "github-ui";
@@ -37,12 +39,16 @@ fn page_only(id: &str) -> Option<&'static str> {
     (id == PAGE).then_some(PAGE)
 }
 
-/// A secret store whose reads wait while `hung` is set, until the test lets one go.
+const LOCKED: Duration = Duration::from_millis(1_500);
+
+/// A secret store whose reads wait while `hung` is set, until the test lets one go, and
+/// whose writes each wait for a queued answer: `true` keeps the item, `false` fails.
 struct Items {
     held: Mutex<BTreeMap<SecretRef, Vec<u8>>>,
     hung: AtomicBool,
     entered: Mutex<Sender<()>>,
     release: Mutex<Receiver<()>>,
+    writes: Mutex<VecDeque<Receiver<bool>>>,
 }
 
 impl Items {
@@ -56,6 +62,15 @@ impl Items {
     fn count(&self) -> usize {
         self.held.lock().unwrap().len()
     }
+
+    fn values(&self) -> Vec<String> {
+        let held = self.held.lock().unwrap();
+        let token = |bytes: &Vec<u8>| {
+            let text = String::from_utf8_lossy(bytes);
+            text.rsplit('|').next().unwrap_or_default().to_owned()
+        };
+        held.values().map(token).collect()
+    }
 }
 
 impl Store for Items {
@@ -66,6 +81,13 @@ impl Store for Items {
         secret: &SecretString,
     ) -> Result<SecretRef, StoreError> {
         let found = reference(service, name)?;
+        let queued = self.writes.lock().unwrap().pop_front();
+        if let Some(answer) = queued {
+            self.entered.lock().unwrap().send(()).unwrap();
+            if !answer.recv().unwrap() {
+                return Err(StoreError::code("credential_store_unavailable"));
+            }
+        }
         let bytes = secret.expose().as_bytes().to_vec();
         self.held.lock().unwrap().insert(found.clone(), bytes);
         Ok(found)
@@ -141,15 +163,6 @@ struct Rig {
 fn rig(script: &[&'static str]) -> Rig {
     let root = tempfile::tempdir().unwrap();
     let serving = Arc::new(Serving::new());
-    let writer = || -> Connection { store::open(root.path()).unwrap() };
-    let first = writer();
-    let dispatch = Dispatch::new(
-        root.path().to_path_buf(),
-        bundled_grants(),
-        HostSwitches::load(&first),
-        first,
-        Arc::clone(&serving),
-    );
     let (entered_to, entered) = channel();
     let (release, released) = channel();
     let items = Arc::new(Items {
@@ -157,24 +170,18 @@ fn rig(script: &[&'static str]) -> Rig {
         hung: AtomicBool::new(false),
         entered: Mutex::new(entered_to),
         release: Mutex::new(released),
+        writes: Mutex::default(),
     });
     let sent = Arc::new(Mutex::new(Vec::new()));
     let clock = Arc::new(AtomicU64::new(1_000));
-    let mut security = Security::new(root.path());
-    security.use_egress(Box::new(Scripted {
-        policy: Curl::with_hosts(&BUNDLED_HOSTS),
-        replies: Mutex::new(script.iter().copied().collect()),
-        sent: Arc::clone(&sent),
-        clock: Arc::clone(&clock),
-    }));
-    security.use_store(Arc::clone(&items) as _);
-    dispatch.security().use_store(Arc::clone(&items) as _);
+    let dispatch = host(root.path(), &serving, &items);
+    let security = scripted(root.path(), script, &items, &sent, &clock);
     let worker = Worker::new(
         root.path(),
-        writer(),
+        store::open(root.path()).unwrap(),
         bundled_grants(),
         &serving,
-        Arc::new(security),
+        security,
     );
     Rig {
         root,
@@ -187,6 +194,37 @@ fn rig(script: &[&'static str]) -> Rig {
         sent,
         clock,
     }
+}
+
+fn host(root: &Path, serving: &Arc<Serving>, items: &Arc<Items>) -> Dispatch {
+    let first = store::open(root).unwrap();
+    let dispatch = Dispatch::new(
+        root.to_path_buf(),
+        bundled_grants(),
+        HostSwitches::load(&first),
+        first,
+        Arc::clone(serving),
+    );
+    dispatch.security().use_store(Arc::clone(items) as _);
+    dispatch
+}
+
+fn scripted(
+    root: &Path,
+    script: &[&'static str],
+    items: &Arc<Items>,
+    sent: &Arc<Mutex<Vec<(u64, String)>>>,
+    clock: &Arc<AtomicU64>,
+) -> Arc<Security> {
+    let mut security = Security::new(root);
+    security.use_egress(Box::new(Scripted {
+        policy: Curl::with_hosts(&BUNDLED_HOSTS),
+        replies: Mutex::new(script.iter().copied().collect()),
+        sent: Arc::clone(sent),
+        clock: Arc::clone(clock),
+    }));
+    security.use_store(Arc::clone(items) as _);
+    Arc::new(security)
 }
 
 impl Rig {
@@ -412,4 +450,366 @@ fn only_a_page_of_github_s_own_is_ever_opened() {
     ] {
         assert!(!githubs_own(other), "{other}");
     }
+}
+
+fn pasting(dispatch: &Dispatch, token: &str) -> Value {
+    let entry = OwnerEntry {
+        plugin: "github",
+        hosts: vec!["api.github.com".to_owned(), "github.com".to_owned()],
+        value: SecretString::new(token.as_bytes().to_vec()).unwrap(),
+    };
+    let reply = dispatch.paste(PAGE, "github.save_token", b"{}", entry);
+    serde_json::from_slice(&reply).unwrap()
+}
+
+fn busy(reply: &Value) {
+    let refusal = reply["refusal"].to_string();
+    assert!(refusal.contains("github_sign_in_busy"), "{reply}");
+}
+
+impl Rig {
+    /// Runs `during` while one paste waits in the store, then answers that write. Inputs:
+    /// whether the write keeps the item and the steps. Output: the paste's reply.
+    fn over_a_slow_paste(&self, keeps: bool, during: impl FnOnce()) -> Value {
+        let (answer, answered) = channel();
+        self.items.writes.lock().unwrap().push_back(answered);
+        std::thread::scope(move |threads| {
+            let first = threads.spawn(|| pasting(&self.dispatch, PASTED));
+            self.entered
+                .lock()
+                .unwrap()
+                .recv_timeout(WAIT)
+                .expect("the paste reaches the store");
+            during();
+            answer.send(keeps).unwrap();
+            first.join().expect("the paste ends")
+        })
+    }
+
+    /// Cancels under a slow paste and lets the deletion run if it will.
+    fn cancel_under_the_paste(&self) {
+        assert!(self.act("github.cancel_sign_in")["refusal"].is_null());
+        self.drive(1_000, 2_000);
+        let status = self.status();
+        assert_eq!(status["state"], "signed_out", "{status}");
+        assert_eq!(status["problem"], "github_sign_in_busy", "{status}");
+    }
+
+    fn settled_signed_out(&self) {
+        self.drive(1_000, 5_000);
+        let status = self.status();
+        assert_eq!(status["state"], "signed_out", "{status}");
+        assert!(status["problem"].is_null(), "{status}");
+        assert_eq!(self.items.count(), 0, "no token is left");
+    }
+}
+
+#[test]
+fn a_device_sign_in_waits_for_an_old_paste_that_fails() {
+    let rig = rig(&[DEVICE_STARTED]);
+    let reply = rig.over_a_slow_paste(false, || {
+        rig.cancel_under_the_paste();
+        busy(&rig.act("github.sign_in"));
+    });
+    assert!(!reply["refusal"].is_null(), "{reply}");
+    rig.settled_signed_out();
+    assert!(rig.act("github.sign_in")["refusal"].is_null());
+    rig.drive(1_000, 30_000);
+    let status = rig.status();
+    assert_eq!(status["state"], "waiting", "{status}");
+    assert_eq!(status["user_code"], "WDJB-MJHT", "{status}");
+    assert!(status["problem"].is_null(), "{status}");
+    assert!(rig.times().len() > 2, "GitHub is still asked");
+}
+
+#[test]
+fn an_old_paste_that_lands_approves_no_newer_sign_in() {
+    let rig = rig(&[DEVICE_STARTED, USER]);
+    let reply = rig.over_a_slow_paste(true, || {
+        rig.cancel_under_the_paste();
+        busy(&rig.act("github.sign_in"));
+        rig.drive(1_000, 10_000);
+    });
+    assert!(reply["refusal"].is_null(), "{reply}");
+    rig.settled_signed_out();
+    assert!(rig.times().is_empty(), "GitHub is never asked");
+}
+
+#[test]
+fn a_second_paste_waits_for_the_first() {
+    let rig = rig(&[USER]);
+    rig.over_a_slow_paste(true, || {
+        rig.cancel_under_the_paste();
+        busy(&pasting(&rig.dispatch, NEWER));
+        assert_eq!(rig.items.count(), 0, "the newer token is not written");
+    });
+    rig.settled_signed_out();
+    assert!(pasting(&rig.dispatch, NEWER)["refusal"].is_null());
+    rig.drive(1_000, 10_000);
+    assert_eq!(rig.status()["state"], "signed_in");
+    assert_eq!(rig.items.values(), [NEWER]);
+    let sent = rig.sent.lock().unwrap();
+    assert!(!sent.is_empty(), "the newer token is checked");
+    for (_, request) in sent.iter() {
+        assert!(request.contains(NEWER), "another token was sent");
+        assert!(!request.contains(PASTED), "the older token was sent");
+    }
+}
+
+#[test]
+fn a_paste_slower_than_five_checks_still_signs_in() {
+    let rig = rig(&[USER]);
+    rig.over_a_slow_paste(true, || rig.drive(1_000, 120_000));
+    rig.drive(1_000, 10_000);
+    let status = rig.status();
+    assert_eq!(status["state"], "signed_in", "{status}");
+}
+
+#[test]
+fn a_cancelled_paste_that_lands_during_the_deletion_leaves_no_token() {
+    let rig = rig(&[]);
+    let (answer, answered) = channel();
+    rig.items.writes.lock().unwrap().push_back(answered);
+    std::thread::scope(|threads| {
+        let answer = answer;
+        let entered = rig.entered.lock().unwrap();
+        let paste = threads.spawn(|| pasting(&rig.dispatch, PASTED));
+        entered
+            .recv_timeout(WAIT)
+            .expect("the paste is in the store");
+        rig.act("github.cancel_sign_in");
+        rig.items.hung.store(true, Ordering::SeqCst);
+        rig.clock.fetch_add(1_000, Ordering::SeqCst);
+        let deletion = threads.spawn(|| rig.pass());
+        let started = entered.recv_timeout(Duration::from_secs(1)).is_ok();
+        if started {
+            rig.release.send(()).unwrap();
+            entered.recv_timeout(WAIT).expect("the second read");
+        }
+        rig.items.hung.store(false, Ordering::SeqCst);
+        answer.send(true).unwrap();
+        paste.join().expect("the paste ends");
+        if started {
+            rig.release.send(()).unwrap();
+        }
+        deletion.join().expect("the deletion ends");
+    });
+    rig.settled_signed_out();
+}
+
+#[test]
+fn the_app_says_it_is_finishing_until_the_deletion_has_ended() {
+    let rig = rig(&[]);
+    rig.over_a_slow_paste(true, || {
+        rig.act("github.cancel_sign_in");
+    });
+    rig.items.hung.store(true, Ordering::SeqCst);
+    rig.clock.fetch_add(1_000, Ordering::SeqCst);
+    std::thread::scope(|threads| {
+        let entered = rig.entered.lock().unwrap();
+        let deletion = threads.spawn(|| rig.pass());
+        entered.recv_timeout(WAIT).expect("the deletion reads");
+        let status = rig.status();
+        busy(&pasting(&rig.dispatch, PASTED));
+        rig.items.hung.store(false, Ordering::SeqCst);
+        rig.release.send(()).unwrap();
+        deletion.join().expect("the deletion ends");
+        assert_eq!(status["state"], "signed_out", "{status}");
+        assert_eq!(status["problem"], "github_sign_in_busy", "{status}");
+    });
+    rig.settled_signed_out();
+}
+
+#[test]
+fn a_host_that_restarts_during_a_paste_is_not_left_busy() {
+    let rig = rig(&[]);
+    rig.over_a_slow_paste(true, || {
+        rig.act("github.cancel_sign_in");
+        let stopping = Arc::new(Serving::new());
+        let next = Worker::new(
+            rig.root.path(),
+            store::open(rig.root.path()).unwrap(),
+            bundled_grants(),
+            &stopping,
+            rig.next_security(),
+        );
+        let running = spawn(next);
+        stopping.stop();
+        running.join().expect("the worker ends");
+        rig.drive(1_000, 2_000);
+        let status = rig.status();
+        assert!(status["problem"].is_null(), "{status}");
+    });
+}
+
+#[test]
+fn a_clock_set_back_a_day_keeps_asking_no_faster_than_the_interval() {
+    let rig = rig(&[DEVICE_STARTED]);
+    rig.clock.store(100_000_000, Ordering::SeqCst);
+    rig.act("github.sign_in");
+    rig.drive(1_000, 7_000);
+    let before = rig.times().len();
+    let set_back = rig.clock.fetch_sub(86_400_000, Ordering::SeqCst) - 86_400_000;
+    rig.drive(1_000, 30_000);
+    let after = rig.times().split_off(before);
+    assert!(after.len() >= 3, "{after:?}");
+    assert!(after[0] >= set_back + 5_000, "{set_back} {after:?}");
+    assert!(
+        after.windows(2).all(|two| two[1] - two[0] >= 5_000),
+        "{after:?}"
+    );
+}
+
+impl Rig {
+    /// Ends a paste that keeps its token while another connection holds the store's lock and
+    /// stops the host before the lock is free, so the paste's row is left behind. Then puts
+    /// the next host of the same state folder in its place.
+    fn die_before_settling_and_restart(&mut self) {
+        let mut other = store::open(self.root.path()).unwrap();
+        let mut held = None;
+        self.over_a_slow_paste(true, || {
+            held = Some(
+                other
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .unwrap(),
+            );
+            self.serving.stop();
+        });
+        drop(held);
+        self.serving = Arc::new(Serving::new());
+        self.dispatch = host(self.root.path(), &self.serving, &self.items);
+    }
+
+    fn next_security(&self) -> Arc<Security> {
+        scripted(
+            self.root.path(),
+            &[USER],
+            &self.items,
+            &self.sent,
+            &self.clock,
+        )
+    }
+
+    fn next_worker(&self) -> Worker {
+        Worker::new(
+            self.root.path(),
+            store::open(self.root.path()).unwrap(),
+            bundled_grants(),
+            &self.serving,
+            self.next_security(),
+        )
+    }
+
+    fn comes_to(&self, state: &str) {
+        let deadline = Instant::now() + WAIT;
+        while self.status()["state"] != state {
+            assert!(Instant::now() < deadline, "{}", self.status());
+            self.serving.wait(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn a_paste_that_ends_while_the_store_is_locked_still_settles() {
+    let rig = rig(&[]);
+    let mut other = store::open(rig.root.path()).unwrap();
+    let (answer, answered) = channel();
+    rig.items.writes.lock().unwrap().push_back(answered);
+    std::thread::scope(|threads| {
+        let answer = answer;
+        let (done, ended) = channel();
+        let dispatch = &rig.dispatch;
+        threads.spawn(move || done.send(pasting(dispatch, PASTED)));
+        rig.entered.lock().unwrap().recv_timeout(WAIT).unwrap();
+        rig.act("github.cancel_sign_in");
+        let held = other
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        answer.send(true).unwrap();
+        let early = ended.recv_timeout(LOCKED);
+        drop(held);
+        assert!(early.is_err(), "the paste waits to settle: {early:?}");
+        let reply = ended.recv_timeout(WAIT).expect("the paste ends");
+        assert!(reply["refusal"].is_null(), "{reply}");
+    });
+    rig.settled_signed_out();
+}
+
+#[test]
+fn a_stop_ends_a_paste_that_cannot_settle() {
+    let rig = rig(&[]);
+    let mut other = store::open(rig.root.path()).unwrap();
+    let (answer, answered) = channel();
+    rig.items.writes.lock().unwrap().push_back(answered);
+    std::thread::scope(|threads| {
+        let answer = answer;
+        let (done, ended) = channel();
+        let dispatch = &rig.dispatch;
+        threads.spawn(move || done.send(pasting(dispatch, PASTED)));
+        rig.entered.lock().unwrap().recv_timeout(WAIT).unwrap();
+        let held = other
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        answer.send(true).unwrap();
+        rig.serving.stop();
+        let reply = ended.recv_timeout(WAIT);
+        drop(held);
+        assert!(reply.is_ok(), "the stop ends the paste");
+    });
+}
+
+#[test]
+fn a_store_locked_as_the_worker_starts_is_settled_once_it_is_free() {
+    let mut rig = rig(&[]);
+    rig.die_before_settling_and_restart();
+    let worker = rig.next_worker();
+    let mut other = store::open(rig.root.path()).unwrap();
+    let held = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let running = spawn(worker);
+    busy(&pasting(&rig.dispatch, NEWER));
+    drop(held);
+    rig.comes_to("signed_in");
+    assert_eq!(rig.items.values(), [PASTED]);
+    let reply = pasting(&rig.dispatch, NEWER);
+    let refusal = reply["refusal"].to_string();
+    assert!(!refusal.contains("github_sign_in_busy"), "{reply}");
+    rig.serving.stop();
+    running.join().expect("the worker ends");
+}
+
+#[test]
+fn a_store_locked_as_the_host_starts_is_settled_once_it_is_free() {
+    let mut rig = rig(&[]);
+    rig.die_before_settling_and_restart();
+    let security = rig.next_security();
+    let mut other = store::open(rig.root.path()).unwrap();
+    let held = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    start(rig.root.path(), &rig.serving, security);
+    busy(&pasting(&rig.dispatch, NEWER));
+    drop(held);
+    rig.comes_to("signed_in");
+    assert_eq!(rig.items.values(), [PASTED]);
+    let reply = pasting(&rig.dispatch, NEWER);
+    let refusal = reply["refusal"].to_string();
+    assert!(!refusal.contains("github_sign_in_busy"), "{reply}");
+    rig.serving.stop();
+}
+
+#[test]
+fn a_stop_ends_a_settle_at_start_that_cannot_commit() {
+    let rig = rig(&[]);
+    let mut other = store::open(rig.root.path()).unwrap();
+    let held = other
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    let running = spawn(rig.worker);
+    rig.serving.stop();
+    let (done, finished) = channel();
+    std::thread::spawn(move || done.send(running.join().is_ok()));
+    assert_eq!(finished.recv_timeout(WAIT), Ok(true));
+    drop(held);
 }

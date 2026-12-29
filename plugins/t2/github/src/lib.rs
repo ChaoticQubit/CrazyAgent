@@ -15,9 +15,9 @@ use sdk::generated::github::{
     Serve, Status, Work,
 };
 
-/// The job id no attempt has. Finishing it queues only the deletion of a token that no row
-/// wants, when no sign-in is under way and no account is signed in.
-pub const UNWANTED_JOB: &str = "read.0";
+/// The job id no attempt has. Finishing it ends the wait for a paste's write and queues the
+/// deletion of a token that no sign-in and no account wants.
+pub const PASTE_SETTLED_JOB: &str = "paste.0";
 /// The bytes a project's id may hold.
 pub const PROJECT_BYTES_MAX: usize = 4096;
 /// The bytes a GitHub login or organization name may hold.

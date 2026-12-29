@@ -1,6 +1,6 @@
 //! What one answer of a list holds, and taking back a start that never ran.
 
-use sdk::generated::agents::AgentList;
+use sdk::generated::agents::{AgentCount, AgentCounts, AgentList};
 
 use super::records::{Record, State};
 use super::{AgentCaps, Held};
@@ -53,6 +53,22 @@ impl AgentCaps {
             items: page.into_iter().map(goes).collect(),
             more,
         }
+    }
+
+    /// The running agents of each project that has any. Input: what is held. Output: at
+    /// most one list of the bus, in project id order, and whether more projects follow.
+    pub(super) fn counted(held: &Held) -> AgentCounts {
+        let all = held
+            .records
+            .running()
+            .into_iter()
+            .map(|(project, running)| AgentCount {
+                project: project.to_owned(),
+                running,
+            })
+            .collect();
+        let (items, more) = paged(all, 0);
+        AgentCounts { items, more }
     }
 
     /// Takes back a start that never ran: its copy, its branch and its record. A copy that

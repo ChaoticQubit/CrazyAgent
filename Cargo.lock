@@ -879,6 +879,7 @@ dependencies = [
  "crazyagent-kernel-security",
  "crazyagent-kernel-storage",
  "crazyagent-landing",
+ "crazyagent-macos-fs",
  "crazyagent-plugin-agents",
  "crazyagent-plugin-app-settings",
  "crazyagent-plugin-context",

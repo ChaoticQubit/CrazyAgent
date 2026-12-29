@@ -41,8 +41,8 @@ test("an unknown hash goes Home and the address is rewritten to the Home hash", 
 test("the frame draws Home and Settings links, marks the current route and keeps links as hashes", () => {
   const { root } = setup({ places: place({}), hash: "#/home" });
   const links = where(root, (node) => node.tag === "a");
-  assert.deepEqual(links.map((node) => node.own), ["Home", "Metrics", "Settings"]);
-  assert.deepEqual(links.map((node) => node.attrs.get("href")), ["#/home", "#/metrics", "#/settings/accounts"]);
+  assert.deepEqual(links.map((node) => node.own), ["Home", "Settings", "Metrics"]);
+  assert.deepEqual(links.map((node) => node.attrs.get("href")), ["#/home", "#/settings/accounts", "#/metrics"]);
   assert.equal(links[0].attrs.get("aria-current"), "page");
   assert.equal(links[1].attrs.has("aria-current"), false);
   assert.equal(links[2].attrs.has("aria-current"), false);
@@ -247,7 +247,7 @@ test("S154: a storage that throws never breaks the route", () => {
 
 test("the frame names no markup writer and sets no style attribute", async () => {
   const { readFileSync } = await import("node:fs");
-  for (const name of ["frame.js", "places.js", "route.js", "keys.js"]) {
+  for (const name of ["frame.js", "sections.js", "keep.js", "places.js", "route.js", "keys.js"]) {
     const text = readFileSync(new URL(name, FRONTEND), "utf8");
     for (const banned of ["innerHTML", "outerHTML", "insertAdjacentHTML", "setAttribute(\"style\"", "cssText", "document.write"]) {
       assert.ok(!text.includes(banned), `${name} uses ${banned}`);

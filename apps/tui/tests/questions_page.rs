@@ -36,7 +36,7 @@ fn components(source: &str) -> Vec<Component> {
         serde_json::from_str(r#"{"kind":"project","id":"p1"}"#).expect("a project target");
     let page = PageId::parse("questions").expect("a page id");
     plugin
-        .start_render_at(page, target, Vec::new(), arrows, Instant::now())
+        .start_render_at(page, target, Vec::new(), arrows, None, Instant::now())
         .expect("the render starts");
     for _ in 0..PUMPS_MAX {
         match plugin.pump(Instant::now()) {

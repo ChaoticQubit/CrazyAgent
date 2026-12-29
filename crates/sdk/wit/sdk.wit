@@ -44,10 +44,22 @@ interface agent-desk-types {
     branch: string,
     base: string,
     target: string,
+    terminal: bool,
+    started-ms: u64,
   }
 
   record agent-list {
     items: list<agent>,
+    more: bool,
+  }
+
+  record agent-count {
+    project: string,
+    running: u32,
+  }
+
+  record agent-counts {
+    items: list<agent-count>,
     more: bool,
   }
 
@@ -125,6 +137,10 @@ interface agent-desk-types {
     chunks: list<string>,
     more: bool,
   }
+
+  record agents-changed {
+    changed: bool,
+  }
 }
 
 interface agent-desk {
@@ -132,6 +148,7 @@ interface agent-desk {
   use agent-desk-types.{
     accepted,
     agent,
+    agent-counts,
     agent-list,
     agent-output,
     branch-list,
@@ -145,6 +162,10 @@ interface agent-desk {
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  open: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  counts: func() -> result<agent-counts, refusal>;
 
   %list: func(project: string, after: u32) -> result<agent-list, refusal>;
 
@@ -241,10 +262,22 @@ interface agents-types {
     branch: string,
     base: string,
     target: string,
+    terminal: bool,
+    started-ms: u64,
   }
 
   record agent-list {
     items: list<agent>,
+    more: bool,
+  }
+
+  record agent-count {
+    project: string,
+    running: u32,
+  }
+
+  record agent-counts {
+    items: list<agent-count>,
     more: bool,
   }
 
@@ -337,6 +370,7 @@ interface agents {
   use agents-types.{
     accepted,
     agent,
+    agent-counts,
     agent-list,
     agent-output,
     branch-list,
@@ -351,6 +385,10 @@ interface agents {
   };
 
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  open: func(project: string, harness: string, task: string) -> result<agent, refusal>;
+
+  counts: func() -> result<agent-counts, refusal>;
 
   %list: func(project: string, after: u32) -> result<agent-list, refusal>;
 
@@ -1378,12 +1416,19 @@ interface message-rows {
 }
 
 interface model-types {
+  record window-use {
+    percent: option<u16>,
+    resets-at-ms: option<u64>,
+  }
+
   record account {
     id: u64,
     provider: string,
     label: string,
     limited: bool,
     signed-in: bool,
+    five-hour: option<window-use>,
+    weekly: option<window-use>,
   }
 
   record account-page {
@@ -1519,6 +1564,7 @@ interface model-types {
     input-tokens: u64,
     output-tokens: u64,
     cents: u64,
+    unpriced-tokens: u64,
   }
 
   record usage-table {

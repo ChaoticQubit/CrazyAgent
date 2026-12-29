@@ -531,7 +531,7 @@ async function context(host      , project        )                {
   ));
   if (held.asked !== null) {
     tree.push(el(
-      { kind: "dialog", title: `Delete ${clean(held.asked.id)}?` },
+      { kind: "dialog", title: `Delete ${clean(held.asked.id)}?`, close: "keep" },
       text("Agents stop using it."),
       row(button("Cancel", "keep"), button("Delete", "confirm")),
     ));
@@ -663,7 +663,7 @@ async function editor(host      , project               , extra                 
   tree.push(row(app, ...(held.stale ? [] : [button("Discard edits", "discard")]), ...extra(ids)));
   if (held.preview !== null) {
     tree.push(el(
-      { kind: "dialog", title: held.preview.title },
+      { kind: "dialog", title: held.preview.title, close: "cancel" },
       text(held.preview.about, "muted"),
       ...read(held.preview.text),
       row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),

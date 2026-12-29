@@ -18,6 +18,28 @@ pub trait Host {
         task: alloc::string::String,
     ) -> Result<agent_desk::Agent, Refusal>;
 
+    /// Emits AgentsChanged (agent_desk.cap) as the serving plugin. Inputs: the event body. Output:
+    /// nothing, or the refusal.
+    fn agent_desk_emit_agents_changed(
+        &self,
+        body: &agent_desk::AgentsChanged,
+    ) -> Result<(), Refusal>;
+
+    /// Emits a batch of agent_desk.cap events as the serving plugin, all or none. Inputs: the
+    /// events, 1 to 128. Output: nothing, or the refusal.
+    fn agent_desk_emit_batch(&self, events: &[agent_desk::Emitted]) -> Result<(), Refusal>;
+
+    /// Calls agent_desk.open (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_open(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<agent_desk::Agent, Refusal>;
+
+    /// Calls agent_desk.counts (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_counts(&self) -> Result<agent_desk::AgentCounts, Refusal>;
+
     /// Calls agent_desk.list (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_list(
         &self,
@@ -164,6 +186,17 @@ pub trait Host {
         harness: alloc::string::String,
         task: alloc::string::String,
     ) -> Result<agents::Agent, Refusal>;
+
+    /// Calls agents.open (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_open(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<agents::Agent, Refusal>;
+
+    /// Calls agents.counts (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_counts(&self) -> Result<agents::AgentCounts, Refusal>;
 
     /// Calls agents.list (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_list(

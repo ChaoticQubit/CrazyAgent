@@ -58,7 +58,7 @@ function confirmDelete(held: Entry, list: readonly Pool[]): Tree {
     ? `${name} and its saved key are removed from CrazyAgent.`
     : `${name} is removed from CrazyAgent.`;
   return el(
-    { kind: "dialog", title: `Delete ${name}?` },
+    { kind: "dialog", title: `Delete ${name}?`, close: "delete-no" },
     stack(
       text(removed),
       ...(effect === "" ? [] : [text(effect)]),
@@ -100,7 +100,7 @@ function details(held: Entry, list: readonly Pool[], signing: readonly Tree[]): 
     ? [row(button("Check again", "check")), ...(checkLine === "" ? [] : [text(checkLine)])]
     : [];
   return el(
-    { kind: "drawer", title: clean(account.label) },
+    { kind: "drawer", title: clean(account.label), close: "close" },
     stack(
       hint(clean(`${providerName(held)}. ${set?.method_label ?? ""}`)),
       form(`form-${id}`, "Rename account", "rename", [id], field(id, "Name", account.label)),
