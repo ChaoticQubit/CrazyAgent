@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 
 use crate::rules::refused;
-use crate::servers::{Held, Store, record, save};
+use crate::servers::{Held, Store, record, records, save};
 
 #[cfg(test)]
 mod tests;
@@ -47,6 +47,7 @@ pub(crate) fn begin(
         name: name.into(),
         slot: number(store, NEXT, "mcp_key_limit")?,
         saved: false,
+        short: false,
     };
     let kept = held.kept();
     found.held.push(held);
@@ -61,9 +62,43 @@ pub(crate) fn stored(store: &mut dyn Store, id: &str, kept: &str) -> Result<(), 
     let held = found.held.iter_mut().find(|held| held.kept() == kept);
     let held = held.ok_or_else(|| refused("mcp_server_changed"))?;
     held.saved = true;
+    held.short = false;
     let name = held.name.clone();
     found.cleared.retain(|cleared| *cleared != name);
     save(store, id, &found)
+}
+
+/// Every saved key of a server reached by address: the server, its address and the name the
+/// value is stored under.
+pub(crate) fn addressed(store: &dyn Store) -> Result<Vec<(String, String, String)>, Refusal> {
+    let mut all = Vec::new();
+    for (id, record) in records(store)? {
+        let Some(url) = &record.form.url else {
+            continue;
+        };
+        let saved = record.held.iter().filter(|held| held.saved);
+        all.extend(saved.map(|held| (id.clone(), url.clone(), held.kept())));
+    }
+    Ok(all)
+}
+
+/// Records whether a saved value is too short to be sent to an address. Inputs: the server,
+/// the name the value is stored under and the finding. Output: whether that changed.
+pub(crate) fn measured(
+    store: &mut dyn Store,
+    id: &str,
+    kept: &str,
+    short: bool,
+) -> Result<bool, Refusal> {
+    let mut found = record(store, id)?;
+    let held = found.held.iter_mut().find(|held| held.kept() == kept);
+    let held = held.ok_or_else(|| refused("mcp_server_changed"))?;
+    if held.short == short {
+        return Ok(false);
+    }
+    held.short = short;
+    save(store, id, &found)?;
+    Ok(true)
 }
 
 /// Records that a key is no longer saved.

@@ -45,6 +45,8 @@ pub(crate) struct Held {
     pub(crate) name: String,
     pub(crate) slot: u64,
     pub(crate) saved: bool,
+    /// Whether the saved value is too short to be sent to an address.
+    pub(crate) short: bool,
 }
 
 impl Held {
@@ -174,6 +176,7 @@ fn written(record: &Record) -> Vec<u8> {
                     ("name", Json::text(&held.name)),
                     ("slot", number(held.slot)),
                     ("saved", Json::bool(held.saved)),
+                    ("short", Json::bool(held.short)),
                 ])
             })),
         ),
@@ -212,6 +215,7 @@ fn held_of(value: &Json) -> Option<Held> {
         name: value.field("name")?.as_text()?.into(),
         slot: value.field("slot")?.as_unsigned()?,
         saved: value.field("saved")?.as_bool()?,
+        short: value.field("short").map_or(Some(false), Json::as_bool)?,
     })
 }
 
@@ -314,11 +318,13 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
                 .keys
                 .into_iter()
                 .map(|name| {
-                    let saved = record
+                    let held = record
                         .held
                         .iter()
-                        .any(|held| held.saved && held.name == name);
+                        .find(|held| held.saved && held.name == name);
+                    let (saved, short) = (held.is_some(), held.is_some_and(|held| held.short));
                     ServerKey {
+                        short,
                         cleared: !saved && record.cleared.contains(&name),
                         saved,
                         name,

@@ -1,7 +1,7 @@
 events "Follow your MCP servers"
 enum ServerState { needs_approval, approved }
 type Draft { runs: option<list<text>>, url: option<text>, keys: list<text> }
-type ServerKey { name: text, saved: bool, cleared: bool }
+type ServerKey { name: text, saved: bool, cleared: bool, short: bool }
 enum ToolState { on, off, inherit }
 type Tool { server: text, name: text, on: bool, here: option<bool> }
 type ServerCheck { running: bool, problem: option<text>, tools: list<text>, cut: bool }

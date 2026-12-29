@@ -53,11 +53,15 @@ impl Rig {
     }
 
     fn paste(&self, reaches: &str) -> Value {
+        self.pasted(reaches, KEY)
+    }
+
+    fn pasted(&self, reaches: &str, key: &str) -> Value {
         let input = json!({ "id": "docs", "name": "API_KEY", "reaches": reaches }).to_string();
         let entry = OwnerEntry {
             plugin: "mcp",
             hosts: super::paste::hosts_of("mcp.save_secret", input.as_bytes()),
-            value: SecretString::new(KEY.as_bytes().to_vec()).unwrap(),
+            value: SecretString::new(key.as_bytes().to_vec()).unwrap(),
         };
         let reply = self
             .dispatch
@@ -134,6 +138,53 @@ fn a_key_of_an_address_is_stored_for_that_host_and_port_and_given_out_for_no_oth
     ] {
         assert_eq!(read(other), None, "{other:?}");
     }
+}
+
+#[test]
+fn a_key_under_16_characters_is_saved_for_a_command_and_refused_for_an_address() {
+    const URL: &str = "https://docs.example/mcp";
+    let rig = Rig::new();
+    let saved = rig.pasted("/bin/docs serve", "short-key");
+    assert!(saved.get("output").is_some(), "{saved}");
+    rig.done("mcp.remove", &json!({ "id": "docs" }));
+    let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    let refused = rig.pasted(URL, "123456789012345");
+    assert_eq!(refused["refusal"]["code"], "mcp_key_short", "{refused}");
+    assert!(rig.items().is_empty());
+    assert_eq!(rig.saved(), false);
+    let saved = rig.pasted(URL, "1234567890123456");
+    assert!(saved.get("output").is_some(), "{saved}");
+    assert_eq!(rig.saved(), true);
+}
+
+#[test]
+fn a_short_key_saved_before_the_rule_is_marked_on_its_server_when_the_host_starts() {
+    const URL: &str = "https://docs.example/mcp";
+    let rig = Rig::new();
+    rig.done("mcp.remove", &json!({ "id": "docs" }));
+    let draft = json!({ "runs": null, "url": URL, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.add",
+        &json!({ "id": "docs", "project": null, "draft": draft }),
+    );
+    rig.pasted(URL, "1234567890123456");
+    let short = || {
+        rig.call("mcp.servers", &json!({ "project": null }))["output"][0]["keys"][0]["short"]
+            .clone()
+    };
+    rig.dispatch.measure_keys();
+    assert_eq!(short(), false);
+    for value in rig.store.0.lock().unwrap().values_mut() {
+        value.truncate(value.len() - 8);
+    }
+    rig.dispatch.measure_keys();
+    assert_eq!(short(), true);
+    rig.pasted(URL, "1234567890123456");
+    assert_eq!(short(), false);
 }
 
 #[test]

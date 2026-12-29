@@ -245,6 +245,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         dispatch.abandon_checks();
         #[cfg(unix)]
+        dispatch.measure_keys();
+        #[cfg(unix)]
         let mover = tick::Job::new("project-move", dispatch.project_mover());
         let installs = dispatch.installs();
         let security = dispatch.security();
