@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { el, reply } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { HEAD_KINDS, headAct, headPage } from "./head.ts";
-import { overviewAct, overviewPage } from "./overview.ts";
+import { overviewAct, overviewPage, pickedTab } from "./overview.ts";
 import { isSettings, settingsAct, settingsPage } from "./settings.ts";
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
@@ -16,9 +16,11 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
   if (input.target.kind !== "project") return reply(el({ kind: "empty", text: "Pick a project on Home." }), KINDS);
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
-  return reply(isSettings(page)
-    ? await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" })
-    : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
+  if (isSettings(page)) {
+    return reply(await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" }), KINDS);
+  }
+  const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
+  return reply(drawn, KINDS, { keep: pickedTab() });
 }
 
 /** Carries out one action of the page last drawn. Inputs: the bound host and the action.

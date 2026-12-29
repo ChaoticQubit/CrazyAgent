@@ -145,3 +145,34 @@ test("a roadmap proposal replaced under the review is said, and a refused read o
   const down = await open({ "projects.roadmap": refused("offline") });
   assert.ok(texts((await down.render(AT)).page).includes("Couldn't load the roadmap. (offline)"));
 });
+
+test("the project's facts sit beside the overview, with the research asked for and a way to change them", async () => {
+  const asked = ok({ about: "", tech_stack: ["Rust"], platforms: [], research: ["market_research", "tech_stack_research"], pool: null });
+  const plugin = await open({ "projects.setup": asked });
+  const { desktop, tui } = await plugin.renderBoth(AT);
+  for (const { page } of [desktop, tui]) {
+    const root = page.nodes[page.root];
+    assert.equal(root.component.kind, "split");
+    const beside = page.nodes[root.children[1]];
+    assert.equal(beside.component.kind, "card");
+    const facts = page.nodes[beside.children[1]].component.rows.map((row) => [row.key, row.value]);
+    assert.deepEqual(facts, [["Tech stack", "Rust"], ["Platforms", "None"], ["Research", "Market research, Tech stack research"]]);
+    assert.ok(actions(page).includes("go:project:settings:p1"));
+  }
+});
+
+test("the picked tab is kept and comes back when the page is opened again", async () => {
+  const first = await open();
+  await first.render(AT);
+  await first.act("tab", { tab: "competitors" });
+  const { keep } = await first.render(AT);
+  assert.equal(keep, "competitors");
+  const picked = async (kept) => {
+    const again = await open();
+    const { page } = await again.render({ ...AT, keep: kept });
+    const tabs = page.nodes.map((node) => node.component).find((component) => component.id === "tab");
+    return tabs.choices[tabs.selected].value;
+  };
+  assert.equal(await picked(keep), "competitors");
+  assert.equal(await picked("not a tab"), "quick_info");
+});

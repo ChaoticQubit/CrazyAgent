@@ -2893,6 +2893,35 @@ return { commandsSection };
 })();
 
 const __m13 = (() => {
+const { actionable, button, clean, el, heading, row } = __m0;
+const { PLATFORMS } = __m8;
+const RESEARCH                                      = {
+  market_research: "Market research", competitor_research: "Competitor research",
+  design_research: "Design research", tech_stack_research: "Tech stack research",
+};
+
+function factsCard(id        , fields             )       {
+  const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
+  const research = fields.research.map((kind) => RESEARCH[kind] ?? clean(kind));
+  const fact = (key        , value        ) => ({ key, value: value || "None", tone: "normal"          });
+  return el(
+    { kind: "card" },
+    heading("Details"),
+    el({
+      kind: "kv",
+      rows: [
+        fact("Tech stack", clean(fields.tech_stack.join(", "))),
+        fact("Platforms", platforms.join(", ")),
+        fact("Research", research.join(", ")),
+      ],
+    }),
+    ...(actionable(id) ? [row(button("Change", `go:project:settings:${id}`))] : []),
+  );
+}
+return { factsCard };
+})();
+
+const __m14 = (() => {
 const { readme } = __m4;
 const { clean, el, stack, text } = __m0;
 const { codeOf, fromUtf8, prose } = __m8;
@@ -2915,7 +2944,7 @@ async function readmePanel(host      , id        )                              
 return { readmePanel };
 })();
 
-const __m14 = (() => {
+const __m15 = (() => {
 const { roadmap, roadmapAccept, roadmapReject } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, fromUtf8, prose } = __m8;
@@ -3001,7 +3030,7 @@ async function roadmapAct(host      , id        )                {
 return { roadmapSection, roadmapAct };
 })();
 
-const __m15 = (() => {
+const __m16 = (() => {
 const { accounts, money, projectUsage } = __m3;
 const { clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3091,15 +3120,16 @@ async function usageCard(host      , project        )                {
 return { usageCard };
 })();
 
-const __m16 = (() => {
+const __m17 = (() => {
 const { overview, overviewAccept, overviewReject, overviewSave, setup } = __m5;
 const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m0;
 const { activityAct, activityCard } = __m11;
 const { commandsSection } = __m12;
-const { PLATFORMS, codeOf, fromUtf8, prose, utf8 } = __m8;
-const { readmePanel } = __m13;
-const { roadmapAct, roadmapSection } = __m14;
-const { usageCard } = __m15;
+const { codeOf, fromUtf8, prose, utf8 } = __m8;
+const { factsCard } = __m13;
+const { readmePanel } = __m14;
+const { roadmapAct, roadmapSection } = __m15;
+const { usageCard } = __m16;
 const TABS                                                                    = [
   { id: "quick_info", label: "Quick info" },
   { id: "features", label: "Features" },
@@ -3122,6 +3152,10 @@ let editing                 = null;
 let reviewing = false;
 let note = "";
 
+const MAIN_SHARE = 68;
+
+const pickedTab = ()         => selected;
+
 const failure = (code        )         => FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
 
 function body(value        )       {
@@ -3132,17 +3166,6 @@ function tabs()       {
   const choices = [...TABS.map(({ id, label }) => ({ value: id          , label })), { value: "readme", label: "README" }];
   const at = Math.max(0, choices.findIndex((each) => each.value === selected));
   return el({ kind: "segmented", id: "tab", label: "Overview", choices, selected: at, change: { id: "tab", inputs: ["tab"] } });
-}
-
-function facts(fields             )       {
-  const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
-  return el({ kind: "card" }, heading("Details"), el({
-    kind: "kv",
-    rows: [
-      { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
-      { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
-    ],
-  }));
 }
 
 function editor(tab             , draft               )       {
@@ -3211,10 +3234,10 @@ function refused(what        , result                 )       {
   return el({ kind: "load_error", text: `Couldn't load ${what}.${code}` });
 }
 
-async function overviewPage(host      , id        , desktop         )                {
+async function overviewPage(host      , id        , desktop         , kept         )                {
   if (id !== project) {
     project = id;
-    selected = "quick_info";
+    selected = kept === "readme" ? kept : TABS.find((each) => each.id === kept)?.id ?? "quick_info";
     editing = null;
     reviewing = false;
     note = "";
@@ -3226,7 +3249,7 @@ async function overviewPage(host      , id        , desktop         )           
   const file = selected === "readme" ? await readmePanel(host, id) : null;
   if (file !== null || !read.ok) shown = null;
   const main = file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read));
-  return stack(
+  const column = stack(
     heading("Overview"),
     tabs(),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
@@ -3234,11 +3257,12 @@ async function overviewPage(host      , id        , desktop         )           
     el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
     ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
     await activityCard(host, id),
-    fields.ok ? facts(fields.value) : refused("project details", fields),
     plan.tree,
     await usageCard(host, id),
     ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
   );
+  const beside = fields.ok ? factsCard(id, fields.value) : refused("project details", fields);
+  return el({ kind: "split", direction: "row", ratio: MAIN_SHARE }, column, beside);
 }
 
 async function settle(result                          )                         {
@@ -3286,10 +3310,10 @@ async function overviewAct(host      , id        , inputs                       
     if (await settle(overviewReject(host, project, tab.tab)) === null) reviewing = false;
   }
 }
-return { overviewPage, overviewAct };
+return { pickedTab, overviewPage, overviewAct };
 })();
 
-const __m17 = (() => {
+const __m18 = (() => {
 const { choices, get, save, saveFullAccess } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, option, titled, unread } = __m8;
@@ -3452,7 +3476,7 @@ async function accessAct(host      , project        , id        , inputs        
 return { accessSection, accessAct };
 })();
 
-const __m18 = (() => {
+const __m19 = (() => {
 const { get, save } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, declined, titled, unread } = __m8;
@@ -3604,7 +3628,7 @@ async function foldersAct(host      , project        , id        , inputs       
 return { foldersSection, foldersAct };
 })();
 
-const __m19 = (() => {
+const __m20 = (() => {
 const { button, el, stack, text } = __m0;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -3691,10 +3715,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m20 = (() => {
+const __m21 = (() => {
 const { landing, saveLanding } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { words } = __m19;
+const { words } = __m20;
 const { codeOf, declined, option, titled } = __m8;
 const MODES                                                                                             = [
   { value: "squash", label: "Squash", means: "Each accepted change set lands as one commit." },
@@ -3743,11 +3767,11 @@ async function landingAct(host      , project        , id        , inputs       
 return { landingSection, landingAct };
 })();
 
-const __m21 = (() => {
+const __m22 = (() => {
 const { saveSetup, setup } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose, titled, unread } = __m8;
-const { landingAct, landingSection } = __m20;
+const { landingAct, landingSection } = __m21;
 const FAILURES                                      = {
   project_about_invalid: "The description is too long or has characters that can't be saved.",
   tech_stack_too_long: "Pick at most 32 tech stack items.",
@@ -3812,7 +3836,7 @@ async function generalAct(host      , project        , id        , inputs       
 return { generalSection, generalAct };
 })();
 
-const __m22 = (() => {
+const __m23 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3863,7 +3887,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m23 = (() => {
+const __m24 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -3885,10 +3909,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m24 = (() => {
+const __m25 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m23;
+const { ELSEWHERE, UNWRITTEN, picks } = __m24;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -3997,7 +4021,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m25 = (() => {
+const __m26 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4062,14 +4086,14 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m26 = (() => {
+const __m27 = (() => {
 const { actionable, button, el, row, stack, text } = __m0;
-const { accessAct, accessSection } = __m17;
-const { foldersAct, foldersSection } = __m18;
-const { generalAct, generalSection } = __m21;
-const { poolSection, savePoolChoice } = __m22;
-const { refreshAct, refreshSection } = __m24;
-const { removeAct, removeSection } = __m25;
+const { accessAct, accessSection } = __m18;
+const { foldersAct, foldersSection } = __m19;
+const { generalAct, generalSection } = __m22;
+const { poolSection, savePoolChoice } = __m23;
+const { refreshAct, refreshSection } = __m25;
+const { removeAct, removeSection } = __m26;
 let poolNote = "";
 
 const SECTIONS                     = [
@@ -4113,8 +4137,8 @@ return { isSettings, settingsPage, settingsAct };
 
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
-const { overviewAct, overviewPage } = __m16;
-const { isSettings, settingsAct, settingsPage } = __m26;
+const { overviewAct, overviewPage, pickedTab } = __m17;
+const { isSettings, settingsAct, settingsPage } = __m27;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 
@@ -4124,9 +4148,11 @@ async function render(host      , input             )                       {
   if (input.target.kind !== "project") return reply(el({ kind: "empty", text: "Pick a project on Home." }), KINDS);
   page = input.page;
   if (page === "head") return reply(await headPage(host, input.target.id), HEAD_KINDS);
-  return reply(isSettings(page)
-    ? await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" })
-    : await overviewPage(host, input.target.id, input.client === "desktop"), KINDS);
+  if (isSettings(page)) {
+    return reply(await settingsPage(host, page, input.target.id, { terminal: input.client === "tui", mac: input.modifier === "Cmd" }), KINDS);
+  }
+  const drawn = await overviewPage(host, input.target.id, input.client === "desktop", input.keep);
+  return reply(drawn, KINDS, { keep: pickedTab() });
 }
 
 async function act(host      , action                                                                              )                {
