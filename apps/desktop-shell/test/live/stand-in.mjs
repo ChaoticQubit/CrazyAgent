@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import { waitUntil } from "./wait.mjs";
 
 /** The stand-in for every model provider of a live run, and the checks that fail the run when
  * anything in it could reach, or tried to reach, past this computer. */
@@ -163,12 +164,19 @@ export async function watch(pids) {
   const log = spawn("/usr/bin/log", ["stream", "--style", "compact", "--predicate", 'eventMessage CONTAINS "network-outbound"']);
   let text = "";
   log.stdout.on("data", (part) => { text += part; });
-  await new Promise((ready) => log.stdout.once("data", ready));
+  const heard = (when) => {
+    const mark = `network-outbound watch ${process.pid} ${when} ${Date.now()}`;
+    return waitUntil(`the log watch hearing its own mark, ${when}`, () => {
+      execFileSync("/usr/bin/logger", [mark]);
+      return text.includes(mark);
+    }, Boolean, 30_000);
+  };
+  await heard("starting").catch((error) => { log.kill(); throw error; });
   const seen = new Set();
   const timer = setInterval(() => { for (const pid of pids()) seen.add(pid); }, SAMPLE_MS);
   return {
     async assertNone() {
-      await new Promise((done) => setTimeout(done, 2000));
+      await heard("ending");
       assert.equal(log.exitCode, null, "the log watch ended early");
       const { lookups, others } = parted(refused(text.split("\n"), seen));
       console.log(`name lookups the sandbox refused: ${lookups.join(", ") || "none"}`);

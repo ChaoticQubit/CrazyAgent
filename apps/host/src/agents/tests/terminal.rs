@@ -242,7 +242,7 @@ fn a_tracked_settings_folder_deeper_down_survives_the_agents_git_and_accept() {
         .expect("closed");
     let tree = case.caps.diff(PLUGIN, id.clone(), 0).expect("a diff").tree;
     case.caps
-        .accept(PLUGIN, id, tree, String::new())
+        .accept(PLUGIN, id, tree, "the agent's work".into())
         .expect("accepted");
     assert_eq!(fs::read_to_string(&kept).expect("kept"), "tracked\n");
     assert_eq!(

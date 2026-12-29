@@ -120,14 +120,10 @@ try {
   await press("Create pool", ".frame-main", "Delete pool");
   await go(`#/project/${project}/agents`);
   await press("Open project settings", ".frame-main", "Save pool");
-  await until("the pool, saved again while the page drops presses after a redraw", async () => {
-    if (!(await app.text()).includes("No pool. Agents")) return true;
-    await pick("Mine");
-    await settled(app);
-    await app.tap("Save pool", ".frame-main");
-    await settled(app);
-    return false;
-  });
+  await pick("Mine");
+  await settled(app);
+  await app.tap("Save pool", ".frame-main");
+  await until("the pool saved with one press", async () => !(await app.text()).includes("No pool. Agents"));
   await closeNetwork({ app, go, settled, until }, project);
   await go(`#/project/${project}/overview`);
   assert.deepEqual(running(), []);
