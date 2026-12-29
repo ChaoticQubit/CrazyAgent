@@ -87,10 +87,9 @@ fn said(text: &str) -> ExitCode {
 
 /// The program of that name in the folder of this executable, links followed.
 fn found(name: &str) -> Option<PathBuf> {
-    let this = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
-        .ok()?;
-    let other = this.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let own = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let other = own.parent()?.join(file);
     other.is_file().then_some(other)
 }
 

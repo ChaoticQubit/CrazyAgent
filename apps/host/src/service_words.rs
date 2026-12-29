@@ -4,6 +4,7 @@
 
 use crate::sdk_service::{HOOKS, Manager, OsManager, host_service};
 use crate::sdk_update::link_terminal;
+#[cfg(unix)]
 use bus_gateway::listener;
 use kernel_processes::host_root;
 use kernel_processes::service::{Service, ServiceError, persistable};
@@ -110,30 +111,31 @@ fn act(
     }
 }
 
-/// This app's service: it runs the host program that is answering, for this user's state
-/// folder.
+/// This app's service: the one of this user's state folder, running this host program or,
+/// from an AppImage, the copy of it that outlives the mount.
 fn own_service() -> Result<Service, String> {
-    let root = host_root::host_data_root().ok_or("There is no folder for this app's data.")?;
-    let program = std::env::current_exe()
-        .and_then(std::fs::canonicalize)
-        .map_err(|error| format!("Couldn't find this program: {error}"))?;
-    let appimage = std::env::var_os("APPDIR").map(PathBuf::from);
-    let kept =
-        persistable(&program, &root, appimage.as_deref(), &HOOKS).map_err(|error| error.0)?;
-    host_service(kept, &root).map_err(|error| error.0)
+    let Some(root) = host_root::host_data_root() else {
+        return Err("There is no folder for this app's data.".to_owned());
+    };
+    let mounted = std::env::var_os("APPDIR").map(PathBuf::from);
+    std::env::current_exe()
+        .and_then(|program| program.canonicalize())
+        .map_err(|error| ServiceError(format!("Couldn't find this program: {error}")))
+        .and_then(|program| persistable(&program, &root, mounted.as_deref(), &HOOKS))
+        .and_then(|program| host_service(program, &root))
+        .map_err(|error| error.0)
 }
 
 /// Whether a host answers on the socket of this state folder.
+#[cfg(unix)]
 fn answering(root: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        std::os::unix::net::UnixStream::connect(listener::host_endpoint(root)).is_ok()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = root;
-        false
-    }
+    std::os::unix::net::UnixStream::connect(listener::host_endpoint(root)).is_ok()
+}
+
+/// No host is looked for off unix, so an install there is not refused for one.
+#[cfg(not(unix))]
+fn answering(_: &Path) -> bool {
+    false
 }
 
 /// Answers one service word. Input: the arguments after `service`. Output: success, 1 with
