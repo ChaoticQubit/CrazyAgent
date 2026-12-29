@@ -12,7 +12,9 @@ use kernel_security::secret::{SECRET_BYTES_MAX, SecretString};
 use kernel_security::secrets::OwnerEntry;
 use sdk::Refusal;
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
+use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(all(test, unix))]
 mod tests;
@@ -56,6 +58,10 @@ impl Admitted for HostOwner {
         0
     }
 }
+
+/// How long a `stop` may wait to be decided. A client waits five seconds for the answer, so a
+/// stop decided later has nobody left to hear of it.
+const STOP_WAIT: Duration = Duration::from_secs(4);
 
 /// The refusal of a hello whose wire version is missing or is not the host's.
 pub const WIRE_REFUSED: &str = "wire_version";
@@ -181,6 +187,9 @@ pub struct Requests {
     dispatch: Dispatch,
     started: Instant,
     on_stop: Option<Box<dyn Fn() + Send + Sync>>,
+    stop_wait: Duration,
+    /// Whether a stop is decided and ends the host's work, or has.
+    stopping: AtomicBool,
 }
 
 impl Requests {
@@ -200,6 +209,8 @@ impl Requests {
             dispatch,
             started: Instant::now(),
             on_stop: None,
+            stop_wait: STOP_WAIT,
+            stopping: AtomicBool::new(false),
         }
     }
 
@@ -436,12 +447,12 @@ impl Requests {
         }
     }
 
-    /// Admits an owner client by its packet and mints a token for a session of one plugin.
-    /// Inputs: the packet in hex, the plugin id and the time. Output: the token, or a refusal
-    /// whose code says nothing about why the packet failed.
     /// Ends the host for an app of another build: it takes the owner packet, and stops running
-    /// work only when `agents` says the owner agreed.
+    /// work only when `agents` says the owner agreed. A stop that cannot be decided while its
+    /// client waits ends nothing, and one asked for while another ends the work is told that
+    /// the host stops.
     fn stop(&self, packet: &str, agents: bool) -> Vec<u8> {
+        let asked = Instant::now();
         let mut bytes = owner_packet_buffer();
         if !hex_into(packet.as_bytes(), &mut **bytes)
             || self
@@ -454,16 +465,35 @@ impl Requests {
         let Some(end) = &self.on_stop else {
             return refused("host_stop_unserved");
         };
-        match self.dispatch.close_work(agents) {
+        const STOPPING: &[u8] = br#"{"stopping":true}"#;
+        if self.stopping.load(Ordering::SeqCst) {
+            return STOPPING.to_vec();
+        }
+        let decided = Cell::new(false);
+        let wanted = || {
+            decided.set(asked.elapsed() < self.stop_wait);
+            if decided.get() {
+                self.stopping.store(true, Ordering::SeqCst);
+            }
+            decided.get()
+        };
+        let closed = self.dispatch.close_work(agents, &wanted);
+        if closed.is_err() && decided.get() {
+            self.stopping.store(false, Ordering::SeqCst);
+        }
+        match closed {
             Ok(()) => {
                 end();
-                br#"{"stopping":true}"#.to_vec()
+                STOPPING.to_vec()
             }
             Err(Refusal::Failed { code } | Refusal::Rejected { code }) => refused(&code),
             Err(_) => refused("agents_running"),
         }
     }
 
+    /// Admits an owner client by its packet and mints a token for a session of one plugin.
+    /// Inputs: the packet in hex, the plugin id and the time. Output: the token, or a refusal
+    /// whose code says nothing about why the packet failed.
     fn hello(&self, packet: &str, plugin: &str, now: u64) -> Vec<u8> {
         let mut bytes = owner_packet_buffer();
         if !hex_into(packet.as_bytes(), &mut **bytes) {

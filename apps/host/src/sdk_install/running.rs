@@ -32,6 +32,9 @@ pub(crate) fn lock_within<T>(lock: &Mutex<T>, wait: Duration) -> Option<MutexGua
 /// The refusal of work that arrived while the host was stopping.
 pub(crate) const HOST_STOPPING: &str = "host_stopping";
 
+/// The refusal of a host stop that could not be decided in time. Nothing was ended for it.
+pub(crate) const STOP_LAPSED: &str = "host_stop_lapsed";
+
 /// A kind of work the host counts while it runs, since a stop of the host cuts it off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Task {
