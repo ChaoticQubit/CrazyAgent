@@ -1370,6 +1370,7 @@ const __m5 = (() => {
 const { checkLimits, setReset } = __m2;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const NEAR_LIMIT_PERCENT = 80;
+const FULL_PERCENT = 100;
 const WEEKDAY_REACH_MS = 6 * 86_400_000;
 const RESET_TEXT = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/u;
 const WHY                                   = {
@@ -1394,12 +1395,16 @@ function atText(atMs        , now        )         {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
 
-function windowLine(label        , use                  , now        )         {
-  if (use === null) return `${label}: not reported`;
+function windowUse(label        , use                  , now        )       {
+  if (use === null) return text(`${label}: not reported`);
   const at = use.resets_at_ms === null ? null : atText(Number(use.resets_at_ms), now);
-  if (use.percent === null) return `${label}: not reported since the reset at ${at}`;
-  if (at === null) return `${label}: ${use.percent}% used when last read, reset time not reported`;
-  return `${label}: ${use.percent}% used, resets ${at}`;
+  if (use.percent === null) return text(`${label}: not reported since the reset at ${at}`);
+  const when = at === null ? "when last read, reset time not reported" : `, resets ${at}`;
+  return el({
+    kind: "meter", label, percent: Math.min(FULL_PERCENT, use.percent),
+    text: `${use.percent}% used${at === null ? " " : ""}${when}`,
+    tone: use.percent >= FULL_PERCENT ? "danger" : use.percent >= NEAR_LIMIT_PERCENT ? "warning" : "accent",
+  });
 }
 
 function editor(account        , window        )       {
@@ -1415,7 +1420,7 @@ function editor(account        , window        )       {
 function windowRows(account        , window        , label        , use                  , now        )       {
   const near = use !== null && use.percent !== null && use.percent >= NEAR_LIMIT_PERCENT;
   const said = [
-    text(windowLine(label, use, now)),
+    windowUse(label, use, now),
     ...(near ? [el({ kind: "status_chip", text: "Near limit", tone: "warning" })] : []),
   ];
   if (!actionable(account)) return row(...said);
