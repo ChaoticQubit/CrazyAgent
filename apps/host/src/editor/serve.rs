@@ -180,6 +180,12 @@ impl EditorHost {
     }
 }
 
+impl Drop for EditorHost {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 /// The home folder this account's record names, which a changed `HOME` does not change.
 fn account_home() -> Option<PathBuf> {
     let mut id = Command::new("/usr/bin/id");

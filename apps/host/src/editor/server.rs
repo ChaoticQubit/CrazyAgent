@@ -154,6 +154,11 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a project's editor runs or is being started or stopped.
+fn busy(slot: &Slot) -> bool {
+    slot.try_lock().map_or(true, |held| held.is_some())
+}
+
 impl Servers {
     /// The editors under one state root, none running. Inputs: the state root, the sandbox
     /// hooks and the times.
@@ -208,9 +213,7 @@ impl Servers {
         let running = self
             .all()
             .iter()
-            .filter(|(project, slot)| {
-                *project != launch.project && slot.try_lock().map_or(true, |held| held.is_some())
-            })
+            .filter(|(project, slot)| *project != launch.project && busy(slot))
             .count();
         if running >= SERVERS_MAX {
             return Err("editor_servers_full");
@@ -294,11 +297,11 @@ impl Servers {
         }
     }
 
-    /// The projects with a running editor.
+    /// The projects with a running or starting editor. It never waits for a start.
     pub fn running(&self) -> Vec<String> {
         self.all()
             .into_iter()
-            .filter(|(_, slot)| locked(slot).is_some())
+            .filter(|(_, slot)| busy(slot))
             .map(|(project, _)| project)
             .collect()
     }
@@ -517,7 +520,7 @@ impl Servers {
         match ready {
             Ok(()) => Ok(running),
             Err(code) => {
-                let _ = running.stop();
+                let _ = self.ended(&launch.project, running.stop());
                 Err(code)
             }
         }
@@ -860,7 +863,7 @@ fn keep_log(child: &mut Child, folder: &Path, token: &str) {
                     if !keep {
                         continue;
                     }
-                    let text = redacted(&String::from_utf8_lossy(&line), &token);
+                    let text = String::from_utf8_lossy(&line).replace(&token, "<redacted>");
                     let mut log = locked(&log);
                     let (file, kept) = &mut *log;
                     if *kept + text.len() <= LOG_BYTES_MAX
@@ -872,8 +875,4 @@ fn keep_log(child: &mut Child, folder: &Path, token: &str) {
                 }
             });
     }
-}
-
-fn redacted(line: &str, token: &str) -> String {
-    line.replace(token, "<redacted>")
 }
