@@ -65,7 +65,11 @@ pub(crate) struct Worker {
     security: Arc<Security>,
     browser: Browser,
     installs: Arc<Installs>,
+    cloning: Cloning,
 }
+
+/// Makes a job's clone setup from the state folder and the saved projects folder.
+type Cloning = Box<dyn Fn(&Path, Option<PathBuf>) -> Setup + Send + Sync>;
 
 impl Worker {
     /// The worker of one host. Inputs: the state folder, a write connection of its own, the
@@ -87,7 +91,15 @@ impl Worker {
             security,
             browser: system_browser(),
             installs: Arc::default(),
+            cloning: Box::new(Setup::github),
         }
+    }
+
+    /// Clones as a test says. Production has no way to change where a clone comes from.
+    #[cfg(test)]
+    fn cloning_with(mut self, cloning: Cloning) -> Self {
+        self.cloning = cloning;
+        self
     }
 
     /// Counts this worker's clones in `installs`, which a stopping host asks about. Input:
@@ -195,7 +207,7 @@ impl Worker {
         dispatch::lend(&self.security, |secrets, net| {
             let remote = GitRemote::new(
                 &secrets.0,
-                Setup::github(&self.state_root, home),
+                (self.cloning)(&self.state_root, home),
                 &self.installs,
                 &stopping,
             );

@@ -983,12 +983,20 @@ fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
         Some(_) => "signed_out",
     };
     assert_eq!(status["output"]["state"], state, "{status}");
-    let unready = call(
+    let idle = call(
         &dispatch,
         "screen",
         Phase::Render,
         "github.clone_status",
         "{}",
+    );
+    assert_eq!(idle["output"]["state"], "idle", "{idle}");
+    let unready = call(
+        &dispatch,
+        "screen",
+        Phase::Render,
+        "github.publish",
+        r#"{"project":"p"}"#,
     );
     assert_eq!(unready["refusal"]["code"], "github_not_ready", "{unready}");
     let clone = call(

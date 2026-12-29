@@ -1,6 +1,18 @@
+#[cfg(target_os = "macos")]
+use crate::git_remote::Setup;
+#[cfg(target_os = "macos")]
+use kernel_processes::spawn_gate;
 use std::collections::{BTreeMap, VecDeque};
+#[cfg(target_os = "macos")]
+use std::io::{Read as _, Write as _};
 use std::net::IpAddr;
+#[cfg(target_os = "macos")]
+use std::net::TcpListener;
 use std::path::Path;
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -19,10 +31,16 @@ use serde_json::Value;
 use super::{Worker, githubs_own, spawn, start};
 use crate::daemon::dispatch::{Dispatch, Phase, Security};
 use crate::gateway::bundled_grants;
+#[cfg(not(target_os = "linux"))]
+use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
 use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
+#[cfg(not(target_os = "linux"))]
+use crazyagent_plugin_github::GITHUB;
+#[cfg(not(target_os = "linux"))]
+use sdk::generated::github::{self, Serve as _};
 
 const DEVICE_STARTED: &str = r#"{"device_code":"3584d83530557fdd1f46af8289938c8ef79f9dc5","user_code":"WDJB-MJHT","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
 const PENDING: &str = r#"{"error":"authorization_pending"}"#;
@@ -30,6 +48,13 @@ const SLOW_DOWN: &str = r#"{"error":"slow_down","interval":12}"#;
 const GRANTED: &str = r#"{"access_token":"gho_Sekr3tT0kenValue","token_type":"bearer"}"#;
 const USER: &str = r#"{"login":"octocat","id":583231}"#;
 const PASTED: &str = "gho_PastedCanary4711";
+/// What the fake store gives git in place of the host's own helper program.
+const HELPER: &str = "!f() { test \"$1\" = get && echo username=x-access-token && \
+    echo password=gho_Sekr3tT0kenValue; }; f";
+#[cfg(not(target_os = "linux"))]
+const LISTED: &str = r#"[{"full_name":"octocat/hello","private":true,"size":12}]"#;
+#[cfg(not(target_os = "linux"))]
+const FOUND: &str = r#"{"size":12}"#;
 const NEWER: &str = "gho_NewerCanary0815";
 const WAIT: Duration = Duration::from_secs(20);
 /// The bundled settings page, whose own manifest grants its calls.
@@ -108,7 +133,7 @@ impl Store for Items {
     }
 
     fn git_credential_helper(&self, _: &SecretRef, _: &str) -> Result<String, StoreError> {
-        unreachable!("signing in builds no git helper")
+        Ok(HELPER.to_owned())
     }
 }
 
@@ -834,4 +859,177 @@ fn a_running_job_holds_no_read_of_the_store() {
         running.join().unwrap();
         assert_eq!(busy, 0, "the job kept the store's log from being emptied");
     });
+}
+
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn a_page_lists_repositories_and_a_clone_over_a_folder_or_left_running_says_so() {
+    let rig = rig(&[DEVICE_STARTED, GRANTED, USER, LISTED, FOUND]);
+    rig.act("github.sign_in");
+    rig.drive(5_000, 30_000);
+    assert_eq!(rig.status()["state"], "signed_in");
+    let home = rig.root.path().join("home");
+    std::fs::create_dir_all(home.join("hello")).unwrap();
+    let mut db = store::open(rig.root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    kernel_storage::fs_home::home::set_home(&tx, &home).unwrap();
+    tx.commit().unwrap();
+    let call = |phase, verb: &str, input: &str, confirmed| {
+        let reply = rig
+            .dispatch
+            .call(PAGE, phase, verb, input.as_bytes(), confirmed);
+        assert!(!String::from_utf8_lossy(&reply).contains("gho_"));
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    let clone = || {
+        let confirmed = Some(owner_confirmed("github.clone"));
+        let input = r#"{"full_name":"octocat/hello"}"#;
+        call(Phase::Act, "github.clone", input, confirmed)
+    };
+    let cloned = || call(Phase::Render, "github.clone_status", "{}", None)["output"].clone();
+
+    call(Phase::Act, "github.repos_load", r#"{"page":1}"#, None);
+    rig.pass();
+    let page = call(Phase::Render, "github.repos", r#"{"page":1}"#, None);
+    assert_eq!(
+        page["output"]["items"][0]["full_name"], "octocat/hello",
+        "{page}"
+    );
+    clone();
+    rig.pass();
+    assert_eq!(cloned()["code"], "clone_destination_exists", "{}", cloned());
+
+    clone();
+    let taken = super::write(&rig.worker.parts(), &github::TAKE, |host| {
+        GITHUB.take(host, super::HOST_CALLER, 60_000)
+    });
+    assert!(taken.expect("a take").is_some());
+    assert_eq!(cloned()["state"], "running");
+    let sent = rig.times().len();
+    rig.pass();
+    assert_eq!(cloned()["code"], "github_clone_stopped");
+    assert_eq!(rig.times().len(), sent, "a stopped clone is not run again");
+}
+
+#[cfg(target_os = "macos")]
+const GIT: &str = "/Library/Developer/CommandLineTools/usr/bin/git";
+
+#[cfg(target_os = "macos")]
+fn fixture_git(folder: &Path, args: &[&str]) {
+    let ran = spawn_gate::output(
+        Command::new(GIT)
+            .args(args)
+            .current_dir(folder)
+            .env_clear()
+            .env("HOME", folder)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+    )
+    .unwrap();
+    assert!(ran.status.success(), "git {args:?}");
+}
+
+/// Serves the files under `root` on this computer to a request that carries a password,
+/// noting each such header.
+#[cfg(target_os = "macos")]
+fn serve_repositories(root: PathBuf) -> (url::Url, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let passwords = Arc::new(Mutex::new(Vec::new()));
+    let noted = Arc::clone(&passwords);
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = spawn_gate::accept_tcp_std(&listener) {
+            let mut head = Vec::new();
+            let mut byte = [0_u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let path = head.split([' ', '?']).nth(1).unwrap_or_default();
+            let password = head.lines().find(|line| {
+                line.to_ascii_lowercase()
+                    .starts_with("authorization: basic ")
+            });
+            let (status, body) = match password {
+                None => ("401 Unauthorized", Vec::new()),
+                Some(password) => {
+                    noted.lock().unwrap().push(password.to_owned());
+                    match std::fs::read(root.join(path.trim_start_matches('/'))) {
+                        Ok(body) => ("200 OK", body),
+                        Err(_) => ("404 Not Found", Vec::new()),
+                    }
+                }
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"test\"\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    let web = url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    (web, passwords)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_page_clones_a_repository_through_the_worker_with_the_kept_token() {
+    let mut rig = rig(&[DEVICE_STARTED, GRANTED, USER, FOUND]);
+    let root = rig.root.path().canonicalize().unwrap();
+    let (work, bare) = (root.join("work"), root.join("served/octocat/hello.git"));
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(root.join("served/octocat")).unwrap();
+    std::fs::create_dir(root.join("home")).unwrap();
+    fixture_git(&work, &["init", "-q", "-b", "main"]);
+    std::fs::write(work.join("note.txt"), "hello\n").unwrap();
+    fixture_git(&work, &["add", "."]);
+    fixture_git(&work, &["commit", "-q", "-m", "one"]);
+    let shown = bare.to_str().unwrap();
+    fixture_git(&work, &["clone", "-q", "--bare", ".", shown]);
+    fixture_git(&bare, &["update-server-info"]);
+    let (web, passwords) = serve_repositories(root.join("served"));
+    let host = format!("127.0.0.1:{}", web.port().unwrap());
+    rig.worker = rig.worker.cloning_with(Box::new(move |state_root, home| {
+        let mut setup = Setup::github(state_root, home);
+        setup.web = web.clone();
+        setup.git = Box::new(|| Some(vec![GIT.into()]));
+        setup
+    }));
+    rig.act("github.sign_in");
+    rig.drive(5_000, 30_000);
+    assert_eq!(rig.status()["state"], "signed_in");
+    for stored in rig.items.held.lock().unwrap().values_mut() {
+        let text = String::from_utf8(stored.clone()).unwrap();
+        *stored = text
+            .replacen("github.com|", &format!("github.com,{host}|"), 1)
+            .into_bytes();
+    }
+    let mut db = store::open(rig.root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    kernel_storage::fs_home::home::set_home(&tx, &root.join("home")).unwrap();
+    tx.commit().unwrap();
+
+    let input = br#"{"full_name":"octocat/hello"}"#;
+    let confirmed = Some(owner_confirmed("github.clone"));
+    rig.dispatch
+        .call(PAGE, Phase::Act, "github.clone", input, confirmed);
+    rig.pass();
+
+    let reply = rig
+        .dispatch
+        .call(PAGE, Phase::Render, "github.clone_status", b"{}", None);
+    let status = serde_json::from_slice::<Value>(&reply).unwrap()["output"].clone();
+    assert_eq!(status["state"], "done", "{status}");
+    let cloned = root.join("home/hello");
+    assert_eq!(status["folder"], cloned.to_str().unwrap());
+    let note = std::fs::read_to_string(cloned.join("note.txt")).unwrap();
+    assert_eq!(note, "hello\n");
+    let config = std::fs::read_to_string(cloned.join(".git/config")).unwrap();
+    assert!(!config.contains("gho_") && !config.contains("credential"));
+    assert!(!passwords.lock().unwrap().is_empty());
 }

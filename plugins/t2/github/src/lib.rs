@@ -4,6 +4,7 @@
 extern crate alloc;
 
 mod account;
+mod repos;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -98,8 +99,8 @@ fn measured(inputs: &[Input<'_>]) -> Result<(), Refusal> {
 }
 
 /// The GitHub plugin's server for the `github` stem. The sign-in by device code or a pasted
-/// token, the account and signing out work; every other verb measures its inputs and
-/// refuses.
+/// token, the account, signing out, the list of repositories and cloning one work; every
+/// other verb measures its inputs and refuses.
 pub struct Github {
     sign_in: bool,
 }
@@ -146,46 +147,48 @@ impl Serve for Github {
 
     /// Serves github.sign_out. Output: nothing, or the kernel's refusal.
     fn sign_out(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
-        account::sign_out(&mut Live(host))
+        account::sign_out(&mut Live(host))?;
+        repos::forget(&mut Live(host))
     }
 
-    /// Serves github.repos. Output: the refusal of [`answer`].
+    /// Serves github.repos. Input: the page. Output: the list as last read.
     fn repos(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
-        _page: u32,
+        page: u32,
     ) -> Result<RepoPage, Refusal> {
-        answer(&[])
+        repos::repos(&Live(host), page)
     }
 
-    /// Serves github.repos_load. Output: the refusal of [`answer`].
+    /// Serves github.repos_load. Input: the page. Output: nothing once its read is queued.
     fn repos_load(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
-        _page: u32,
+        page: u32,
     ) -> Result<(), Refusal> {
-        answer(&[])
+        repos::load(&mut Live(host), page)
     }
 
-    /// Serves github.clone. Output: the refusal of [`answer`].
+    /// Serves github.clone. Input: `owner/name`. Output: nothing once it is queued.
     fn clone(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         full_name: String,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&full_name, FULL_NAME_BYTES_MAX)])
+        measured(&[Input::Text(&full_name, FULL_NAME_BYTES_MAX)])?;
+        repos::start_clone(&mut Live(host), &full_name)
     }
 
-    /// Serves github.clone_status. Output: the refusal of [`answer`].
+    /// Serves github.clone_status. Output: how the latest clone is going.
     fn clone_status(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
     ) -> Result<CloneStatus, Refusal> {
-        answer(&[])
+        repos::clone_status(&Live(host))
     }
 
     /// Serves github.owners. Output: the refusal of [`answer`].
@@ -353,7 +356,10 @@ impl Serve for Github {
         _caller: &'static str,
         now_ms: u64,
     ) -> Result<Option<Work>, Refusal> {
-        account::take(&mut Live(host), self.sign_in, now_ms)
+        match account::take(&mut Live(host), self.sign_in, now_ms)? {
+            Some(work) => Ok(Some(work)),
+            None => repos::take(&mut Live(host)),
+        }
     }
 
     /// Serves github.run. Input: the job. Output: what it learned.
@@ -370,7 +376,10 @@ impl Serve for Github {
                 PROJECT_BYTES_MAX,
             ),
         ])?;
-        account::run(&mut Live(host), work)
+        match repos::owns(&work.job) {
+            true => repos::run(&mut Live(host), work),
+            false => account::run(&mut Live(host), work),
+        }
     }
 
     /// Serves github.finish. Input: the ended job. Output: nothing, or why not.
@@ -388,7 +397,10 @@ impl Serve for Github {
             ),
             Input::Text(ended.code.as_deref().unwrap_or_default(), WORD_BYTES_MAX),
         ])?;
-        account::finish(&mut Live(host), ended)
+        match repos::owns(&ended.job) {
+            true => repos::finish(&mut Live(host), ended),
+            false => account::finish(&mut Live(host), ended),
+        }
     }
 }
 

@@ -2834,6 +2834,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 25] = [
         plugin: "github",
         tier: Tier::T2,
         permissions: &[
+            "git_remote.write",
             "net.request",
             "secrets.find",
             "secrets.forget",
