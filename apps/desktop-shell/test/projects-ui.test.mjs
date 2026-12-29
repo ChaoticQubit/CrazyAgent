@@ -272,6 +272,26 @@ test("a project's Overview shows its own open runs and the failed ones", async (
   assert.deepEqual(actions((await failed.render(RUNS)).page), ["run:cancel:3", "run:retry:1", "run:dismiss:1"]);
 });
 
+test("each run is a row of one list: its name and state, why it failed, and its buttons together", async () => {
+  const plugin = await loadPlugin("projects-ui", workflows({
+    "workflow.recovery": ok({ runs: [{ run: "1", project: "p1", workflow: "research", block: "researcher", reason: "agents_project_no_pool", retry: true }] }),
+    "model.pools": ok({ pools: [] }),
+  }));
+  const { desktop, tui } = await plugin.renderBoth(RUNS);
+  for (const { page: { nodes } } of [desktop, tui]) {
+    const shape = (at) => (nodes[at].children?.length > 0 ? nodes[at].children.map(shape)
+      : nodes[at].component.label ?? nodes[at].component.text);
+    const lists = nodes.filter((node) => node.component.kind === "list");
+    assert.equal(lists.length, 1);
+    const rows = lists[0].children.map((at) => nodes[at].children.map(shape));
+    assert.deepEqual(rows[0], [["Roadmap planning", "Paused"], ["Cancel"]]);
+    assert.deepEqual(rows[1][0], ["Research", "Failed"]);
+    assert.equal(typeof rows[1][1], "string");
+    assert.deepEqual(rows[1][2].slice(0, 2), ["Retry", "Dismiss"]);
+    assert.equal(rows[1][2].length, 3);
+  }
+});
+
 test("with no open run the section offers to start, and a refused read says so", async () => {
   const none = await loadPlugin("projects-ui", workflows({ "workflow.runs": ok({ runs: [], more: false }) }));
   assert.deepEqual(actions((await none.render(RUNS)).page), ["run:research:p1", "run:planning:p1"]);

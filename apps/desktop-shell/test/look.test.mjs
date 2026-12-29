@@ -170,3 +170,15 @@ test("the shells and their tools share one row on Terminals, and the open shell 
   assert.match(css, /\[data-plugin="terminals-ui"\] \.terminal-box > :is\(\.terminal-status, \.terminal-fix, \.terminal-screen\) \{ flex: none; width: 100%; \}/u);
   assert.match(css, /\.terminal-tabs \.btn\[aria-pressed="true"\] \{ border-color: var\(--accent-text\); background: var\(--accent-soft\); color: var\(--accent-text\); \}/u);
 });
+
+test("no rule nests :has, which a browser drops whole, and a one line row centres its words on its buttons", () => {
+  for (const [selector] of css.matchAll(/[^{}]+(?=\{)/gu)) {
+    for (let at = selector.indexOf(":has("); at >= 0; at = selector.indexOf(":has(", at + 1)) {
+      let depth = 1;
+      let end = at + 5;
+      for (; depth > 0 && end < selector.length; end += 1) depth += { "(": 1, ")": -1 }[selector[end]] ?? 0;
+      assert.ok(!selector.slice(at + 5, end).includes(":has("), selector.trim());
+    }
+  }
+  assert.match(css, /\.ui-row:first-child:has\(\+ \.ui-row:last-child > \.btn:first-child\) \{ grid-row: 1 \/ span 6; align-self: center; \}/u);
+});

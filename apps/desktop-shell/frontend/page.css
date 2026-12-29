@@ -514,6 +514,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row > .icon { color: var(--text-2); }
 .frame-main .ui-has-icon > :not(.icon) { grid-column: 2; }
 .frame-main .ui-list-row > :is(.badge, .btn, .ui-menu, .ui-row:has(> :is(.btn, .ui-menu):first-child):not(:first-child)) { grid-column: -2; grid-row: 1 / span 6; justify-self: end; margin-left: var(--space-4); }
+.frame-main .ui-list-row > .ui-row:first-child:has(+ .ui-row:last-child > .btn:first-child) { grid-row: 1 / span 6; align-self: center; }
 .frame-main .ui-list-row > :is(.field, .segmented-field):not(:has(> .textarea)) { display: contents; }
 .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(label, .label) { grid-column: 1; font-weight: var(--weight-ui); }
 .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(.input, .select, .segmented) { grid-column: 2; grid-row: 1 / span 6; justify-self: end; align-self: center; width: auto; margin-left: var(--space-4); }
