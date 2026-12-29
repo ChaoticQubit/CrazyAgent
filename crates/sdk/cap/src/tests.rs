@@ -151,6 +151,7 @@ fn settings_cap_parses_to_its_ast() {
                         field("agent", TypeRef::Bool),
                         field("question", TypeRef::Bool),
                         field("accepted", TypeRef::Bool),
+                        field("demo", TypeRef::Option(Box::new(TypeRef::Text))),
                     ],
                 ),
                 record(
