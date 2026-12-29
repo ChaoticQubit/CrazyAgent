@@ -474,3 +474,6 @@ pub fn with_agent(mut text: String, agent: &str) -> String {
     assert!(text.len() <= given + TITLE.len() + AGENT_HEADING.len() + TEXT_BYTES_MAX + 1);
     text
 }
+
+#[cfg(test)]
+mod tests;
