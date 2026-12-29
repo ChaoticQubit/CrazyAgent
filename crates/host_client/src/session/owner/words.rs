@@ -92,7 +92,7 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The repository is copied from GitHub into your projects folder."
         ["full_name" "Repository"];
     "github.publish_approve" "Publish a project to GitHub"
-        "This repository is made on GitHub, what is named here is sent to it, and your branch rules for new repositories are set on it."
+        "This repository is made on GitHub, what is named here is sent to it, and your rules for new repositories are set on it: the ones you chose are turned on, and the others are turned off."
         ["project" "Project", "account" "GitHub account", "full_name" "Repository",
          "is_private" "Visibility", "description" "Description", "sends" "What is sent",
          "docs" "Also send the docs folder", "older" "App files that only older commits hold",

@@ -127,7 +127,7 @@ capability github.publish_discard(project: text) -> unit
   tier: t2
   needs: github.publish
   access: write
-  words: "Discard a publish that has not been pushed"
+  words: "Give up a publish that is not done"
   emits: GithubChanged { changed: bool }
 capability github.prompt(project: text) -> bool
   tier: t2

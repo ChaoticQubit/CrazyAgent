@@ -2378,7 +2378,7 @@ pub const WORDS: [(&str, &str); 334] = [
     ("github.publish_continue", "Try a stopped publish again"),
     (
         "github.publish_discard",
-        "Discard a publish that has not been pushed",
+        "Give up a publish that is not done",
     ),
     (
         "github.publish_exclude",
