@@ -479,6 +479,14 @@ pub trait Host {
         id: alloc::string::String,
     ) -> Result<bool, Refusal>;
 
+    /// Calls context.item (context.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn context_item(
+        &self,
+        project: alloc::string::String,
+        from: alloc::string::String,
+        id: alloc::string::String,
+    ) -> Result<context::ItemText, Refusal>;
+
     /// Calls context_rows.texts (context_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn context_rows_texts(
         &self,

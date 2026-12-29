@@ -161,6 +161,7 @@ export const CAPABILITIES: readonly Capability[] = [
   context.ITEMS,
   context.ADD_ITEM,
   context.DELETE_ITEM,
+  context.ITEM,
   context_rows.TEXTS,
   context_rows.SETTINGS,
   context_rows.SAVE_SETTINGS,

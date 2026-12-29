@@ -380,7 +380,22 @@ function deleteItem(
 )                           {
   return call(host, DELETE_ITEM, { project, from, id }, (value) => value           );
 }
-return { encodeProcessText, decodeProcessText, BUNDLE, bundle, SAVE_SETTINGS, saveSettings, REGISTER_SOURCE, registerSource, SEARCH, search, PROCESS_TEXT, processText, SAVE_PROCESS_TEXT, saveProcessText, DEFAULT_PROCESS, defaultProcess, ITEMS, items, ADD_ITEM, addItem, DELETE_ITEM, deleteItem };
+
+const ITEM             = {
+  name: "context.item",
+  tier: "t1",
+  needs: "context.read",
+};
+
+function item(
+  host      ,
+  project        ,
+  from        ,
+  id        ,
+)                            {
+  return call(host, ITEM, { project, from, id }, (value) => value            );
+}
+return { encodeProcessText, decodeProcessText, BUNDLE, bundle, SAVE_SETTINGS, saveSettings, REGISTER_SOURCE, registerSource, SEARCH, search, PROCESS_TEXT, processText, SAVE_PROCESS_TEXT, saveProcessText, DEFAULT_PROCESS, defaultProcess, ITEMS, items, ADD_ITEM, addItem, DELETE_ITEM, deleteItem, ITEM, item };
 })();
 
 const __m3 = (() => {
@@ -449,6 +464,7 @@ const WORDS                                   = {
   process_text_too_large: "This is too long. Instructions can be up to 64 KB.",
   process_text_invalid: "This text holds a character that cannot be saved.",
   context_item_id: "Use a name of at most 57 bytes with no slash.",
+  context_item_missing: "It is no longer there.",
   context_items_full: "This project has as many context items as it can hold.",
   project_unknown: "This project is not in your projects folder.",
   project_folder_missing: "This project's folder is gone.",
@@ -469,14 +485,14 @@ return { PART_BYTES_MAX, TEXT_BYTES_MAX, shown, bytes, parts, failure, words };
 })();
 
 const __m4 = (() => {
-const { addItem, bundle, deleteItem, items } = __m2;
+const { addItem, bundle, deleteItem, item: readItem, items } = __m2;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { bytes, failure, parts, PART_BYTES_MAX, shown, TEXT_BYTES_MAX } = __m3;
 const OWN = "context-ui";
 const PAGES_MAX = 4;
 
 const fresh = (project        )       => ({
-  project, after: null, rows: [], asked: null, failed: "", note: "", name: "", body: "", turn: 0,
+  project, after: null, rows: [], picked: null, asked: null, failed: "", note: "", name: "", body: "", turn: 0,
 });
 
 let held = fresh("");
@@ -489,26 +505,44 @@ async function given(host      , project        )                {
   return stack(...parts(shown(value)).map((part) => text(part)));
 }
 
-async function listed(host      , project        )                {
+function size(count        )         {
+  return count < 1_024 ? `${count} bytes` : `${Math.round(count / 1_024)} KB`;
+}
+
+async function shownItem(host      , project        , item      )                {
+  const head = row(heading(clean(item.id)), button("Delete", "delete"));
+  const read = await readItem(host, project, item.from, item.id);
+  if (!read.ok) return stack(head, el({ kind: "notice", text: failure("Couldn't open this item.", read.refusal), tone: "danger" }));
+  const value = shown(read.value.chunks.join(""));
+  const body = value.trim() === "" ? [text("This item is empty.", "muted")] : parts(value).map((part) => text(part));
+  if (read.value.cut) body.unshift(el({ kind: "notice", text: "This item is long. Only its first 16 KB are shown.", tone: "warning" }));
+  return stack(head, ...body);
+}
+
+async function listed(host      , project        , add      )                {
+  const fold = (open         ) => el({ kind: "fold", title: "Add item", open }, add);
   const page = await items(host, project, held.after);
   if (!page.ok) {
     held.rows = [];
-    return stack(el({ kind: "load_error", text: failure("Couldn't load the context items.", page.refusal) }), button("Try again", "retry"));
+    return stack(el({ kind: "load_error", text: failure("Couldn't load the context items.", page.refusal) }), button("Try again", "retry"), fold(false));
   }
   held.rows = page.value.items.map((item) => ({ from: item.from, id: item.id }));
-  if (page.value.items.length === 0 && held.after === null) {
-    return stack(el({ kind: "empty", text: "Nothing here yet" }), text("Agents can search the items listed here.", "muted"));
+  const open = held.rows.find((item) => item.from === held.picked?.from && item.id === held.picked.id) ?? held.rows[0] ?? null;
+  held.picked = open;
+  if (open === null && held.after === null) {
+    return stack(el({ kind: "empty", text: "Nothing here yet" }), text("Agents can search the items listed here.", "muted"), fold(true));
   }
   const rows = page.value.items.map((item, at) => el(
-    { kind: "list_row" },
-    text(clean(item.id)),
-    text(`From ${clean(item.from)}, ${item.bytes} bytes`, "muted"),
-    button("Delete", `delete:${at}`),
+    { kind: "list_row", action: { id: `pick:${at}` } },
+    text(`${item.from === open?.from && item.id === open.id ? "▸ " : ""}${clean(item.id)}`),
+    text(`${item.from === OWN ? "Added by you" : `From ${clean(item.from)}`}, ${size(item.bytes)}`, "muted"),
   ));
   const pager         = [];
   if (held.after !== null) pager.push(button("First items", "first"));
   if (page.value.more) pager.push(button("More items", "more"));
-  return stack(el({ kind: "list", selectable: false }, ...rows), row(...pager));
+  const left = stack(el({ kind: "list", selectable: true }, ...rows), row(...pager), fold(false));
+  const right = open === null ? stack() : await shownItem(host, project, open);
+  return el({ kind: "split", direction: "row", ratio: 33 }, left, right);
 }
 
 async function context(host      , project        )                {
@@ -516,19 +550,18 @@ async function context(host      , project        )                {
   const tree         = [heading("Context")];
   if (held.failed !== "") tree.push(el({ kind: "notice", text: held.failed, tone: "danger" }));
   if (held.note !== "") tree.push(el({ kind: "notice", text: held.note, tone: "success" }));
-  tree.push(
-    heading("What agents get"),
-    await given(host, project),
-    row(button("Edit instructions", `go:project:process:${project}`)),
-    heading("Context items"),
-    await listed(host, project),
-  );
   const ids = [`name-${held.turn}`, `body-${held.turn}`];
-  tree.push(el(
+  const add = el(
     { kind: "form", id: "add", label: "Add item", submit: { id: "add", inputs: ids } },
     el({ kind: "field", id: ids[0], label: "Name", value: clean(held.name), multiline: false }),
     el({ kind: "field", id: ids[1], label: "Text agents can search", value: parts(shown(held.body))[0] ?? "", multiline: true }),
-  ));
+  );
+  tree.push(
+    await listed(host, project, add),
+    heading("What agents get"),
+    await given(host, project),
+    row(button("Edit instructions", `go:project:process:${project}`)),
+  );
   if (held.asked !== null) {
     tree.push(el(
       { kind: "dialog", title: `Delete ${clean(held.asked.id)}?`, close: "keep" },
@@ -568,6 +601,7 @@ async function add(host      , inputs                                  )        
     if (!added.ok) held.failed = failure("Couldn't add the item.", added.refusal);
     else {
       held.note = "Item added.";
+      held.picked = { from: OWN, id: name };
       held.name = "";
       held.body = "";
       held.turn += 1;
@@ -579,7 +613,8 @@ async function act(host      , id        , inputs                               
   held.note = "";
   held.failed = "";
   if (id === "add") await add(host, inputs);
-  else if (id.startsWith("delete:")) held.asked = held.rows[Number(id.slice("delete:".length))] ?? null;
+  else if (id.startsWith("pick:")) held.picked = held.rows[Number(id.slice("pick:".length))] ?? held.picked;
+  else if (id === "delete") held.asked = held.picked;
   else if (id === "keep") held.asked = null;
   else if (id === "confirm" && held.asked !== null) {
     const gone = await deleteItem(host, held.project, held.asked.from, held.asked.id);
