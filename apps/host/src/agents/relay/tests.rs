@@ -1156,7 +1156,7 @@ fn the_token_is_looked_for_in_x_api_key_then_bearer_then_x_goog_api_key() {
         ("x-api-key", format!("{right}0")),
         ("cookie", right.to_owned()),
     ] {
-        assert_eq!(found(&[wrong.clone()]), None, "{wrong:?}");
+        assert_eq!(found(std::slice::from_ref(&wrong)), None, "{wrong:?}");
     }
 }
 
