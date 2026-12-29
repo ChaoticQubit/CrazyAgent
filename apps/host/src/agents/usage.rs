@@ -17,6 +17,9 @@ use crate::model_rows::record::{RunSource, record_output, record_transcript};
 use crate::store;
 use transcripts::Transcripts;
 
+#[cfg(test)]
+#[path = "usage/rollout_tests.rs"]
+mod rollout_tests;
 mod transcripts;
 
 /// How often a run's output is looked at for usage.

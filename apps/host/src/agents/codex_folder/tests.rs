@@ -177,3 +177,20 @@ fn a_working_folder_inside_a_settings_folder_is_not_trusted() {
         untrusted(&[&repository, &repository])
     );
 }
+
+#[test]
+fn a_walk_ends_at_the_first_git_entry_that_is_not_a_link() {
+    let root = tempfile::tempdir().expect("scratch");
+    let base = fs::canonicalize(root.path()).expect("canonical");
+    let deep = base.join("a/b/c");
+    fs::create_dir_all(&deep).expect("folders");
+    fs::write(base.join("a/.git"), "gitdir: x\n").expect("a marker file");
+    std::os::unix::fs::symlink(base.join("a/.git"), base.join("a/b/.git")).expect("a link");
+    let found = walk(&deep);
+    assert_eq!(found, [deep.as_path(), &base.join("a/b"), &base.join("a")]);
+    fs::create_dir(deep.join(".git")).expect("a marker folder");
+    assert_eq!(walk(&deep), [deep.as_path()]);
+    let bare = Path::new("/nonexistent-one/two");
+    let all = [bare, Path::new("/nonexistent-one"), Path::new("/")];
+    assert_eq!(walk(bare), all);
+}

@@ -1185,3 +1185,35 @@ fn a_task_worded_like_the_session_is_still_an_agents_task() {
     );
     case.caps.close(true).expect("closed");
 }
+
+#[test]
+fn only_startup_files_of_a_home_inside_the_state_root_are_removed() {
+    use crate::agents::terminal::remove_shell_startup;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("state");
+    let home = root.join("home");
+    let beside = dir.path().join("state-two");
+    for folder in [&home, &beside] {
+        fs::create_dir_all(folder).expect("a folder");
+    }
+    let startup = [".zshenv", ".zshrc", ".bashrc", ".profile", ".kshrc"];
+    for folder in [&root, &home, &beside] {
+        for name in startup.iter().chain(&[".history", "kept"]) {
+            fs::write(folder.join(name), b"x").expect("a file");
+        }
+    }
+    assert_eq!(remove_shell_startup(&root, &root), Ok(()));
+    assert_eq!(remove_shell_startup(&beside, &root), Ok(()));
+    assert_eq!(remove_shell_startup(&home, &root), Ok(()));
+    for name in startup {
+        assert!(root.join(name).exists(), "{name}");
+        assert!(beside.join(name).exists(), "{name}");
+        assert!(!home.join(name).exists(), "{name}");
+    }
+    assert!(home.join(".history").exists() && home.join("kept").exists());
+    assert_eq!(remove_shell_startup(&home, &root), Ok(()));
+    fs::create_dir(home.join(".zshrc")).expect("a folder in the way");
+    fs::write(home.join(".bashrc"), b"x").expect("after it");
+    let stuck = remove_shell_startup(&home, &root);
+    assert_eq!(stuck, Err("terminal_home_unwritable"));
+}
