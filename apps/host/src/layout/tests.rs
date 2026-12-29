@@ -14,7 +14,6 @@ use kernel_sandbox::profile::installed::InstalledSandbox;
 use super::HOST_FINDING_HOOKS;
 use super::HOST_HOOKS;
 use super::HostLayout;
-use super::INSTANCE_LOCK;
 use super::LayoutScope;
 #[cfg(unix)]
 use super::NoHookFolder;
@@ -33,6 +32,7 @@ use super::remove_below;
 use super::remove_home_entry;
 #[cfg(unix)]
 use super::remove_home_entry_in;
+use super::{INSTANCE_LOCK, instance_held};
 #[cfg(unix)]
 use kernel_sandbox::toolchains::tmp_path;
 
@@ -929,13 +929,17 @@ fn the_host_finding_seed_resolves_a_real_program() {
 fn a_second_instance_lock_on_one_state_root_is_refused() {
     let folders = fixture();
     let layout = layout_at(&folders.root.join("base"));
+    assert!(!instance_held(layout.state_root()));
+    assert!(!layout.state_root().exists(), "asking makes nothing");
     let held = layout.lock_instance().expect("the first lock is taken");
     assert!(layout.state_root().is_dir());
     assert!(layout.state_root().join(INSTANCE_LOCK).is_file());
 
     assert_eq!(layout.lock_instance().err(), Some("host_already_running"));
+    assert!(instance_held(layout.state_root()));
 
     drop(held);
+    assert!(!instance_held(layout.state_root()));
 }
 
 /// The instance lock is taken again once its holder drops, and its file stays on disk.

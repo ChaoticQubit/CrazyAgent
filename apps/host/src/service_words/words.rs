@@ -1,9 +1,14 @@
+use std::time::{Duration, Instant};
+
 use kernel_processes::service::{Service, ServiceError, Status};
 
 use super::control::{Control, Engine};
 
 const REPLACE: &str = "crazyagent service install --replace";
 const ASKS_MAX: usize = 50;
+/// How often it is asked whether an engine has let go, or has begun to serve, and for how long.
+const SERVES_MAX: usize = 300;
+const SERVES_WAIT: Duration = Duration::from_secs(30);
 
 /// What the service manager and the engine say before a word changes anything.
 struct Now {
@@ -64,6 +69,41 @@ fn settled(service: &Service, control: &dyn Control, runs: bool) -> Result<bool,
     Ok(false)
 }
 
+/// Waits until no engine holds the data folder. An engine closes its endpoint before it has
+/// ended its work, and one started until then would end at once.
+///
+/// # Errors
+///
+/// That it is still held after the bound, with what was not done for it.
+fn let_go(service: &Service, control: &dyn Control, undone: &str) -> Result<(), ServiceError> {
+    for _ in 0..SERVES_MAX {
+        if !control.held(service) {
+            return Ok(());
+        }
+        control.pause();
+    }
+    Err(ServiceError(format!(
+        "An engine that was asked to end still holds the data folder, so {undone}. Try again \
+         when it has ended. Look again: crazyagent service status"
+    )))
+}
+
+/// Waits until the service's own engine answers. Output: whether it does before the bound.
+fn serves(service: &Service, control: &dyn Control) -> Result<bool, ServiceError> {
+    let asked = Instant::now();
+    for _ in 0..SERVES_MAX {
+        let now = Now::read(service, control)?;
+        if now.status.running && now.engine.is_some() && now.others().is_none() {
+            return Ok(true);
+        }
+        if asked.elapsed() >= SERVES_WAIT {
+            break;
+        }
+        control.pause();
+    }
+    Ok(false)
+}
+
 /// Runs one word over this app's service and says only what came of it. Inputs: the word,
 /// whether the owner said to replace what is there, the service and its control. Output: what
 /// to say, or why it was refused or failed.
@@ -101,17 +141,21 @@ fn start(service: &Service, control: &dyn Control) -> Result<String, ServiceErro
             process(engine)
         ));
     }
-    if now.status.running {
-        return Ok("The background service is already running.".to_owned());
+    if !now.status.running {
+        let_go(service, control, "the service was not started")?;
+        control.start(service)?;
     }
-    control.start(service)?;
-    if settled(service, control, true)? {
-        return Ok(format!("Started {}.", service.name));
+    if !serves(service, control)? {
+        return Err(ServiceError(format!(
+            "{} was asked to run and its engine doesn't answer yet. Look again: crazyagent \
+             service status",
+            service.name
+        )));
     }
-    Err(ServiceError(format!(
-        "{} was asked to run and doesn't run yet. Look again: crazyagent service status",
-        service.name
-    )))
+    Ok(match now.status.running {
+        true => "The background service is already running.".to_owned(),
+        false => format!("Started {}.", service.name),
+    })
 }
 
 fn stop(service: &Service, control: &dyn Control) -> Result<String, ServiceError> {
@@ -127,6 +171,7 @@ fn stop(service: &Service, control: &dyn Control) -> Result<String, ServiceError
     }
     if let Some(engine) = now.others() {
         control.end(service, engine)?;
+        let_go(service, control, "it has not stopped yet")?;
         return Ok(format!(
             "Stopped the engine the app started ({}).{}",
             process(engine),
@@ -134,6 +179,7 @@ fn stop(service: &Service, control: &dyn Control) -> Result<String, ServiceError
         ));
     }
     if now.status.running {
+        let_go(service, control, "it has not stopped yet")?;
         let name = &service.name;
         return Ok(format!(
             "Stopped {name}.{} It runs again at the next login.",
@@ -179,7 +225,7 @@ fn install(
 ) -> Result<String, ServiceError> {
     let now = Now::read(service, control)?;
     let (name, program) = (&service.name, service.executable.display());
-    if now.status.running && now.others().is_none() && service.current() {
+    if now.status.running && now.engine.is_some() && now.others().is_none() && service.current() {
         return Ok(format!(
             "{name} is already installed and running; it runs {program}."
         ));
@@ -187,20 +233,24 @@ fn install(
     if !replace && let Some(refused) = refusal(service, &now) {
         return Err(ServiceError(refused));
     }
+    service.installable()?;
     if let Some(engine) = now.others() {
         control.end(service, engine)?;
     }
+    if !now.status.running {
+        let_go(service, control, "nothing was installed")?;
+    }
     control.install(service)?;
     let file = service.definition.display();
-    if settled(service, control, true)? {
+    if serves(service, control)? {
         return Ok(format!(
             "Installed {name} ({file}); it runs now, with {program}.{}",
             now.ended()
         ));
     }
     Err(ServiceError(format!(
-        "Installed {name} ({file}), but {program} doesn't run yet. Look again: crazyagent \
-         service status"
+        "Installed {name} ({file}), but the engine {program} doesn't answer yet. Look again: \
+         crazyagent service status"
     )))
 }
 

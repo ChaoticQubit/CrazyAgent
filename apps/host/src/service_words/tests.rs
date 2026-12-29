@@ -17,6 +17,10 @@ struct Played {
     engine: RefCell<Option<Engine>>,
     /// The manager takes each request and nothing comes of it.
     idle: bool,
+    /// How many more looks an engine that no longer answers holds the data folder for.
+    leaving: Cell<usize>,
+    /// The program ends as soon as the manager has started it.
+    dies: bool,
 }
 
 const SERVICE_PID: u32 = 41;
@@ -49,6 +53,12 @@ impl Played {
 
     fn serves(&self, runs: bool) {
         if self.idle {
+            return;
+        }
+        if runs && self.dies {
+            return self.running.set(true);
+        }
+        if runs && self.leaving.get() > 0 {
             return;
         }
         if runs && self.engine.borrow().is_none() {
@@ -109,6 +119,12 @@ impl Control for Played {
 
     fn engine(&self, _: &Service) -> Option<Engine> {
         self.engine.borrow().clone()
+    }
+
+    fn held(&self, _: &Service) -> bool {
+        let left = self.leaving.get();
+        self.leaving.set(left.saturating_sub(1));
+        left > 0 || self.engine.borrow().is_some()
     }
 
     fn end(&self, service: &Service, engine: &Engine) -> Result<(), ServiceError> {
@@ -259,6 +275,77 @@ fn install_beside_the_apps_engine_names_a_way_that_works() {
     let said = act("install", true, &service, &played).unwrap();
     says(&said, &["Installed", "it runs now"]);
     assert_eq!(played.did(), ["end", "install"]);
+}
+
+#[test]
+fn the_service_starts_only_once_the_engine_before_it_has_let_go() {
+    for word in ["install", "stop"] {
+        let (_folder, service) = service();
+        installed(&service);
+        let played = Played::beside_the_app(0);
+        played.leaving.set(40);
+        let said = act(word, true, &service, &played).unwrap();
+        assert_eq!(played.leaving.get(), 0, "{word} waits: {said}");
+        if word == "install" {
+            says(&said, &["it runs now"]);
+        }
+    }
+    let (_folder, service) = service();
+    installed(&service);
+    let played = Played::default();
+    played.leaving.set(40);
+    let said = act("start", false, &service, &played).unwrap();
+    says(&said, &["Started"]);
+    assert_eq!(played.did(), ["start"]);
+}
+
+#[test]
+fn an_engine_that_never_lets_go_is_told_and_nothing_starts_beside_it() {
+    for (word, wrong) in [
+        ("start", "Started"),
+        ("stop", "Stopped"),
+        ("install", "Installed"),
+    ] {
+        let (_folder, service) = service();
+        installed(&service);
+        let played = match word {
+            "start" => Played::default(),
+            _ => Played::beside_the_app(0),
+        };
+        played.leaving.set(usize::MAX);
+        let said = act(word, true, &service, &played).unwrap_err();
+        says(&said, &["still holds the data folder"]);
+        assert!(!said.contains(wrong), "{word}: {said}");
+        let did = played.did();
+        assert!(!did.contains(&"start") && !did.contains(&"install"));
+    }
+}
+
+#[test]
+fn a_program_the_manager_started_that_serves_nothing_is_not_said_to_run() {
+    for (word, wrong) in [("start", "Started"), ("install", "it runs now")] {
+        let (_folder, service) = service();
+        installed(&service);
+        let played = Played {
+            dies: true,
+            ..Played::default()
+        };
+        let said = act(word, false, &service, &played).unwrap_err();
+        assert!(!said.contains(wrong), "{word}: {said}");
+        says(&said, &["doesn't answer yet"]);
+        let again = act("start", false, &service, &played).unwrap_err();
+        says(&again, &["doesn't answer yet"]);
+    }
+}
+
+#[test]
+fn an_install_that_cannot_happen_leaves_the_apps_engine_running() {
+    let (_folder, service) = service();
+    std::fs::remove_file(&service.executable).unwrap();
+    let played = Played::beside_the_app(1);
+    let said = act("install", true, &service, &played).unwrap_err();
+    says(&said, &["the engine executable is missing"]);
+    assert!(played.did().is_empty(), "{:?}", played.did());
 }
 
 #[test]

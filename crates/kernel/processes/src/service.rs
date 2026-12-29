@@ -852,11 +852,13 @@ WantedBy=default.target\n",
         Ok(())
     }
 
-    /// Writes the definition and registers it, replacing an earlier install of the same
-    /// name, so the engine starts now and at every login. A failed registration leaves no
-    /// definition behind ([`Self::unregistered_after`]). Input: the engine's checks.
-    /// Output: an error naming the failing step.
-    pub fn install(&self, hooks: &Hooks) -> Result<(), ServiceError> {
+    /// Whether this service's engine can be installed at all, before anything that runs is
+    /// ended for it. Nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// What is wrong with the engine's place, its file or this service's paths.
+    pub fn installable(&self) -> Result<(), ServiceError> {
         if transient(&self.executable) {
             return Err(transient_refused(&self.executable));
         }
@@ -866,7 +868,15 @@ WantedBy=default.target\n",
                 self.executable.display()
             )));
         }
-        self.checked()?;
+        self.checked()
+    }
+
+    /// Writes the definition and registers it, replacing an earlier install of the same
+    /// name, so the engine starts now and at every login. A failed registration leaves no
+    /// definition behind ([`Self::unregistered_after`]). Input: the engine's checks.
+    /// Output: an error naming the failing step.
+    pub fn install(&self, hooks: &Hooks) -> Result<(), ServiceError> {
+        self.installable()?;
         persisted(&self.executable)?;
         (hooks.prepare_root)(&self.root)?;
         let text = self.definition_text()?;

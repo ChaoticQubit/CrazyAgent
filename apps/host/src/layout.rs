@@ -100,6 +100,9 @@ const PREFIX_LOCK: &str = "harnesses.lock";
 /// life of its process, so a second host on that state root refuses to start.
 const INSTANCE_LOCK: &str = "host.lock";
 
+/// The refusal of the instance lock while another host holds it.
+const ALREADY_HELD: &str = "host_already_running";
+
 /// The `O_NOFOLLOW` flag in the form `OpenOptionsExt::custom_flags` takes, checked to fit
 /// when the host is built.
 #[cfg(unix)]
@@ -294,29 +297,15 @@ impl HostLayout {
             return Err("layout_folder_unsafe");
         }
         let path = self.state_root.join(INSTANCE_LOCK);
-        #[cfg(unix)]
-        {
-            hold(&path)
-        }
-        #[cfg(windows)]
-        {
-            use crazyagent_win_sandbox::private;
-            let file = match private::file(&path, true) {
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    private::file(&path, false)
-                }
-                opened => opened,
-            }
-            .map_err(|_| "host_lock_failed")?;
-            match private::lock(&file) {
-                Ok(()) => Ok(InstanceLock { file }),
-                Err(error) if error.raw_os_error() == Some(LOCK_VIOLATION) => {
-                    Err("host_already_running")
-                }
-                Err(_) => Err("host_lock_failed"),
-            }
-        }
+        hold(&path)
     }
+}
+
+/// Whether a host holds the instance lock of a state root. Nothing is made there, and the lock
+/// is left free when it was. Input: the state root. Output: the answer.
+pub(crate) fn instance_held(state_root: &Path) -> bool {
+    let path = state_root.join(INSTANCE_LOCK);
+    fs::symlink_metadata(&path).is_ok() && hold(&path).is_err_and(|refusal| refusal == ALREADY_HELD)
 }
 
 /// A builder of folders only this user can open.
@@ -336,7 +325,24 @@ fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
     let file = lock_file(path).ok_or("host_lock_failed")?;
     match flock(&file, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(InstanceLock { file }),
-        Err(rustix::io::Errno::WOULDBLOCK) => Err("host_already_running"),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err(ALREADY_HELD),
+        Err(_) => Err("host_lock_failed"),
+    }
+}
+
+/// Holds the lock file at a path for this process. Output: the hold,
+/// `host_already_running` or `host_lock_failed`.
+#[cfg(windows)]
+fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
+    use crazyagent_win_sandbox::private;
+    let file = match private::file(path, true) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => private::file(path, false),
+        opened => opened,
+    }
+    .map_err(|_| "host_lock_failed")?;
+    match private::lock(&file) {
+        Ok(()) => Ok(InstanceLock { file }),
+        Err(error) if error.raw_os_error() == Some(LOCK_VIOLATION) => Err(ALREADY_HELD),
         Err(_) => Err("host_lock_failed"),
     }
 }
