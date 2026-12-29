@@ -443,10 +443,16 @@ fn a_reloaded_window_gives_its_sessions_back_and_its_first_pages_are_taken() {
         let session = stub.session();
         render(&session).await;
         session.release("usage", 0).await;
-        assert!(!session.admit("usage", 0).await, "a closed page is turned away");
+        assert!(
+            !session.admit("usage", 0).await,
+            "a closed page is turned away"
+        );
         render(&session).await;
         let left = session.forget_pages();
-        assert!(session.admit("usage", 0).await, "a new window starts at page 0");
+        assert!(
+            session.admit("usage", 0).await,
+            "a new window starts at page 0"
+        );
         session.end_all(left).await;
         assert_eq!((stub.count("open"), stub.count("close")), (2, 2));
     });
