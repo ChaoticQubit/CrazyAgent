@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { GOAL } from "../../../plugins/t3/guide-ui/src/demo.ts";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const OFFER = { page: "offer" };
 const DEMO = { id: "crazyagent-demo-1", name: "CrazyAgent demo", repository_count: 0 };
-const GOAL = "This is the CrazyAgent demo: a small web page for a bakery (index.html, style.css, app.js, test/app.test.js). Add a dark mode switch to the page: a button in the header that switches between light and dark colors and remembers the choice. Add a test for it beside test/app.test.js and keep every test passing with node --test. Use plain HTML, CSS and JavaScript only: add no dependencies, no package files and no downloads. Ask me which theme the page starts in; until I answer, it starts light.";
 const agentIn = (state) => ({ id: "a1", project: DEMO.id, harness: "codex", task: GOAL, state, branch: "b", base: "c", target: "main", terminal: true, started_ms: "1", session: false });
 const pool = { id: "pool-1", name: "Main", members: ["1"], projects: [], strategy: null, fallback_allowed: false };
 const account = { id: "1", provider: "chatgpt", label: "Main", limited: false, signed_in: true, five_hour: null, weekly: null };

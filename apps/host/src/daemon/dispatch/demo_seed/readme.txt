@@ -1,5 +1,9 @@
-# Sunny Side Bakery
+# Windowsill
 
-A small web page for the CrazyAgent demo. Open `index.html` in a browser.
+The project CrazyAgent makes for its demo: one web page that says which plant on the
+windowsill needs water next.
 
-Run the tests with `node --test`. The page needs nothing installed.
+- See it: open `index.html` in a browser.
+- Test it: run `node --test` in this folder.
+
+There is nothing to install.

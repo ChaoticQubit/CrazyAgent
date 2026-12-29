@@ -16,10 +16,10 @@ import { assignPool } from "../../project-ui/src/pool.ts";
 export const NAME = "CrazyAgent demo";
 
 /** The goal the demo's one agent is started with. */
-export const GOAL = "This is the CrazyAgent demo: a small web page for a bakery (index.html, style.css, app.js, test/app.test.js). Add a dark mode switch to the page: a button in the header that switches between light and dark colors and remembers the choice. Add a test for it beside test/app.test.js and keep every test passing with node --test. Use plain HTML, CSS and JavaScript only: add no dependencies, no package files and no downloads. Ask me which theme the page starts in; until I answer, it starts light.";
+export const GOAL = "You are in the project CrazyAgent made for its demo, a web page that says which plant on a windowsill needs water next. It has index.html, style.css, app.js and test/app.test.js. Give the page a second, dark set of colors and a button in its header that changes between the two. The page keeps the choice for the next visit. Write a test for it in the test folder and make sure node --test still passes. Stay with plain HTML, CSS and JavaScript, and install or download nothing. Ask me whether the page should open light or dark the first time, and build it to open light while you wait for my answer.";
 
 const SETUP = {
-  about: "A small web page for a bakery, made by the CrazyAgent demo.",
+  about: "A web page that says which plant on a windowsill needs water next, made for the CrazyAgent demo.",
   tech_stack: ["HTML", "CSS", "JavaScript"],
   platforms: ["website" as const],
   research: [],
