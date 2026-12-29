@@ -15,6 +15,7 @@ import { openArea, shownGroups } from "./settings.js";
 import { TERMINAL_AREA } from "./terminal-settings.js";
 import { THEME_AREA } from "./theme.js";
 import { view } from "./view.js";
+import { tagPressed } from "./tag.js";
 import { TERMINAL_PLUGINS } from "./terminals.js";
 
 export const LAST_PROJECT_KEY = "crazyagent.last-project";
@@ -319,6 +320,7 @@ export function createFrame(env) {
           return true;
         }
         if (copyPressed(place.plugin, id, pressed, doc, entry.note)) return true;
+        if (tagPressed(place.plugin, id, pressed, env.terminals, route, entry.note)) return true;
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         if (env.terminals?.run(place.plugin, id, {
           ask: (plan) => ask.open(plan, entry.plugin),

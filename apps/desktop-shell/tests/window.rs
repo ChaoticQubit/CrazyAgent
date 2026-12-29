@@ -383,6 +383,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "context-menu.js"
             || name == "ask.js"
             || name == "terminals.js"
+            || name == "tag.js"
         {
             &[]
         } else if name == "answers.js" {
@@ -403,6 +404,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./route.js",
                 "./sections.js",
                 "./settings.js",
+                "./tag.js",
                 "./terminal-settings.js",
                 "./theme.js",
                 "./terminals.js",
