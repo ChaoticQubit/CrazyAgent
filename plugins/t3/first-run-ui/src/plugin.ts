@@ -8,6 +8,8 @@ import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.
 import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { addAct, adding, addPage } from "../../models-ui/src/add.ts";
+import { forgetWait, waitsOnSignIn } from "../../models-ui/src/sign_in.ts";
+import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
 import { harnessStep, installHarnesses } from "./harness_step.ts";
 import { firstAccounts, firstRun } from "./steps.ts";
 import type { StepId } from "./steps.ts";
@@ -65,6 +67,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => step.id === at);
   if (current === undefined) return reply(stack(), KINDS);
+  forgetWait();
   const body: Tree[] = current.id === "tools"
     ? [await toolSection(host)]
     : current.id === "harnesses"
@@ -83,7 +86,7 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
       ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
       button("Skip for now", `skip:${current.id}`),
     ),
-  ), KINDS);
+  ), waitsOnSignIn() ? [...KINDS, TICK] : KINDS);
 }
 
 /** Skips a step or queues an install; "check" changes nothing and the redraw reads again.

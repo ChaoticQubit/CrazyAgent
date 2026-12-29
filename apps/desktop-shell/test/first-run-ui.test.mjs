@@ -149,3 +149,24 @@ test("the accounts step adds a subscription and signs it in on the same page", a
   await plugin.act("skip:accounts");
   assert.ok(plugin.calls.some(([name]) => name === "model.remove"), "a skipped unsigned account is removed");
 });
+
+test("a sign-in waiting on the accounts step is redrawn by itself", async () => {
+  const methods = [{ method: "subscription", label: "Sign in with Claude", url: "hidden", url_preset: null, key: "hidden", model: "hidden" }];
+  const { plugin } = await open({
+    rows: [harness("claude-code", "Claude Code", "/bin/claude")],
+    tools: [tool("uv", "/bin/uv"), tool("node", "/bin/node"), tool("git", "/bin/git")],
+    skipped: ["tools", "harnesses"],
+    fixtures: {
+      "model.catalog": ok({ providers: [{ provider: "claude", name: "Claude", methods }] }),
+      "model.add": ok("1"),
+      "harness.sign_in": ok({ state: "starting", url: "", code: "", wants_code: false, error: "" }),
+      "harness.sign_in_status": ok({ state: "waiting", url: "https://claude.com/x", code: "", wants_code: false, error: "" }),
+    },
+  });
+  const reply = async () => (await plugin.renderBoth(PAGE)).desktop;
+  for (const id of ["add-open", "add-pick:claude", "signin-start"]) {
+    assert.ok(actions((await reply()).page).includes(id), id);
+    await plugin.act(id, { "account-name": "Mine" });
+  }
+  assert.ok((await reply()).kinds.includes("clock.Tick"));
+});

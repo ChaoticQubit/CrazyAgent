@@ -10,6 +10,9 @@ use sdk::{LIST_ITEMS_MAX, Refusal};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, SEQ, failed, now_ms, rejected};
+use in_the_way::Tracked;
+
+mod in_the_way;
 
 /// The most bytes of the first task line a commit message quotes.
 const SUBJECT_BYTES_MAX: usize = 72;
@@ -40,6 +43,15 @@ pub(super) fn subject(task: &str) -> String {
 }
 
 impl AgentCaps {
+    /// Keeps every agent as it is while the caller holds the answer, so project folders can
+    /// move. Output: the hold, or none while an agent's work is neither accepted nor
+    /// discarded.
+    pub(crate) fn all_closed(&self) -> Option<impl Sized + '_> {
+        let held = self.held();
+        let busy = held.records.all().any(|record| open(record).is_ok());
+        (!busy).then_some(held)
+    }
+
     /// Commits everything in a working copy over `parent` without moving any branch.
     /// Inputs: the git, the copy, the parent and the message. Output: the commit and its tree.
     fn snapshot(
@@ -136,8 +148,9 @@ impl AgentCaps {
     }
 
     /// Moves the project's files and then its branch from `old` to `new`, keeping the
-    /// owner's uncommitted files and refusing when the change would overwrite one. A branch
-    /// that will not move puts the files back.
+    /// owner's uncommitted files and refusing, before any file is written, when the change
+    /// would overwrite one, ignored files included. A branch that will not move puts the
+    /// files back.
     fn land(
         git: &Git<'_>,
         branch: &str,
@@ -152,6 +165,7 @@ impl AgentCaps {
         git.run(&Verb::Refresh {
             lease: lease.clone(),
         })?;
+        in_the_way::clear(git, git.root, old, new, Tracked::OwnersIndex)?;
         let switch = |from: &str, to: &str| Verb::SwitchFiles {
             lease: Some(lease.clone()),
             from: from.to_owned(),
@@ -277,7 +291,7 @@ impl AgentCaps {
         if unchanged {
             return Err(rejected("agents_nothing_to_accept"));
         }
-        let landing = Self::landing_of(held, &record.project);
+        let landing = Self::landing_of(held, &record.project)?;
         let chosen = landing.branch.is_some();
         let target = landing.branch.unwrap_or_else(|| record.target.clone());
         let old = Self::tip(&git, &target, chosen).map_err(failed)?;
@@ -409,8 +423,11 @@ impl AgentCaps {
         git.worktrees_folder().map_err(failed)?;
         self.checkout(&record, &Self::worktree(&record))
             .map_err(failed)?;
+        let lease = Self::lease(&record);
+        in_the_way::clear(&git, &lease.path, &record.base, &kept, Tracked::FromTree)
+            .map_err(failed)?;
         git.output(&Verb::SwitchFiles {
-            lease: Some(Self::lease(&record)),
+            lease: Some(lease),
             from: record.base.clone(),
             to: kept.clone(),
         })
@@ -435,7 +452,7 @@ impl AgentCaps {
             return Err(rejected("agents_still_running"));
         }
         let git = self.git(&record.root);
-        let branch = Self::landing_of(held, &record.project)
+        let branch = Self::landing_of(held, &record.project)?
             .branch
             .unwrap_or_else(|| record.target.clone());
         let target = git.id(&Verb::BranchCommit { branch }).map_err(failed)?;
@@ -451,8 +468,10 @@ impl AgentCaps {
             "agents_update_conflict",
         )
         .map_err(failed)?;
+        let lease = Self::lease(&record);
+        in_the_way::clear(&git, &lease.path, &tree, &merged, Tracked::FromTree).map_err(failed)?;
         git.output(&Verb::SwitchFiles {
-            lease: Some(Self::lease(&record)),
+            lease: Some(lease),
             from: tree,
             to: merged,
         })
@@ -517,3 +536,7 @@ pub(super) fn remove_real_folder(folder: &Path) -> Result<(), &'static str> {
     }
     fs::remove_dir_all(folder).map_err(|_| "agents_copy_remove_failed")
 }
+
+#[cfg(test)]
+#[path = "land/in_the_way_tests.rs"]
+mod in_the_way_tests;

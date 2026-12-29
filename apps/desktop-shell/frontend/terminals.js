@@ -6,6 +6,10 @@ const NAME = /^[^\u0000-\u001f\u007f:]{1,128}$/u;
 const REFUSED = Object.freeze({
   agents_already_running: "This agent is running. Stop it to open a terminal.",
   agents_already_closed: "This agent is closed, so it has no terminal.",
+  agents_project_no_pool: "This project has no account pool. Make one under Settings, Pools, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
   terminal_limit: "Too many terminals are open. Close one first.",
   terminal_unserved: "Terminals are not available on this system yet.",
   native_terminal_unsupported: "Terminals are not drawn on this system yet.",
