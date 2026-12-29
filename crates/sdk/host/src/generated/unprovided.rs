@@ -527,6 +527,10 @@ impl git_publish::Provide for Unprovided {
     ) -> Result<bool, Refusal> {
         Err(unprovided())
     }
+
+    fn drop(&self, _caller: &'static str, _commit: alloc::string::String) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl git_remote::Provide for Unprovided {

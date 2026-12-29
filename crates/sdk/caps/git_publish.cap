@@ -29,3 +29,8 @@ capability git_publish.attach(project: text, owner: text, name: text, branch: te
   needs: git_publish.write
   access: write
   words: "Point a published project's git at its GitHub repository"
+capability git_publish.drop(commit: text) -> unit
+  tier: kernel
+  needs: git_publish.write
+  access: write
+  words: "Delete the copy of a commit kept for a publish you gave up"

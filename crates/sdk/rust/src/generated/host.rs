@@ -657,6 +657,9 @@ pub trait Host {
         commit: alloc::string::String,
     ) -> Result<bool, Refusal>;
 
+    /// Calls git_publish.drop (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_drop(&self, commit: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls git_remote.clone (git_remote.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_clone(
         &self,

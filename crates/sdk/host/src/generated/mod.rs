@@ -4470,6 +4470,22 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls git_publish.drop (git_publish.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn git_publish_drop(&self, commit: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.call(
+            &git_publish::DROP,
+            commit,
+            |commit| git_publish::check_drop_input(commit),
+            |commit| {
+                self.providers
+                    .git_publish
+                    .drop(self.caller.plugin(), commit)
+            },
+            git_publish::check_drop_output,
+        )
+    }
+
     /// Calls git_remote.clone (git_remote.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn git_remote_clone(

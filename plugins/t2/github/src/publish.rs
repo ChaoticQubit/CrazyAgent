@@ -28,6 +28,10 @@ pub(crate) use self::run::run;
 
 /// The projects with a publish waiting or running.
 const QUEUE_KEY: &str = "publishing";
+/// The commits of publishes that were given up, whose copies the host still keeps.
+const DROPS_KEY: &str = "publish.drops";
+/// The job that has those copies removed.
+const DROP_JOB: &str = "publish.drop";
 const QUEUED_MAX: usize = 32;
 const PROJECT_ID_BYTES_MAX: usize = 128;
 /// The bytes each stored list of paths may take, so the three fit one storage value.
@@ -81,6 +85,8 @@ pub(crate) trait Publisher: Kernel {
         branch: &str,
         commit: &str,
     ) -> Result<bool, Refusal>;
+    /// Removes the copy of a commit kept for its push.
+    fn drop_kept(&mut self, commit: &str) -> Result<(), Refusal>;
 }
 
 /// The files a publish adds when the project has none of its own.
@@ -166,6 +172,10 @@ impl Publisher for Live<'_> {
             branch.into(),
             commit.into(),
         )
+    }
+
+    fn drop_kept(&mut self, commit: &str) -> Result<(), Refusal> {
+        self.0.git_publish_drop(commit.into())
     }
 }
 
@@ -797,8 +807,9 @@ pub(crate) fn go_on(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refusa
     due(kernel, project, row)
 }
 
-/// Forgets a publish that is not done. Nothing on GitHub or in the project changes; a
-/// repository it made, or may have made, is named, with whether it is empty. Inputs: the kernel
+/// Forgets a publish that is not done and queues the removal of the copy of its commit. Nothing
+/// on GitHub or in the project changes; a repository it made, or may have made, is named, with
+/// whether it is empty. Inputs: the kernel
 /// and the project. Output: nothing.
 ///
 /// # Errors
@@ -816,6 +827,9 @@ pub(crate) fn discard(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refu
         Step::Creating => (row.full_name(), "github_publish_left_maybe"),
         _ => (String::new(), ""),
     };
+    if !row.commit.is_empty() && queue(kernel, DROPS_KEY)?.len() < QUEUED_MAX {
+        queued(kernel, DROPS_KEY, &row.commit)?;
+    }
     kernel.remove(&lines_key(project))?;
     kernel.remove(&paths_key(project))?;
     Row {
@@ -836,9 +850,16 @@ pub(crate) fn owns(id: &str) -> bool {
 
 /// Starts the publish step that is due, recording first that its request goes out. One thread
 /// takes and runs, so a step still marked running here has no run behind it: its host stopped,
-/// and the publish waits as stopped, to be gone on with. Inputs: the kernel and the clock.
+/// and the publish waits as stopped, to be gone on with. The copies of commits given up go
+/// first, before a new publish can keep the same commit again. Inputs: the kernel and the clock.
 /// Output: the job, none while nothing waits.
 pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>, Refusal> {
+    if !queue(kernel, DROPS_KEY)?.is_empty() {
+        return Ok(Some(Work {
+            job: DROP_JOB.into(),
+            project: None,
+        }));
+    }
     for project in queue(kernel, QUEUE_KEY)? {
         let mut row = match Row::load(kernel, &project)? {
             Some(row) if row.phase == Phase::Queued => row,
@@ -894,6 +915,12 @@ fn current(
 /// Records how a step ended and queues the next. A job that was replaced changes nothing.
 /// Inputs: the kernel and the ended job. Output: nothing, or the refusal.
 pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusal> {
+    if ended.job == DROP_JOB {
+        for commit in texts(&json::read(&ended.output)?, "dropped") {
+            unqueued(kernel, DROPS_KEY, &commit)?;
+        }
+        return Ok(());
+    }
     let Some((project, mut row)) = current(kernel, &ended.job, ended.project.as_deref())? else {
         return Ok(());
     };

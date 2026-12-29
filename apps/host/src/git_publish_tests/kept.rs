@@ -242,3 +242,24 @@ fn a_host_that_is_stopping_starts_no_change_of_the_config() {
     assert_eq!(done, Err("github_publish_stopped".into()));
     assert_eq!(case.config(), config);
 }
+
+#[test]
+fn a_kept_commit_is_dropped_alone_and_only_by_its_whole_id() {
+    let case = Case::repository();
+    case.write("app.txt", "one\n");
+    let first = case.commit(&[]).expect("committed");
+    case.write(".gitignore", "*.log\n");
+    let second = case.commit(&[".gitignore"]).expect("committed");
+    let drop = |commit: &str| {
+        case.with(|publish| publish.drop(CALLER, commit.into()))
+            .map_err(code)
+    };
+    for other in ["", "..", "HEAD", &first[..39]] {
+        assert_eq!(drop(other), Err("github_publish_failed".into()));
+    }
+    assert!(case.kept(&first).exists());
+    assert_eq!(drop(&first), Ok(()));
+    assert_eq!(drop(&first), Ok(()));
+    assert!(!case.kept(&first).exists());
+    assert!(case.kept(&second).exists());
+}

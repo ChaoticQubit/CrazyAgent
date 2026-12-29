@@ -64,6 +64,8 @@ pub(crate) struct Fake {
     pub(crate) committed: Vec<(Vec<String>, Option<String>, u32)>,
     pub(crate) workflows: bool,
     pub(crate) attached: Vec<String>,
+    /// The commits whose copies were removed.
+    pub(crate) dropped: Vec<String>,
     pub(crate) origin: bool,
     /// The memberships GitHub lists, page by page.
     pub(crate) orgs: Vec<Vec<Json>>,
@@ -284,6 +286,7 @@ impl Fake {
             committed: Vec::new(),
             workflows: false,
             attached: Vec::new(),
+            dropped: Vec::new(),
             origin: true,
             orgs: Vec::new(),
             settings: Settings::new(),
@@ -596,5 +599,10 @@ impl Publisher for Fake {
         self.attached
             .push(format!("{project} {owner}/{name} {branch} {commit}"));
         Ok(self.origin)
+    }
+
+    fn drop_kept(&mut self, commit: &str) -> Result<(), Refusal> {
+        self.dropped.push(commit.into());
+        Ok(())
     }
 }

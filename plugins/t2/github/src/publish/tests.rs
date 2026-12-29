@@ -698,6 +698,25 @@ fn a_repository_is_called_empty_only_while_no_push_can_have_reached_it() {
 }
 
 #[test]
+fn a_publish_given_up_has_the_copy_of_its_commit_removed_before_another_one_runs() {
+    let mut fake = Fake::new().started();
+    discard(&mut fake, PROJECT).unwrap();
+    assert!(!fake.step(), "nothing was kept");
+
+    let mut fake = Fake::new().started();
+    fake.push_refusals.push("github_push_failed");
+    fake.approved();
+    discard(&mut fake, PROJECT).unwrap();
+    start(&mut fake, PROJECT, plan()).unwrap();
+    assert!(fake.dropped.is_empty());
+    assert!(fake.step());
+    assert_eq!(fake.dropped, [COMMIT]);
+    assert_eq!(fake.shown().step, Step::Lines);
+    assert_eq!(fake.drain(), (Step::Lines, None));
+    assert_eq!(fake.dropped, [COMMIT], "once");
+}
+
+#[test]
 fn a_kept_origin_is_told_and_a_late_job_changes_nothing() {
     let mut fake = Fake::new().started();
     fake.origin = false;

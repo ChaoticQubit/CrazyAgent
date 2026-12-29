@@ -193,6 +193,7 @@ export const CAPABILITIES: readonly Capability[] = [
   git_publish.PREPARE,
   git_publish.COMMIT,
   git_publish.ATTACH,
+  git_publish.DROP,
   git_remote.CLONE,
   git_remote.PUSH,
   git_remote.KEEP_CLI_TOKEN,

@@ -10,7 +10,10 @@ use sdk::generated::git_publish::Approved;
 use sdk::generated::github::{Ended, Step, Work};
 use sdk::json::Json;
 
-use super::{Files, NOT_KEPT, Publisher, Row, SECRET_FOUND, current, lines_of, short, signed_in};
+use super::{
+    DROP_JOB, DROPS_KEY, Files, NOT_KEPT, Publisher, Row, SECRET_FOUND, current, lines_of, queue,
+    short, signed_in,
+};
 use crate::account::{Account, number};
 use crate::create::{self, Made, Unmade, Wanted};
 use crate::ignore;
@@ -30,6 +33,9 @@ fn stopped(code: impl Into<String>) -> (String, Json) {
 /// Runs a taken step. It writes nothing to the plugin's storage. Inputs: the kernel and the
 /// job. Output: what the step learned, never a secret.
 pub(crate) fn run(kernel: &mut dyn Publisher, work: Work) -> Result<Ended, Refusal> {
+    if work.job == DROP_JOB {
+        return dropped(kernel, work);
+    }
     let learned = match current(kernel, &work.job, work.project.as_deref())? {
         None => Err(stopped(STALE)),
         Some((project, row)) => match signed_in(kernel) {
@@ -50,6 +56,26 @@ pub(crate) fn run(kernel: &mut dyn Publisher, work: Work) -> Result<Ended, Refus
             true => Vec::new(),
             false => output.write(),
         },
+        ended_ms: 0,
+    })
+}
+
+/// Has the copies of the commits given up removed, each tried once: the host removes what is
+/// left of them by their age.
+fn dropped(kernel: &mut dyn Publisher, work: Work) -> Result<Ended, Refusal> {
+    let commits = queue(kernel, DROPS_KEY)?;
+    for commit in &commits {
+        let _ = kernel.drop_kept(commit);
+    }
+    let output = Json::object([(
+        "dropped",
+        Json::list(commits.iter().map(|id| Json::text(id))),
+    )]);
+    Ok(Ended {
+        job: work.job,
+        project: work.project,
+        code: None,
+        output: output.write(),
         ended_ms: 0,
     })
 }

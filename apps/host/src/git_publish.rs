@@ -194,6 +194,10 @@ impl git_publish::Provide for GitPublish<'_> {
     ) -> Result<bool, Refusal> {
         kept::attach(self, &project, (&owner, &name), (&branch, &commit)).map_err(refused)
     }
+
+    fn drop(&self, _: &'static str, commit: String) -> Result<(), Refusal> {
+        kept::drop(self, &commit).map_err(refused)
+    }
 }
 
 #[cfg(not(unix))]
@@ -241,6 +245,10 @@ impl git_publish::Provide for GitPublish<'_> {
         _: String,
         _: String,
     ) -> Result<bool, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn drop(&self, _: &'static str, _: String) -> Result<(), Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 }

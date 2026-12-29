@@ -1009,6 +1009,8 @@ interface git-publish {
     branch: string,
     commit: string,
   ) -> result<bool, refusal>;
+
+  drop: func(commit: string) -> result<_, refusal>;
 }
 
 interface git-remote-types {

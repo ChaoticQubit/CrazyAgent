@@ -81,6 +81,19 @@ pub(super) fn keep(work: &Work<'_>, commit: &str) -> Result<(), &'static str> {
     std::fs::rename(&store, &place).map_err(|_| FAILED)
 }
 
+/// Removes the copy of a commit kept for a push that will not come. Inputs: the provider and the
+/// commit. Output: done, also when there is none, or the refusal.
+pub(super) fn drop(publish: &GitPublish<'_>, commit: &str) -> Result<(), &'static str> {
+    if !commit_plain(commit) {
+        return Err(FAILED);
+    }
+    let (layout, _) = (publish.sandbox)().ok_or(FAILED)?;
+    match std::fs::remove_dir_all(store_of(&layout.state_root().join(PUSHES), commit)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(FAILED),
+        _ => Ok(()),
+    }
+}
+
 /// Points a pushed project at its repository: `origin`, the branch's upstream and what is
 /// known of the remote branch. An origin that names another place is left as it is, and so is
 /// an upstream the branch has. git changes a private copy of the config; the host takes git's
@@ -167,7 +180,7 @@ pub(super) fn attach(
         lock.fill(&changed)?;
         publish.reached("attaching");
         lock.put(Locked::Config.leaf())?;
-        drop(held);
+        std::mem::drop(held);
     }
     let at = ["refs", "remotes", "origin"];
     if let Some((folder, leaf)) = files::ref_below(git, &at, branch, true)?
