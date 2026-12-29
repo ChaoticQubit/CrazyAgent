@@ -240,6 +240,23 @@ fn a_draft_the_owner_left_in_the_box_is_neither_joined_nor_sent() {
 }
 
 #[test]
+fn a_turn_of_the_wheel_is_not_typing_and_an_arrow_key_is() {
+    const TURN: &str = "\x1b[<64;10;5M\x1b[<65;1;120M";
+    for (input, answer) in [(TURN, None), ("\x1b[A", Some("agents_terminal_draft"))] {
+        let real = Real::new(&KEEPS.replace("SCREEN", DRAFTED));
+        let id = real.terminal("bypass permissions on");
+        owner_types(&real, &id, input);
+        assert!(poll_until(Instant::now() + WAIT, || kept(&real, &id)
+            == input.as_bytes()));
+        let reply = real.message(&id, "stop");
+        match answer {
+            None => assert_eq!(reply["kind"], "ok", "{reply}"),
+            Some(code) => assert_eq!(reply, refused(code)),
+        }
+    }
+}
+
+#[test]
 fn what_the_owner_types_while_a_message_goes_in_arrives_after_its_enter() {
     let real = Real::new(&KEEPS.replace("SCREEN", r"\033[?2004hbypass permissions on\r\n"));
     let id = real.terminal("bypass permissions on");

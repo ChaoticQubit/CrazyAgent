@@ -355,6 +355,24 @@ fn bytes(hex: &str) -> Result<Vec<u8>, Refusal> {
         .collect()
 }
 
+/// Whether input is nothing but mouse reports of the wheel, which put no text into a program.
+/// The arrow keys a terminal sends for the wheel to a program that reads no mouse are not:
+/// they are the owner's own keys byte for byte and can bring an earlier text back.
+pub(super) fn only_wheel(input: &[u8]) -> bool {
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let report = |report: &str| {
+        let cell = report
+            .strip_prefix("64;")
+            .or_else(|| report.strip_prefix("65;"));
+        cell.and_then(|cell| cell.split_once(';'))
+            .is_some_and(|(column, line)| number(column) && number(line))
+    };
+    let reports = std::str::from_utf8(input)
+        .ok()
+        .and_then(|text| text.strip_prefix("\x1b[<")?.strip_suffix('M'));
+    reports.is_some_and(|reports| reports.split("M\x1b[<").all(report))
+}
+
 impl AgentCaps {
     /// Serves one terminal action of the owner. No plugin capability reaches it, since a
     /// terminal's bytes carry what the owner types and sees.
@@ -435,16 +453,18 @@ impl AgentCaps {
     }
 
     /// Types into a terminal. A session stops being untouched, for good, before the first
-    /// byte of the owner's reaches it. The owner's keys wait while a message goes in.
+    /// byte of the owner's reaches it, which a turn of the wheel is not. The owner's input
+    /// waits while a message goes in.
     fn type_in(&self, id: &str, data_hex: &str, by_owner: bool) -> Result<Answer, Refusal> {
         let data = bytes(data_hex)?;
         if data.is_empty() {
             return Err(rejected("terminal_input_invalid"));
         }
+        let types = by_owner && !only_wheel(&data);
         let gate = by_owner.then(|| self.inputs.of(id));
         let mut typed = gate.as_deref().map(super::input_gate::hold);
         let mut held = self.held();
-        if by_owner {
+        if types {
             Self::typed_in(&mut held, id)?;
         }
         if held.live.contains_key(id) {
@@ -452,7 +472,7 @@ impl AgentCaps {
         }
         let (owner, run) = self.opened(&held, id)?;
         self.runs.write(owner, run, &data).map_err(failed)?;
-        if let Some(typed) = typed.as_mut() {
+        if let Some(typed) = typed.as_mut().filter(|_| types) {
             typed.owner(run, Instant::now());
         }
         Ok(Answer::Done)
