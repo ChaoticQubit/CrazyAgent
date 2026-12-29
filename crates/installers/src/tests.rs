@@ -85,6 +85,26 @@ fn every_archive_target_has_a_pinned_hash_and_no_other_target_gets_a_default() {
     }
 }
 
+/// The Python tools are the reviewed packages, each with the lock that names it at that
+/// version by hash, and the kernel's own bound holds every lock.
+#[test]
+fn every_python_tool_lock_pins_its_package_by_hash() {
+    let pins: Vec<_> = TOOL_PINS
+        .iter()
+        .map(|pin| (pin.id, pin.package, pin.version, pin.python))
+        .collect();
+    assert_eq!(pins, [("graphify", "graphifyy", "0.9.9", "3.12")]);
+    for pin in TOOL_PINS {
+        let head = format!("{}=={} ", pin.package, pin.version);
+        let line = pin.lock.lines().find(|line| line.starts_with(&head));
+        assert!(line.is_some(), "{}", pin.package);
+        assert!(pin.lock.contains("--hash=sha256:"), "{}", pin.package);
+        assert_eq!(installer(pin.id).map(|_| ()), Ok(()));
+        assert_eq!(tool_pin(pin.package), Some(&pin));
+    }
+    assert_eq!(tool_pin("graphify"), None);
+}
+
 /// The pinned versions and hashes are the reviewed values, and the two CLIs install their
 /// exact npm package at npm's latest, so a pin change shows in review.
 #[test]

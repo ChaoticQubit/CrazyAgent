@@ -1,5 +1,7 @@
 #[cfg(unix)]
 use super::IGNORE_SCRIPTS;
+#[cfg(unix)]
+use super::UNPINNED;
 use super::{Ran, Recipe};
 use crate::layout;
 #[cfg(unix)]
@@ -17,10 +19,6 @@ use std::time::{Duration, Instant};
 
 /// No layout is recorded, so the executor has no state root.
 const LAYOUT_UNRECORDED: &str = "install_layout_unrecorded";
-
-/// The recipe is not the one the pins give for its installer, verb and target.
-#[cfg(unix)]
-const UNPINNED: &str = "installer_unpinned";
 
 /// An update of a package that is not in the 2.5 harness prefix.
 #[cfg(unix)]
@@ -188,11 +186,32 @@ fn run_archive(layout: &HostLayout, target: &str, recipe: &Recipe) -> Result<Ran
     super::archive::install(&setup, recipe, &from)
 }
 
+/// Installs a pinned Python tool of a target, under the setup lock. Inputs: the layout,
+/// the target triple, the recipe's package and the recipe. Output: what ran,
+/// `installer_unpinned` for a recipe that is not the pin's, or the install's code.
+#[cfg(unix)]
+fn run_tool(
+    layout: &HostLayout,
+    target: &str,
+    package: &str,
+    recipe: &Recipe,
+) -> Result<Ran, &'static str> {
+    let pin = installers::tool_pin(package).ok_or(UNPINNED)?;
+    let tool = installers::installer(pin.id)?;
+    if installers::recipe(tool, Verb::Install, target)? != *recipe {
+        return Err(UNPINNED);
+    }
+    let setup = layout.setup();
+    setup.prepare()?;
+    let _lock = PrefixLock::take(&setup.prefix_lock)?;
+    super::uv_tool::install(&setup, pin, recipe)
+}
+
 /// Runs one recipe on a target with a given layout; [`pinned`] passes the host's own.
 /// Inputs: the layout, the target triple, whether the process is translated, the recipe.
 /// Output: what ran, or the refusal.
 #[cfg(unix)]
-fn run_on(
+pub(super) fn run_on(
     layout: &HostLayout,
     target: &str,
     translated: bool,
@@ -200,6 +219,9 @@ fn run_on(
 ) -> Result<Ran, &'static str> {
     if let Recipe::UvRelease { .. } | Recipe::NodeArchive { .. } = recipe {
         return run_archive(layout, target, recipe);
+    }
+    if let Recipe::UvTool { package, .. } = recipe {
+        return run_tool(layout, target, package, recipe);
     }
     let (cli, verb) = pinned_cli(recipe, target)?;
     let setup = layout.setup();
@@ -249,7 +271,9 @@ fn package_of(cli: installers::Installer) -> &'static str {
     match cli {
         installers::Installer::ClaudeCode => CLAUDE_PACKAGE,
         installers::Installer::Codex => CODEX_PACKAGE,
-        installers::Installer::Uv | installers::Installer::Node => {
+        installers::Installer::Uv
+        | installers::Installer::Node
+        | installers::Installer::Graphify => {
             unreachable!("only the two CLIs reach an npm run")
         }
     }

@@ -3,7 +3,7 @@
 use kernel_processes::install::{InstallRecipe, TARGETS, Verb, validate};
 use std::path::{Path, PathBuf};
 
-/// An installer id outside the four this table pins.
+/// An installer id outside the ones this table pins.
 pub const UNKNOWN: &str = "installer_unknown";
 /// A target triple outside the kernel's list.
 pub const TARGET_UNKNOWN: &str = "installer_target_unknown";
@@ -26,6 +26,37 @@ pub const IGNORE_SCRIPTS: &str = "--ignore-scripts";
 pub const CLAUDE_CODE_VERSION: &str = "";
 /// The npm version of the Codex CLI; empty asks npm for its latest release.
 pub const CODEX_VERSION: &str = "";
+
+/// The Python uv builds each Python tool's environment with.
+pub const TOOL_PYTHON: &str = "3.12";
+
+/// One Python tool the setup installs with the pinned uv: the id the app and its program
+/// go by, the package, its version, the Python and the hash-locked requirements that name
+/// every wheel the environment may hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolPin {
+    pub id: &'static str,
+    pub package: &'static str,
+    pub version: &'static str,
+    pub python: &'static str,
+    pub lock: &'static str,
+}
+
+const GRAPHIFY: ToolPin = ToolPin {
+    id: "graphify",
+    package: "graphifyy",
+    version: "0.9.9",
+    python: TOOL_PYTHON,
+    lock: include_str!("../locks/graphifyy-0.9.9.txt"),
+};
+
+/// Every pinned Python tool.
+pub const TOOL_PINS: [ToolPin; 1] = [GRAPHIFY];
+
+/// The pin of a Python package. Input: the package name. Output: the pin, or none.
+pub fn tool_pin(package: &str) -> Option<&'static ToolPin> {
+    TOOL_PINS.iter().find(|pin| pin.package == package)
+}
 
 /// The published SHA-256 of each macOS and Linux uv release archive, by target.
 pub const UV_SHA256: [(&str, &str); 4] = [
@@ -74,14 +105,16 @@ pub enum Installer {
     Codex,
     Uv,
     Node,
+    Graphify,
 }
 
 /// Every installer, in id order.
-pub const INSTALLERS: [Installer; 4] = [
+pub const INSTALLERS: [Installer; 5] = [
     Installer::ClaudeCode,
     Installer::Codex,
     Installer::Uv,
     Installer::Node,
+    Installer::Graphify,
 ];
 
 /// The installer an id names. Input: the id. Output: the installer, or [`UNKNOWN`].
@@ -91,12 +124,14 @@ pub fn installer(id: &str) -> Result<Installer, &'static str> {
         "codex" => Ok(Installer::Codex),
         "uv" => Ok(Installer::Uv),
         "node" => Ok(Installer::Node),
+        "graphify" => Ok(Installer::Graphify),
         _ => Err(UNKNOWN),
     }
 }
 
 /// The pinned recipe of one installer and verb on one target: uv and Node download their
-/// pinned archive for either verb, the two CLIs run npm with their pinned version and
+/// pinned archive for either verb, a Python tool installs its [`ToolPin`] where uv is
+/// pinned, and the two CLIs run npm with their pinned version and
 /// [`IGNORE_SCRIPTS`] only where Node itself is pinned. Inputs:
 /// the installer, the verb and the target triple. Output: a recipe the kernel validates, or
 /// [`TARGET_UNKNOWN`] or [`UNAVAILABLE`].
@@ -127,6 +162,14 @@ pub fn recipe(
             })
             .ok_or(UNAVAILABLE)
     };
+    let tool = |pin: &ToolPin| {
+        pinned(&UV_SHA256).map(|_| InstallRecipe::UvTool {
+            package: pin.package.to_owned(),
+            version: pin.version.to_owned(),
+            python: pin.python.to_owned(),
+            lock: pin.lock.to_owned(),
+        })
+    };
     let recipe = match installer {
         Installer::Uv => InstallRecipe::UvRelease {
             version: UV_VERSION.to_owned(),
@@ -140,6 +183,7 @@ pub fn recipe(
         },
         Installer::ClaudeCode => npm("@anthropic-ai/claude-code", CLAUDE_CODE_VERSION)?,
         Installer::Codex => npm("@openai/codex", CODEX_VERSION)?,
+        Installer::Graphify => tool(&GRAPHIFY)?,
     };
     assert_eq!(validate(&recipe), Ok(()));
     Ok(recipe)

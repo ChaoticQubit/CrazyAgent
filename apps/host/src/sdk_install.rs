@@ -12,6 +12,9 @@ const _: () = assert!(kernel_processes::run::OUTPUT_BYTES_MAX == exposure::OUTPU
 /// An install call that reached no executor: the engine has none registered for plugins.
 pub(crate) const INSTALLER_MISSING: &str = "install_installer_missing";
 
+/// A recipe that is not the one the pins give.
+const UNPINNED: &str = "installer_unpinned";
+
 /// The npm flag every mapped npm install carries, so npm runs no package install script of
 /// the package it fetches or of anything that package depends on.
 pub(crate) const IGNORE_SCRIPTS: &str = "--ignore-scripts";
@@ -120,7 +123,9 @@ fn scripts_off(mapped: &Recipe) {
 /// `install_template_mismatch`. A text or list counts as set when it is not empty. An npm
 /// recipe with no version is the bare spec; an empty version is refused. No installer uses
 /// the flag list, so an npm install runs the flags this mapping fixes and a call that sends
-/// any flag is refused. Input: the recipe. Output: the kernel recipe, or the refusal code.
+/// any flag is refused. A uv tool is named by package and version only: its Python and lock
+/// are the app's pin, never the caller's, and a package with no pin is
+/// `installer_unpinned`. Input: the recipe. Output: the kernel recipe, or the refusal code.
 pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static str> {
     let (used, needed) = fields(recipe.installer);
     let set = given(recipe);
@@ -144,12 +149,15 @@ pub(crate) fn kernel_recipe(recipe: &InstallRecipe) -> Result<Recipe, &'static s
             target: text(&recipe.target),
             sha256: text(&recipe.sha256),
         },
-        Installer::UvTool => Recipe::UvTool {
-            package: name,
-            version: text(&recipe.version),
-            python: text(&recipe.python),
-            lock: text(&recipe.lock),
-        },
+        Installer::UvTool => {
+            let pin = installers::tool_pin(&name).ok_or(UNPINNED)?;
+            Recipe::UvTool {
+                package: name,
+                version: text(&recipe.version),
+                python: pin.python.to_owned(),
+                lock: pin.lock.to_owned(),
+            }
+        }
         Installer::BrewFormula => Recipe::BrewFormula { name, verb },
         Installer::BrewCask => Recipe::BrewCask { name, verb },
         Installer::NpmGlobal => {
@@ -189,10 +197,7 @@ fn fields(installer: Installer) -> (u16, u16) {
             let download = VERSION | TARGET | SHA256;
             (download, download)
         }
-        Installer::UvTool => {
-            let tool = NAME | VERSION | PYTHON | LOCK;
-            (tool, tool)
-        }
+        Installer::UvTool => (NAME | VERSION, NAME | VERSION),
         Installer::BrewFormula | Installer::BrewCask => (NAME | VERB, NAME | VERB),
         Installer::NpmGlobal => (NAME | VERB | VERSION, NAME | VERB),
         Installer::Winget => (NAME | VERSION, NAME | VERSION),
@@ -259,6 +264,8 @@ mod native;
 mod pinned;
 pub mod programs;
 mod running;
+#[cfg(unix)]
+mod uv_tool;
 
 pub use running::{Counted, Installs};
 
