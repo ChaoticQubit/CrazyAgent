@@ -31,8 +31,9 @@ static BOOL accessory(id self, SEL name, NSInteger wanted) {
     return ((BOOL (*)(id, SEL, NSInteger))setPolicy)(self, name, NSApplicationActivationPolicyProhibited);
 }
 
+/** The page's web view under a view, never an editor view, which loads over http. */
 static WKWebView *webviewIn(NSView *view) {
-    if ([view isKindOfClass:WKWebView.class]) return (WKWebView *)view;
+    if ([view isKindOfClass:WKWebView.class]) return [((WKWebView *)view).URL.scheme isEqualToString:@"http"] ? nil : (WKWebView *)view;
     for (NSView *child in view.subviews) {
         WKWebView *found = webviewIn(child);
         if (found) return found;
