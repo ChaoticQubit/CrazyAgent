@@ -14,9 +14,13 @@ use crate::{catalog, order, serve};
 /// The most accounts of one pool.
 pub const MEMBERS_MAX: usize = 15;
 /// The most projects of one pool, as many as one reply lists.
-const PROJECTS_MAX: usize = sdk::LIST_ITEMS_MAX;
+pub const PROJECTS_MAX: usize = sdk::LIST_ITEMS_MAX;
 /// The most bytes of a pool or project id, the bound of a project's own id.
 const ID_MAX: usize = 128;
+/// The id of the pool the host makes for the owner's only account.
+pub const FIRST_POOL: &str = "first-pool";
+/// The name that pool starts with.
+pub const FIRST_POOL_NAME: &str = "Main pool";
 /// The most accounts a schedule or ranking read covers.
 const ACCOUNTS_MAX: usize = 64;
 

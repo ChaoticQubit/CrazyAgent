@@ -17,3 +17,5 @@ mod schedule;
 pub mod serve;
 
 pub use crate::serve::MODEL;
+
+pub use crate::schedule::{FIRST_POOL, FIRST_POOL_NAME, PROJECTS_MAX};

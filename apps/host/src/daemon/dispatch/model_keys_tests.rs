@@ -301,6 +301,51 @@ fn a_failed_save_leaves_no_row_and_no_key() {
 }
 
 #[test]
+fn the_first_pool_waits_for_the_key_and_takes_the_one_account_left() {
+    let rig = rig();
+    let db = crate::store::open(rig.root.path()).unwrap();
+    let members = || count(&db, "model_pool_members");
+    rig.keys.put_fails.store(true, Ordering::SeqCst);
+    add(&rig.dispatch, "Router");
+    assert_eq!(members(), 0, "no key was saved");
+    rig.keys.put_fails.store(false, Ordering::SeqCst);
+    let (first, release) = held_at(&rig, Op::Put, |dispatch| add(dispatch, "First"));
+    crate::model_rows::first_pool::start(&db).unwrap();
+    assert_eq!(members(), 0, "the key is still being saved");
+    release.send(()).unwrap();
+    assert!(first.join().unwrap()["output"].is_string());
+    assert_eq!(members(), 1);
+    add(&rig.dispatch, "Second");
+    assert_eq!(members(), 1, "a second account never joins by itself");
+    assert_eq!(count(&db, "model_pools"), 1);
+}
+
+#[test]
+fn removing_one_of_two_accounts_makes_the_pool_of_the_other() {
+    let rig = rig();
+    add(&rig.dispatch, "First");
+    add(&rig.dispatch, "Second");
+    let db = crate::store::open(rig.root.path()).unwrap();
+    db.execute_batch(
+        "DELETE FROM model_pools; DELETE FROM model_pool_members; DELETE FROM model_first_pool;",
+    )
+    .unwrap();
+    rig.keys.delete_fails.store(true, Ordering::SeqCst);
+    remove(&rig.dispatch, "1");
+    assert_eq!(
+        count(&db, "model_pools"),
+        0,
+        "both accounts are still there"
+    );
+    rig.keys.delete_fails.store(false, Ordering::SeqCst);
+    remove(&rig.dispatch, "1");
+    let member = db.query_row("SELECT account FROM model_pool_members", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    assert_eq!(member.unwrap(), 2);
+}
+
+#[test]
 fn a_save_against_a_locked_keychain_can_be_tried_again() {
     let rig = rig();
     rig.keys.down.store(true, Ordering::SeqCst);
@@ -379,8 +424,7 @@ fn a_key_that_cannot_be_forgotten_keeps_the_account_and_its_pool() {
     let rig = rig();
     add(&rig.dispatch, "Router");
     let db = crate::store::open(rig.root.path()).unwrap();
-    db.execute_batch("INSERT INTO model_pool_members(pool,position,account) VALUES('p',0,1);")
-        .unwrap();
+    assert_eq!(count(&db, "model_pool_members"), 1);
     rig.keys.delete_fails.store(true, Ordering::SeqCst);
     let reply = remove(&rig.dispatch, "1");
     assert_eq!(reply["refusal"]["code"], "account_key_kept", "{reply}");

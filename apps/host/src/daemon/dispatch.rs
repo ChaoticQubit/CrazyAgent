@@ -57,6 +57,8 @@ pub(crate) use model_keys::LeftKeys;
 pub(crate) use security::{SavedKeys, Security};
 
 #[cfg(test)]
+mod first_pool_tests;
+#[cfg(test)]
 mod model_keys_tests;
 #[cfg(test)]
 mod paste_tests;

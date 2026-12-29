@@ -1,11 +1,12 @@
 use kernel_storage::StorageError;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sdk::Refusal;
 use sdk::generated::model_rows::{
     self, AccountRow, AccountRowPage, CandidateRow, ChoiceRows, Limits, Pin, Strategy, UsageSums,
     Window,
 };
 
+pub(crate) mod first_pool;
 mod prices;
 pub mod record;
 #[cfg(test)]
@@ -24,7 +25,9 @@ pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
 pub const CANDIDATES_MAX: usize = 64;
 
 /// The model access tables: accounts, their limit windows, pools with their ordered members
-/// and projects, strategy and plan settings and hourly usage sums.
+/// and projects, strategy and plan settings and hourly usage sums. `model_first_pool` holds a
+/// row once the host has made its pool or the owner has deleted one, and `model_signed_out`
+/// the accounts whose sign-in held and is gone.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS model_accounts (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,6 +59,8 @@ CREATE TABLE IF NOT EXISTS model_pool_members (
 CREATE TABLE IF NOT EXISTS model_pool_projects (
     pool TEXT NOT NULL, project TEXT NOT NULL, PRIMARY KEY(pool, project)
 );
+CREATE TABLE IF NOT EXISTS model_first_pool (one INTEGER PRIMARY KEY CHECK(one=1));
+CREATE TABLE IF NOT EXISTS model_signed_out (account INTEGER PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS model_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS model_usage (
     account INTEGER NOT NULL, hour_ms INTEGER NOT NULL, project TEXT NOT NULL, model TEXT NOT NULL,
@@ -196,24 +201,37 @@ const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
 /// or removed.
 const SETTLED: &str = "a.seq NOT IN (SELECT account FROM model_key_steps)";
 
-/// Records whether a subscription account's sign-in holds; any other account is left as it
-/// is. Inputs: a writing connection, the account and whether it does.
+/// Records whether a subscription account's sign-in holds, and with a sign-in makes the first
+/// pool when it is due, in one write; any other account is left as it is. Inputs: a writing
+/// connection, the account and whether it does.
 ///
 /// # Errors
 ///
-/// The store's own error.
-pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> rusqlite::Result<usize> {
+/// `model_rows_store` when the store refuses, which keeps nothing of the write.
+pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> Result<(), Refusal> {
+    let account = signed(account)?;
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(failed)?;
     if !signed_in {
-        db.execute(
-            "DELETE FROM model_limit_polls WHERE account=?1",
-            [i64::try_from(account).unwrap_or(i64::MAX)],
-        )?;
+        tx.execute("DELETE FROM model_limit_polls WHERE account=?1", [account])
+            .map_err(failed)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO model_signed_out SELECT seq FROM model_accounts
+             WHERE seq=?1 AND signed_in=1 AND method='subscription'",
+            [account],
+        )
+        .map_err(failed)?;
     }
-    db.execute(
+    tx.execute(
         "UPDATE model_accounts SET signed_in=?2 WHERE seq=?1 AND method='subscription'",
-        params![i64::try_from(account).unwrap_or(i64::MAX), signed_in],
+        params![account, signed_in],
     )
+    .map_err(failed)?;
+    if signed_in {
+        first_pool::make(&tx)?;
+    }
+    tx.commit().map_err(failed)
 }
+
 /// The model access rows of one host call over its transaction and the wall clock.
 pub struct ModelRows<'t> {
     db: &'t Connection,
