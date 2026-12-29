@@ -90,7 +90,7 @@ test("adding an address sends it, after the type is switched", async () => {
 
 test("a refused save keeps the form open and says why in plain words", async () => {
   const sentences = {
-    mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+    mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names or Key headers, then save its value there.",
     mcp_command_invalid: "Enter the full path to the command, starting with /.",
     mcp_name_taken: "An MCP server with this name already exists.",
   };
@@ -238,6 +238,33 @@ test("a key shows whether its value is saved, and is saved and forgotten from th
   assert.deepEqual(writes(plugin), [
     ["mcp.save_secret", { id: "docs", name: "API_KEY", reaches: "/usr/local/bin/docs --root /srv/my docs" }],
     ["mcp.forget_secret", { id: "docs", name: "other-key" }],
+  ]);
+});
+
+test("a server by URL takes keys by header, and says agents never see them", async () => {
+  const keys = [{ name: "Authorization", saved: false, cleared: true }, { name: "X-Api-Key", saved: true, cleared: false }];
+  const url = "https://docs.example/mcp";
+  const plugin = await served([command({ runs: null, url, keys })], { "mcp.save_secret": ok(null), "mcp.change": ok(null), "mcp.add": ok(null) });
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    const said = texts(reply.page).join("\n");
+    assert.match(said, /Agents never see these keys\./u);
+    assert.match(said, /If the server refuses a key, agents start without its tools or their calls to it fail\./u);
+    assert.match(said, /Type Authorization again\. The address changed/u);
+    assert.doesNotMatch(said, /can read|command changed/u);
+  }
+  await plugin.act("save-key:docs:Authorization");
+  await plugin.act("edit:docs");
+  const form = await plugin.render(settings);
+  assert.equal(kinds(form).find((part) => part.id === "headers")?.value, "Authorization\nX-Api-Key");
+  assert.match(texts(form.page).join("\n"), /agents never see it/u);
+  await plugin.act("save", { kind: "url", url, headers: " X-Api-Key \n\n" });
+  await plugin.act("add");
+  await plugin.act("save", { name: "web", kind: "url", url, headers: "Authorization", keys: "API_KEY" });
+  assert.deepEqual(writes(plugin), [
+    ["mcp.save_secret", { id: "docs", name: "Authorization", reaches: url }],
+    ["mcp.change", { id: "docs", draft: { runs: null, url, keys: ["X-Api-Key"] }, version: "3" }],
+    ["mcp.add", { id: "web", project: null, draft: { runs: null, url, keys: ["Authorization"] } }],
   ]);
 });
 

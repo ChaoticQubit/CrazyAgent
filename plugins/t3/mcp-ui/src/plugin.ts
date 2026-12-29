@@ -25,11 +25,11 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_url_invalid: "Use an https address, or http://127.0.0.1 for a server on this computer.",
   mcp_port_reserved: "Agents are never given that port on this computer. Docker, debuggers, sign-ins, local models and CrazyAgent use it. Run the server on another port.",
   mcp_text_refused: "Take out hidden characters and ${...}. Agents run it exactly as written.",
-  mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names and save its value there.",
+  mcp_looks_like_key: "That looks like a key, so nothing was saved. Name it under Key names or Key headers, then save its value there.",
   mcp_key_name_invalid: "A key name starts with a letter or _ and has letters, digits, _ or -, such as API_KEY.",
   mcp_key_duplicate: "Each key needs its own name.",
   mcp_key_limit: "A server can have up to 16 keys.",
-  mcp_url_keys: "A server by URL can't be given keys yet.",
+  mcp_key_header: "That header belongs to the request itself. Use the one the server asks for, such as Authorization or X-API-Key.",
   mcp_tool_limit: "You can switch up to 256 tools. Restore some defaults first.",
   mcp_tool_invalid: "That tool can't be switched.",
   mcp_switches_unreadable: "The saved tool switches of this server can't be read. Restore defaults first.",
@@ -130,11 +130,12 @@ async function saving(host: Host, open: Form, inputs: Readonly<Record<string, st
 
 async function savingKey(host: Host, id: string, name: string): Promise<void> {
   const server = await found(host, id);
-  if (server?.runs === undefined || server.runs === null) {
+  const reaches = server?.runs?.join(" ") ?? server?.url ?? null;
+  if (reaches === null) {
     problem = CHANGED;
     return;
   }
-  report(await saveSecret(host, id, name, server.runs.join(" ")));
+  report(await saveSecret(host, id, name, reaches));
 }
 
 function report(done: Result<null>): boolean {

@@ -96,7 +96,7 @@ pub(super) const ACTIONS: &[Action] = actions![
     "folders.keep_found" "Copy skills from your other coding tools"
         "The app keeps its own copy of each skill named below." ["names" "Skill"];
     "mcp.approve" "Approve an MCP server"
-        "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents that use this server can read its keys. Approving an address on this computer opens that port to everything the agent runs. With no project named, every project gets it."
+        "Agents you start from now on get this server. A command runs inside their sandbox, which can read the folder its program is in, or with your own permissions in a project with Full access. Agents can read the keys of a command, and never those of an address. Approving an address on this computer opens it to everything the agent runs. With no project named, every project gets it."
         ["id" "Server", "runs" "Command and arguments", "url" "Address", "keys" "Keys it is given",
          "project" "Project"];
     "github.clone" "Clone a GitHub repository"
@@ -168,8 +168,8 @@ pub(super) const ACTIONS: &[Action] = actions![
     "workflow.start" "Start a workflow on a project" "Agents start working on the project."
         ["project" "Project", "workflow" "Workflow", "input" "Workflow input"];
     "mcp.save_secret" "Save a key for an MCP server"
-        "Agents that use this server can read this key. It is kept in your system's key store."
-        ["id" "Server", "name" "Key name", "reaches" "Runs"];
+        "A key for a command can be read by the agents that use the server. A key for an address is sent to that address alone, and agents never see it. It is kept in your system's key store."
+        ["id" "Server", "name" "Key name", "reaches" "Command or address"];
     "secrets.put_from_owner" "Save a key you type"
         "The key is kept and sent only to the addresses listed below." [];
     "owner.set_projects_folder" "Choose your projects folder"
