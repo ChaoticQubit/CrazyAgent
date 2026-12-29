@@ -535,3 +535,11 @@ test("a tag still waiting is dropped once the owner leaves the Agents tab", asyn
     assert.equal(fieldOf(page).value, "", elsewhere);
   }
 });
+
+test("typing in the terminal only refuses a tag at once, also before the terminal is up", async () => {
+  const page = rig({ input: () => "terminal" });
+  assert.equal(page.terminals.tag("p1", "@a.rs"), false);
+  page.show("session");
+  await page.pass(3);
+  assert.equal(fieldOf(page).value, "");
+});

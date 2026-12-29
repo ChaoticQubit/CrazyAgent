@@ -203,7 +203,7 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
    * project and the words. Output: false where the terminal is typed into with no box. */
   function tag(project, words) {
     const shown = parts !== null && parts.box.isConnected && terminals.front(project) !== null;
-    if (shown && parts.composer.form.hidden) return false;
+    if (input?.() === "terminal" || (shown && parts.composer.form.hidden)) return false;
     const waiting = held.tags?.project === project ? held.tags.words : [];
     held.tags = { project, words: [...waiting, words].slice(-TAGS_MAX) };
     deliver();

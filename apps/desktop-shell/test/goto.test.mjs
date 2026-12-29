@@ -180,3 +180,11 @@ test("with no terminal on the Agents tab the page takes the picked file into the
   const [act] = actsOf(page);
   assert.deepEqual([act.id, act.inputs], ["tag:given", { path: "src/zz9.rs", typed: "" }]);
 });
+
+test("with typing in the terminal only, a file picked from another tab goes into the task", () => {
+  const terminals = { tag: () => false, open: () => false, run: () => false };
+  const world = app("#/project/p1/overview", terminals);
+  pickFirst(world, "zz9", [["open:file:0", "src/zz9.rs"]]);
+  agentsWorker(world).reply(shown([{ component: { kind: "desktop_only", feature: "terminal", title: "T", handle: "session" } }]));
+  assert.deepEqual(actsOf(agentsWorker(world)).map((act) => act.id), ["tag:given"]);
+});
