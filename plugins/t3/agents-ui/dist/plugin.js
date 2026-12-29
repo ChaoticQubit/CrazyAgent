@@ -2032,6 +2032,7 @@ const page = {
   project: "",
   picked: "",
   fresh: true,
+  started: "",
   agent: undefined                     ,
   given: null                 ,
   problem: "",
@@ -2068,9 +2069,10 @@ function recall(kept                           )       {
 
 function follow(agents                  , session                   , partial         )       {
   const found = agents.find((agent) => agent.id === page.picked);
-  const seen = found ?? (page.agent?.id === page.picked && (partial || page.fresh) ? page.agent : undefined);
+  const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
   const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
   page.fresh = false;
+  if (found !== undefined) page.started = "";
   page.agent = kept ? seen : undefined;
   if (!kept) page.picked = "";
 }
@@ -2197,6 +2199,7 @@ async function startAgent(host      , inputs                                   )
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
   page.picked = started.value.id;
+  page.started = started.value.id;
   page.agent = started.value;
 }
 

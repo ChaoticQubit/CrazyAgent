@@ -28,6 +28,7 @@ const page = {
   project: "",
   picked: "",
   fresh: true,
+  started: "",
   agent: undefined as Agent | undefined,
   given: null as string | null,
   problem: "",
@@ -68,13 +69,14 @@ function recall(kept: string | null | undefined): void {
 }
 
 /** The picked agent as the lists have it now, or as last seen while it is on another page of
- * them. A remembered one that no longer runs gives way to the project's own terminal.
+ * them or was only just started. A remembered one that no longer runs gives way to the project's own terminal.
  * Inputs: the agents read, the session's agent and whether a list has other pages. */
 function follow(agents: readonly Agent[], session: Agent | undefined, partial: boolean): void {
   const found = agents.find((agent) => agent.id === page.picked);
-  const seen = found ?? (page.agent?.id === page.picked && (partial || page.fresh) ? page.agent : undefined);
+  const seen = found ?? (page.agent?.id === page.picked && (partial || page.started === page.picked) ? page.agent : undefined);
   const kept = seen !== undefined && seen.id !== session?.id && !(page.fresh && seen.state !== "running");
   page.fresh = false;
+  if (found !== undefined) page.started = "";
   page.agent = kept ? seen : undefined;
   if (!kept) page.picked = "";
 }
@@ -209,6 +211,7 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
   if (!settled(started, harness) || !started.ok) return;
   page.turn += 1;
   page.picked = started.value.id;
+  page.started = started.value.id;
   page.agent = started.value;
 }
 
