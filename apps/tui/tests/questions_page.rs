@@ -13,7 +13,7 @@ fn served() -> String {
     assert_ne!(renamed, QUESTIONS, "the bundle declares render");
     format!(
         "{renamed}\n\
-         const item = {{ id: \"5\", project: \"p1\", asker: \"agent:7\", question: \"Which store?\",\n\
+         const item = {{ id: \"5\", project: \"p1\", asker: \"agent:7\", asker_task: \"Fix the cart\", question: \"Which store?\",\n\
          kind: \"single\", options: [\"SQLite\", \"Postgres\"], recommended: \"SQLite\", context: null,\n\
          status: \"pending\", version: \"3\", answer: null, created: \"1000\", settled: null, closed_by: null }};\n\
          const host = {{ call: async () => ({{ ok: {{ items: [item], next: null }} }}) }};\n\
@@ -75,13 +75,22 @@ fn the_shared_questions_page_draws_a_waiting_question_in_the_terminal_engine() {
     let drawn = components(&served());
     assert!(says(&drawn, "Which store?"));
     assert!(drawn.iter().any(
-        |component| matches!(component, Component::Select { choices, .. } if choices.len() == 3)
+        |component| matches!(component, Component::Heading { text } if text == "Fix the cart")
     ));
-    assert!(
-        drawn
-            .iter()
-            .any(|component| matches!(component, Component::Field { .. }))
-    );
+    let rows = drawn
+        .iter()
+        .filter(|component| {
+            matches!(
+                component,
+                Component::ListRow {
+                    action: Some(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(rows, 2);
+    assert!(says(&drawn, "SQLite"));
 }
 
 #[test]

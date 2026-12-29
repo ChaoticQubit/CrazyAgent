@@ -9,6 +9,8 @@ export const STALE_LINE = "This question changed. Review it again.";
 export const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 
 const HIDDEN = /[^\P{Cc}\n]|\p{Cf}/gu;
+const LONE = /\p{Cs}/gu;
+const TITLE_CHARS_MAX = 60;
 
 /** Question, context and answer text made safe to draw, whole and with its line breaks.
  * Input: the value. Output: the value with other controls and direction marks as spaces. */
@@ -31,6 +33,15 @@ export function askerLabel(asker: string): string {
     if (tail.startsWith("github-rule:")) return clean(`GitHub rule proposal ${tail.slice("github-rule:".length)}`);
   }
   return clean(asker);
+}
+
+/** A question's title: for an agent's, the first line of the task the host recorded for it,
+ * cleaned and cut short, else who asked. Input: the question. Output: the title. */
+export function askerTitle(question: Question): string {
+  const [line = ""] = question.asker.startsWith("agent:") ? question.asker_task.trimStart().split("\n", 1) : [];
+  const points = [...clean(line.replace(LONE, " ")).trim()];
+  if (points.length === 0) return askerLabel(question.asker);
+  return points.length > TITLE_CHARS_MAX ? `${points.slice(0, TITLE_CHARS_MAX - 1).join("").trimEnd()}…` : points.join("");
 }
 
 /** The status word and tone of a question's chip. Input: the question. Output: the chip. */

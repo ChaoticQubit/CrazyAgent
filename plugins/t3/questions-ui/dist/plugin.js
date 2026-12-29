@@ -754,6 +754,8 @@ const STALE_LINE = "This question changed. Review it again.";
 const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 
 const HIDDEN = /[^\P{Cc}\n]|\p{Cf}/gu;
+const LONE = /\p{Cs}/gu;
+const TITLE_CHARS_MAX = 60;
 
 function prose(value        )         {
   return value.replace(HIDDEN, " ");
@@ -773,6 +775,13 @@ function askerLabel(asker        )         {
     if (tail.startsWith("github-rule:")) return clean(`GitHub rule proposal ${tail.slice("github-rule:".length)}`);
   }
   return clean(asker);
+}
+
+function askerTitle(question          )         {
+  const [line = ""] = question.asker.startsWith("agent:") ? question.asker_task.trimStart().split("\n", 1) : [];
+  const points = [...clean(line.replace(LONE, " ")).trim()];
+  if (points.length === 0) return askerLabel(question.asker);
+  return points.length > TITLE_CHARS_MAX ? `${points.slice(0, TITLE_CHARS_MAX - 1).join("").trimEnd()}…` : points.join("");
 }
 
 function statusChip(question          )                                                 {
@@ -837,67 +846,75 @@ function bulkDismissedLine(settled        , stale        , refused              
   if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
   return parts.join(" ");
 }
-return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, STALE_LINE, EMPTY_LINE, prose, askerLabel, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
 })();
 
 const __m5 = (() => {
 const { list } = __m2;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m0;
-const { ago, askerLabel, codeOf, prose, refusalLine, statusChip } = __m4;
-const view       = { project: "", after: null, note: "", waiting: [], askers: new Map(), suggested: new Set() };
+const { ago, askerTitle, codeOf, prose, refusalLine, statusChip } = __m4;
+const fresh = (project        )       => ({
+  project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set(), picks: new Map(), single: new Set(), commenting: new Set(),
+});
+
+const view       = fresh("");
 
 function enter(project        )       {
   if (view.project === project) return;
-  Object.assign(view, { project, after: null, note: "", waiting: [], askers: new Map(), suggested: new Set() });
+  Object.assign(view, fresh(project));
 }
 
 const fromTerminal = (question          )          => question.asker.startsWith("terminal:");
 
-function inputs(question          )                                                                       {
+function choices(question          , key        )       {
+  const picked = view.picks.get(key);
+  return el({ kind: "list", selectable: false }, ...question.options.map((option, at) => {
+    const on = picked?.has(at) === true;
+    const mark = option === question.recommended ? [el({ kind: "status_chip", text: "Recommended", tone: "accent" })] : [];
+    return el(
+      { kind: "list_row", action: { id: `pick:${key}:${at}` }, icon: on ? "circle-check" : "circle-dashed", current: on },
+      text(clean(option)), ...mark,
+    );
+  }));
+}
+
+function form(question          )                                                                       {
   const key = `${question.id}.${question.version}`;
-  const recommended = (option        )         =>
-    clean(option === question.recommended ? `${option} (Recommended)` : option);
-  const trees         = [];
-  const ids           = [];
-  if (question.kind === "single") {
-    const choices = [{ value: "none", label: "No pick" }, ...question.options.map((option, at) => ({ value: String(at), label: recommended(option) }))];
-    trees.push(el({ kind: "select", id: `pick-${key}`, label: "Pick one", choices, selected: 0 }));
-    ids.push(`pick-${key}`);
-  }
-  if (question.kind === "multi") {
-    trees.push(text("Pick any", "muted"));
-    question.options.forEach((option, at) => {
-      trees.push(el({ kind: "switch", id: `pick-${key}-${at}`, label: recommended(option), on: false }));
-      ids.push(`pick-${key}-${at}`);
-    });
-  }
   const typing = question.kind === "text";
+  const trees         = [];
+  if (!typing) trees.push(text(question.kind === "multi" ? "Pick any" : "Pick one", "muted"), choices(question, key));
   const suggestion = typing ? question.recommended : null;
   if (suggestion !== null) {
     trees.push(row(text(`Suggested: ${clean(suggestion)}`, "muted"), button("Use suggested answer", `suggest:${question.id}`)));
   }
+  const commenting = view.commenting.has(key);
+  if (!typing) {
+    trees.push(row(button(commenting ? "Remove comment" : "Add a comment", `comment:${key}`, [], { look: "quiet", icon: "message-square" })));
+  }
+  if (!typing && !commenting) return { ids: [], trees };
   const value = suggestion !== null && view.suggested.has(String(question.id)) ? prose(suggestion) : "";
-  trees.push(el({ kind: "field", id: `note-${key}`, label: typing ? "Your answer" : "Add a comment", value, multiline: true }));
-  ids.push(`note-${key}`);
-  return { ids, trees };
+  trees.push(el({ kind: "field", id: `note-${key}`, label: typing ? "Your answer" : "Your comment", value, multiline: true }));
+  return { ids: [`note-${key}`], trees };
 }
 
 function card(question          , now        )       {
   const chip = statusChip(question);
   const body         = [
-    row(heading(askerLabel(question.asker)), el({ kind: "status_chip", text: chip.word, tone: chip.tone })),
+    row(heading(askerTitle(question)), el({ kind: "status_chip", text: chip.word, tone: chip.tone })),
     text(ago(Number(question.created), now), "muted"),
     text(prose(question.question)),
   ];
-  if (question.context !== null) body.push(text("Context", "muted"), text(prose(question.context), "muted"));
+  if (question.context !== null) {
+    body.push(el({ kind: "fold", title: "Context", open: false }, text(prose(question.context), "muted")));
+  }
   if (question.status === "pending") {
     const target = `${question.id}:${question.version}`;
-    const dismissal = button("Dismiss", `dismiss:${target}`);
+    const dismissal = button("Dismiss", `dismiss:${target}`, [], { look: "quiet" });
     if (fromTerminal(question)) {
-      body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), dismissal);
+      body.push(text("Answer it in that agent's terminal. It is marked answered here when the question leaves the screen.", "muted"), row(dismissal));
     } else {
-      const form = inputs(question);
-      body.push(...form.trees, row(button("Answer", `answer:${target}`, form.ids), dismissal));
+      const drawn = form(question);
+      body.push(...drawn.trees, row(button("Answer", `answer:${target}`, drawn.ids, { look: "primary" }), dismissal));
     }
   } else if (question.answer !== null) {
     body.push(text(`Answer: ${prose(question.answer)}`));
@@ -905,10 +922,20 @@ function card(question          , now        )       {
   return el({ kind: "card", action: null }, ...body);
 }
 
+function pick(key        , at        )       {
+  const held = new Set(view.picks.get(key));
+  if (!held.delete(at)) {
+    if (view.single.has(key)) held.clear();
+    held.add(at);
+  }
+  view.picks.set(key, held);
+}
+
 function body(page              , now        )         {
   const waiting = page.items.filter((item) => item.status === "pending");
   view.waiting = waiting.map((item) => ({ id: item.id, version: item.version }));
   view.askers = new Map(page.items.map((item) => [String(item.id), item.asker]));
+  view.single = new Set(page.items.filter((item) => item.kind === "single").map((item) => `${item.id}.${item.version}`));
   const parts         = [];
   if (page.items.length === 0) {
     parts.push(
@@ -941,22 +968,16 @@ async function questions(host      , project        )                       {
   }
   return reply(stack(heading("Questions"), ...note, ...body(read.value, Date.now())));
 }
-return { view, enter, questions };
+return { view, enter, pick, questions };
 })();
 
 const __m6 = (() => {
 const { answer, dismiss, dismissMany } = __m2;
 const { utf8Bytes } = __m3;
-const { view } = __m5;
+const { pick, view } = __m5;
 const { EMPTY_LINE, LONE_ANSWER_BYTES_MAX, PICK_COMMENT_BYTES_MAX, STALE_LINE, bulkDismissedLine, codeOf, refusalLine, settledNote } = __m4;
 function choice(key        , inputs        )                                                                {
-  const picks           = [];
-  const one = inputs[`pick-${key}`];
-  if (one !== undefined && one !== "none") picks.push(Number(one));
-  for (const [name, value] of Object.entries(inputs)) {
-    if (name.startsWith(`pick-${key}-`) && value === "true") picks.push(Number(name.slice(`pick-${key}-`.length)));
-  }
-  picks.sort((left, right) => left - right);
+  const picks = [...(view.picks.get(key) ?? [])].sort((left, right) => left - right);
   const words = (inputs[`note-${key}`] ?? "").trim();
   return { picks, comment: words === "" ? null : words };
 }
@@ -993,6 +1014,10 @@ async function press(host      , id        , inputs        )                {
   if (verb === "newest") view.after = null;
   else if (verb === "older" && first !== undefined) view.after = BigInt(first);
   else if (verb === "suggest" && first !== undefined) view.suggested.add(first);
+  else if (verb === "pick" && first !== undefined && second !== undefined) pick(first, Number(second));
+  else if (verb === "comment" && first !== undefined) {
+    if (!view.commenting.delete(first)) view.commenting.add(first);
+  }
   else if (verb === "answer" && first !== undefined && second !== undefined) await answerOne(host, first, second, inputs);
   else if (verb === "dismiss" && first !== undefined && second !== undefined) {
     settle(await dismiss(host, BigInt(first), BigInt(second)), "dismissed", first);

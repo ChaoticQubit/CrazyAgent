@@ -5,7 +5,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 const PROJECT = { page: "questions", target: { kind: "project", id: "p1" } };
 
 const question = (id, extra = {}) => ({
-  id: String(id), project: "p1", asker: "agent:7", question: `Which store for ${id}?`, kind: "single", options: ["SQLite", "Postgres"],
+  id: String(id), project: "p1", asker: "agent:7", asker_task: "", question: `Which store for ${id}?`, kind: "single", options: ["SQLite", "Postgres"],
   recommended: "SQLite", context: null, status: "pending", version: "3", answer: null, created: "1000", settled: null,
   closed_by: null, ...extra,
 });
@@ -13,6 +13,12 @@ const question = (id, extra = {}) => ({
 const page = (items, next = null) => ok({ items, next });
 const drawn = async (plugin) => (await plugin.render(PROJECT)).page;
 const components = (shown, kind) => shown.nodes.map((node) => node.component).filter((component) => component.kind === kind);
+const under = (shown, node) => (node.children ?? []).map((at) => shown.nodes[at]);
+const said = (shown, node) => [node.component.text, ...under(shown, node).flatMap((kid) => said(shown, kid))].filter(Boolean);
+const choices = (shown) => shown.nodes.filter((node) => node.component.kind === "list_row").map((node) => ({
+  words: said(shown, node), picked: node.component.current === true, press: node.component.action.id,
+}));
+const titles = (shown) => components(shown, "heading").map((heading) => heading.text).slice(1);
 
 test("a pending question shows who asked, its text, its context and its options", async () => {
   const plugin = await loadPlugin("questions-ui", { "questions.list": page([question(5, { context: "line one\nline two" })]) });
@@ -21,9 +27,14 @@ test("a pending question shows who asked, its text, its context and its options"
     for (const words of ["Agent 7", "Which store for 5?", "Waiting for you", "line one\nline two"]) {
       assert.ok(texts(shown).includes(words), words);
     }
-    assert.deepEqual(components(shown, "select")[0].choices.map((choice) => choice.label), ["No pick", "SQLite (Recommended)", "Postgres"]);
+    assert.deepEqual(choices(shown), [
+      { words: ["SQLite", "Recommended"], picked: false, press: "pick:5.3:0" },
+      { words: ["Postgres"], picked: false, press: "pick:5.3:1" },
+    ]);
   }
-  assert.deepEqual(actions(desktop.page), ["answer:5:3", "dismiss:5:3"]);
+  assert.deepEqual(actions(desktop.page), ["pick:5.3:0", "pick:5.3:1", "comment:5.3", "answer:5:3", "dismiss:5:3"]);
+  assert.deepEqual(components(desktop.page, "field"), []);
+  assert.equal(components(desktop.page, "button").find((button) => button.label === "Answer").look, "primary");
   assert.deepEqual(plugin.calls[0], ["questions.list", { project: "p1", after: null }]);
 });
 
@@ -32,17 +43,24 @@ test("Answer sends the pick and the typed comment at the version read", async ()
     "questions.list": page([question(5)]), "questions.answer": ok("settled"),
   });
   await drawn(plugin);
-  await plugin.act("answer:5:3", { "pick-5.3": "1", "note-5.3": "  because of scale  " });
+  await plugin.act("pick:5.3:0");
+  await plugin.act("pick:5.3:1");
+  assert.deepEqual(choices(await drawn(plugin)).map((choice) => choice.picked), [false, true]);
+  await plugin.act("comment:5.3");
+  assert.equal(components(await drawn(plugin), "field")[0].label, "Your comment");
+  await plugin.act("answer:5:3", { "note-5.3": "  because of scale  " });
   assert.deepEqual(plugin.calls.at(-1), ["questions.answer", { id: "5", version: "3", picks: [1], comment: "because of scale" }]);
   assert.ok(texts(await drawn(plugin)).includes("Answered. The agent that asked gets your answer once."));
 });
 
-test("a multi question sends every switched option in order", async () => {
+test("a multi question sends every picked option in order", async () => {
   const plugin = await loadPlugin("questions-ui", {
     "questions.list": page([question(5, { kind: "multi", options: ["a", "b", "c"] })]), "questions.answer": ok("stale"),
   });
-  assert.equal(components(await drawn(plugin), "switch").length, 3);
-  await plugin.act("answer:5:3", { "pick-5.3-2": "true", "pick-5.3-1": "false", "pick-5.3-0": "true", "note-5.3": "" });
+  assert.equal(choices(await drawn(plugin)).length, 3);
+  for (const at of [2, 1, 0, 1]) await plugin.act(`pick:5.3:${at}`);
+  assert.deepEqual(choices(await drawn(plugin)).map((choice) => choice.picked), [true, false, true]);
+  await plugin.act("answer:5:3");
   assert.deepEqual(plugin.calls.at(-1), ["questions.answer", { id: "5", version: "3", picks: [0, 2], comment: null }]);
   assert.ok(texts(await drawn(plugin)).includes("This question changed. Review it again."));
 });
@@ -50,9 +68,10 @@ test("a multi question sends every switched option in order", async () => {
 test("an empty or over-long answer is not sent", async () => {
   const plugin = await loadPlugin("questions-ui", { "questions.list": page([question(5)]) });
   await drawn(plugin);
-  await plugin.act("answer:5:3", { "pick-5.3": "none", "note-5.3": "   " });
+  await plugin.act("answer:5:3", { "note-5.3": "   " });
   assert.ok(texts(await drawn(plugin)).some((words) => words.startsWith("Pick an option or add a comment.")));
-  await plugin.act("answer:5:3", { "pick-5.3": "0", "note-5.3": "é".repeat(1025) });
+  await plugin.act("pick:5.3:0");
+  await plugin.act("answer:5:3", { "note-5.3": "é".repeat(1025) });
   assert.ok(texts(await drawn(plugin)).includes("Write at most 2048 bytes."));
   assert.ok(plugin.calls.every(([capability]) => capability === "questions.list"));
 });
@@ -128,4 +147,30 @@ test("direction marks in a question are not drawn", async () => {
     "questions.list": page([question(5, { question: "safe‮evil\u0007" })]),
   });
   assert.ok(texts(await drawn(plugin)).includes("safe evil "));
+});
+
+test("an agent's question is titled by its task, on one line and cleaned", async () => {
+  const task = "\n  Fix the\u202e login\u0007 page " + "x".repeat(80) + "\nthen rest";
+  const plugin = await loadPlugin("questions-ui", {
+    "questions.list": page([
+      question(5, { asker_task: task }),
+      question(6, { asker_task: "  \n " }),
+      question(7, { asker: "workflow:1.fix", asker_task: "Not an agent" }),
+    ]),
+  });
+  const [named, blank, other] = titles(await drawn(plugin));
+  assert.ok(named.startsWith("Fix the  login  page xx"), named);
+  assert.ok(named.endsWith("\u2026") && [...named].length === 60, named);
+  assert.equal(blank, "Agent 7");
+  assert.equal(other, "workflow:1.fix");
+});
+
+test("context is folded away and a text question shows its answer field at once", async () => {
+  const plugin = await loadPlugin("questions-ui", {
+    "questions.list": page([question(5, { kind: "text", options: [], recommended: null, context: "why" })]),
+  });
+  const shown = await drawn(plugin);
+  assert.deepEqual(components(shown, "fold").map((fold) => [fold.title, fold.open]), [["Context", false]]);
+  assert.equal(components(shown, "field")[0].label, "Your answer");
+  assert.deepEqual(actions(shown), ["answer:5:3", "dismiss:5:3"]);
 });
