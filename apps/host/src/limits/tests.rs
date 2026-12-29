@@ -14,6 +14,7 @@ use super::*;
 use crate::model_rows::record::{RunSource, record_output};
 use crate::model_rows::{ModelRows, record_sign_in};
 use sdk::generated::model_rows::{AccountRow, Provide, Window as RowWindow};
+use sdk::generated::model_store::{LimitReadRow, Provide as _};
 
 const TOKEN: &str = "sk-test-token-7f3a";
 const FAR_MS: u64 = 4_102_444_800_000;
@@ -323,13 +324,15 @@ fn a_reading_fills_the_row_and_tells_the_pages_once_per_change() {
     assert_eq!(listing(&home), before);
     assert!(!host.everything().contains(TOKEN));
 
+    pass(&host, GAP);
     ask_once(&mut poller, EVERY + Duration::from_secs(2));
     assert!(poller.step(EVERY + Duration::from_secs(3)).is_none());
-    assert_eq!(host.told(), 1);
+    assert_eq!(host.told(), 2);
+    pass(&host, GAP);
     used_now.store(90, Ordering::SeqCst);
     ask_once(&mut poller, EVERY * 2 + Duration::from_secs(9));
     assert!(poller.step(EVERY * 2 + Duration::from_secs(10)).is_none());
-    assert_eq!(host.told(), 2);
+    assert_eq!(host.told(), 3);
 }
 
 #[test]
@@ -617,6 +620,7 @@ fn a_silent_provider_holds_up_no_other_account() {
     assert_eq!(host.code(codex_account), None);
     assert!(!slow.is_finished());
     assert!(poller.step(STEP * 2).is_none());
+    pass(&host, GAP);
     assert!(
         poller
             .step(EVERY * 2)
@@ -708,4 +712,181 @@ fn an_answer_that_comes_after_the_stop_is_not_stored() {
     ask_once(&mut host.poller(&claude.url, ""), Duration::ZERO);
     assert_eq!(claude.count.load(Ordering::SeqCst), 1);
     assert_eq!(host.polls(), 0);
+}
+
+fn model_reads(host: &Host) -> Vec<LimitReadRow> {
+    let db = host.db();
+    ModelRows::new(&db, now_ms())
+        .limit_reads(crate::model_rows::PLUGIN)
+        .unwrap()
+        .items
+}
+
+fn press(host: &Host) {
+    let db = host.db();
+    ModelRows::new(&db, now_ms())
+        .ask_limits(crate::model_rows::PLUGIN)
+        .unwrap();
+}
+
+/// Moves every account's gap into the past, as a wait of that length does.
+fn pass(host: &Host, wait: Duration) {
+    host.db()
+        .execute(
+            "UPDATE model_limit_reads SET next_ms=next_ms-?1",
+            [wait.as_millis() as i64],
+        )
+        .unwrap();
+}
+
+fn look(poller: &mut Poller, at: Duration) -> bool {
+    let started = poller.step(at);
+    let sent = started.is_some();
+    if let Some(ask) = started {
+        ask.join().unwrap();
+    }
+    sent
+}
+
+#[test]
+fn a_press_reads_once_and_presses_inside_the_gap_send_nothing() {
+    let host = Host::new();
+    let account = host.claude(FAR_MS);
+    let server = server(|_| reply("200 OK", &claude_body(30)));
+    let mut poller = host.poller(&server.url, &server.url);
+    press(&host);
+    assert!(model_reads(&host)[0].asked);
+    assert!(look(&mut poller, Duration::ZERO));
+    let read = model_reads(&host).remove(0);
+    assert_eq!(read.account, account as u64);
+    assert!(read.read_ms.is_some() && read.read_ms == read.tried_ms);
+    assert!(!read.asked && read.failed.is_none());
+    assert!(read.next_ms >= read.tried_ms.unwrap() + 59_000);
+    for second in 1..10 {
+        press(&host);
+        assert!(!look(&mut poller, Duration::from_secs(second * 5)));
+    }
+    assert!(!model_reads(&host)[0].asked);
+    pass(&host, GAP);
+    assert!(!look(&mut poller, Duration::from_secs(60)));
+    press(&host);
+    assert!(look(&mut poller, Duration::from_secs(65)));
+    assert_eq!(server.count.load(Ordering::SeqCst), 2);
+    assert!(!host.everything().contains(TOKEN));
+}
+
+#[test]
+fn the_gap_holds_after_a_restart_and_counts_the_round_that_runs_by_itself() {
+    let host = Host::new();
+    host.claude(FAR_MS);
+    let server = server(|_| reply("200 OK", &claude_body(30)));
+    let mut first = host.poller(&server.url, &server.url);
+    assert!(look(&mut first, Duration::ZERO));
+    press(&host);
+    assert!(!model_reads(&host)[0].asked);
+    drop(first);
+    let mut second = host.poller(&server.url, &server.url);
+    assert!(!look(&mut second, Duration::ZERO));
+    pass(&host, GAP);
+    assert!(look(&mut second, Duration::from_secs(5)));
+    assert_eq!(server.count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn a_press_never_shortens_the_wait_after_too_many_requests() {
+    let host = Host::new();
+    host.claude(FAR_MS);
+    let server = server(|_| reply("429 Too Many Requests", "{}"));
+    let mut poller = host.poller(&server.url, &server.url);
+    assert!(look(&mut poller, Duration::ZERO));
+    assert!(!look(&mut poller, STEP));
+    let read = model_reads(&host).remove(0);
+    assert_eq!(read.failed.as_deref(), Some(RATE_LIMITED));
+    assert!(read.read_ms.is_none() && read.tried_ms.is_some());
+    assert!(read.next_ms >= read.tried_ms.unwrap() + 19 * 60 * 1000);
+    pass(&host, GAP);
+    press(&host);
+    assert!(!model_reads(&host)[0].asked);
+    assert!(!look(&mut poller, STEP * 2));
+    drop(poller);
+    let mut again = host.poller(&server.url, &server.url);
+    press(&host);
+    assert!(!look(&mut again, Duration::ZERO));
+    assert_eq!(server.count.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_press_sends_nothing_for_an_account_signed_out() {
+    let host = Host::new();
+    let account = host.claude(FAR_MS);
+    crate::model_rows::record_sign_in(&host.db(), account as u64, false).unwrap();
+    let server = server(|_| reply("200 OK", &claude_body(30)));
+    let mut poller = host.poller(&server.url, &server.url);
+    press(&host);
+    assert!(model_reads(&host).is_empty());
+    assert!(!look(&mut poller, Duration::ZERO));
+    assert_eq!(server.count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_failed_and_an_unchanged_read_both_tell_the_pages() {
+    let host = Host::new();
+    host.claude(FAR_MS);
+    let answers = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::clone(&answers);
+    let server = server(move |_| match asked.fetch_add(1, Ordering::SeqCst) {
+        0 | 1 => reply("200 OK", &claude_body(30)),
+        _ => reply("401 Unauthorized", "{}"),
+    });
+    let mut poller = host.poller(&server.url, &server.url);
+    let mut at = Duration::ZERO;
+    let mut read_at = None;
+    for told in 1..=3 {
+        assert!(look(&mut poller, at));
+        assert!(!look(&mut poller, at + STEP));
+        assert_eq!(host.told(), told);
+        if told == 2 {
+            read_at = model_reads(&host)[0].read_ms;
+        }
+        at += EVERY + STEP;
+        pass(&host, GAP);
+    }
+    let read = model_reads(&host).remove(0);
+    assert_eq!(read.failed.as_deref(), Some(LAPSED));
+    assert_eq!(read.read_ms, read_at);
+    assert!(read.tried_ms > read.read_ms);
+}
+
+#[test]
+fn signing_out_keeps_the_gap_and_forgets_the_read() {
+    let host = Host::new();
+    let account = host.claude(FAR_MS);
+    let server = server(|_| reply("200 OK", &claude_body(30)));
+    let mut poller = host.poller(&server.url, &server.url);
+    assert!(look(&mut poller, Duration::ZERO));
+    let next = model_reads(&host)[0].next_ms;
+    crate::model_rows::record_sign_in(&host.db(), account as u64, false).unwrap();
+    crate::model_rows::record_sign_in(&host.db(), account as u64, true).unwrap();
+    let read = model_reads(&host).remove(0);
+    assert!(read.read_ms.is_none() && read.tried_ms.is_none());
+    assert_eq!(read.next_ms, next);
+    ModelRows::new(&host.db(), 0)
+        .discard(crate::model_rows::PLUGIN, account as u64)
+        .unwrap();
+    let kept: i64 = host
+        .db()
+        .query_row("SELECT COUNT(*) FROM model_limit_reads", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+#[test]
+fn a_clock_set_back_a_little_keeps_the_slowest_wait() {
+    let now = 1_000_000_000;
+    let until = now + SLOWEST.as_millis() as u64;
+    assert!(ahead(until, now - 1000));
+    assert!(!ahead(until, now - 2 * SLOWEST.as_millis() as u64));
+    assert!(!ahead(now, now));
 }

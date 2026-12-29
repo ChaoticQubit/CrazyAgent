@@ -3,10 +3,11 @@ use alloc::vec::Vec;
 use sdk::Refusal;
 use sdk::generated::model::{
     self, Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
-    ModelChanged, ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings, ScheduleView, Serve,
-    Usage, UsageTable, WindowUse,
+    LimitRead, LimitReads, ModelChanged, ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings,
+    ScheduleView, Serve, Usage, UsageTable, WindowUse,
 };
 use sdk::generated::model_rows::{self, CandidateRow};
+use sdk::generated::model_store;
 
 use crate::{accounts, catalog, money, order, schedule};
 
@@ -453,6 +454,29 @@ impl Serve for Model {
         at_ms: Option<u64>,
     ) -> Result<(), Refusal> {
         told(host, money::set_reset(host, account, window, at_ms))
+    }
+
+    fn limit_reads(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<LimitReads, Refusal> {
+        let rows = model_store::limit_reads(host)?;
+        let items = rows.items.into_iter().map(|row| LimitRead {
+            account: row.account,
+            read_ms: row.read_ms,
+            tried_ms: row.tried_ms,
+            failed: row.failed,
+            asked: row.asked,
+            next_ms: row.next_ms,
+        });
+        Ok(LimitReads {
+            items: items.collect(),
+        })
+    }
+
+    fn check_limits(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        told(host, model_store::ask_limits(host))
     }
 }
 

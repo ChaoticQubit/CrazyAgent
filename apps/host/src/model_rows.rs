@@ -67,6 +67,10 @@ CREATE TABLE IF NOT EXISTS model_limit_polls (
     account INTEGER PRIMARY KEY, five_used REAL, five_resets INTEGER,
     week_used REAL, week_resets INTEGER, code TEXT
 );
+CREATE TABLE IF NOT EXISTS model_limit_reads (
+    account INTEGER PRIMARY KEY, read_ms INTEGER, tried_ms INTEGER,
+    next_ms INTEGER NOT NULL DEFAULT 0, asked INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS model_key_steps (
     account INTEGER PRIMARY KEY, step TEXT NOT NULL CHECK(step IN ('save','forget'))
 );
@@ -196,6 +200,10 @@ const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
 /// or removed.
 const SETTLED: &str = "a.seq NOT IN (SELECT account FROM model_key_steps)";
 
+/// The accounts of `model_accounts a` whose provider is asked for limits.
+pub(crate) const POLLED: &str =
+    "a.method='subscription' AND a.signed_in=1 AND a.provider IN ('claude','chatgpt')";
+
 /// Records whether a subscription account's sign-in holds; any other account is left as it
 /// is. Inputs: a writing connection, the account and whether it does.
 ///
@@ -206,6 +214,10 @@ pub fn record_sign_in(db: &Connection, account: u64, signed_in: bool) -> rusqlit
     if !signed_in {
         db.execute(
             "DELETE FROM model_limit_polls WHERE account=?1",
+            [i64::try_from(account).unwrap_or(i64::MAX)],
+        )?;
+        db.execute(
+            "UPDATE model_limit_reads SET read_ms=NULL, tried_ms=NULL, asked=0 WHERE account=?1",
             [i64::try_from(account).unwrap_or(i64::MAX)],
         )?;
     }

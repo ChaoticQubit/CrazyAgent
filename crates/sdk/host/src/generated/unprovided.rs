@@ -750,6 +750,17 @@ impl model_store::Provide for Unprovided {
     ) -> Result<bool, Refusal> {
         Err(unprovided())
     }
+
+    fn limit_reads(
+        &self,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model_store::LimitReadRows, Refusal> {
+        Err(unprovided())
+    }
+
+    fn ask_limits(&self, _caller: &'static str) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl net::Provide for Unprovided {

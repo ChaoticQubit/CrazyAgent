@@ -1428,6 +1428,22 @@ impl model::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn limit_reads(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::LimitReads, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn check_limits(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -6190,6 +6206,44 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls model.limit_reads (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_limit_reads(&self) -> Result<sdk::generated::model::LimitReads, Refusal> {
+        self.caller.serve(
+            &model::LIMIT_READS,
+            (),
+            |_| model::check_limit_reads_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.limit_reads(&host, self.caller.plugin())
+            },
+            model::check_limit_reads_output,
+        )
+    }
+
+    /// Calls model.check_limits (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_check_limits(&self) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::CHECK_LIMITS,
+            (),
+            |_| model::check_check_limits_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.check_limits(&host, self.caller.plugin())
+            },
+            model::check_check_limits_output,
+        )
+    }
+
     /// Calls model_rows.accounts (model_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
@@ -6510,6 +6564,32 @@ impl sdk::Host for Bound<'_, '_> {
                     .set_reset(self.caller.plugin(), account, window, at_ms)
             },
             model_store::check_set_reset_output,
+        )
+    }
+
+    /// Calls model_store.limit_reads (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_limit_reads(
+        &self,
+    ) -> Result<sdk::generated::model_store::LimitReadRows, Refusal> {
+        self.caller.call(
+            &model_store::LIMIT_READS,
+            (),
+            |_| model_store::check_limit_reads_input(),
+            |_| self.providers.model_store.limit_reads(self.caller.plugin()),
+            model_store::check_limit_reads_output,
+        )
+    }
+
+    /// Calls model_store.ask_limits (model_store.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_ask_limits(&self) -> Result<(), Refusal> {
+        self.caller.call(
+            &model_store::ASK_LIMITS,
+            (),
+            |_| model_store::check_ask_limits_input(),
+            |_| self.providers.model_store.ask_limits(self.caller.plugin()),
+            model_store::check_ask_limits_output,
         )
     }
 

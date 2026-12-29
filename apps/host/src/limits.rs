@@ -1,6 +1,6 @@
 //! Asks each signed-in subscription account's provider for its usage limits.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use sdk::generated::model::{self, ModelChanged};
 use serde_json::Value;
 
 use crate::agents::{STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in};
+use crate::model_rows::POLLED;
 use crate::model_rows::record::{Reading, Span, observe};
 use crate::serving::Serving;
 use crate::store;
@@ -30,7 +31,10 @@ mod tests;
 const EVERY: Duration = Duration::from_secs(10 * 60);
 
 /// The longest wait a provider's rate limits grow an account's interval to.
-const SLOWEST: Duration = Duration::from_secs(60 * 60);
+pub(crate) const SLOWEST: Duration = Duration::from_secs(60 * 60);
+
+/// The shortest time between two sends for one account, by itself or on request.
+const GAP: Duration = Duration::from_secs(60);
 
 /// How long after the host starts the first account is asked.
 const START: Duration = Duration::from_secs(30);
@@ -325,9 +329,9 @@ fn now_ms() -> u64 {
         })
 }
 
-/// Stores what one ask got, for an account still signed in. A reading fills the polled
+/// Stores what one ask got and when, for an account still signed in. A reading fills the polled
 /// windows and the windows the page shows, and takes the place of a manual reset time that
-/// has passed; a failure stores only its code. Inputs: a writing connection, the account,
+/// has passed; a failure stores only its code and the time of the try. Inputs: a writing connection, the account,
 /// the outcome and the time.
 ///
 /// # Errors
@@ -345,6 +349,20 @@ fn keep(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(failed)?;
+    tx.execute(
+        &format!(
+            "INSERT INTO model_limit_reads(account, tried_ms, read_ms)
+             SELECT seq, ?2, ?3 {SIGNED_IN}
+             ON CONFLICT(account) DO UPDATE SET tried_ms=excluded.tried_ms,
+                read_ms=COALESCE(excluded.read_ms, read_ms), asked=0"
+        ),
+        params![
+            account,
+            now_ms as i64,
+            outcome.as_ref().ok().map(|_| now_ms as i64)
+        ],
+    )
+    .map_err(failed)?;
     let usage = match outcome {
         Ok(usage) => usage,
         Err(code) => {
@@ -453,6 +471,7 @@ struct Slot {
 #[derive(Default)]
 struct Schedule {
     slots: BTreeMap<i64, Slot>,
+    held: BTreeSet<i64>,
 }
 
 impl Schedule {
@@ -475,27 +494,40 @@ impl Schedule {
         let (account, slot) = self
             .slots
             .iter_mut()
-            .filter(|(_, slot)| !slot.asking && slot.due <= now)
+            .filter(|(account, slot)| {
+                !slot.asking && slot.due <= now && !self.held.contains(account)
+            })
             .min_by_key(|(_, slot)| slot.due)?;
         slot.asking = true;
         Some(*account)
     }
 
     /// Sets an asked account's next turn, twice as far off after each rate limit in a row.
-    /// Inputs: the account, whether its provider limited the rate, and the time.
-    fn done(&mut self, account: i64, limited: bool, now: Duration) {
-        let Some(slot) = self.slots.get_mut(&account) else {
-            return;
-        };
+    /// Inputs: the account, whether its provider limited the rate, and the time. Output: the
+    /// wait, none for an account not listed.
+    fn done(&mut self, account: i64, limited: bool, now: Duration) -> Option<Duration> {
+        let slot = self.slots.get_mut(&account)?;
         slot.limited = if limited { slot.limited.min(8) + 1 } else { 0 };
         slot.asking = false;
-        slot.due = now + (EVERY * 2_u32.pow(slot.limited)).min(SLOWEST);
+        let wait = (EVERY * 2_u32.pow(slot.limited)).min(SLOWEST);
+        slot.due = now + wait;
+        Some(wait)
+    }
+
+    /// Makes a listed account due now. Inputs: the account and the time.
+    fn hurry(&mut self, account: i64, now: Duration) {
+        if let Some(slot) = self.slots.get_mut(&account) {
+            slot.due = slot.due.min(now);
+        }
     }
 }
 
-/// Every account's window readings and the sums of all recorded usage, for telling whether
-/// one changed.
-type Seen = (Readings, [f64; 6]);
+/// Every account's window readings, the sums of all recorded usage and each account's last
+/// try with its code, for telling whether one changed.
+type Seen = (Readings, [f64; 6], Tries);
+
+/// Each account's last try and its failure's code.
+type Tries = Vec<(i64, Option<i64>, Option<String>)>;
 
 /// Every account's window readings.
 type Readings = Vec<(i64, [Option<f64>; 10])>;
@@ -515,7 +547,17 @@ fn shown(db: &Connection) -> rusqlite::Result<Seen> {
             Ok(sums)
         },
     )?;
-    Ok((readings(db)?, usage))
+    Ok((readings(db)?, usage, tries(db)?))
+}
+
+/// Reads each account's last try. Input: a reading connection. Output: them.
+fn tries(db: &Connection) -> rusqlite::Result<Tries> {
+    let mut statement = db.prepare(
+        "SELECT r.account, r.tried_ms, p.code FROM model_limit_reads r
+         LEFT JOIN model_limit_polls p ON p.account=r.account ORDER BY r.account",
+    )?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    rows.collect()
 }
 
 /// Reads every account's window readings. Input: a reading connection. Output: them.
@@ -538,22 +580,63 @@ fn readings(db: &Connection) -> rusqlite::Result<Readings> {
     rows.collect()
 }
 
+/// One account to ask: its provider, the earliest wall time to send and whether a read was
+/// requested.
+struct Listed {
+    provider: Provider,
+    next_ms: u64,
+    asked: bool,
+}
+
 /// The accounts to ask: the signed-in subscription ones of a provider with a usage call.
-/// Input: a reading connection. Output: each with its provider.
-fn accounts(db: &Connection) -> rusqlite::Result<BTreeMap<i64, Provider>> {
-    let mut statement = db.prepare(
-        "SELECT seq, provider='chatgpt' FROM model_accounts
-         WHERE method='subscription' AND signed_in=1 AND provider IN ('claude','chatgpt')",
-    )?;
+/// Input: a reading connection. Output: them.
+fn accounts(db: &Connection) -> rusqlite::Result<BTreeMap<i64, Listed>> {
+    let mut statement = db.prepare(&format!(
+        "SELECT a.seq, a.provider='chatgpt', COALESCE(r.next_ms,0), COALESCE(r.asked,0)
+         FROM model_accounts a LEFT JOIN model_limit_reads r ON r.account=a.seq
+         WHERE {POLLED}"
+    ))?;
     let rows = statement.query_map([], |row| {
         let provider = if row.get(1)? {
             Provider::Codex
         } else {
             Provider::Claude
         };
-        Ok((row.get(0)?, provider))
+        let next_ms = u64::try_from(row.get::<_, i64>(2)?).unwrap_or_default();
+        let listed = Listed {
+            provider,
+            next_ms,
+            asked: row.get(3)?,
+        };
+        Ok((row.get(0)?, listed))
     })?;
     rows.collect()
+}
+
+/// Whether a wall time to send at is still ahead. One further off than twice the slowest
+/// wait comes from a clock set back and does not count. Inputs: it and now. Output: the
+/// answer.
+fn ahead(next_ms: u64, now_ms: u64) -> bool {
+    next_ms > now_ms && u128::from(next_ms - now_ms) <= 2 * SLOWEST.as_millis()
+}
+
+/// Stores the earliest wall time an account may be sent for, never one before the time
+/// held when `longer`. Inputs: a writing connection, the account, the time and `longer`.
+/// Output: whether it was stored.
+fn hold(db: &Connection, account: i64, next_ms: u64, longer: bool) -> bool {
+    let next = if longer {
+        "MAX(next_ms, excluded.next_ms)"
+    } else {
+        "excluded.next_ms"
+    };
+    db.execute(
+        &format!(
+            "INSERT INTO model_limit_reads(account, next_ms) VALUES (?1, ?2)
+             ON CONFLICT(account) DO UPDATE SET next_ms={next}"
+        ),
+        params![account, next_ms as i64],
+    )
+    .is_ok()
 }
 
 /// The host's look at its accounts: it asks the ones due and tells open pages of a changed
@@ -618,13 +701,33 @@ impl Poller {
     /// that thread.
     fn step(&mut self, now: Duration) -> Option<JoinHandle<()>> {
         while let Ok((account, code)) = self.done.1.try_recv() {
-            self.schedule.done(account, code == Some(RATE_LIMITED), now);
+            let limited = code == Some(RATE_LIMITED);
+            let wait = self.schedule.done(account, limited, now);
+            if let Some(wait) = wait.filter(|_| limited) {
+                let until = now_ms().saturating_add(wait.as_millis() as u64);
+                if !hold(&self.writer, account, until, true) {
+                    eprintln!("host_limits_not_kept");
+                }
+            }
         }
         self.tell();
         let listed = accounts(&self.reader).ok()?;
         let ids: Vec<i64> = listed.keys().copied().collect();
+        let wall = now_ms();
+        self.schedule.held = listed
+            .iter()
+            .filter(|(_, listed)| ahead(listed.next_ms, wall))
+            .map(|(account, _)| *account)
+            .collect();
+        for (account, _) in listed.iter().filter(|(_, listed)| listed.asked) {
+            self.schedule.hurry(*account, now);
+        }
         let account = self.schedule.next(&ids, now)?;
-        let provider = *listed.get(&account)?;
+        let provider = listed.get(&account)?.provider;
+        if !hold(&self.writer, account, wall + GAP.as_millis() as u64, false) {
+            self.schedule.done(account, false, now);
+            return None;
+        }
         let source = Arc::clone(&self.source);
         let done = self.done.0.clone();
         let asked = std::thread::Builder::new()

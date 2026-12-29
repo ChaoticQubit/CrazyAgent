@@ -1056,6 +1056,12 @@ pub trait Host {
         at_ms: core::option::Option<u64>,
     ) -> Result<(), Refusal>;
 
+    /// Calls model.limit_reads (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_limit_reads(&self) -> Result<model::LimitReads, Refusal>;
+
+    /// Calls model.check_limits (model.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_check_limits(&self) -> Result<(), Refusal>;
+
     /// Calls model_rows.accounts (model_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn model_rows_accounts(
         &self,
@@ -1144,6 +1150,12 @@ pub trait Host {
         window: alloc::string::String,
         at_ms: core::option::Option<u64>,
     ) -> Result<bool, Refusal>;
+
+    /// Calls model_store.limit_reads (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_limit_reads(&self) -> Result<model_store::LimitReadRows, Refusal>;
+
+    /// Calls model_store.ask_limits (model_store.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_store_ask_limits(&self) -> Result<(), Refusal>;
 
     /// Calls net.request (net.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn net_request(&self, request: net::Request) -> Result<net::Reply, Refusal>;
