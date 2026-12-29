@@ -30,7 +30,7 @@ use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
-mod activity;
+pub(crate) mod activity;
 mod began;
 mod brief;
 mod briefed;

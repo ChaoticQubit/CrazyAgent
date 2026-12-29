@@ -19,6 +19,11 @@ export class Node {
     return at < 0 ? null : this.parentNode.childNodes[at + 1] ?? null;
   }
 
+  get previousElementSibling() {
+    const at = this.parentNode === null ? -1 : this.parentNode.childNodes.indexOf(this);
+    return at > 0 ? this.parentNode.childNodes[at - 1] : null;
+  }
+
   get isConnected() {
     let node = this;
     while (node.parentNode !== null) node = node.parentNode;

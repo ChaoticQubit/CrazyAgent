@@ -1352,6 +1352,7 @@ const SHIPPED_ACCESS: [(&str, Access); 325] = [
     ("projects.roadmap_reject", Access::Write),
     ("projects.roadmap_status", Access::Read),
     ("projects.roadmap_status_refresh", Access::Write),
+    ("projects.save_command_mode", Access::Write),
     ("projects.save_refresh", Access::Write),
     ("projects.save_setup", Access::Write),
     ("projects.setup", Access::Read),

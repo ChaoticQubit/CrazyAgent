@@ -157,8 +157,9 @@ export function createMount(document, container, host) {
 
   /** Runs a control's action, and lets the host ask later whether the page still offers it.
    * Input: the control's node. */
-  function act(node) {
-    host.act(node.arg.id, collect(held, node.arg.inputs), false, () => offers(dialogs(root).at(-1) ?? root, node));
+  function act(node, element = null) {
+    const still = () => offers(dialogs(root).at(-1) ?? root, node);
+    host.act(node.arg.id, collect(held, node.arg.inputs), false, still, element);
   }
 
   /** Whether the page the owner can reach holds the same control: its handler, action and
@@ -375,7 +376,7 @@ export function createMount(document, container, host) {
     }
     switch (on) {
       case "retry": host.retry(); break;
-      case "act": case "row": case "submit": act(rec.node); break;
+      case "act": case "row": case "submit": act(rec.node, rec.element); break;
       case "type": setHeld(arg.id, rec.element.value); break;
       case "menu":
         if (arg.values.includes(rec.element.value)) choose(arg.id, rec.element.value, arg.change);

@@ -373,6 +373,36 @@ fn a_project_shell_cannot_read_a_hidden_folder_and_reaches_only_its_proxy() {
     case.caps.terminal(Action::Close { id }).expect("closed");
 }
 
+#[test]
+fn the_open_shells_are_listed_with_their_project_until_they_end() {
+    let case = Case::new();
+    let listed = || case.caps.terminal(Action::Shells {}).expect("the shells");
+    assert_eq!(listed(), Answer::Shells(Vec::new()));
+    let shell = || Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let kept = opened(&case, shell());
+    let ended = opened(&case, shell());
+    typed(&case, &ended, "exit\r");
+    assert!(poll_until(Instant::now() + Duration::from_secs(20), || {
+        listed() == Answer::Shells(vec![(kept.clone(), "p1".to_owned())])
+    }));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&serve(
+            Some(&case.caps),
+            serde_json::json!({ "do": "shells" })
+        ))
+        .expect("a reply"),
+        serde_json::json!({ "shells": [{ "terminal": kept, "project": "p1" }] })
+    );
+    case.caps
+        .terminal(Action::Close { id: kept })
+        .expect("closed");
+    assert_eq!(listed(), Answer::Shells(Vec::new()));
+}
+
 struct Unbounded(PathBuf);
 
 impl Projects for Unbounded {

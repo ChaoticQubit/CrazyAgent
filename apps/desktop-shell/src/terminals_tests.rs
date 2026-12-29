@@ -502,3 +502,74 @@ async fn a_view_that_was_left_reads_no_more() {
     }
     run.finish().await;
 }
+
+#[test]
+fn the_shells_the_host_kept_are_listed_again_once_each() {
+    let terminals = Terminals::default();
+    terminals.keep(
+        "b",
+        "Shell".to_owned(),
+        &Target::Shell {
+            project: "p1".to_owned(),
+        },
+    );
+    let reply = json!({ "shells": [
+        { "terminal": "a", "project": "p1" },
+        { "terminal": "b", "project": "p1" },
+        { "terminal": "c", "project": "p2" },
+        { "terminal": "d\u{7}", "project": "p1" },
+        { "terminal": "e" },
+    ] });
+    terminals.restore(&reply);
+    terminals.restore(&reply);
+    let listed: Vec<(String, String, Option<String>, bool)> = terminals
+        .list()
+        .into_iter()
+        .map(|each| (each.terminal, each.title, each.project, each.shell))
+        .collect();
+    let row = |id: &str, title: &str, project: &str| {
+        (
+            id.to_owned(),
+            title.to_owned(),
+            Some(project.to_owned()),
+            true,
+        )
+    };
+    assert_eq!(
+        listed,
+        [
+            row("a", "Shell 2", "p1"),
+            row("b", "Shell", "p1"),
+            row("c", "Shell 3", "p2"),
+        ]
+    );
+}
+
+#[test]
+fn restoring_stops_at_the_most_terminals_the_app_holds() {
+    let terminals = Terminals::default();
+    let shells: Vec<Value> = (0..TERMINALS_MAX + 3)
+        .map(|at| json!({ "terminal": format!("t{at}"), "project": "p1" }))
+        .collect();
+    terminals.restore(&json!({ "shells": shells }));
+    assert_eq!(terminals.list().len(), TERMINALS_MAX);
+}
+
+#[test]
+fn restored_shells_are_named_in_the_order_they_were_opened() {
+    let terminals = Terminals::default();
+    terminals.restore(&json!({ "shells": [
+        { "terminal": "shell-10", "project": "p1" },
+        { "terminal": "shell-2", "project": "p1" },
+    ] }));
+    let titles: Vec<(String, String)> = terminals
+        .list()
+        .into_iter()
+        .map(|each| (each.terminal, each.title))
+        .collect();
+    let row = |id: &str, title: &str| (id.to_owned(), title.to_owned());
+    assert_eq!(
+        titles,
+        [row("shell-10", "Shell 2"), row("shell-2", "Shell")]
+    );
+}

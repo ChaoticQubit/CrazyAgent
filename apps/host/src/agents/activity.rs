@@ -16,7 +16,7 @@ const GOAL_BYTES_MAX: usize = 120;
 const TEXT_BYTES_MAX: usize = 600;
 const AGENT_BYTES_MAX: usize = 64;
 const PAGE_ROWS: usize = 64;
-const KINDS: [&str; 9] = [
+const KINDS: [&str; 12] = [
     "started",
     "resumed",
     "finished",
@@ -26,7 +26,18 @@ const KINDS: [&str; 9] = [
     "undone",
     "discarded",
     "restored",
+    "run_started",
+    "run_saved",
+    "run_failed",
 ];
+
+/// How far a workflow run of a project is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunStage {
+    Started,
+    Saved,
+    Failed,
+}
 
 /// Why a run stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +140,55 @@ fn goal(task: &str) -> String {
         .unwrap_or_default();
     line.truncate(line.floor_char_boundary(GOAL_BYTES_MAX));
     line
+}
+
+/// Adds a workflow run's row to its project's file, in words of the app alone. A run is
+/// logged as started once. Inputs: the host's state folder, the project, the run, its
+/// workflow, how far it is and when.
+pub(crate) fn note_run(
+    state_root: &Path,
+    project: &str,
+    run: u64,
+    workflow: &str,
+    stage: RunStage,
+    at_ms: u64,
+) {
+    let Some(file) = file_of(state_root, project) else {
+        return;
+    };
+    let goal = match workflow {
+        "research" => "Research".to_owned(),
+        "overview" => "Overview".to_owned(),
+        "planning" => "Planning".to_owned(),
+        other => goal(other),
+    };
+    let agent = format!("run-{run}");
+    let (kind, word) = match stage {
+        RunStage::Started => ("run_started", "started"),
+        RunStage::Saved => ("run_saved", "saved"),
+        RunStage::Failed => ("run_failed", "failed"),
+    };
+    if stage == RunStage::Started && holds(&file, &agent, kind) {
+        return;
+    }
+    let row = Row {
+        at_ms,
+        agent: &agent,
+        kind,
+        text: format!("{goal} {word}"),
+        goal,
+    };
+    if let Err(error) = append(&file, &row) {
+        eprintln!("agents_activity_write_failed {}", error.kind());
+    }
+}
+
+fn holds(file: &Path, agent: &str, kind: &str) -> bool {
+    tail(file).is_ok_and(|(held, _)| {
+        held.split(|byte| *byte == b'\n')
+            .filter_map(row)
+            .any(|row| row.agent == agent && row.kind == kind)
+    })
 }
 
 fn file_of(state_root: &Path, project: &str) -> Option<PathBuf> {
@@ -244,7 +304,7 @@ fn row(line: &[u8]) -> Option<Activity> {
 /// One page of a project's rows, the newest first. Inputs: the host's state folder, the
 /// project and how many rows to pass over. Output: the rows and whether older ones follow;
 /// none for a file that cannot be read.
-pub(super) fn page(state_root: &Path, project: &str, after: u32) -> ActivityList {
+pub(crate) fn page(state_root: &Path, project: &str, after: u32) -> ActivityList {
     let held = file_of(state_root, project)
         .and_then(|file| {
             tail(&file)

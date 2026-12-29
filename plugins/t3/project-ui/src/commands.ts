@@ -27,6 +27,7 @@ const REASONS: { readonly [problem in CommandProblem]: string } = {
   not_a_program: "it does not start with a program's name.",
 };
 
+const UNSEEN = /(?!\t)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 const OFF = "Running commands is turned off for this project.";
 const ELSEWHERE = "To run a command, use the desktop app.";
 const NOT_ON_THIS_SYSTEM = "Run is not offered: project shells run only on macOS in this version.";
@@ -46,8 +47,8 @@ async function offer(host: Host, project: string, desktop: boolean): Promise<{ r
   return no(text(read.value === "terminal_shell_unserved" ? NOT_ON_THIS_SYSTEM : NO_SHELL, "muted"));
 }
 
-/** The Install & use tab's command lines, each on its own row with why it is not offered or a
- * Run button that names the list's version and the line's place, never its text. Inputs: the
+/** The Install & use tab's command lines, each on its own row with Copy, then why it is not
+ * offered or a Run button that names the list's version and the line's place, never its text. Inputs: the
  * host, the project id, the tab shown and whether the desktop app draws it. Output: the part
  * drawn under the tab's text, none on another tab. */
 export async function commandsSection(host: Host, project: string, selected: string, desktop: boolean): Promise<Tree[]> {
@@ -63,13 +64,15 @@ export async function commandsSection(host: Host, project: string, selected: str
   const { run, why } = !offered ? { run: false, why: [] }
     : mode === "off" ? { run: false, why: [text(OFF, "muted")] }
     : await offer(host, project, desktop);
-  const rows = items.map((item, at) =>
-    listRow("terminal", row(
-      text(item.text),
+  const rows = items.map((item, at) => {
+    const shown = UNSEEN.test(item.text) ? clean(item.text) : item.text;
+    return listRow("terminal", row(
+      text(shown),
+      ...(desktop && shown === item.text ? [button("Copy", `copy-line:${at}`)] : []),
       ...(item.problem !== null ? [text(`Not offered: ${REASONS[item.problem]}`, "muted")]
         : run ? [button("Run", `term:run:${project}:${version}:${at}`)] : []),
-    )),
-  );
+    ));
+  });
   return [
     stack(
       heading("Commands"),

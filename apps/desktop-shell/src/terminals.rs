@@ -260,6 +260,39 @@ impl Terminals {
         self.held().remove(terminal)
     }
 
+    /// Keeps the shells the host still runs that this app does not hold, as after it was
+    /// opened again, each under a title no held terminal has. Input: the host's reply to
+    /// `shells`. A row of the wrong shape is left out.
+    pub fn restore(&self, reply: &Value) {
+        let mut held = self.held();
+        let mut rows: Vec<&Value> = reply["shells"].as_array().into_iter().flatten().collect();
+        rows.sort_by_key(|row| row["terminal"].as_str().map(|id| (id.len(), id)));
+        for row in rows {
+            let named = |key: &str| row[key].as_str().filter(|text| plain(text, NAME_BYTES_MAX));
+            let (Some(terminal), Some(project)) = (named("terminal"), named("project")) else {
+                continue;
+            };
+            if held.contains_key(terminal) || held.len() >= TERMINALS_MAX {
+                continue;
+            }
+            let title = (1..)
+                .map(|number| match number {
+                    1 => "Shell".to_owned(),
+                    _ => format!("Shell {number}"),
+                })
+                .find(|title| held.values().all(|listed| listed.title != *title))
+                .expect("a free number");
+            let listed = Listed {
+                terminal: terminal.to_owned(),
+                title,
+                view: None,
+                project: Some(project.to_owned()),
+                shell: true,
+            };
+            held.insert(terminal.to_owned(), listed);
+        }
+    }
+
     /// Every open terminal.
     pub fn list(&self) -> Vec<Listed> {
         self.held().values().cloned().collect()
@@ -393,6 +426,14 @@ pub async fn close_host(session: &Session, terminal: &str) {
         &json!({ "do": "close", "id": terminal }),
     )
     .await;
+}
+
+/// Lists again the shells the host still runs. A host that cannot say adds none.
+pub async fn restore_host(session: &Session, terminals: &Terminals) {
+    match ask(session, Phase::Render, &json!({ "do": "shells" })).await {
+        Ok(reply) => terminals.restore(&reply),
+        Err(lost) => eprintln!("terminal_shells_unread code={}", lost.code()),
+    }
 }
 
 /// The bytes of a hex text of at most `OUTPUT_BYTES_MAX` bytes.

@@ -105,6 +105,8 @@ pub(crate) enum Action {
         rows: u16,
         cols: u16,
     },
+    /// Lists the project shells whose process has not ended, which a new app shows again.
+    Shells {},
     /// Reads the output from a position.
     Read { id: String, from: u64 },
     /// Types bytes, given in hex, that the owner typed or pasted.
@@ -131,6 +133,8 @@ pub(crate) enum Answer {
         exit_code: Option<i32>,
     },
     Done,
+    /// Each open shell's terminal id and project.
+    Shells(Vec<(String, String)>),
 }
 
 /// The open project shells by terminal id.
@@ -321,6 +325,10 @@ pub(crate) fn serve(agents: Option<&AgentCaps>, action: serde_json::Value) -> Ve
             "exit_code": exit_code,
         } }),
         Ok(Answer::Done) => serde_json::json!({ "done": true }),
+        Ok(Answer::Shells(shells)) => serde_json::json!({ "shells": shells
+            .into_iter()
+            .map(|(terminal, project)| serde_json::json!({ "terminal": terminal, "project": project }))
+            .collect::<Vec<_>>() }),
         Err(Refusal::Rejected { code } | Refusal::Failed { code }) => {
             serde_json::json!({ "refused": code })
         }
@@ -388,6 +396,7 @@ impl AgentCaps {
             } => self
                 .shell(&project, size(rows, cols))
                 .inspect_err(|refusal| start_refused("shell", refusal)),
+            Action::Shells {} => Ok(Answer::Shells(self.running_shells())),
             Action::Read { id, from } => {
                 let (owner, run) = {
                     let mut held = self.held();
@@ -442,6 +451,18 @@ impl AgentCaps {
         let (owner, run) = self.opened(&held, id)?;
         self.runs.write(owner, run, &data).map_err(failed)?;
         Ok(Answer::Done)
+    }
+
+    /// The project shells whose process has not ended, each with its project.
+    fn running_shells(&self) -> Vec<(String, String)> {
+        let held = self.held();
+        let running = held.shells.iter().filter(|(_, shell)| {
+            let (owner, run) = shell.run;
+            self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
+        });
+        running
+            .map(|(id, shell)| (id.clone(), shell.project.clone()))
+            .collect()
     }
 
     /// The run behind a terminal id. A headless agent's run is no terminal: its input is its

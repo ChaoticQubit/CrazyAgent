@@ -5,7 +5,9 @@ use sdk::Refusal;
 use sdk::generated::projects::{
     CommandList, CommandMode, CommandProblem, OverviewTabId, ProjectCommand,
 };
+use sdk::generated::storage;
 
+use crate::edit::registered;
 use crate::overview::overview;
 use crate::page::record_invalid;
 
@@ -14,6 +16,9 @@ const COMMAND_BYTES_MAX: usize = 512;
 
 /// The most lines one list holds, as in 2.4.4.
 const COMMANDS_MAX: usize = 200;
+
+/// The key prefix of a project's saved Run choice.
+pub(crate) const MODE: &str = "m/";
 
 /// The punctuation a word outside quotes may hold, as in 2.4.4.
 const BARE: &str = "-_./:=,@+%";
@@ -328,6 +333,7 @@ fn listed(text: &str) -> Vec<ProjectCommand> {
 /// Inputs: the plugin's host and the project id. Output: the lines, how Run treats them and
 /// the tab's version, `projects_unknown`, `projects_record_invalid` or the bus refusal.
 pub fn commands(host: &dyn sdk::Host, project: String) -> Result<CommandList, Refusal> {
+    let mode = saved_mode(host, &project)?;
     let tab = overview(host, project)?
         .tabs
         .into_iter()
@@ -336,9 +342,40 @@ pub fn commands(host: &dyn sdk::Host, project: String) -> Result<CommandList, Re
     let text = String::from_utf8(tab.text).map_err(|_| record_invalid())?;
     Ok(CommandList {
         items: listed(&text),
-        mode: CommandMode::TypeAndRun,
+        mode,
         version: tab.version,
     })
+}
+
+/// The stored byte of each choice is its place here.
+const MODES: [CommandMode; 3] = [
+    CommandMode::TypeAndRun,
+    CommandMode::TypeOnly,
+    CommandMode::Off,
+];
+
+fn saved_mode(host: &dyn sdk::Host, project: &str) -> Result<CommandMode, Refusal> {
+    let Some(bytes) = storage::get(host, format!("{MODE}{project}"))? else {
+        return Ok(CommandMode::TypeAndRun);
+    };
+    match bytes.as_slice() {
+        [number] => MODES.get(usize::from(*number)).copied(),
+        _ => None,
+    }
+    .ok_or_else(record_invalid)
+}
+
+/// Saves what Run does with a project's commands. Inputs: the plugin's host, the project
+/// and the choice. Output: nothing, `projects_unknown` or the bus refusal.
+pub fn save_command_mode(
+    host: &dyn sdk::Host,
+    project: String,
+    mode: CommandMode,
+) -> Result<(), Refusal> {
+    registered(host, &project)?;
+    let number = MODES.iter().position(|known| *known == mode);
+    let number = u8::try_from(number.expect("every choice is numbered")).expect("three fit a u8");
+    storage::put(host, format!("{MODE}{project}"), Vec::from([number]))
 }
 
 #[cfg(test)]

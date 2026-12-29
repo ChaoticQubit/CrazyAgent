@@ -18,6 +18,7 @@ const open = (changed = {}, today = [], week = []) => loadPlugin("project-ui", {
   "projects.setup": refused("offline"),
   "projects.overview": refused("offline"),
   "projects.roadmap": ok({ text: "", version: "0", edited: false, proposal: null, proposal_version: "0" }),
+  "agent_desk.activity": ok({ items: [], more: false }),
   "model.money": money("bundled"),
   "model.accounts": ok({ items: [{ id: "1", provider: "claude", label: "Work", limited: false, five_hour: null, weekly: null, signed_in: true }], more: false }),
   "model.project_usage": ({ since_ms }) => ok({ rows: Date.now() - Number(since_ms) < 2 * DAY ? today : week, more: false }),

@@ -1,10 +1,12 @@
 import type { Host, Result } from "../../../../crates/sdk/ts/src/core.ts";
 import { overview, overviewAccept, overviewReject, overviewSave, setup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
-import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import type { Overview, OverviewTab, OverviewTabId } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { actionable, button, clean, el, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { activityAct, activityCard } from "./activity.ts";
 import { commandsSection } from "./commands.ts";
-import { PLATFORMS, codeOf, fromUtf8, prose, utf8 } from "./common.ts";
+import { codeOf, fromUtf8, prose, utf8 } from "./common.ts";
+import { factsCard } from "./facts.ts";
 import { readmePanel } from "./readme.ts";
 import { roadmapAct, roadmapSection } from "./roadmap.ts";
 import { usageCard } from "./usage.ts";
@@ -33,6 +35,12 @@ let editing: Editing | null = null;
 let reviewing = false;
 let note = "";
 
+/** Beside the facts, the part of the page's width the rest takes. */
+const MAIN_SHARE = 68;
+
+/** The tab picked, kept by the frame so the page opens on it again. */
+export const pickedTab = (): string => selected;
+
 const failure = (code: string): string => FAILURES[code] ?? `That didn't work (${clean(code)}). Try again.`;
 
 function body(value: string): Tree {
@@ -44,17 +52,6 @@ function tabs(): Tree {
   const choices = [...TABS.map(({ id, label }) => ({ value: id as string, label })), { value: "readme", label: "README" }];
   const at = Math.max(0, choices.findIndex((each) => each.value === selected));
   return el({ kind: "segmented", id: "tab", label: "Overview", choices, selected: at, change: { id: "tab", inputs: ["tab"] } });
-}
-
-function facts(fields: SetupFields): Tree {
-  const platforms = PLATFORMS.filter((each) => fields.platforms.includes(each.value)).map((each) => each.label);
-  return el({ kind: "card" }, heading("Details"), el({
-    kind: "kv",
-    rows: [
-      { key: "Tech stack", value: clean(fields.tech_stack.join(", ")) || "None", tone: "normal" },
-      { key: "Platforms", value: platforms.join(", ") || "None", tone: "normal" },
-    ],
-  }));
 }
 
 function editor(tab: OverviewTab, draft: string | null): Tree {
@@ -125,12 +122,12 @@ function refused(what: string, result: Result<unknown>): Tree {
 }
 
 /** The Overview page of one project: the four Overview tabs with their text,
- * proposal and editor, and the setup facts. Inputs: the host, the project id and whether the
- * desktop app draws it. Output: the page's tree. */
-export async function overviewPage(host: Host, id: string, desktop: boolean): Promise<Tree> {
+ * proposal and editor, with the setup facts beside them. Inputs: the host, the project id,
+ * whether the desktop app draws it and the tab kept from last time. Output: the page's tree. */
+export async function overviewPage(host: Host, id: string, desktop: boolean, kept?: string): Promise<Tree> {
   if (id !== project) {
     project = id;
-    selected = "quick_info";
+    selected = kept === "readme" ? kept : TABS.find((each) => each.id === kept)?.id ?? "quick_info";
     editing = null;
     reviewing = false;
     note = "";
@@ -142,18 +139,20 @@ export async function overviewPage(host: Host, id: string, desktop: boolean): Pr
   const file = selected === "readme" ? await readmePanel(host, id) : null;
   if (file !== null || !read.ok) shown = null;
   const main = file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read));
-  return stack(
+  const column = stack(
     heading("Overview"),
     tabs(),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     el({ kind: "card" }, row(heading(current), ...(shown === null || editing !== null ? [] : [button("Edit", "edit")])), main),
     ...(read.ok ? await commandsSection(host, id, selected, desktop) : []),
-    fields.ok ? facts(fields.value) : refused("project details", fields),
+    await activityCard(host, id),
     plan.tree,
     await usageCard(host, id),
     ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
   );
+  const beside = fields.ok ? factsCard(id, fields.value) : refused("project details", fields);
+  return el({ kind: "split", direction: "row", ratio: MAIN_SHARE }, column, beside);
 }
 
 async function settle(result: Promise<Result<unknown>>): Promise<string | null> {
@@ -170,6 +169,7 @@ async function settle(result: Promise<Result<unknown>>): Promise<string | null> 
 export async function overviewAct(host: Host, id: string, inputs: { readonly [key: string]: string }): Promise<void> {
   if (id === "waiting:roadmap") return roadmapAct(host, "roadmap:review");
   if (id.startsWith("roadmap:")) return roadmapAct(host, id);
+  if (id.startsWith("activity:")) return activityAct(id, inputs);
   note = "";
   if (id.startsWith("waiting:")) {
     selected = TABS.find((each) => each.id === id.slice("waiting:".length))?.id ?? selected;
