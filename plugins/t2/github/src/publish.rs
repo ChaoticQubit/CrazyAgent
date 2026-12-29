@@ -14,7 +14,8 @@ use sdk::secrets::Secret;
 
 use crate::account::{self, Account, Kernel, Live, number, number_of, stored, text_of};
 use crate::repos::{NAME_INVALID, NOT_SIGNED_IN, Phase, attempt_of, rejected, some, split};
-use crate::{DESCRIPTION_BYTES_MAX, FINDINGS_MAX, PATH_BYTES_MAX, ignore};
+use crate::rules::{self, Chosen};
+use crate::{DESCRIPTION_BYTES_MAX, FINDINGS_MAX, PATH_BYTES_MAX, defaults, ignore};
 
 mod run;
 #[cfg(test)]
@@ -197,6 +198,8 @@ struct Row {
     older_count: u32,
     more: bool,
     written: Vec<String>,
+    /// The rules on for a new repository when the publish started.
+    rules: Chosen,
     commit: String,
     workflows: bool,
     /// When the first request to make the repository went out.
@@ -274,6 +277,7 @@ impl Row {
                 older_count: small(&value, "older_count"),
                 more: flag(&value, "more"),
                 written: texts(&value, "written"),
+                rules: rules::chosen(&texts(&value, "rules")),
                 commit: text_of(&value, "commit"),
                 workflows: flag(&value, "workflows"),
                 sent_ms: number_of(&value, "sent_ms"),
@@ -314,6 +318,7 @@ impl Row {
                 "written",
                 Json::list(self.written.iter().map(|path| Json::text(path))),
             ),
+            ("rules", rules::words(&self.rules)),
             ("commit", Json::text(&self.commit)),
             ("workflows", Json::bool(self.workflows)),
             ("sent_ms", number(self.sent_ms)),
@@ -344,6 +349,7 @@ impl Row {
             older_count: 0,
             more: false,
             written: Vec::new(),
+            rules: Chosen::new(),
             commit: String::new(),
             workflows: false,
             sent_ms: 0,
@@ -485,6 +491,7 @@ pub(crate) fn start(kernel: &mut dyn Kernel, project: &str, plan: Plan) -> Resul
     let attempt = last.as_ref().map_or(0, |last| last.attempt);
     let row = Row {
         written: last.map(|last| last.written).unwrap_or_default(),
+        rules: defaults::wanted(kernel)?,
         ..Row::new(attempt, plan, (&account.login, account.user_id))
     };
     due(kernel, project, row)

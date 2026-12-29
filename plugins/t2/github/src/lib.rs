@@ -5,6 +5,7 @@ extern crate alloc;
 
 mod account;
 mod create;
+mod defaults;
 #[cfg(test)]
 mod fake;
 mod ignore;
@@ -12,6 +13,7 @@ mod owners;
 mod prompt;
 mod publish;
 mod repos;
+mod rules;
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -363,24 +365,25 @@ impl Serve for Github {
         prompt::answer(&mut Live(host), &project, answer)
     }
 
-    /// Serves github.defaults. Output: the refusal of [`answer`].
+    /// Serves github.defaults. Output: every rule and whether a new repository starts with it.
     fn defaults(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
     ) -> Result<Vec<RuleChoice>, Refusal> {
-        answer(&[])
+        defaults::defaults(&Live(host))
     }
 
-    /// Serves github.save_defaults. Output: the refusal of [`answer`].
+    /// Serves github.save_defaults. Input: the rules to change. Output: nothing.
     fn save_defaults(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         rules: Vec<RuleChoice>,
     ) -> Result<(), Refusal> {
-        let names: Vec<String> = rules.into_iter().map(|choice| choice.rule).collect();
-        answer(&[Input::List(&names, RULES_MAX, WORD_BYTES_MAX)])
+        let names: Vec<String> = rules.iter().map(|choice| choice.rule.clone()).collect();
+        measured(&[Input::List(&names, RULES_MAX, WORD_BYTES_MAX)])?;
+        defaults::save(&mut Live(host), &rules)
     }
 
     /// Serves github.rules. Output: the refusal of [`answer`].

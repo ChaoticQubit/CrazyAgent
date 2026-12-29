@@ -1,6 +1,6 @@
 //! A stand-in GitHub, project and storage for this plugin's tests.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -61,6 +61,184 @@ pub(crate) struct Fake {
     pub(crate) origin: bool,
     /// The memberships GitHub lists, page by page.
     pub(crate) orgs: Vec<Vec<Json>>,
+    pub(crate) settings: Settings,
+}
+
+/// The settings GitHub keeps for a repository.
+pub(crate) struct Settings {
+    pub(crate) fields: BTreeMap<String, bool>,
+    /// The fields an organization's policy holds.
+    pub(crate) held: BTreeSet<&'static str>,
+    pub(crate) features: BTreeMap<String, bool>,
+    toggles: BTreeSet<String>,
+    /// What was put at each address under `actions/` and `code-scanning/`.
+    puts: BTreeMap<String, Json>,
+    pub(crate) rulesets: Vec<Json>,
+    next_id: u64,
+    pub(crate) made_at: &'static str,
+    pub(crate) workflows: u64,
+    pub(crate) checks: Vec<String>,
+    /// What every request that changes something is refused with.
+    pub(crate) refuses: Option<&'static str>,
+}
+
+impl Settings {
+    fn new() -> Settings {
+        let read = |text: &str| json::read(text.as_bytes()).unwrap();
+        let puts = [
+            (
+                "actions/permissions",
+                r#"{"enabled":true,"allowed_actions":"all"}"#,
+            ),
+            (
+                "actions/permissions/selected-actions",
+                r#"{"github_owned_allowed":false,"verified_allowed":false,"patterns_allowed":[]}"#,
+            ),
+            (
+                "actions/permissions/workflow",
+                r#"{"default_workflow_permissions":"write","can_approve_pull_request_reviews":true}"#,
+            ),
+            (
+                "actions/permissions/fork-pr-contributor-approval",
+                r#"{"approval_policy":"first_time_contributors"}"#,
+            ),
+            (
+                "code-scanning/default-setup",
+                r#"{"state":"not-configured"}"#,
+            ),
+        ];
+        let named = |names: &[&str], on| names.iter().map(|name| (name.to_string(), on)).collect();
+        Settings {
+            fields: named(
+                &[
+                    "has_issues",
+                    "has_wiki",
+                    "has_projects",
+                    "allow_squash_merge",
+                ],
+                true,
+            ),
+            held: BTreeSet::new(),
+            features: named(
+                &["secret_scanning", "secret_scanning_push_protection"],
+                false,
+            ),
+            toggles: BTreeSet::new(),
+            puts: puts.map(|(at, text)| (at.into(), read(text))).into(),
+            rulesets: Vec::new(),
+            next_id: 40,
+            made_at: NOW,
+            workflows: 0,
+            checks: Vec::new(),
+            refuses: None,
+        }
+    }
+
+    fn patch(&mut self, body: &Json) {
+        for name in [
+            "has_issues",
+            "has_wiki",
+            "has_projects",
+            "allow_squash_merge",
+            "allow_merge_commit",
+            "allow_rebase_merge",
+            "delete_branch_on_merge",
+            "allow_auto_merge",
+        ] {
+            if let Some(on) = body.field(name).and_then(Json::as_bool)
+                && !self.held.contains(name)
+            {
+                self.fields.insert(name.into(), on);
+            }
+        }
+        let features = body.field("security_and_analysis");
+        for (name, on) in &mut self.features {
+            if let Some(feature) = features.and_then(|features| features.field(name)) {
+                *on = text_of(feature, "status") == "enabled";
+            }
+        }
+    }
+
+    pub(crate) fn add_ruleset(&mut self, body: &Json) -> u64 {
+        self.next_id += 1;
+        let ruleset = body
+            .clone()
+            .with("id", number(self.next_id))
+            .with("source_type", Json::text("Repository"))
+            .with("created_at", Json::text(self.made_at));
+        self.rulesets.push(ruleset);
+        self.next_id
+    }
+
+    fn answer(&mut self, method: Method, tail: &str, body: Option<&Json>) -> (u16, String) {
+        let said = |status, value: &Json| (status, String::from_utf8(value.write()).unwrap());
+        if let Some(refusal) = self.refuses.filter(|_| method != Method::Get) {
+            return (403, refusal.into());
+        }
+        if let Some(kept) = self.puts.get_mut(tail) {
+            return match body {
+                None => said(200, kept),
+                Some(body) => {
+                    *kept = body.clone();
+                    (if method == Method::Put { 204 } else { 202 }, String::new())
+                }
+            };
+        }
+        if tail == "actions/workflows?per_page=1" {
+            return said(
+                200,
+                &Json::object([("total_count", number(self.workflows))]),
+            );
+        }
+        if tail == "commits/main/check-runs?per_page=100" {
+            let run = |name: &String| Json::object([("name", Json::text(name))]);
+            let runs = Json::list(self.checks.iter().map(run));
+            return said(200, &Json::object([("check_runs", runs)]));
+        }
+        if let Some(tail) = tail.strip_prefix("rulesets") {
+            let id = tail.strip_prefix('/').map(|id| id.parse::<u64>().unwrap());
+            let at = |id| {
+                let is = |ruleset: &Json| crate::account::number_of(ruleset, "id") == id;
+                self.rulesets.iter().position(is).expect("a ruleset")
+            };
+            return match (method, id) {
+                (Method::Get, None) => said(200, &Json::list(self.rulesets.iter().cloned())),
+                (Method::Get, Some(id)) => said(200, &self.rulesets[at(id)]),
+                (Method::Post, None) => {
+                    let id = self.add_ruleset(body.expect("a ruleset"));
+                    said(201, &Json::object([("id", number(id))]))
+                }
+                (Method::Put, Some(id)) => {
+                    let at = at(id);
+                    let next = body.expect("a ruleset").clone().with("id", number(id));
+                    self.rulesets[at] = next;
+                    (200, "{}".into())
+                }
+                (Method::Delete, Some(id)) => {
+                    let at = at(id);
+                    self.rulesets.remove(at);
+                    (204, String::new())
+                }
+                other => panic!("{other:?}"),
+            };
+        }
+        let on = self.toggles.contains(tail);
+        match method {
+            Method::Get if tail == "vulnerability-alerts" => {
+                (if on { 204 } else { 404 }, String::new())
+            }
+            Method::Get => said(200, &Json::object([("enabled", Json::bool(on))])),
+            Method::Put => {
+                self.toggles.insert(tail.into());
+                (204, String::new())
+            }
+            Method::Delete => {
+                self.toggles.remove(tail);
+                (204, String::new())
+            }
+            other => panic!("{other:?} {tail}"),
+        }
+    }
 }
 
 impl Fake {
@@ -98,6 +276,7 @@ impl Fake {
             attached: Vec::new(),
             origin: true,
             orgs: Vec::new(),
+            settings: Settings::new(),
         };
         fake.sign_in("octo", 7, &["repo", "workflow"]);
         fake
@@ -132,7 +311,7 @@ impl Fake {
     pub(crate) fn posts(&self) -> usize {
         self.asked
             .iter()
-            .filter(|(method, ..)| *method == Method::Post)
+            .filter(|(method, path, _)| *method == Method::Post && path.ends_with("/repos"))
             .count()
     }
 
@@ -155,7 +334,8 @@ impl Fake {
         self.repos.last_mut().unwrap()
     }
 
-    pub(crate) fn body_of(repo: &Repo) -> String {
+    fn body_of(&self, at: usize) -> String {
+        let repo = &self.repos[at];
         let description = match repo.description.is_empty() {
             true => Json::null(),
             false => Json::text(&repo.description),
@@ -166,7 +346,21 @@ impl Fake {
             ("private", Json::bool(repo.is_private)),
             ("description", description),
             ("created_at", Json::text(&repo.created_at)),
+            ("default_branch", Json::text("main")),
         ]);
+        let value = self
+            .settings
+            .fields
+            .iter()
+            .fold(value, |value, (name, on)| value.with(name, Json::bool(*on)));
+        let feature = |(name, on): (&String, &bool)| {
+            let status = if *on { "enabled" } else { "disabled" };
+            let status = Json::object([("status", Json::text(status))]);
+            (name.clone(), status)
+        };
+        let features: Vec<_> = self.settings.features.iter().map(feature).collect();
+        let features = Json::object(features.iter().map(|(name, on)| (&name[..], on.clone())));
+        let value = value.with("security_and_analysis", features);
         String::from_utf8(value.write()).unwrap()
     }
 
@@ -179,7 +373,7 @@ impl Fake {
     ) -> (u16, String) {
         let taken =
             r#"{"errors":[{"field":"name","message":"name already exists on this account"}]}"#;
-        if method == Method::Post {
+        if method == Method::Post && path.ends_with("/repos") {
             let owner = match path.strip_prefix("orgs/") {
                 Some(rest) => rest.trim_end_matches("/repos").to_string(),
                 None => "octo".into(),
@@ -192,7 +386,8 @@ impl Fake {
             let description = text_of(body, "description");
             let repo = self.make(&full_name, flag(body, "private"));
             repo.description = description;
-            return (201, Fake::body_of(repo));
+            self.settings.patch(body);
+            return (201, self.body_of(self.repos.len() - 1));
         }
         if let Some((_, page)) = path.split_once("memberships/orgs?") {
             let page = page.rsplit('=').next().unwrap().parse::<usize>().unwrap();
@@ -200,6 +395,23 @@ impl Fake {
             return (200, String::from_utf8(Json::list(listed).write()).unwrap());
         }
         let path = path.strip_prefix("repos/").unwrap_or(path);
+        let name_end = path.match_indices('/').nth(1).map(|(at, _)| at);
+        if let Some((name, tail)) = name_end.map(|at| (&path[..at], &path[at + 1..]))
+            && !tail.starts_with("branches")
+        {
+            return match self.find_repo(name) {
+                None => (404, "{}".into()),
+                Some(_) => self.settings.answer(method, tail, body),
+            };
+        }
+        if method == Method::Patch {
+            let at = self.find_repo(path).expect("a repository that is there");
+            if let Some(refusal) = self.settings.refuses {
+                return (403, refusal.into());
+            }
+            self.settings.patch(body.expect("what to change"));
+            return (200, self.body_of(at));
+        }
         let (name, branches) = match path.split_once("/branches") {
             Some((name, _)) => (name, true),
             None => (path, false),
@@ -210,7 +422,7 @@ impl Fake {
                 let names = self.repos[at].branches.iter().map(|name| Json::text(name));
                 (200, String::from_utf8(Json::list(names).write()).unwrap())
             }
-            Some(at) => (200, Fake::body_of(&self.repos[at])),
+            Some(at) => (200, self.body_of(at)),
         }
     }
 }

@@ -10,7 +10,7 @@ use crate::account::{Account, Kernel, number_of, text_of};
 use crate::repos::{self, NAME_INVALID, REPLY_INVALID};
 
 /// How far before the request GitHub's clock may say the repository was made.
-const MADE_SKEW_MS: u64 = 5 * 60 * 1000;
+pub(crate) const MADE_SKEW_MS: u64 = 5 * 60 * 1000;
 pub(crate) const NAME_TAKEN: &str = "github_repo_name_taken";
 const REFUSED: &str = "github_repo_create_refused";
 const VISIBILITY: &str = "github_repo_visibility_mismatch";
@@ -65,27 +65,34 @@ impl Wanted<'_> {
     }
 }
 
-/// The milliseconds since 1970 of a time as GitHub writes it, `2026-12-29T10:00:00Z`.
-fn time_ms(text: &str) -> Option<u64> {
+/// The milliseconds since 1970 of a time as GitHub writes it, `2026-12-29T10:00:00Z`, also with
+/// a fraction of a second or an offset such as `+02:00`.
+pub(crate) fn time_ms(text: &str) -> Option<u64> {
+    let (text, rest) = text.split_at_checked(19)?;
     let bytes = text.as_bytes();
-    let marks = [
-        (4, b'-'),
-        (7, b'-'),
-        (10, b'T'),
-        (13, b':'),
-        (16, b':'),
-        (19, b'Z'),
-    ];
-    if bytes.len() != 20 || marks.iter().any(|(at, mark)| bytes[*at] != *mark) {
+    let marks = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if marks.iter().any(|(at, mark)| bytes[*at] != *mark) {
         return None;
     }
-    let part = |from: usize, to: usize| {
-        let digits = bytes.get(from..to)?;
+    let zone = match rest.strip_prefix('.') {
+        Some(rest) => rest.trim_start_matches(|digit: char| digit.is_ascii_digit()),
+        None => rest,
+    };
+    let number = |digits: &[u8]| {
         digits.iter().try_fold(0_u64, |sum, digit| {
             digit
                 .is_ascii_digit()
                 .then(|| sum * 10 + u64::from(digit - b'0'))
         })
+    };
+    let part = |from: usize, to: usize| number(bytes.get(from..to)?);
+    let offset = match zone.as_bytes() {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), hours @ .., b':', m, n] if hours.len() == 2 => {
+            let minutes = i64::try_from(number(hours)? * 60 + number(&[*m, *n])?).ok()?;
+            if *sign == b'+' { minutes } else { -minutes }
+        }
+        _ => return None,
     };
     let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     let (hour, minute, second) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);
@@ -98,7 +105,8 @@ fn time_ms(text: &str) -> Option<u64> {
     };
     let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 1;
     let days = days.checked_sub(719_468)?;
-    Some((((days * 24 + hour) * 60 + minute) * 60 + second) * 1000)
+    let minutes = ((days * 24 + hour) * 60 + minute).checked_add_signed(-offset)?;
+    Some((minutes * 60 + second) * 1000)
 }
 
 /// The repository an earlier request of this publish made: the name, visibility and
@@ -250,12 +258,17 @@ mod tests {
             ("2000-02-29T12:00:01Z", 951_825_601),
             ("2024-03-01T00:00:00Z", 1_709_251_200),
             ("2026-12-31T23:59:59Z", 1_798_761_599),
+            ("2026-12-31T23:59:59.123Z", 1_798_761_599),
+            ("2027-01-01T01:59:59.1+02:00", 1_798_761_599),
+            ("2026-12-31T18:29:59-05:30", 1_798_761_599),
         ] {
             assert_eq!(time_ms(text), Some(seconds * 1000), "{text}");
         }
         for text in [
             "",
             "2026-12-31",
+            "2026-12-31T23:59:59",
+            "2026-12-31T23:59:59+02",
             "2026-13-01T00:00:00Z",
             "1969-12-31T23:59:59Z",
         ] {

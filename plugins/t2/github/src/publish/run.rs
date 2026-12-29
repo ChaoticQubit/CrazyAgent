@@ -14,6 +14,7 @@ use crate::account::{Account, number};
 use crate::create::{self, Made, Unmade, Wanted};
 use crate::ignore;
 use crate::repos::{self, STALE, code_of};
+use crate::rules::Rule;
 
 const PUSH_FAILED: &str = "github_push_failed";
 const WORKFLOW_SCOPE: &str = "github_publish_workflow_scope";
@@ -117,6 +118,12 @@ fn look(kernel: &mut dyn Publisher, project: &str, row: &Row) -> Learned {
              of a new git repository"
         ),
     };
+    let sends = format!(
+        "{sends}. Then {} of the {} standard rules are turned on for the repository, \
+         where GitHub allows them",
+        row.rules.len(),
+        Rule::ALL.len()
+    );
     let scan = match local.history {
         true => Some(
             kernel
@@ -163,8 +170,8 @@ fn check(kernel: &mut dyn Publisher, project: &str, row: &Row, account: &Account
         .unwrap_or_default();
     let docs = row.plan.docs;
     let files = Files {
-        dependabot: true,
-        security: true,
+        dependabot: row.rules.contains(&Rule::DependabotVersionUpdates),
+        security: row.rules.contains(&Rule::SecurityPolicy),
     };
     let mut written = kernel
         .prepare(project, &lines, docs, files)

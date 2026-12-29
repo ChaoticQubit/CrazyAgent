@@ -12,7 +12,7 @@ impl Fake {
         start(self, PROJECT, plan()).unwrap();
     }
 
-    fn shown(&self) -> Publish {
+    pub(crate) fn shown(&self) -> Publish {
         publish(self, PROJECT).unwrap()
     }
 
@@ -45,7 +45,7 @@ impl Fake {
     }
 
     /// Runs every waiting step. Output: where the publish stands and why it stopped.
-    fn drain(&mut self) -> (Step, Option<String>) {
+    pub(crate) fn drain(&mut self) -> (Step, Option<String>) {
         for _ in 0..20 {
             if !self.step() {
                 let shown = self.shown();
@@ -56,20 +56,20 @@ impl Fake {
         panic!("the publish never settles");
     }
 
-    fn started(mut self) -> Fake {
+    pub(crate) fn started(mut self) -> Fake {
         start(&mut self, PROJECT, plan()).unwrap();
         assert_eq!(self.drain(), (Step::Lines, None));
         self
     }
 
     /// Approves what is shown and runs as far as it goes.
-    fn approved(&mut self) -> (Step, Option<String>) {
+    pub(crate) fn approved(&mut self) -> (Step, Option<String>) {
         let approval = self.approval();
         approve(self, PROJECT, approval).unwrap();
         self.drain()
     }
 
-    fn continued(&mut self) -> (Step, Option<String>) {
+    pub(crate) fn continued(&mut self) -> (Step, Option<String>) {
         go_on(self, PROJECT).unwrap();
         self.drain()
     }
@@ -461,7 +461,8 @@ fn a_file_with_a_secret_is_left_out_by_a_line_the_owner_approves() {
     assert_eq!(
         fake.shown().sends,
         "Every file the ignore lines do not leave out, as one commit on the branch main: \
-         1 file before the lines below"
+         1 file before the lines below. Then 24 of the 25 standard rules are turned on for the \
+         repository, where GitHub allows them"
     );
     fake.commit_refusals.push(SECRET_FOUND);
     fake.scan.findings = secret("conf/my key.txt");
