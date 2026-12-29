@@ -2,7 +2,7 @@ use super::keys::Key;
 use super::theme::Theme;
 use ratatui::text::{Line, Span};
 
-/// An editable text, one line or several.
+/// An editable text, one line or several, held to a number of characters.
 /// Input: built with `TextField::new` and edited with `key`. Output: the text and
 /// the cursor; debug output shows only the number of characters.
 pub struct TextField {
@@ -13,94 +13,117 @@ pub struct TextField {
 }
 
 impl std::fmt::Debug for TextField {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TextField")
-            .field("chars", &self.value.chars().count())
-            .finish_non_exhaustive()
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(out, "TextField {{ chars: {}, .. }}", self.len())
     }
-}
-
-/// Zeroes a secret text over its whole allocation, the bytes past its length included,
-/// and leaves it empty. Input: the text. Output: none.
-pub fn wipe(text: &mut String) {
-    let mut bytes = std::mem::take(text).into_bytes();
-    kernel_security::secret::wipe_owned(&mut bytes);
 }
 
 impl TextField {
-    /// A single-line field.
-    /// Input: maximum characters. Output: an empty field.
+    /// An empty single-line field.
+    /// Input: the most characters it holds, above zero. Output: the field.
     pub fn new(max_chars: usize) -> Self {
         assert!(max_chars > 0);
         Self {
-            value: String::new(),
-            cursor: 0,
-            multiline: false,
             max_chars,
+            multiline: false,
+            cursor: 0,
+            value: String::new(),
         }
     }
 
-    /// Lets Ctrl-J add lines.
+    /// Lets the field hold several lines.
     /// Input: none. Output: the field.
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
         self
     }
 
-    /// The text cursor. Output: the number of characters before it.
+    /// Where typing goes. Output: the number of characters before it.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// The typed text. Output: the text.
+    /// What is typed. Output: the text.
     pub fn value(&self) -> &str {
         &self.value
+    }
+
+    /// Puts a new text in the field, as far as the field takes it.
+    /// Input: the text. Output: none; the cursor follows it.
+    pub fn set(&mut self, text: &str) {
+        self.clear();
+        self.insert(text);
+    }
+
+    /// Empties the field.
+    /// Input: none. Output: none.
+    pub fn clear(&mut self) {
+        self.cursor = 0;
+        self.value.clear();
+    }
+
+    /// Edits or moves by one key.
+    /// Input: the key. Output: true when the field took it; a key that leaves the
+    /// field is not taken.
+    pub fn key(&mut self, key: &Key) -> bool {
+        let here = self.cursor;
+        match key {
+            Key::Char(character) => self.put(*character),
+            Key::Paste(text) => self.insert(text),
+            Key::Ctrl('j') if self.multiline => self.put('\n'),
+            Key::Backspace => self.remove(here.saturating_sub(1), here),
+            Key::Delete => self.remove(here, here + 1),
+            Key::Ctrl('w') => self.remove(self.word_start(), here),
+            Key::Ctrl('u') => self.clear(),
+            Key::Left => self.cursor = here.saturating_sub(1),
+            Key::Right => self.cursor = self.len().min(here + 1),
+            Key::Home | Key::Ctrl('a') => self.cursor = 0,
+            Key::End | Key::Ctrl('e') => self.cursor = self.len(),
+            _ => return false,
+        }
+        assert!(self.cursor <= self.len());
+        true
     }
 
     fn len(&self) -> usize {
         self.value.chars().count()
     }
 
-    /// Replaces the text, as when a form is prefilled.
-    /// Input: the text. Output: none; the cursor moves to the end.
-    pub fn set(&mut self, text: &str) {
-        self.clear();
-        self.insert(text);
-    }
-
-    /// Clears the text.
-    /// Input: none. Output: none.
-    pub fn clear(&mut self) {
-        self.value.clear();
-        self.cursor = 0;
-    }
-
-    fn byte_at(&self, cursor: usize) -> usize {
-        self.value
-            .char_indices()
-            .nth(cursor)
-            .map_or(self.value.len(), |(index, _)| index)
+    fn byte_at(&self, position: usize) -> usize {
+        match self.value.char_indices().nth(position) {
+            Some((byte, _)) => byte,
+            None => self.value.len(),
+        }
     }
 
     fn insert(&mut self, text: &str) {
-        for character in text.chars() {
-            self.insert_char(character);
+        text.chars().for_each(|character| self.put(character));
+    }
+
+    fn put(&mut self, character: char) {
+        let welcome = match character {
+            '\n' => self.multiline,
+            other => !other.is_control(),
+        };
+        if welcome && self.len() < self.max_chars {
+            self.value.insert(self.byte_at(self.cursor), character);
+            self.cursor += 1;
         }
     }
 
-    fn insert_char(&mut self, character: char) {
-        let accepted = match character {
-            '\n' => self.multiline,
-            '\r' | '\t' => false,
-            other => !other.is_control(),
-        };
-        if !accepted || self.len() >= self.max_chars {
-            return;
+    fn word_start(&self) -> usize {
+        let before = &self.value[..self.byte_at(self.cursor)];
+        match before.trim_end_matches(' ').rfind([' ', '\n']) {
+            Some(gap) => before[..=gap].chars().count(),
+            None => 0,
         }
-        let at = self.byte_at(self.cursor);
-        self.value.insert(at, character);
-        self.cursor += 1;
+    }
+
+    /// Takes out the characters between two positions and leaves the cursor at the first.
+    /// Inputs: both positions, in characters. Output: none.
+    fn remove(&mut self, from: usize, to: usize) {
+        self.cut(self.byte_at(from), self.byte_at(to));
+        self.cursor = from;
     }
 
     /// Removes the text between two byte offsets on character boundaries, zeroing the bytes
@@ -119,75 +142,43 @@ impl TextField {
         self.value = String::from_utf8(bytes).expect("a cut on character boundaries is UTF-8");
         assert_eq!(self.value.capacity(), capacity);
     }
-
-    /// Applies one editing key.
-    /// Input: the key. Output: true when the field used it; Enter, Tab, Esc and
-    /// arrows that leave the field return false.
-    pub fn key(&mut self, key: &Key) -> bool {
-        let count = self.len();
-        match key {
-            Key::Char(character) => self.insert_char(*character),
-            Key::Paste(text) => self.insert(text),
-            Key::Ctrl('j') if self.multiline => self.insert("\n"),
-            Key::Backspace if self.cursor > 0 => {
-                self.cursor -= 1;
-                self.cut(self.byte_at(self.cursor), self.byte_at(self.cursor + 1));
-            }
-            Key::Backspace => {}
-            Key::Delete if self.cursor < count => {
-                self.cut(self.byte_at(self.cursor), self.byte_at(self.cursor + 1));
-            }
-            Key::Delete => {}
-            Key::Left => self.cursor = self.cursor.saturating_sub(1),
-            Key::Right => self.cursor = (self.cursor + 1).min(count),
-            Key::Home | Key::Ctrl('a') => self.cursor = 0,
-            Key::End | Key::Ctrl('e') => self.cursor = count,
-            Key::Ctrl('u') => self.clear(),
-            Key::Ctrl('w') => {
-                let to = self.byte_at(self.cursor);
-                let from = self.value[..to]
-                    .trim_end_matches(' ')
-                    .rfind([' ', '\n'])
-                    .map_or(0, |at| at + 1);
-                let start = self.value[..from].chars().count();
-                self.cut(from, to);
-                self.cursor = start;
-            }
-            _ => return false,
-        }
-        assert!(self.cursor <= self.len());
-        true
-    }
 }
 
-/// A row of buttons, the focused one as `[> Label ]` in the selection style.
-/// Inputs: labels, the focused index if any, and the theme. Output: one line
-/// with three spaces between buttons.
+/// Zeroes a secret text over its whole allocation, the bytes past its length included,
+/// and leaves it empty. Input: the text. Output: none.
+pub fn wipe(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    kernel_security::secret::wipe_owned(&mut bytes);
+}
+
+/// Draws buttons in a row, the focused one with a mark inside its brackets.
+/// Inputs: the labels, the focused one if any and the theme. Output: one line.
 pub fn buttons(labels: &[&str], focused: Option<usize>, theme: &Theme) -> Line<'static> {
-    let mut spans = Vec::new();
-    for (index, label) in labels.iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::raw("   "));
+    let mut drawn = Line::default();
+    for (position, label) in labels.iter().enumerate() {
+        if position > 0 {
+            drawn.push_span(Span::raw("   "));
         }
-        if focused == Some(index) {
-            spans.push(Span::styled(format!("[> {label} ]"), theme.selection));
-        } else {
-            spans.push(Span::raw(format!("[ {label} ]")));
-        }
+        drawn.push_span(match focused == Some(position) {
+            true => Span::styled(format!("[> {label} ]"), theme.selection),
+            false => Span::raw(format!("[ {label} ]")),
+        });
     }
-    Line::from(spans)
+    drawn
 }
 
-/// One radio choice, `(*) Label` or `( ) Label`.
-/// Inputs: whether chosen and the label. Output: the text.
+/// One choice of several.
+/// Inputs: whether it is chosen and its label. Output: the text.
 pub fn radio(on: bool, label: &str) -> String {
-    format!("{} {label}", if on { "(*)" } else { "( )" })
+    let mark = if on { "(*)" } else { "( )" };
+    [mark, " ", label].concat()
 }
 
-/// One checkbox, `[x] Label` or `[ ] Label`.
-/// Inputs: whether checked and the label. Output: the text.
+/// One box to tick.
+/// Inputs: whether it is ticked and its label. Output: the text.
 pub fn checkbox(on: bool, label: &str) -> String {
-    format!("{} {label}", if on { "[x]" } else { "[ ]" })
+    let mark = if on { "[x]" } else { "[ ]" };
+    [mark, " ", label].concat()
 }
 
 #[cfg(test)]
