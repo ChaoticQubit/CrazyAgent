@@ -1,4 +1,6 @@
 #[cfg(target_os = "macos")]
+use crate::daemon::dispatch::Picking;
+#[cfg(target_os = "macos")]
 use crate::git_remote::Setup;
 #[cfg(target_os = "macos")]
 use kernel_processes::spawn_gate;
@@ -928,6 +930,64 @@ fn a_page_lists_repositories_and_a_clone_over_a_folder_or_left_running_says_so()
     rig.pass();
     assert_eq!(cloned()["code"], "github_clone_stopped");
     assert_eq!(rig.times().len(), sent, "a stopped clone is not run again");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_clone_and_a_move_of_the_projects_folder_refuse_each_other() {
+    let mut rig = rig(&[DEVICE_STARTED, GRANTED, USER, FOUND]);
+    let agents = crate::agents::tests::Case::new();
+    rig.dispatch = rig.dispatch.with_agents(Arc::new(agents.restarted()));
+    rig.worker = rig.worker.cloning_with(Box::new(|state_root, home| {
+        let mut setup = Setup::github(state_root, home);
+        setup.git = Box::new(|| None);
+        setup
+    }));
+    let root = rig.root.path().canonicalize().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let next = elsewhere.path().canonicalize().unwrap();
+    std::fs::create_dir(root.join("home")).unwrap();
+    rig.act("github.sign_in");
+    rig.drive(5_000, 30_000);
+    assert_eq!(rig.status()["state"], "signed_in");
+    let mut db = store::open(rig.root.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    kernel_storage::fs_home::home::set_home(&tx, &root.join("home")).unwrap();
+    tx.commit().unwrap();
+    let pick = |rig: &Rig, to: &Path| {
+        let reply = rig.dispatch.pick(Picking::MoveHome, to.to_str().unwrap());
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    let planned = pick(&rig, &next);
+    let input = serde_json::json!({ "target": planned["pick"] }).to_string();
+    let moved = |rig: &Rig| {
+        let confirmed = Some(owner_confirmed("projects.move_home"));
+        let reply = rig.dispatch.call(
+            "settings-ui",
+            Phase::Act,
+            "projects.move_home",
+            input.as_bytes(),
+            confirmed,
+        );
+        String::from_utf8(reply).unwrap()
+    };
+    let input_to_clone = br#"{"full_name":"octocat/hello"}"#;
+    let confirmed = Some(owner_confirmed("github.clone"));
+    rig.dispatch
+        .call(PAGE, Phase::Act, "github.clone", input_to_clone, confirmed);
+
+    let refused = moved(&rig);
+    assert!(refused.contains("home_clone_running"), "{refused}");
+    rig.pass();
+    assert_eq!(clone_status(&rig)["code"], "home_move_in_progress");
+    let done = moved(&rig);
+    assert!(!done.contains("refus"), "{done}");
+
+    let confirmed = Some(owner_confirmed("github.clone"));
+    rig.dispatch
+        .call(PAGE, Phase::Act, "github.clone", input_to_clone, confirmed);
+    let last = tempfile::tempdir().unwrap();
+    assert_eq!(pick(&rig, last.path())["refused"], "home_clone_running");
 }
 
 #[cfg(target_os = "macos")]

@@ -27,6 +27,7 @@ const MEASURE_EVERY: Duration = Duration::from_secs(1);
 const NAME_INVALID: &str = "github_repo_name_invalid";
 const HOME_UNSET: &str = "projects_home_unset";
 const HOME_MISSING: &str = "projects_home_missing";
+const HOME_MOVING: &str = "home_move_in_progress";
 const TAKEN: &str = "clone_destination_exists";
 const NO_GIT: &str = "github_git_missing";
 const NOT_SIGNED_IN: &str = "github_not_signed_in";
@@ -71,6 +72,9 @@ pub(super) fn clone(
     }
     if !setup.on {
         return Err(UNSUPPORTED);
+    }
+    if remote.home_moving {
+        return Err(HOME_MOVING);
     }
     let home = setup.home.as_deref().ok_or(HOME_UNSET)?;
     if !home.is_absolute() || !std::fs::symlink_metadata(home).is_ok_and(|found| found.is_dir()) {

@@ -97,6 +97,7 @@ pub struct GitRemote<'a, 's> {
     installs: &'a Installs,
     stopping: &'a dyn Fn() -> bool,
     job: String,
+    home_moving: bool,
 }
 
 impl<'a, 's> GitRemote<'a, 's> {
@@ -127,6 +128,7 @@ impl<'a, 's> GitRemote<'a, 's> {
             installs,
             stopping,
             job: String::new(),
+            home_moving: false,
         }
     }
 
@@ -135,6 +137,14 @@ impl<'a, 's> GitRemote<'a, 's> {
     #[must_use]
     pub(crate) fn for_job(mut self, job: &str) -> Self {
         job.clone_into(&mut self.job);
+        self
+    }
+
+    /// Refuses clones while a move of the projects folder is on record. Input: whether one
+    /// is. Output: the provider.
+    #[must_use]
+    pub(crate) fn while_home_moves(mut self, moving: bool) -> Self {
+        self.home_moving = moving;
         self
     }
 }

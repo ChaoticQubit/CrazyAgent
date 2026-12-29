@@ -13,8 +13,8 @@ use crazyagent_plugin_github::{GITHUB, PASTE_SETTLED_JOB};
 use kernel_storage::StorageError;
 use kernel_storage::fs_home::home;
 use kernel_storage::state_log::Clock;
-use rusqlite::{Connection, TransactionBehavior};
-use sdk::generated::github::{self, Ended, Serve as _, SignInState, Status, Work};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use sdk::generated::github::{self, CloneState, Ended, Serve as _, SignInState, Status, Work};
 use sdk::generated::storage;
 use sdk::{Capability, Refusal};
 use sdk_host::{Bound, Providers};
@@ -109,9 +109,14 @@ impl Worker {
         self
     }
 
-    /// The projects folder as saved now, when one is.
-    fn projects_home(&self) -> Result<Option<PathBuf>, StorageError> {
-        home::home(&store::reader(&self.state_root)?)
+    /// The projects folder as saved now, when one is, and whether a move of it is on
+    /// record, both read from one view of the store.
+    fn projects_home(&self) -> Result<(Option<PathBuf>, bool), StorageError> {
+        let mut db = store::reader(&self.state_root)?;
+        let tx = db
+            .transaction()
+            .map_err(|_| StorageError(BEGIN.to_owned()))?;
+        Ok((home::home(&tx)?, home::pending(&tx)?.is_some()))
     }
 
     fn parts(&self) -> Parts<'_> {
@@ -237,7 +242,7 @@ impl Worker {
 
     /// Runs a job's secret store and network calls on a read connection.
     fn run(&self, work: Work) -> Result<Ended, StorageError> {
-        let home = self.projects_home()?;
+        let (home, moving) = self.projects_home()?;
         let stopping = || !self.serving.is_on();
         let storage = EachRead {
             db: RefCell::new(store::reader(&self.state_root)?),
@@ -251,7 +256,8 @@ impl Worker {
                 &self.installs,
                 &stopping,
             )
-            .for_job(&job);
+            .for_job(&job)
+            .while_home_moves(moving);
             let providers = Providers {
                 storage: &storage,
                 secrets,
@@ -320,6 +326,33 @@ impl storage::Provide for EachRead {
     ) -> Result<storage::KeyPage, Refusal> {
         self.read(|storage| storage.keys(caller, after))
     }
+}
+
+/// Whether a clone is queued or running, as the plugin says it; none is while the plugin is
+/// off. Inputs: a view of the store and the switches.
+///
+/// # Errors
+///
+/// The refusal code of the gateway or the plugin.
+pub(crate) fn clone_under_way(
+    tx: &Transaction<'_>,
+    switches: &dyn Switches,
+) -> Result<bool, StorageError> {
+    if !switches.is_on(PLUGIN) {
+        return Ok(false);
+    }
+    let log = HostLog::reading(tx);
+    let storage = StorageCaps::new(&log, Clock::System.now_ms());
+    let providers = Providers {
+        storage: &storage,
+        ..Providers::NONE
+    };
+    let status = Gateway::new(bundled_grants(), host_refusals(), switches)
+        .bind_for(PLUGIN, &github::CLONE_STATUS, |caller| {
+            GITHUB.clone_status(&Bound::new(caller, &providers), HOST_CALLER)
+        })
+        .map_err(refused)?;
+    Ok(status.state == CloneState::Running)
 }
 
 /// Whether an address is a page of github.com over https, with no user and no other port.
