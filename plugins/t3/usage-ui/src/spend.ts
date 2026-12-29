@@ -5,7 +5,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { choice, saveNotice, stored } from "./money.ts";
 import type { Field } from "./money.ts";
 import { allAccounts } from "./metrics.ts";
-import { heldResets, resetLines, resetNotice } from "./resets.ts";
+import { heldResets, limitedPools, resetLines, resetNotice } from "./resets.ts";
 
 const CONFIRM_HELP: Readonly<Record<string, string>> = {
   confirm_each: "Each free reset asks you before CrazyAgent uses it.",
@@ -38,7 +38,8 @@ async function held(host: Host, settings: MoneySettings): Promise<Tree[]> {
     const lines = resetLines(account, resets, now);
     return lines.length === 0 ? [] : [listRow(null, text(clean(account.label)), ...lines)];
   });
-  return rows.length === 0 ? [] : [...resetNotice(), list(...rows)];
+  const notices = settings.all_limited === "notice" ? await limitedPools(host, all, resets) : [];
+  return rows.length === 0 ? [...notices] : [...notices, ...resetNotice(), list(...rows)];
 }
 
 /** Each account's free resets and the three settings for them. Input: the host. Output: the

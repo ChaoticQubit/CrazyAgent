@@ -23,6 +23,7 @@ const fixtures = (changed = {}) => ({
   "model.limit_reads": ok({ items: [] }),
   "model.check_limits": ok(null),
   "model.resets": ok({ items: [] }),
+  "model.pools": ok({ pools: [] }),
   "model.project_usage": ok({ rows: [used(1, "gpt-5", 100, 20, 7)], more: false }),
   "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
   ...changed,

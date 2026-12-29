@@ -6,7 +6,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { ProjectView } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { pickProject, projectFilter } from "./filter.ts";
 import { limitsAct, limitsSection } from "./limits.ts";
-import { heldResets } from "./resets.ts";
+import { heldResets, limitedPools } from "./resets.ts";
 import { choice, saveNotice, segmented, stored } from "./money.ts";
 import type { Option } from "./money.ts";
 
@@ -167,6 +167,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
   }
   const inDollars = priced && settings.main_number === "dollars";
   const accountWide = project === null || settings.project_limits === "shown";
+  const notices = accountWide && settings.all_limited === "notice" ? await limitedPools(host, all, resets) : [];
   const split = project === null ? await byProject(host, since, usage.value, listed, cut, priced) : [];
   return { ...asked, tree: stack(
     ...head,
@@ -175,6 +176,7 @@ export async function metricsPage(host: Host, kept: string): Promise<{ readonly 
     ...(accountWide ? [] : [text("Tokens this project's agents used. Counts come from each run's own record.", "muted")]),
     ...usageSection(usage.value, all, priced, inDollars),
     ...split,
+    ...notices,
     ...(accountWide ? limitsSection(all, reads.ok ? reads.value.items : null, resets, Date.now()) : [text(LIMITS_HIDDEN_NOTE, "muted")]),
   ) };
 }

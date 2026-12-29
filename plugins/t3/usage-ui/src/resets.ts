@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
-import { resets, spendReset, spendResetNow } from "../../../../crates/sdk/ts/src/generated/model.ts";
+import { pools, resets, spendReset, spendResetNow } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Account, AccountResets } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { actionable, button, el, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { actionable, button, clean, el, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { atText } from "./time.ts";
 
@@ -22,6 +22,7 @@ const ENDED: Readonly<Record<string, string>> = {
   usage_spend_not_signed_in: "Couldn't read the sign-in, so no reset was used.",
   usage_spend_not_sent: "The app stopped before the request left, so no reset was used.",
   usage_no_reset: "No free reset was left, so nothing was sent.",
+  usage_pool_open: "The pool was no longer at its limit, so no reset was used.",
 };
 const REFUSED: Readonly<Record<string, string>> = {
   usage_spend_off: "Using free resets is off.",
@@ -65,8 +66,9 @@ function attemptLines(held: AccountResets, now: number): Tree[] {
   if (held.state !== "settled") return [];
   const when = held.settled_ms === null ? "" : ` (${atText(Number(held.settled_ms), now)})`;
   const reading = held.blocked === "usage_reset_unknown" && held.count !== null;
+  const own = held.origin === "auto" ? "On its own: " : "";
   return [
-    text(`${ENDED[held.outcome ?? ""] ?? "No reset was used."}${when}`, "muted"),
+    text(`${own}${ENDED[held.outcome ?? ""] ?? "No reset was used."}${when}`, "muted"),
     ...(reading ? [text("The new count is read before another can be used.", "muted")] : []),
   ];
 }
@@ -78,6 +80,25 @@ function use(account: string, held: AccountResets, confirm: string): Tree[] {
   const label = held.state === "unknown" ? "Try the same request again" : "Use a free reset";
   const how = confirm === "one_click" ? "now" : "ask";
   return [row(button(label, `reset:${how}:${account}`, [], { icon: "zap" }))];
+}
+
+const atLimit = (account: Account): boolean =>
+  [account.five_hour, account.weekly].some((use) => (use?.percent ?? 0) >= 100);
+
+/** The line for each pool whose every account is at its limit, naming who holds a free
+ * reset. Inputs: the host, the accounts and the resets. Output: the lines. */
+export async function limitedPools(host: Host, accounts: readonly Account[], all: Resets): Promise<Tree[]> {
+  if (!accounts.some(atLimit) || all.held === null) return [];
+  const read = await pools(host);
+  if (!read.ok) return [];
+  return read.value.pools.flatMap((pool) => {
+    const members = pool.members.map((id) => accounts.find((account) => account.id === id));
+    if (members.length === 0 || !members.every((member) => member !== undefined && atLimit(member))) return [];
+    const holders = members.flatMap((member) =>
+      (all.held?.find((one) => one.account === member?.id)?.count ?? 0) > 0 ? [clean(member?.label ?? "")] : []);
+    const who = holders.length === 0 ? "None is known to hold a free reset." : `A free reset is held by ${holders.join(", ")}.`;
+    return [el({ kind: "notice", text: `Every account in ${clean(pool.name)} is at its limit. ${who}`, tone: "danger" })];
+  });
 }
 
 /** What one account shows of its free resets: how many it holds, how the last try stands and

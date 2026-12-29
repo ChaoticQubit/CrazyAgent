@@ -138,3 +138,42 @@ test("a Claude account says not read while the source is off, and what it holds 
   const seen = texts((await read.render({ page: "metrics" })).page).join("\n");
   assert.ok(seen.includes("2 free resets held"), seen);
 });
+
+const full = { five_hour: { percent: 100, resets_at_ms: String(Date.now() + 3_600_000) } };
+const pool = (members) => ok({ pools: [{ id: "p", name: "Main", members, projects: [], strategy: null, fallback_allowed: false }] });
+const limitedPool = (changed = {}) => ({
+  accounts: [account(1, "Home", "chatgpt", full), account(2, "Spare", "chatgpt", full)],
+  resets: [held(1), held(2, { count: 0, ready: false, blocked: "usage_no_reset" })],
+  "model.pools": pool(["1", "2"]), ...changed,
+});
+
+test("under Notice a pool at its limit names the accounts that hold a free reset", async () => {
+  for (const page of ["metrics", "spend"]) {
+    const plugin = await load(limitedPool());
+    const { desktop, tui } = await plugin.renderBoth({ page });
+    for (const drawn of [desktop, tui]) {
+      assert.ok(texts(drawn.page).includes("Every account in Main is at its limit. A free reset is held by Home."), page);
+    }
+  }
+  const none = await load(limitedPool({ resets: [held(1, { count: null }), held(2, { count: 0 })] }));
+  const seen = texts((await none.render({ page: "metrics" })).page);
+  assert.ok(seen.includes("Every account in Main is at its limit. None is known to hold a free reset."), seen.join("\n"));
+});
+
+test("no notice under the other choices or while one account has room", async () => {
+  for (const given of [
+    limitedPool({ money: { all_limited: "no_hint" } }),
+    limitedPool({ money: { all_limited: "auto_spend" } }),
+    limitedPool({ accounts: [account(1, "Home", "chatgpt", full), account(2, "Spare")] }),
+  ]) {
+    const plugin = await load(given);
+    const seen = texts((await plugin.render({ page: "metrics" })).page).join("\n");
+    assert.ok(!seen.includes("is at its limit"), seen);
+  }
+});
+
+test("a reset used on its own is said to have been", async () => {
+  const plugin = await load({ resets: [held(1, { state: "settled", outcome: "reset", origin: "auto", settled_ms: String(Date.now()) })] });
+  const seen = texts((await plugin.render({ page: "metrics" })).page).join("\n");
+  assert.ok(seen.includes("On its own: A free reset was used."), seen);
+});

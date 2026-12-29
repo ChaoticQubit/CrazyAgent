@@ -707,6 +707,58 @@ function decodeLimitReads(value      )             {
   };
 }
 
+function encodeAccountResets(value               )       {
+  return {
+    account: encodeU64(value.account),
+    count: value.count,
+    expires_ms: value.expires_ms === null ? null : encodeU64(value.expires_ms),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    ready: value.ready,
+    blocked: value.blocked,
+    state: value.state,
+    outcome: value.outcome,
+    origin: value.origin,
+    requested_ms: value.requested_ms === null ? null : encodeU64(value.requested_ms),
+    settled_ms: value.settled_ms === null ? null : encodeU64(value.settled_ms),
+  };
+}
+
+function decodeAccountResets(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_account_resets");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    count: record.count                 ,
+    expires_ms: record.expires_ms === null ? null : decodeU64(record.expires_ms),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    ready: record.ready           ,
+    blocked: record.blocked                 ,
+    state: record.state                 ,
+    outcome: record.outcome                 ,
+    origin: record.origin                 ,
+    requested_ms: record.requested_ms === null ? null : decodeU64(record.requested_ms),
+    settled_ms: record.settled_ms === null ? null : decodeU64(record.settled_ms),
+  };
+}
+
+function encodeResetList(value           )       {
+  return {
+    items: value.items.map(encodeAccountResets),
+  };
+}
+
+function decodeResetList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_reset_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAccountResets),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -1025,6 +1077,46 @@ function checkLimits(host      )                        {
   return call(host, CHECK_LIMITS, {}, () => null);
 }
 
+const RESETS             = {
+  name: "model.resets",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function resets(host      )                             {
+  return call(host, RESETS, {}, decodeResetList);
+}
+
+const SPEND_RESET             = {
+  name: "model.spend_reset",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function spendReset(host      , account        )                        {
+  return call(host, SPEND_RESET, { account: encodeU64(account) }, () => null);
+}
+
+const SPEND_RESET_NOW             = {
+  name: "model.spend_reset_now",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function spendResetNow(host      , account        )                        {
+  return call(host, SPEND_RESET_NOW, { account: encodeU64(account) }, () => null);
+}
+
+const ALLOW_SPEND             = {
+  name: "model.allow_spend",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function allowSpend(host      , field        , value        )                        {
+  return call(host, ALLOW_SPEND, { field, value }, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -1035,7 +1127,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, encodeAccountResets, decodeAccountResets, encodeResetList, decodeResetList, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, RESETS, resets, SPEND_RESET, spendReset, SPEND_RESET_NOW, spendResetNow, ALLOW_SPEND, allowSpend, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m5 = (() => {
