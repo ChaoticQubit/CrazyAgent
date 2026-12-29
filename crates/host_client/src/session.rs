@@ -31,10 +31,12 @@ const CAPABILITY_BYTES_MAX: usize = 128;
 const PROBE_PLUGIN: &str = "keys-help";
 
 /// The capability file slot of the desktop app.
-const DESKTOP_SLOT: u8 = 1;
+/// The owner slot whose capability the desktop shell reads.
+pub const DESKTOP_SLOT: u8 = 1;
 
 /// The owner client slot of the terminal, whose capability the host writes first.
-const TERMINAL_SLOT: u8 = 0;
+/// The owner slot whose capability the terminal app reads.
+pub const TERMINAL_SLOT: u8 = 0;
 
 /// How long one exchange may take and how long a read waits before its one retry.
 #[derive(Clone, Copy)]
