@@ -1,0 +1,167 @@
+events "Follow your GitHub account and publishing"
+enum SignInState { signed_out, starting, waiting, checking, signed_in }
+enum SignInMethod { device, cli, token }
+type Status { state: SignInState, login: option<text>, method: option<SignInMethod>, user_code: option<text>, url: option<text>, expires_ms: option<u64>, problem: option<text> }
+type Repo { full_name: text, is_private: bool, refused: option<text> }
+type RepoPage { items: list<Repo>, more: bool }
+enum CloneState { idle, running, done, stopped }
+type CloneStatus { state: CloneState, full_name: option<text>, folder: option<text>, code: option<text> }
+type OwnerList { logins: list<text>, more: bool, problem: option<text> }
+type Plan { owner: text, name: text, description: text, is_private: bool, docs: bool }
+enum Step { not_started, lines, checking, blocked, committed, creating, created, pushed, done }
+type Finding { path: text, line: u32, kind: text }
+type Publish { plan: option<Plan>, step: Step, lines: text, findings: list<Finding>, stopped: option<text>, left: option<text> }
+enum PromptAnswer { not_now, never }
+type RuleChoice { rule: text, on: bool }
+type RuleState { rule: text, state: text, message: option<text> }
+type RuleReport { rules: list<RuleState>, checks: list<text> }
+type Work { job: text, project: option<text> }
+type Ended { job: text, project: option<text>, code: option<text> }
+capability github.status() -> Status
+  tier: t2
+  needs: github.read
+  access: read
+  words: "See your GitHub sign-in"
+capability github.sign_in() -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Start signing in to GitHub with a code"
+  emits: GithubChanged { changed: bool }
+capability github.cancel_sign_in() -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Stop the GitHub sign-in in progress"
+  emits: GithubChanged { changed: bool }
+capability github.use_cli() -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Sign in with the GitHub CLI's account"
+  emits: GithubChanged { changed: bool }
+capability github.save_token() -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Sign in with a GitHub token you paste"
+  emits: GithubChanged { changed: bool }
+capability github.sign_out() -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Sign out of GitHub in this app"
+  emits: GithubChanged { changed: bool }
+capability github.repos(page: u32) -> RepoPage
+  tier: t2
+  needs: github.write
+  access: write
+  words: "List your GitHub repositories"
+capability github.clone(full_name: text) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Clone a GitHub repository into your projects folder"
+  emits: GithubChanged { changed: bool }
+capability github.clone_status() -> CloneStatus
+  tier: t2
+  needs: github.read
+  access: read
+  words: "See how the clone is going"
+capability github.owners() -> OwnerList
+  tier: t2
+  needs: github.write
+  access: write
+  words: "List the accounts you can publish to"
+capability github.publish_start(project: text, plan: Plan) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Prepare a project for publishing on GitHub"
+  emits: GithubChanged { changed: bool }
+capability github.publish(project: text) -> Publish
+  tier: t2
+  needs: github.read
+  access: read
+  words: "See how publishing a project is going"
+capability github.publish_approve(project: text, full_name: text, is_private: bool, lines: text) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  confirm: owner
+  words: "Publish to the GitHub repository shown, with the visibility and ignore lines shown"
+  emits: GithubChanged { changed: bool }
+capability github.publish_exclude(project: text, path: text) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Leave one file out of what gets published"
+  emits: GithubChanged { changed: bool }
+capability github.publish_recheck(project: text) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Check a project for secrets again"
+  emits: GithubChanged { changed: bool }
+capability github.publish_continue(project: text) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Try a stopped publish again"
+  emits: GithubChanged { changed: bool }
+capability github.publish_discard(project: text) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Discard a publish that has not been pushed"
+  emits: GithubChanged { changed: bool }
+capability github.prompt(project: text) -> bool
+  tier: t2
+  needs: github.read
+  access: read
+  words: "See whether to offer publishing a project"
+capability github.answer_prompt(project: text, answer: PromptAnswer) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Put off or turn off the offer to publish a project"
+  emits: GithubChanged { changed: bool }
+capability github.defaults() -> list<RuleChoice>
+  tier: t2
+  needs: github.read
+  access: read
+  words: "Read the branch rules for new repositories"
+capability github.save_defaults(rules: list<RuleChoice>) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Change the branch rules for new repositories"
+  emits: GithubChanged { changed: bool }
+capability github.rules(project: text) -> RuleReport
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Read a published repository's branch rules"
+capability github.set_rule(project: text, rule: text, on: bool) -> unit
+  tier: t2
+  needs: github.write
+  access: write
+  words: "Turn a branch rule of a published repository on or off"
+  emits: GithubChanged { changed: bool }
+capability github.take(now_ms: u64) -> option<Work>
+  tier: t2
+  needs: github.drain
+  access: write
+  words: "Start the next waiting GitHub job"
+  emits: GithubChanged { changed: bool }
+capability github.run(work: Work) -> Ended
+  tier: t2
+  needs: github.drain
+  access: write
+  words: "Run the started GitHub job"
+capability github.finish(ended: Ended) -> unit
+  tier: t2
+  needs: github.drain
+  access: write
+  words: "Record how a GitHub job ended"
+  emits: GithubChanged { changed: bool }

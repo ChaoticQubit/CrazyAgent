@@ -9,6 +9,7 @@ import * as editor from "./editor.ts";
 import * as events from "./events.ts";
 import * as exec from "./exec.ts";
 import * as fs from "./fs.ts";
+import * as github from "./github.ts";
 import * as harness from "./harness.ts";
 import * as installer from "./installer.ts";
 import * as landing from "./landing.ts";
@@ -43,6 +44,7 @@ export {
   events,
   exec,
   fs,
+  github,
   harness,
   installer,
   landing,
@@ -157,6 +159,32 @@ export const CAPABILITIES: readonly Capability[] = [
   fs.MOVE_PROJECT,
   fs.MOVE_HOME,
   fs.END_HOME_MOVE,
+  github.STATUS,
+  github.SIGN_IN,
+  github.CANCEL_SIGN_IN,
+  github.USE_CLI,
+  github.SAVE_TOKEN,
+  github.SIGN_OUT,
+  github.REPOS,
+  github.CLONE,
+  github.CLONE_STATUS,
+  github.OWNERS,
+  github.PUBLISH_START,
+  github.PUBLISH,
+  github.PUBLISH_APPROVE,
+  github.PUBLISH_EXCLUDE,
+  github.PUBLISH_RECHECK,
+  github.PUBLISH_CONTINUE,
+  github.PUBLISH_DISCARD,
+  github.PROMPT,
+  github.ANSWER_PROMPT,
+  github.DEFAULTS,
+  github.SAVE_DEFAULTS,
+  github.RULES,
+  github.SET_RULE,
+  github.TAKE,
+  github.RUN,
+  github.FINISH,
   harness.LIST,
   harness.VERSIONS,
   harness.FIND,

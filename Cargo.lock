@@ -882,6 +882,7 @@ dependencies = [
  "crazyagent-plugin-agents",
  "crazyagent-plugin-app-settings",
  "crazyagent-plugin-context",
+ "crazyagent-plugin-github",
  "crazyagent-plugin-harnesses",
  "crazyagent-plugin-installers",
  "crazyagent-plugin-model-access",

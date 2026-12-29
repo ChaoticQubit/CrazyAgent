@@ -909,3 +909,44 @@ fn a_saved_account_key_is_read_only_for_the_host_the_owner_approved() {
         Some("agents_account_key_missing")
     );
 }
+
+/// A test grant table: the GitHub plugin serving its namespace and a screen holding its
+/// permissions. Output: the table.
+fn github_grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                ("github", Tier::T2, &[]),
+                ("screen", Tier::T3, &["github.read", "github.write"]),
+            ],
+            &[("github", "github")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+#[test]
+fn a_served_github_verb_is_not_ready_and_refuses_an_oversized_input() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), github_grants(), &Arc::new(Serving::new()));
+    let status = call(&dispatch, "screen", Phase::Render, "github.status", "{}");
+    assert_eq!(status["refusal"]["code"], "github_not_ready", "{status}");
+    let long = format!(r#"{{"full_name":"{}"}}"#, "a".repeat(141));
+    let clone = call(&dispatch, "screen", Phase::Act, "github.clone", &long);
+    assert_eq!(
+        clone["refusal"]["code"], "github_input_too_large",
+        "{clone}"
+    );
+    let approve = call(
+        &dispatch,
+        "screen",
+        Phase::Act,
+        "github.publish_approve",
+        r#"{"project":"p","full_name":"o/n","is_private":true,"lines":".env*\n*.pem"}"#,
+    );
+    assert_eq!(
+        approve["refusal"]["code"], "capability_needs_owner",
+        "{approve}"
+    );
+}

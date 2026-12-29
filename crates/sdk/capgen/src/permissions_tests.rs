@@ -141,6 +141,7 @@ fn the_confirmed_table_lists_exactly_the_capabilities_with_a_confirm_line() {
         "agent_desk.remove_leftover",
         "agent_desk.save_landing",
         "app_settings.set_channel",
+        "github.publish_approve",
         "harness.sign_in",
         "harness.sign_out",
         "project_policy.save",
@@ -185,7 +186,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
                 "t1",
                 "c-plugin",
                 &format!(
-                    "{}capabilities = [\"agent_desk\", \"app_settings\", \"context\", \"harness\", \"installer\", \"model\", \"projects\", \"setup\", \"workflow\"]\n",
+                    "{}capabilities = [\"agent_desk\", \"app_settings\", \"context\", \"github\", \"harness\", \"installer\", \"model\", \"projects\", \"setup\", \"workflow\"]\n",
                     manifest("c-plugin", "t1", "[\"secrets.find\"]")
                 ),
             ),
@@ -209,7 +210,7 @@ fn bundled_grants_are_sorted_by_plugin_id_whatever_the_folders() {
     assert!(flat.contains("pubconstBUNDLED_GRANTS:[BundledGrant;3]"));
     assert!(flat.contains("plugin:\"b-plugin\",tier:Tier::T3,permissions:&[],essential:false,"));
     assert!(flat.contains(
-        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"agent_desk\",\"app_settings\",\"context\",\"harness\",\"installer\",\"model\",\"projects\",\"setup\",\"workflow\",],"
+        "plugin:\"c-plugin\",tier:Tier::T1,permissions:&[\"secrets.find\"],essential:false,capabilities:&[\"agent_desk\",\"app_settings\",\"context\",\"github\",\"harness\",\"installer\",\"model\",\"projects\",\"setup\",\"workflow\",],"
     ));
     assert_eq!(flat.matches("capabilities:&[\"").count(), 1);
     fs::remove_dir_all(&root).expect("the folder is removed");

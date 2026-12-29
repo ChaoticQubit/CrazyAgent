@@ -3,3 +3,4 @@ tier = "t2"
 kind = "connector"
 version = 1
 permissions = []
+capabilities = ["github"]
