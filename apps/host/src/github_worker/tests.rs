@@ -813,3 +813,25 @@ fn a_stop_ends_a_settle_at_start_that_cannot_commit() {
     assert_eq!(finished.recv_timeout(WAIT), Ok(true));
     drop(held);
 }
+
+#[test]
+fn a_running_job_holds_no_read_of_the_store() {
+    let rig = rig(&[DEVICE_STARTED]);
+    rig.act("github.sign_in");
+    rig.items.hung.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| rig.pass());
+        rig.entered.lock().unwrap().recv().unwrap();
+        let other = store::open(rig.root.path()).unwrap();
+        other
+            .execute_batch("CREATE TABLE written_during_the_job(x)")
+            .unwrap();
+        let busy: i64 = other
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap();
+        rig.items.hung.store(false, Ordering::SeqCst);
+        rig.release.send(()).unwrap();
+        running.join().unwrap();
+        assert_eq!(busy, 0, "the job kept the store's log from being emptied");
+    });
+}

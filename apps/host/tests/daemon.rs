@@ -653,3 +653,20 @@ fn a_queued_install_is_run_by_the_hosts_tick() {
     assert!(output.contains("fake npm install"), "{output}");
     assert!(output.contains("--ignore-scripts"), "{output}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_terminated_host_stops_as_it_does_when_asked() {
+    let (_folder, base) = fixture_base();
+    let mut host = Host::start(&base);
+    let (endpoint, _) = host.serving();
+    let pid = i32::try_from(host.pid()).unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let said = std::iter::from_fn(|| host.lines.recv_timeout(WAIT).ok())
+        .find(|line| line.contains("host_terminated"));
+    assert!(said.is_some(), "the host did not say why it stopped");
+    let status = host.child.wait().unwrap();
+    assert_eq!(status.code(), Some(1), "a supervisor starts it again");
+    assert!(!endpoint.exists() || std::os::unix::net::UnixStream::connect(&endpoint).is_err());
+}

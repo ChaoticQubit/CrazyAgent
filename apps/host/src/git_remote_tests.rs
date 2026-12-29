@@ -315,3 +315,77 @@ fn a_stop_waits_for_the_counted_work_to_end() {
             .expect("drained once the work ended");
     });
 }
+
+/// A program leading a process group of its own, ended when dropped.
+struct Left(std::process::Child);
+
+impl Left {
+    fn start(script: &str) -> Self {
+        let mut command = std::process::Command::new("/bin/sh");
+        command.args(["-c", script]);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        Self(kernel_processes::spawn_gate::spawn(&mut command).unwrap())
+    }
+
+    fn running(&mut self) -> bool {
+        self.0.try_wait().unwrap().is_none()
+    }
+}
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        let group = i32::try_from(self.0.id()).unwrap();
+        let group = rustix::process::Pid::from_raw(group).unwrap();
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        let _ = self.0.wait();
+    }
+}
+
+/// Records an unfinished clone whose git led `group`, started at `started`.
+fn recorded(rig: &Rig, id: &str, group: u32, started: &str) -> PathBuf {
+    let records = rig.root.join("records");
+    std::fs::create_dir_all(&records).unwrap();
+    let folder = rig.root.join(format!("projects/.crazyagent-cloning-{id}"));
+    std::fs::create_dir(&folder).unwrap();
+    let text = format!("{}\0{group}\0{started}", folder.display());
+    std::fs::write(records.join(id), text).unwrap();
+    folder
+}
+
+#[test]
+fn a_start_ends_the_git_a_dead_host_left_and_then_removes_its_folder() {
+    let rig = Rig::new();
+    let mut left = Left::start("sleep 30 & wait");
+    let started = super::command::started(left.0.id()).unwrap();
+    let folder = recorded(&rig, "00000000000000aa", left.0.id(), &started);
+    sweep(&rig.root.join("records"));
+    assert!(!left.running(), "the recorded group outlived the start");
+    assert!(!folder.exists());
+    assert!(!rig.root.join("records/00000000000000aa").exists());
+}
+
+#[test]
+fn a_start_ends_no_group_that_only_has_the_recorded_number() {
+    let rig = Rig::new();
+    let mut other = Left::start("exec sleep 30");
+    let folder = recorded(
+        &rig,
+        "00000000000000bb",
+        other.0.id(),
+        "Mon Jan  1 00:00:00 2001",
+    );
+    sweep(&rig.root.join("records"));
+    assert!(other.running(), "a group with another start was ended");
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_clone_being_measured_is_given_up_when_the_host_stops() {
+    let rig = Rig::new();
+    std::fs::write(rig.root.join("projects/file"), "x").unwrap();
+    let limits = Limits::default();
+    let folder = rig.root.join("projects");
+    let stopped = super::clone::oversize(&folder, limits, &|| Some("github_clone_stopped"));
+    assert_eq!(stopped, Some("github_clone_stopped"));
+    assert_eq!(super::clone::oversize(&folder, limits, &|| None), None);
+}
