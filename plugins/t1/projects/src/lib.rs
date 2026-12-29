@@ -182,15 +182,14 @@ impl Serve for Projects {
         limit: u16,
     ) -> Result<ProjectPage, Refusal> {
         let page = page(host, after, limit)?;
-        let items: alloc::vec::Vec<ProjectView> = page
-            .rows
-            .into_iter()
-            .map(|row| ProjectView {
-                id: row.id,
+        let mut items = Vec::with_capacity(page.rows.len());
+        for row in page.rows {
+            items.push(ProjectView {
                 name: row.name,
+                id: row.id,
                 repository_count: row.repository_count,
-            })
-            .collect();
+            });
+        }
         assert!(items.len() <= usize::from(limit));
         Ok(ProjectPage {
             items,
@@ -208,14 +207,14 @@ impl Serve for Projects {
         limit: u16,
     ) -> Result<CardPage, Refusal> {
         let page = page(host, after, limit)?;
-        let cards: Vec<ProjectCard> = page
-            .rows
-            .into_iter()
-            .map(|row| ProjectCard {
-                id: row.id,
+        let mut cards = Vec::with_capacity(page.rows.len());
+        for row in page.rows {
+            cards.push(ProjectCard {
+                folder: row.name.clone(),
                 name: row.name,
-            })
-            .collect();
+                id: row.id,
+            });
+        }
         assert!(cards.len() <= usize::from(limit));
         Ok(CardPage {
             cards,

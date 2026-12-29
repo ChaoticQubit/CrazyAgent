@@ -8,7 +8,7 @@ capability projects.list(after: option<text>, limit: u16) -> ProjectPage
   needs: projects.read
   access: read
   words: "See the list of your projects"
-type ProjectCard { id: text, name: text }
+type ProjectCard { id: text, name: text, folder: text }
 type CardPage { cards: list<ProjectCard>, more: bool }
 capability projects.cards(after: option<text>, limit: u16) -> CardPage
   tier: t1

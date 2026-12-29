@@ -3964,7 +3964,8 @@ const COUNT_PAGES = 4;
 
 function isCard(value      )                {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    && typeof (value                 ).id === "string" && typeof (value                   ).name === "string";
+    && typeof (value                 ).id === "string" && typeof (value                   ).name === "string"
+    && typeof (value                     ).folder === "string";
 }
 
 async function read(host      , from               , limit        )                        {
@@ -3976,7 +3977,7 @@ async function read(host      , from               , limit        )             
     return null;
   }
   const listed = await list(host, from, limit);
-  return listed.ok ? { cards: listed.value.items, more: listed.value.more } : null;
+  return listed.ok ? { cards: listed.value.items.map((item) => ({ ...item, folder: item.name })), more: listed.value.more } : null;
 }
 
 const opens = (id        )         => `go:project:overview:${id}`;
@@ -4086,7 +4087,7 @@ async function folderless(host      , cards                 )                   
     more = listed.value.more && from !== null;
   }
   if (more || folders.size >= FOLDERS_LISTED_MAX) return new Set();
-  const absent = cards.filter((card) => !folders.has(card.name)).map((card) => card.name);
+  const absent = cards.filter((card) => !folders.has(card.folder)).map((card) => card.folder);
   if (absent.length === 0) return new Set();
   const saved = await home(host);
   return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
@@ -4145,7 +4146,7 @@ async function grid(host      )                {
   const cards         = [];
   for (const project of page.cards) {
     const stuck = await failures(host, project.id);
-    cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name), stuck));
+    cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.folder), stuck));
   }
   return stack(row(heading("Projects"), ...create), el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }

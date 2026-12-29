@@ -71,7 +71,7 @@ test("a read that cannot answer leaves the start buttons", async () => {
 
 test("Home names a project's failed run and why", async () => {
   const plugin = await open({
-    "projects.cards": ok({ cards: [{ id: "p1", name: "Alpha" }], more: false }),
+    "projects.cards": ok({ cards: [{ id: "p1", name: "Alpha", folder: "Alpha" }], more: false }),
     "projects.found": refused(),
     "agent_desk.counts": held([]),
     "questions.counts": ok({ counts: [], next: null }),

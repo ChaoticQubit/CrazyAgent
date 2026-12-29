@@ -240,6 +240,7 @@ fn cards_carry_the_id_and_name_of_each_head_page_by_page() {
         ProjectCard {
             id: "p001".to_owned(),
             name: "Project 1".to_owned(),
+            folder: "Project 1".to_owned(),
         }
     );
     let second = cards(&test, &refusals, READER, Some("p031"), 32).unwrap();

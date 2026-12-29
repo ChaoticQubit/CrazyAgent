@@ -1,5 +1,5 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
-import { adopt, found, home, list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { adopt, cards, found, home, list as projects } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, heading, list, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
@@ -24,6 +24,21 @@ export async function readNames(host: Host): Promise<ReadonlyMap<string, string>
   return names;
 }
 
+/** The folder names that are projects already, over at most 256 projects: a renamed project
+ * keeps its folder. Input: the bound host. Output: the names, or null when a read is refused. */
+async function takenFolders(host: Host): Promise<ReadonlySet<string> | null> {
+  const taken = new Set<string>();
+  let after: string | null = null;
+  for (let page = 0; page < NAME_PAGES_MAX; page += 1) {
+    const read = await cards(host, after, NAMES_PAGE);
+    if (!read.ok) return null;
+    for (const card of read.value.cards) taken.add(card.folder);
+    after = read.value.cards.at(-1)?.id ?? null;
+    if (!read.value.more || after === null) break;
+  }
+  return taken;
+}
+
 /** The projects folder section: the folders in it that are not projects yet, each with Add
  * project, a page at a time; nothing while no folder is saved, when Home asks for one first.
  * Inputs: the bound host and the project names. Output: the section or nothing. */
@@ -32,11 +47,11 @@ export async function foundSection(host: Host, names: ReadonlyMap<string, string
   const saved = await home(host);
   if (!saved.ok || !saved.value.set) return [];
   const note = folders.note === "" ? [] : [text(folders.note, "accent")];
+  const taken = await takenFolders(host);
   const read = await found(host, folders.after, FOUND_PAGE);
-  if (!read.ok || !read.value.readable || names === null) {
+  if (!read.ok || !read.value.readable || names === null || taken === null) {
     return [stack(heading("In your projects folder"), ...note, text("Couldn't read your projects folder.", "warning"), button("Try again", "retry"))];
   }
-  const taken = new Set(names.values());
   folders.shown = read.value.folders.filter((folder) => !taken.has(folder));
   const last = read.value.folders.at(-1);
   const pager: Tree[] = [];

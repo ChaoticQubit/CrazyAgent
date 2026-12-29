@@ -2411,6 +2411,7 @@ interface projects-types {
   record project-card {
     id: string,
     name: string,
+    folder: string,
   }
 
   record card-page {

@@ -11,6 +11,7 @@ const reads = (extra = {}) => ({
   "model.pools": ok({ pools: [{ id: "main", name: "Main", members: ["1"], projects: [], strategy: null, fallback_allowed: false }] }),
   "questions.counts": ok({ counts: [], next: null }),
   "projects.list": ok({ items: [], more: false }),
+  "projects.cards": ok({ cards: [], more: false }),
   "projects.home": ok({ set: true, readable: true }),
   "projects.found": ok({ folders: [], more: false, readable: true }),
   "projects.overview": ok({ tabs: [], refresh: { overview: "off", apply: "always_ask", roadmap: "off" } }),
@@ -84,7 +85,8 @@ test("a missing tool keeps the panel up and a refused tool read hides only that 
 
 test("found folders skip projects, keep their order and Add project adopts one", async () => {
   const plugin = await loadPlugin("dashboard-ui", reads({
-    "projects.list": ok({ items: [{ id: "p1", name: "beta", repository_count: 1 }], more: false }),
+    "projects.list": ok({ items: [{ id: "p1", name: "Renamed", repository_count: 1 }], more: false }),
+    "projects.cards": ok({ cards: [{ id: "p1", name: "Renamed", folder: "beta" }], more: false }),
     "projects.found": ok({ folders: ["alpha", "beta", "Gamma App"], more: false, readable: true }),
     "projects.adopt": ok({ id: "gamma-1", name: "Gamma App", repository_count: 0 }),
   }));
