@@ -1,8 +1,11 @@
 use super::copy::{ADD_STAGING, COPY_BOUNDS, CopyProgress};
 use super::held::{self, Held};
+#[cfg(unix)]
+use super::landing::FolderMark;
+use super::move_home::staging_of;
 use super::platform::Tree;
 use super::refused;
-use super::walk::{self, Copying, Spot};
+use super::walk::{self, Copying, Placing, Spot};
 use crate::StorageError;
 use rusqlite::{Connection, OptionalExtension};
 use std::cell::RefCell;
@@ -211,6 +214,57 @@ pub fn check(home: &Path, data: &Path, picked: &str) -> Result<Source, StorageEr
 ///
 /// `home_copy_linked_checkout`, `home_destination_exists`, or a `home_copy_*` code.
 pub fn copy_in(home: &Path, source: &Source) -> Result<(), StorageError> {
+    copy_through(home, source, ADD_STAGING, &|_, _| Ok(()))
+}
+
+/// The staging prefix of the copy a project move makes, which no other copy uses.
+fn move_staging(exchange: u64) -> String {
+    format!("{ADD_STAGING}p{exchange:016x}-")
+}
+
+/// Copies as [`copy_in`] for one project move, and tells which folder is about to take the
+/// name once it is checked whole, so the move has it on record before the name shows.
+///
+/// Inputs: the projects folder, the folder, the move's exchange and what is told.
+///
+/// # Errors
+///
+/// As [`copy_in`], or what `placing` refuses with, and then nothing took the name.
+#[cfg(unix)]
+pub fn copy_for_move(
+    home: &Path,
+    source: &Source,
+    exchange: u64,
+    placing: &dyn Fn(FolderMark) -> Result<(), StorageError>,
+) -> Result<(), StorageError> {
+    let real = std::fs::canonicalize(home).map_err(|_| refused("projects_home_missing"))?;
+    copy_through(&real, source, &move_staging(exchange), &|name, id| {
+        FolderMark::of(&real.join(name))
+            .filter(|mark| (mark.device, mark.inode) == id)
+            .ok_or_else(|| refused("home_copy_unverified"))
+            .and_then(placing)
+    })
+}
+
+/// Removes the staging folders a stopped copy of one project move left in the projects
+/// folder, by the names only that move gives, never through a link. No copy of that move may
+/// be running. Inputs: the projects folder and the move's exchange. Output: how many were
+/// removed.
+pub fn sweep_move(home: &Path, exchange: u64) -> usize {
+    std::fs::canonicalize(home)
+        .ok()
+        .and_then(|home| tree(&owned(&home).ok()?, &home).ok())
+        .map_or(0, |tree| {
+            walk::sweep(&tree, &staging_of(move_staging(exchange)))
+        })
+}
+
+fn copy_through(
+    home: &Path,
+    source: &Source,
+    staging: &str,
+    placing: Placing<'_>,
+) -> Result<(), StorageError> {
     if std::fs::symlink_metadata(source.path.join(".git")).is_ok_and(|found| found.is_file()) {
         return Err(refused("home_copy_linked_checkout"));
     }
@@ -236,12 +290,13 @@ pub fn copy_in(home: &Path, source: &Source) -> Result<(), StorageError> {
             folder: &into,
             name: std::ffi::OsStr::new(&source.name),
         },
-        ADD_STAGING,
+        staging,
         Copying::Exact,
         COPY_BOUNDS,
         &CopyProgress::default(),
         &skip,
         &left,
+        placing,
     )?;
     Ok(())
 }

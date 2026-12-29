@@ -2429,6 +2429,8 @@ interface project-policy {
 
   placed-outside: func(project: string) -> result<bool, refusal>;
 
+  move-state: func(project: string) -> result<option<string>, refusal>;
+
   readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
 }
 

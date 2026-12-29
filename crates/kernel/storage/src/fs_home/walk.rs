@@ -107,7 +107,11 @@ pub(super) struct Copied {
 }
 
 /// A folder's device and inode.
-type FolderId = (u64, u64);
+pub(super) type FolderId = (u64, u64);
+
+/// What is told of a checked copy right before it takes its name: its staging name and id. A
+/// refusal ends the copy.
+pub(super) type Placing<'a> = &'a dyn Fn(&OsStr, FolderId) -> Result<(), StorageError>;
 
 /// What a copy's check matched, by path below the copied folder: the stamp of each entry
 /// and of its copy, with whether it changed too recently for the stamp alone to prove it,
@@ -231,8 +235,9 @@ impl Verified {
 /// Copies `source` into a held staging folder beside `destination`, `staging` plus a random
 /// token, on Windows with the source's access list, checks it, then names it `destination`
 /// only if that name then holds the same folder; a failed step removes only the folder it
-/// made. Inputs: both spots, the staging prefix, how, the bounds, the tally, the skip test
-/// and its record of left-out folders. Output: what was copied, or the code.
+/// made. Inputs: both spots, the staging prefix, how, the bounds, the tally, the skip test,
+/// its record of left-out folders and what is told of the checked copy, by its staging name
+/// and id, right before it is named. Output: what was copied, or the code.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn copy_into(
     source: Spot<'_>,
@@ -243,6 +248,7 @@ pub(super) fn copy_into(
     tally: &CopyProgress,
     skip: &dyn Fn(&Path, bool) -> bool,
     left: &std::cell::RefCell<Vec<PathBuf>>,
+    placing: Placing<'_>,
 ) -> Result<Copied, StorageError> {
     assert!(staging.starts_with(super::copy::ADD_STAGING));
     let token = token().ok_or_else(|| refused("home_copy_failed"))?;
@@ -265,6 +271,10 @@ pub(super) fn copy_into(
             if matches!(into.holds(destination.name), Ok(Held::Folder | Held::Other)) {
                 return Err(refused("home_destination_exists"));
             }
+            placing(
+                &staging,
+                ours().ok_or_else(|| refused("home_copy_unverified"))?,
+            )?;
             #[cfg(test)]
             run_step(&BEFORE_PLACE);
             into.rename(&staging, destination.name).map_err(|e| {
@@ -342,6 +352,7 @@ pub(crate) fn move_unclaimed(
         &CopyProgress::default(),
         &skip,
         &left,
+        &|_, _| Ok(()),
     )?;
     source
         .open()

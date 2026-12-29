@@ -86,3 +86,25 @@ fn links_inside_the_old_folder_are_rewritten_and_nothing_is_written_through_a_li
         shared
     );
 }
+
+#[test]
+fn a_link_that_may_not_be_written_is_passed_over_and_the_rest_are_rewritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let (from, to) = (base.join("old"), base.join("new"));
+    let notes = ["a1", "a2", "a3"].map(|name| to.join(".git/worktrees").join(name));
+    for note in &notes {
+        fs::create_dir_all(note).unwrap();
+        fs::write(note.join("gitdir"), format!("{}/x/.git\n", from.display())).unwrap();
+    }
+    let mode = |bits| fs::set_permissions(&notes[1], fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o555);
+    let done = relink(&from, &to);
+    mode(0o755);
+    assert_eq!(done, Ok(()));
+    let read = |at: usize| fs::read_to_string(notes[at].join("gitdir")).unwrap();
+    let moved = format!("{}/x/.git\n", to.display());
+    assert_eq!((read(0), read(2)), (moved.clone(), moved));
+    assert_eq!(read(1), format!("{}/x/.git\n", from.display()));
+}

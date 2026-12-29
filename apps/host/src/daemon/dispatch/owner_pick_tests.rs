@@ -182,6 +182,16 @@ fn the_demo_folder_is_made_once_with_its_five_files() {
 }
 
 #[test]
+fn a_new_folder_below_a_repository_gets_none_of_its_own() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    std::fs::create_dir(rig.base.join(".git")).unwrap();
+    assert_eq!(rig.pick(Picking::NewFolder, "inner"), json!({"done": true}));
+    let inner = rig.base.join("home/inner");
+    assert!(inner.is_dir() && !inner.join(".git").exists());
+}
+
+#[test]
 fn a_planned_move_runs_only_confirmed_and_only_to_its_pick() {
     let rig = rig();
     rig.pick(Picking::SetHome, &rig.folder("home"));

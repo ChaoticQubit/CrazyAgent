@@ -165,7 +165,7 @@ pub(crate) fn note_run(
     let agent = format!("run-{run}");
     let (kind, word) = match stage {
         RunStage::Started => ("run_started", "started"),
-        RunStage::Saved => ("run_saved", "saved"),
+        RunStage::Saved => ("run_saved", "finished"),
         RunStage::Failed => ("run_failed", "failed"),
     };
     if stage == RunStage::Started && holds(&file, &agent, kind) {
@@ -302,26 +302,36 @@ fn row(line: &[u8]) -> Option<Activity> {
 }
 
 /// One page of a project's rows, the newest first. Inputs: the host's state folder, the
-/// project and how many rows to pass over. Output: the rows and whether older ones follow;
-/// none for a file that cannot be read.
-pub(crate) fn page(state_root: &Path, project: &str, after: u32) -> ActivityList {
-    let held = file_of(state_root, project)
-        .and_then(|file| {
-            tail(&file)
-                .inspect_err(|error| eprintln!("agents_activity_read_failed {}", error.kind()))
-                .ok()
-        })
-        .map(|(held, _)| held)
-        .unwrap_or_default();
+/// project and how many rows to pass over. Output: the rows and whether older ones follow,
+/// none for a project with no file.
+///
+/// # Errors
+///
+/// `agents_activity_unreadable` for a file that cannot be read.
+pub(crate) fn page(
+    state_root: &Path,
+    project: &str,
+    after: u32,
+) -> Result<ActivityList, &'static str> {
+    let held = match file_of(state_root, project) {
+        None => Vec::new(),
+        Some(file) => {
+            let read = tail(&file).map_err(|error| {
+                eprintln!("agents_activity_read_failed {}", error.kind());
+                "agents_activity_unreadable"
+            });
+            read?.0
+        }
+    };
     let mut rows = held
         .rsplit(|byte| *byte == b'\n')
         .filter_map(row)
         .skip(usize::try_from(after).unwrap_or(usize::MAX));
     let items = rows.by_ref().take(PAGE_ROWS).collect();
-    ActivityList {
+    Ok(ActivityList {
         items,
         more: rows.next().is_some(),
-    }
+    })
 }
 
 /// Removes a project's file. Inputs: the host's state folder and the project.

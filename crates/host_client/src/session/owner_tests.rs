@@ -745,6 +745,30 @@ fn a_project_move_sheet_shows_both_paths_from_the_host_and_takes_none_from_the_p
 }
 
 #[test]
+fn a_submodule_is_told_what_a_move_breaks_and_is_never_called_a_worktree() {
+    block_on(async {
+        let planned = r#"{"source":"/Users/a/code/shop","target":"/Users/a/CrazyAgent/shop",
+            "can_move":true,"can_copy":false,"linked":false,"submodule":true,"worktrees":0}"#;
+        let stub = Stub::start(move |request| match request["op"].as_str() {
+            Some("pick") => Reply::Text(planned.to_owned()),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        let input = json!({ "project": "p1" });
+        let moving = ask_of(&session, "owner.move_project", input.clone()).await;
+        let rows = moving["ask"]["rows"].to_string();
+        assert!(rows.contains("Git submodule"), "{rows}");
+        assert!(!rows.contains("worktree"), "{rows}");
+        let copying = ask_of(&session, "owner.copy_project", input).await;
+        assert_eq!(
+            copying["reply"]["refused"]["code"],
+            "home_copy_linked_checkout"
+        );
+    });
+}
+
+#[test]
 fn a_project_that_cannot_be_moved_says_so_before_any_sheet() {
     block_on(async {
         let planned = r#"{"source":"/Volumes/x/shop","target":"/Users/a/CrazyAgent/shop",

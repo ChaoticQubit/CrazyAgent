@@ -74,7 +74,12 @@ impl Pool {
     }
 
     fn auto(&self) {
-        spend::auto(&mut self.host.db(), now_ms()).unwrap();
+        self.auto_at(Instant::now());
+    }
+
+    fn auto_at(&self, at: Instant) {
+        let fresh = self.poller.source.fresh(at);
+        spend::auto(&mut self.host.db(), now_ms(), &fresh).unwrap();
     }
 
     fn send(&mut self) {
@@ -238,4 +243,61 @@ fn the_pollers_own_step_uses_a_reset_for_a_limited_pool() {
     let mut pool = Pool::new("auto_spend");
     look(&mut pool.poller, Duration::ZERO);
     assert_eq!(pool.attempts().len(), 1);
+}
+
+/// Each change that leaves both accounts read as full by a reading that says nothing of now.
+const OLD: [(&str, &str); 3] = [
+    (
+        "read an hour ago",
+        "UPDATE model_limit_reads SET read_ms=read_ms-3600000",
+    ),
+    (
+        "read before the clock was set back",
+        "UPDATE model_limit_reads SET read_ms=read_ms+3600000",
+    ),
+    (
+        "one read failed since",
+        "UPDATE model_limit_polls SET code='usage_unreachable'
+         WHERE account=(SELECT MAX(seq) FROM model_accounts)",
+    ),
+];
+
+#[test]
+fn nothing_is_used_on_its_own_by_an_old_reading_or_after_a_failed_one() {
+    for (what, change) in OLD {
+        let pool = Pool::new("auto_spend");
+        pool.run(change);
+        pool.auto();
+        assert!(pool.attempts().is_empty(), "{what}");
+    }
+}
+
+#[test]
+fn an_auto_attempt_does_not_leave_on_a_reading_that_grew_old() {
+    for (what, change) in OLD {
+        let mut pool = Pool::new("auto_spend");
+        pool.auto();
+        pool.run(change);
+        pool.send();
+        let outcome = pool.attempts()[0].3.clone();
+        assert_eq!(outcome.as_deref(), Some("usage_reading_old"), "{what}");
+        assert_eq!(pool.posts(), 0, "{what}");
+    }
+}
+
+#[test]
+fn a_reading_grows_old_whatever_the_wall_clock_says() {
+    let pool = Pool::new("auto_spend");
+    pool.auto_at(Instant::now() + FRESH + Duration::from_secs(1));
+    assert!(pool.attempts().is_empty());
+    pool.auto_at(Instant::now() + EVERY);
+    assert_eq!(pool.attempts().len(), 1);
+}
+
+#[test]
+fn a_reading_of_an_earlier_host_run_uses_nothing_whatever_the_clock_says() {
+    let mut pool = Pool::new("auto_spend");
+    pool.poller = pool.host.poller(&pool.server.url, &pool.server.url);
+    pool.poller.step(Duration::ZERO).map(JoinHandle::join);
+    assert!(pool.attempts().is_empty());
 }

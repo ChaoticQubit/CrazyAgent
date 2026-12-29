@@ -38,9 +38,12 @@ struct Spending {
 
 impl Spending {
     fn new(count: u32, replies: &[(&'static str, &'static str)]) -> Self {
+        Self::over(provider(count, replies))
+    }
+
+    fn over(server: Server) -> Self {
         let host = Host::new();
         let (account, _) = host.codex();
-        let server = provider(count, replies);
         let mut poller = host.poller(&server.url, &server.url);
         ask_once(&mut poller, Duration::ZERO);
         server.asked.recv().unwrap();
@@ -162,7 +165,7 @@ fn a_stop_in_between_sends_nothing_by_itself() {
     spending.press().unwrap();
     let id = spend::queued(&spending.host.db()).unwrap().unwrap();
     assert!(
-        spend::claim(&mut spending.host.db(), id, now_ms())
+        spend::claim(&mut spending.host.db(), id, now_ms(), &BTreeSet::new())
             .unwrap()
             .is_some()
     );
@@ -299,18 +302,99 @@ fn a_second_reset_needs_a_count_read_after_the_first() {
     assert_ne!(keys[0], keys[1]);
 }
 
-#[test]
-fn an_unknown_attempt_is_not_resent_once_the_count_went_down() {
-    let mut spending = Spending::new(2, &[LOST]);
+/// Loses the first answer, after which the provider holds `left` resets.
+fn lost_at_two(left: u32) -> Spending {
+    let held = Arc::new(AtomicUsize::new(2));
+    let after = Arc::clone(&held);
+    let server = server(move |request| {
+        if request.starts_with("POST ") {
+            after.store(left as usize, Ordering::SeqCst);
+            return Vec::new();
+        }
+        let count = held.load(Ordering::SeqCst);
+        reply(
+            "200 OK",
+            &reset_body(&format!(r#"{{"available_count":{count}}}"#)),
+        )
+    });
+    let mut spending = Spending::over(server);
     spending.press().unwrap();
     spending.send();
-    spending
-        .host
-        .db()
-        .execute("UPDATE model_reset_counts SET count=1", [])
-        .unwrap();
-    assert_eq!(spending.press(), Err("usage_reset_likely_used"));
     assert_eq!(spending.state(), unknown());
+    spending
+}
+
+#[test]
+fn an_unknown_attempt_is_over_once_a_later_read_holds_fewer() {
+    let mut spending = lost_at_two(1);
+    let first = spending.keys();
+    spending.reread();
+    assert_eq!(spending.count(), Some(1));
+    assert_eq!(spending.state(), settled("usage_reset_likely_used"));
+    assert_eq!(spending.press(), Err("usage_reset_unknown"));
+    spending.send();
+    assert!(spending.keys().is_empty(), "nothing is sent on its own");
+
+    spending.reread();
+    spending.press().unwrap();
+    spending.send();
+    let second = spending.keys();
+    assert_eq!((first.len(), second.len()), (1, 1));
+    assert_ne!(first, second, "a press of its own uses a key of its own");
+}
+
+#[test]
+fn an_unknown_attempt_stays_open_while_a_read_holds_as_many() {
+    let mut spending = lost_at_two(2);
+    let first = spending.keys();
+    spending.reread();
+    assert_eq!(spending.state(), unknown());
+    spending.press().unwrap();
+    spending.send();
+    assert_eq!(spending.keys(), first);
+}
+
+#[test]
+fn a_waiting_retry_does_not_leave_once_a_later_read_holds_fewer() {
+    let mut spending = lost_at_two(1);
+    spending.keys();
+    spending.press().unwrap();
+    spending.reread();
+    spending.send();
+    assert!(spending.keys().is_empty());
+    assert_eq!(spending.state(), settled("usage_reset_likely_used"));
+}
+
+#[test]
+fn another_sign_in_is_never_charged_for_an_open_attempt() {
+    for signs_in in [false, true] {
+        let mut spending = Spending::new(2, &[LOST, RESET]);
+        spending.press().unwrap();
+        spending.send();
+        assert_eq!(spending.keys().len(), 1);
+        record_sign_in(&spending.host.db(), spending.account as u64, signs_in).unwrap();
+        assert_eq!(spending.state(), settled("usage_spend_signed_out_unknown"));
+        record_sign_in(&spending.host.db(), spending.account as u64, true).unwrap();
+        assert_eq!(spending.press(), Err("usage_reset_unknown"));
+
+        let mut spending = Spending::new(2, &[RESET]);
+        spending.press().unwrap();
+        record_sign_in(&spending.host.db(), spending.account as u64, signs_in).unwrap();
+        spending.send();
+        assert_eq!(spending.state(), settled("usage_spend_signed_out"));
+        assert!(spending.keys().is_empty());
+    }
+}
+
+#[test]
+fn an_unknown_count_is_not_said_to_be_none() {
+    let mut spending = Spending::new(2, &[RESET]);
+    spending.press().unwrap();
+    let forgotten = "DELETE FROM model_reset_counts";
+    spending.host.db().execute(forgotten, []).unwrap();
+    spending.send();
+    assert_eq!(spending.state(), settled("usage_reset_unknown"));
+    assert!(spending.keys().is_empty());
 }
 
 #[test]

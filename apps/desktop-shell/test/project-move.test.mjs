@@ -8,6 +8,7 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
   "agent_desk.landing": ok({ branch: null, mode: "squash" }),
   "project_policy.placed_outside": ok(true),
+  "project_policy.move_state": ok(null),
   "owner.move_project": ok({}),
   "owner.copy_project": ok({}),
   ...fixtures,
@@ -50,11 +51,65 @@ test("a refused move says why, and a declined one says nothing", async () => {
   assert.deepEqual(texts(await page(declined)), before);
 });
 
-test("a copy that goes on says so", async () => {
-  const plugin = await open({ "owner.copy_project": ok({ copying: true }) });
+const moving = refused("projects_moving");
+
+test("a copy that goes on says so, and how it ended once it has", async () => {
+  let state = "projects_move_copying";
+  let outside = moving;
+  const plugin = await open({
+    "owner.copy_project": ok({ copying: true }),
+    "project_policy.move_state": () => ok(state),
+    "project_policy.placed_outside": () => outside,
+  });
   await page(plugin);
   await plugin.act("copy-project");
   assert.ok(texts(await page(plugin)).includes("Still copying. The project switches to the copy once it has been checked."));
+  assert.ok(!actions(await page(plugin)).includes("copy-project"));
+
+  state = "home_copy_failed";
+  outside = ok(true);
+  const failed = await page(plugin);
+  assert.ok(texts(failed).includes("Couldn't copy the folder. The project stays where it was. Try again."));
+  assert.ok(!texts(failed).join("\n").includes("Still copying"));
+  assert.ok(actions(failed).includes("copy-project"));
+
+  state = "projects_move_finished";
+  outside = ok(false);
+  assert.match(JSON.stringify(await page(plugin)), /"text":"This project is in your projects folder now\.","tone":"success"/u);
+});
+
+test("a folder that moved but is not finished says so and offers to finish", async () => {
+  let state = "projects_move_unfinished";
+  const plugin = await open({
+    "owner.move_project": () => refused(state === null ? "projects_move_inside" : "projects_move_unfinished"),
+    "project_policy.move_state": () => ok(state),
+    "project_policy.placed_outside": () => (state === null ? ok(false) : moving),
+  });
+  await page(plugin);
+  await plugin.act("move-project");
+  const drawn = await page(plugin);
+  const seen = texts(drawn).join("\n");
+  assert.ok(seen.includes("The folder is in your projects folder, but CrazyAgent couldn't finish"), seen);
+  assert.ok(!seen.includes("wasn't moved"), seen);
+  assert.deepEqual(actions(drawn).filter((id) => id.endsWith("-project")), ["move-project"]);
+  state = null;
+  await plugin.act("move-project");
+  assert.match(JSON.stringify(await page(plugin)), /"text":"This project is in your projects folder now\.","tone":"success"/u);
+});
+
+test("no reason a copy may fail for is shown as a code", async () => {
+  const codes = [
+    "home_copy_failed", "home_copy_unverified", "home_copy_too_large", "home_copy_special_file", "home_copy_entry_swapped",
+    "home_copy_names_fold", "home_copy_linked_checkout", "home_permission_denied", "home_icloud_not_downloaded",
+    "home_destination_exists", "projects_home_missing", "projects_move_stopped", "home_source_missing", "home_source_owner",
+  ];
+  for (const code of codes) {
+    const shown = texts(await page(await open({ "project_policy.move_state": ok(code) }))).join("\n");
+    assert.ok(!shown.includes("home_") && !shown.includes("projects_"), `${code}: ${shown}`);
+    assert.ok(!shown.includes("wasn't copied ("), `${code}: ${shown}`);
+  }
+  const other = texts(await page(await open({ "project_policy.move_state": ok("something_new") }))).join("\n");
+  assert.ok(other.includes("The folder wasn't copied (something_new)."), other);
 });
 
 test("what a move said stays with its project, and a done one is no warning", async () => {

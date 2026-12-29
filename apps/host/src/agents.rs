@@ -918,7 +918,7 @@ impl agents::Provide for AgentCaps {
     ) -> Result<ActivityList, Refusal> {
         let mut held = self.held();
         self.reap(&mut held)?;
-        Ok(activity::page(self.layout.state_root(), &project, after))
+        activity::page(self.layout.state_root(), &project, after).map_err(failed)
     }
 
     fn remove(&self, _: &'static str, id: String) -> Result<(), Refusal> {

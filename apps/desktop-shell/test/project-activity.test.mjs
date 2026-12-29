@@ -85,16 +85,17 @@ test("Timeline lists every row newest first and names its goal", async () => {
   assert.ok(drawn(page).includes("5 min ago · Add search"));
 });
 
-test("older rows are reached a page at a time and the count says there are more", async () => {
+test("older rows are reached a page at a time and a count says it is only of the page", async () => {
   const plugin = await open(({ after }) => listed([row("Big", "finished", after + 1, "a1", `from ${after}`)], after === 0));
   const first = (await plugin.renderBoth(AT)).desktop.page;
-  assert.deepEqual(folds(first), ["Big · 1+ item · last 1 min ago"]);
+  assert.deepEqual(folds(first), ["Big · 1 item on this page · last 1 min ago"]);
   assert.ok(actions(first).includes("activity:older"));
   assert.ok(!actions(first).includes("activity:newer"));
   await plugin.act("activity:older", {});
   const second = (await plugin.renderBoth(AT)).desktop.page;
   assert.equal(asked(plugin).at(-1), 64);
   assert.ok(drawn(second).includes("from 64"));
+  assert.deepEqual(folds(second), ["Big · 1 item on this page"]);
   assert.ok(actions(second).includes("activity:newer"));
   assert.ok(!actions(second).includes("activity:older"));
 });

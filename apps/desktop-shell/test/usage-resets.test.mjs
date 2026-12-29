@@ -99,7 +99,12 @@ test("how the last try ended is said in words", async () => {
     ["nothing_to_reset", "The provider found nothing to reset."],
     ["usage_spend_refused", "The provider refused, so no reset was used."],
     ["usage_spend_not_sent", "The app stopped before the request left, so no reset was used."],
-    ["something_new", "No reset was used."],
+    ["usage_reset_likely_used", "The provider's answer was lost. The account held fewer resets after it, so one was likely used."],
+    ["usage_reset_unknown", "How many free resets the account held was not known, so nothing was sent."],
+    ["usage_reading_old", "The limits were not read lately enough, so nothing was sent."],
+    ["usage_spend_signed_out", "The account signed out before the request left, so no reset was used."],
+    ["usage_spend_signed_out_unknown", "The account signed out before the provider answered, so it is not known whether a reset was used."],
+    ["something_new", "It is not known how the last try ended."],
   ]) {
     const plugin = await load({ resets: [held(1, { state: "settled", outcome, settled_ms: String(Date.now()) })] });
     const seen = texts((await plugin.render({ page: "metrics" })).page).join("\n");

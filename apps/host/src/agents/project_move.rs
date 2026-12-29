@@ -128,32 +128,53 @@ fn rewrite(root: &Path, file: &Path, prefix: &str, from: &Path, to: &Path) -> io
         .write(true)
         .create_new(true)
         .open(&staged)?;
-    made.set_permissions(fs::metadata(file)?.permissions())?;
-    made.write_all(next.as_bytes())?;
-    made.sync_all()?;
-    fs::rename(&staged, file)
+    let done = fs::metadata(file)
+        .and_then(|found| made.set_permissions(found.permissions()))
+        .and_then(|()| made.write_all(next.as_bytes()))
+        .and_then(|()| made.sync_all())
+        .and_then(|()| fs::rename(&staged, file));
+    if done.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    done
 }
 
 /// Points the git links of a moved project's agent copies and worktrees at its new folder:
 /// the project's note of each worktree inside it, that worktree's note back, and the objects
-/// an agent's own git folder borrows. Worktrees outside the project are left as they are. A
-/// second run changes nothing. Inputs: the folder the project was in and the one it is in.
+/// an agent's own git folder borrows. Worktrees outside the project are left as they are, and
+/// a link that may not be written is passed over. A second run changes nothing. Inputs: the folder the project was in and the one it is in.
 ///
 /// # Errors
 ///
 /// `projects_move_links_failed`.
 pub(crate) fn relink(from: &Path, to: &Path) -> Result<(), &'static str> {
-    let linked = || -> io::Result<()> {
-        for note in folders(&to.join(".git/worktrees"))? {
-            rewrite(to, &note.join("gitdir"), "", from, to)?;
+    let mut failed = false;
+    let mut point = |file: PathBuf, prefix: &str| match rewrite(to, &file, prefix, from, to) {
+        Ok(()) => {}
+        Err(error) if unwritable(&error) => {
+            eprintln!("projects_move_link_skipped {}", error.kind());
         }
-        for copy in folders(&to.join(CRAZYAGENT_DIRECTORY).join("worktrees"))? {
-            rewrite(to, &copy.join(".git"), "gitdir: ", from, to)?;
-            rewrite(to, &copy.join(".git/objects/info/alternates"), "", from, to)?;
+        Err(error) => {
+            eprintln!("projects_move_link_failed {}", error.kind());
+            failed = true;
         }
-        Ok(())
     };
-    linked().map_err(|_| FAILED)
+    for note in folders(&to.join(".git/worktrees")).map_err(|_| FAILED)? {
+        point(note.join("gitdir"), "");
+    }
+    for copy in folders(&to.join(CRAZYAGENT_DIRECTORY).join("worktrees")).map_err(|_| FAILED)? {
+        point(copy.join(".git"), "gitdir: ");
+        point(copy.join(".git/objects/info/alternates"), "");
+    }
+    if failed { Err(FAILED) } else { Ok(()) }
+}
+
+/// Whether a file could not be changed for a reason that another try does not change.
+fn unwritable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
 }
 
 #[cfg(test)]

@@ -40,6 +40,11 @@ capability project_policy.placed_outside(project: text) -> bool
   needs: project_policy.read
   access: read
   words: "See whether a project's folder is outside your projects folder"
+capability project_policy.move_state(project: text) -> option<text>
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "See how moving or copying a project into your projects folder is going"
 type Readme { name: text, text: bytes, cut: bool }
 capability project_policy.readme(project: text) -> option<Readme>
   tier: kernel

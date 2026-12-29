@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +43,10 @@ const START: Duration = Duration::from_secs(30);
 
 /// The pause between two looks. One look asks for at most one account.
 const STEP: Duration = Duration::from_secs(5);
+
+/// How old a reading may be for the owner's rule to act on it: one turn and the time an ask
+/// may wait for its place in it.
+const FRESH: Duration = Duration::from_secs(15 * 60);
 
 /// The most asks unanswered at once.
 const ASKING_MAX: usize = 4;
@@ -496,7 +500,7 @@ fn keep(
     if held == 0 {
         return Ok(());
     }
-    spend::keep(&tx, account, usage.resets, asked_ms).map_err(failed)?;
+    spend::keep(&tx, account, usage.resets, asked_ms, now_ms).map_err(failed)?;
     let windows = [
         (Span::FiveHour, usage.five_hour, "five_reset_override"),
         (Span::Week, usage.weekly, "week_reset_override"),
@@ -524,9 +528,20 @@ struct Source {
     endpoints: Endpoints,
     record: SignInRecord,
     serving: Arc<Serving>,
+    read: Mutex<BTreeMap<i64, Instant>>,
 }
 
 impl Source {
+    /// The accounts this host run read within [`FRESH`] of a time, by a clock nobody can set
+    /// back. Input: the time. Output: them.
+    fn fresh(&self, now: Instant) -> BTreeSet<i64> {
+        let read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+        read.iter()
+            .filter(|(_, at)| now.saturating_duration_since(**at) <= FRESH)
+            .map(|(account, _)| *account)
+            .collect()
+    }
+
     /// Reads the account's sign-in, asks its provider and stores the outcome, holding no
     /// store connection until the answer is in. Inputs: the account and its provider.
     /// Output: the failure's code, none for a reading.
@@ -537,7 +552,7 @@ impl Source {
         };
         let number = u64::try_from(account).unwrap_or_default();
         let home = sign_in_home(&self.state_root, harness, number);
-        let asked_ms = now_ms();
+        let (asked_ms, asked) = (now_ms(), Instant::now());
         let outcome = usage_sign_in(&home, codex, self.record).and_then(|sign_in| {
             let mut usage = ask(&self.endpoints, provider, &sign_in, asked_ms)?;
             if provider == Provider::Claude && self.reads_claude_resets() {
@@ -553,6 +568,9 @@ impl Source {
                 });
             if kept.is_err() {
                 eprintln!("host_limits_not_kept");
+            } else if outcome.is_ok() {
+                let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+                read.insert(account, asked);
             }
         }
         outcome.err()
@@ -587,7 +605,9 @@ impl Source {
         let Ok(sign_in) = sign_in else {
             return spend::not_signed_in(&mut db, id, now_ms()).ok();
         };
-        let Some(claimed) = spend::claim(&mut db, id, now_ms()).ok()? else {
+        let Some(claimed) =
+            spend::claim(&mut db, id, now_ms(), &self.fresh(Instant::now())).ok()?
+        else {
             return Some(());
         };
         drop(db);
@@ -868,7 +888,8 @@ impl Poller {
                 }
             }
         }
-        if spend::auto(&mut self.writer, now_ms()).is_err() {
+        let fresh = self.source.fresh(Instant::now());
+        if spend::auto(&mut self.writer, now_ms(), &fresh).is_err() {
             eprintln!("host_spend_not_kept");
         }
         self.tell();
@@ -931,6 +952,7 @@ pub(crate) fn spawn(
         endpoints: Endpoints::providers(),
         record: STORED_SIGN_IN,
         serving: Arc::clone(serving),
+        read: Mutex::default(),
     };
     Poller::open(source)
         .map(|poller| Poller {
