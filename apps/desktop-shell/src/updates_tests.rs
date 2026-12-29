@@ -100,6 +100,7 @@ fn an_engine_restart_is_refused_while_an_update_installs_or_waits() {
     let (updates, orders) = recording();
     assert_eq!(updates.answered(RESTART_ENGINE, &json!({}), ok()), ok());
     assert_eq!(*orders.lock().unwrap(), [Order::RestartEngine]);
+    let (updates, orders) = recording();
     updates.answered(INSTALL, &version("9.0.0"), ok());
     assert_eq!(
         updates.answered(RESTART_ENGINE, &json!({}), ok())["reply"],
@@ -110,7 +111,7 @@ fn an_engine_restart_is_refused_while_an_update_installs_or_waits() {
         updates.answered(RESTART_ENGINE, &json!({}), ok())["reply"],
         refused("update_restart_pending")["reply"]
     );
-    assert_eq!(orders.lock().unwrap().len(), 2);
+    assert_eq!(orders.lock().unwrap().len(), 1);
 }
 
 #[test]
