@@ -1518,6 +1518,7 @@ interface mcp-types {
     running: bool,
     problem: option<string>,
     tools: list<string>,
+    cut: bool,
   }
 
   record server {

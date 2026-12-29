@@ -57,6 +57,10 @@ impl Held {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Checked {
     pub(crate) running: bool,
+    /// The number this check alone has.
+    pub(crate) number: u64,
+    /// Whether the server has more tools than the ones kept.
+    pub(crate) cut: bool,
     pub(crate) problem: Option<String>,
     pub(crate) tools: Vec<String>,
 }
@@ -130,6 +134,8 @@ fn form_json(form: &Form) -> Json {
 fn check_json(check: &Checked) -> Json {
     Json::object([
         ("running", Json::bool(check.running)),
+        ("number", number(check.number)),
+        ("cut", Json::bool(check.cut)),
         ("problem", optional(check.problem.as_deref())),
         (
             "tools",
@@ -211,6 +217,8 @@ fn held_of(value: &Json) -> Option<Held> {
 fn check_of(value: &Json) -> Option<Checked> {
     Some(Checked {
         running: value.field("running")?.as_bool()?,
+        number: value.field("number").map_or(Some(0), Json::as_unsigned)?,
+        cut: value.field("cut").map_or(Some(false), Json::as_bool)?,
         problem: text_or_none(value.field("problem")?)?,
         tools: texts(value.field("tools")?)?,
     })
@@ -298,6 +306,7 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
                 running: check.running,
                 problem: check.problem,
                 tools: check.tools,
+                cut: check.cut,
             }),
             keys: record
                 .form

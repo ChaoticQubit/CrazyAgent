@@ -55,25 +55,34 @@ pub struct Taken {
     pub runs: Vec<String>,
     /// Each key's name and the name its value is stored under, none when not saved.
     pub keys: Vec<(String, Option<String>)>,
-    pub version: u64,
+    /// The number this check alone has.
+    pub check: u64,
+}
+
+/// The tools one check found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listing {
+    pub tools: Vec<String>,
+    /// Whether the server has more tools than these.
+    pub cut: bool,
 }
 
 /// The command server waiting to be started for its check. Inputs: the host bound to this
-/// plugin and the server. Output: it, or none when no check of it is waiting.
-pub fn taken(host: &dyn sdk::Host, id: &str) -> Option<Taken> {
+/// plugin and the server. Output: it, none when no check of it is waiting, or the store's
+/// refusal.
+pub fn taken(host: &dyn sdk::Host, id: &str) -> Result<Option<Taken>, Refusal> {
     checks::taken(&Live(host), id)
 }
 
-/// Records what a check found. Inputs: the host bound to this plugin, the server, the version
-/// that was started and the tools or the reason it could not start. The caller tells the
-/// screens.
+/// Records what a check found. Inputs: the host bound to this plugin, the server, the check's
+/// number and the tools or the reason the check failed. The caller tells the screens.
 pub fn checked(
     host: &dyn sdk::Host,
     id: &str,
-    version: u64,
-    found: Result<Vec<String>, String>,
+    check: u64,
+    found: Result<Listing, String>,
 ) -> Result<(), Refusal> {
-    checks::finish(&mut Live(host), id, version, found)
+    checks::finish(&mut Live(host), id, check, found)
 }
 
 /// Ends every check a stopped host left running. Input: the host bound to this plugin.

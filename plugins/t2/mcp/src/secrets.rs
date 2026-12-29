@@ -13,16 +13,15 @@ mod tests;
 /// Where the number of the next key is stored.
 const NEXT: &str = "next-key";
 
-/// Takes a number no key has had.
-fn number(store: &mut dyn Store) -> Result<u64, Refusal> {
+/// Takes a number not taken before under one stored counter. Inputs: the store, the counter's
+/// key and the refusal once it has no more.
+pub(crate) fn number(store: &mut dyn Store, counter: &str, spent: &str) -> Result<u64, Refusal> {
     let next = store
-        .get(NEXT)?
+        .get(counter)?
         .and_then(|bytes| String::from_utf8(bytes).ok()?.parse::<u64>().ok())
         .unwrap_or(1);
-    let after = next
-        .checked_add(1)
-        .ok_or_else(|| refused("mcp_key_limit"))?;
-    store.put(NEXT, format!("{after}").into_bytes())?;
+    let after = next.checked_add(1).ok_or_else(|| refused(spent))?;
+    store.put(counter, format!("{after}").into_bytes())?;
     Ok(next)
 }
 
@@ -45,7 +44,7 @@ pub(crate) fn begin(
     }
     let held = Held {
         name: name.into(),
-        slot: number(store)?,
+        slot: number(store, NEXT, "mcp_key_limit")?,
         saved: false,
     };
     let kept = held.kept();

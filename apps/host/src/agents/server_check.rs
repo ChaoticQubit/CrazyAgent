@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use crazyagent_plugin_mcp::Listing;
 use kernel_processes::exec::{Owner, RunId, Runs};
 use kernel_sandbox::policy::AgentNetwork;
 use kernel_security::secret::SecretString;
@@ -114,12 +115,13 @@ impl Folder {
 }
 
 /// Checks one server. Inputs: the host's layout, the server and the time it has. Output: the
-/// names of its tools, or why it could not start, as the end of a sentence.
+/// names of its tools, the first [`TOOLS_MAX`] of a longer list, or why the check failed, as
+/// the end of a sentence.
 pub(crate) fn check(
     layout: &HostLayout,
     start: &Start,
     limit: Duration,
-) -> Result<Vec<String>, &'static str> {
+) -> Result<Listing, &'static str> {
     if !start.program.is_file() {
         return Err(GONE);
     }
@@ -195,7 +197,7 @@ pub(crate) fn check(
         let mut keys = start.keys.iter();
         keys.any(|(_, value)| tool.contains(value.expose()))
     };
-    if tools.iter().any(named_a_key) {
+    if tools.tools.iter().any(named_a_key) {
         return Err(UNREADABLE);
     }
     Ok(tools)
@@ -218,23 +220,22 @@ struct Talk<'r> {
 }
 
 impl Talk<'_> {
-    /// Every tool the server lists, a page at a time.
-    fn tools(&mut self) -> Result<Vec<String>, &'static str> {
+    /// The tools the server lists, a page at a time, until the most that are kept or read.
+    fn tools(&mut self) -> Result<Listing, &'static str> {
         self.greet()?;
         let mut found = Vec::new();
         let mut after = None;
         for page in 0..PAGES_MAX {
             let (names, next) = self.page(FIRST_PAGE + page, after)?;
-            if found.len() + names.len() > TOOLS_MAX {
-                return Err(UNREADABLE);
-            }
             found.extend(names);
-            if next.is_none() {
+            after = next;
+            if after.is_none() || found.len() >= TOOLS_MAX {
                 break;
             }
-            after = next;
         }
-        Ok(found)
+        let cut = after.is_some() || found.len() > TOOLS_MAX;
+        found.truncate(TOOLS_MAX);
+        Ok(Listing { tools: found, cut })
     }
 
     /// The handshake the protocol asks for before any other request.
