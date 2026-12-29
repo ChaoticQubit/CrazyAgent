@@ -171,10 +171,8 @@ fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Whether a text is a plugin's bundle name: 1 to 64 of a-z, 0-9 and `-`.
 pub fn is_plugin_name(name: &str) -> bool {
-    (1..=64).contains(&name.len())
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    let spelled = |letter: u8| matches!(letter, b'a'..=b'z' | b'0'..=b'9' | b'-');
+    matches!(name.len(), 1..=64) && name.bytes().all(spelled)
 }
 
 /// A refusal code as the host words one, so no reply byte of another shape reaches the page.

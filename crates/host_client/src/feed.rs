@@ -60,11 +60,8 @@ pub struct Feed {
 
 /// Whether a text is a stem or a kind word.
 fn is_word(word: &str) -> bool {
-    !word.is_empty()
-        && word.len() <= 64
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    let plain = |letter: char| letter.is_ascii_alphanumeric() || "_-".contains(letter);
+    matches!(word.len(), 1..=64) && word.chars().all(plain)
 }
 
 impl Watch {

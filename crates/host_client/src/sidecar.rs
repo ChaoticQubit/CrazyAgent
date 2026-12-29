@@ -82,9 +82,8 @@ fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
 #[cfg(unix)]
 fn path_of_hex(text: &str) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes_of_hex(
-        text,
-    )?)))
+    let native = bytes_of_hex(text).map(std::ffi::OsString::from_vec);
+    native.map(PathBuf::from)
 }
 
 #[cfg(windows)]
@@ -252,10 +251,10 @@ impl Sidecar {
     /// group reaches. Input: the host program. Output: the command.
     #[cfg(unix)]
     fn background(program: &Path) -> Command {
-        let mut command = Command::new(program);
-        command.arg(BACKGROUND);
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
-        command
+        use std::os::unix::process::CommandExt as _;
+        let mut host = Command::new(program);
+        host.process_group(0).arg(BACKGROUND);
+        host
     }
 
     /// The command that starts a host that stops when its stdin closes. Input: the host
