@@ -66,6 +66,7 @@ test("a message that did not go says why", async () => {
   for (const [code, words] of [
     ["native_terminal_keys_off", /program ended/u],
     ["terminal_message_invalid", /too long/u],
+    ["native_terminal_view_covered", /partly hidden/u],
     ["native_terminal_view_unknown", /wasn't sent/u],
   ]) {
     const app = await opened("box", code);

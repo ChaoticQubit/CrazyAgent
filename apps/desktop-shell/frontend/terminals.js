@@ -114,6 +114,7 @@ function refusal(code, agent) {
 /** What is said for a message that did not go. */
 const UNSENT = Object.freeze({
   native_terminal_keys_off: "The program ended, so nothing was sent.",
+  native_terminal_view_covered: "The terminal is partly hidden, so nothing was sent. Scroll it into view and close what is over it.",
   terminal_message_invalid: "That message is too long. Send it in parts.",
 });
 const NOT_SENT = "The message wasn't sent. Try again.";
