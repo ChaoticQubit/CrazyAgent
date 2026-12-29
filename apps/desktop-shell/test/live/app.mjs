@@ -54,6 +54,11 @@ try {
   await press("Open project", ".frame-main", "Quick info");
   await press("Terminals", undefined, "New shell");
   await press("New shell", ".frame-main", "Close terminal");
+  const views = async () => (await app.send("views", "")).flatMap((window) => window.views)
+    .filter((view) => view.class === "CrazyAgentNativeTerminalView");
+  await until("a shell's prompt on a terminal the owner sees", async () =>
+    (await views()).some((view) => !view.hidden && view.text.trim() !== ""))
+    .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
   await close(app);
   app = null;
   console.log("live run passed: start, read, write, close, reopen, quit with a terminal");

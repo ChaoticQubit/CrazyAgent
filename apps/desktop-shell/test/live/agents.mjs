@@ -98,6 +98,7 @@ try {
     return false;
   });
   await go(`#/project/${project}/agents`);
+  await until("the old note gone once a pool is picked", async () => !(await sees("This project has no account pool")));
   await typeTask();
   await press("Start agent", ".frame-main", "Running");
   await until("Claude Code under the host", () => running().length === 1);
@@ -109,6 +110,11 @@ try {
   await app.snapshot("agent");
   await press("Open Claude Code terminal", ".frame-main", "Close terminal");
   await until("Claude Code's own screen beside the agent", () => running().length === 2);
+  const views = async () => (await app.send("views", "")).flatMap((window) => window.views);
+  const drawn = await until("Claude Code's words on the terminal", async () =>
+    (await views()).find((view) => !view.hidden && view.height > 100 && /claude/iu.test(view.text)))
+    .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
+  console.log(`terminal ${drawn.class} ${drawn.width}x${drawn.height} at ${drawn.x},${drawn.y}\n${drawn.text}`);
   await settled(app);
   assert.equal(running().length, 2, "the terminal's Claude Code stays up");
   await app.snapshot("terminal");
