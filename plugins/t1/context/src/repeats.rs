@@ -27,11 +27,11 @@ pub enum Repeated {
 }
 
 /// What one line of an instructions text is, for deciding whether a repeated line may be
-/// left out.
+/// left out. A heading carries its level, one to six.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LineKind {
+enum Kind {
     Blank,
-    Heading,
+    Heading(usize),
     Underline,
     Rule,
     Fence,
@@ -40,286 +40,282 @@ enum LineKind {
     Plain,
 }
 
-/// One line of an instructions text as `outline` reads it: what it is, the place it stands
-/// in, the line it hangs on as an index into the same list, always a lower one, and its
-/// text.
+/// One line of an instructions text: what it is, its text, and the line it hangs on as an
+/// index into the same list, always a lower one.
 #[derive(Clone, Copy, Debug)]
-struct Entry<'a> {
-    kind: LineKind,
-    place: usize,
-    anchor: Option<usize>,
+struct Line<'a> {
+    kind: Kind,
     text: &'a str,
+    parent: Option<usize>,
 }
 
-/// Numbers the places lines stand in. A place is the chain of lines a line hangs on, from
-/// its outermost heading down to the line right above it in that chain, each compared whole
-/// with only trailing spaces ignored. Two lines stand in the same place exactly when their
-/// numbers match; zero is the start of a text.
+impl<'a> Line<'a> {
+    fn key(&self) -> &'a str {
+        match self.kind {
+            Kind::Heading(_) => self.text.trim(),
+            _ => self.text.trim_end(),
+        }
+    }
+
+    fn holds_content(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Plain | Kind::Code | Kind::Fence | Kind::Table
+        )
+    }
+}
+
+/// The columns a line is indented by: a space is one and a tab runs to the next multiple
+/// of four.
+fn indent(line: &str) -> usize {
+    line.chars()
+        .take_while(|found| matches!(found, ' ' | '\t'))
+        .fold(0, |columns, found| match found {
+            '\t' => columns / 4 * 4 + 4,
+            _ => columns + 1,
+        })
+}
+
+/// Whether a line starts a list item: a hyphen, star, plus, or a number with a dot or a
+/// closing bracket, then a space.
+fn list_item(line: &str) -> bool {
+    let text = line.trim_start();
+    let unnumbered = text.trim_start_matches(|found: char| found.is_ascii_digit());
+    let after = if unnumbered.len() < text.len() {
+        unnumbered.strip_prefix(['.', ')'])
+    } else {
+        text.strip_prefix(['-', '*', '+'])
+    };
+    after.is_some_and(|rest| rest.starts_with(' '))
+}
+
+/// A run of three or more backticks or tildes, indented by at most three spaces.
+#[derive(Clone, Copy)]
+struct Fence {
+    mark: char,
+    run: usize,
+}
+
+impl Fence {
+    /// The run a line starts with and the text after it. A backtick run followed by another
+    /// backtick is no fence.
+    fn read(line: &str) -> Option<(Self, &str)> {
+        let rest = line.trim_start_matches(' ');
+        let mark = if rest.starts_with('`') { '`' } else { '~' };
+        let info = rest.trim_start_matches(mark);
+        let run = rest.len() - info.len();
+        let fits = line.len() - rest.len() <= 3 && run >= 3;
+        (fits && !(mark == '`' && info.contains('`'))).then_some((Self { mark, run }, info))
+    }
+
+    fn closed_by(self, line: &str) -> bool {
+        Self::read(line).is_some_and(|(end, after)| {
+            end.mark == self.mark && end.run >= self.run && after.trim().is_empty()
+        })
+    }
+}
+
+/// The level of a `#` heading: one to six number signs followed by a space, a tab or the
+/// end of the trimmed line.
+fn hash_level(text: &str) -> Option<usize> {
+    let after = text.trim_start_matches('#');
+    let level = text.len() - after.len();
+    let spaced = after.is_empty() || after.starts_with([' ', '\t']);
+    (spaced && (1..=6).contains(&level)).then_some(level)
+}
+
+/// The level a paragraph line takes from the line under it: one for a line of equals
+/// signs, two for a line of hyphens, neither indented by four columns or more.
+fn underline_level(under: &str) -> Option<usize> {
+    let marks = under.trim();
+    let level = match marks.chars().next()? {
+        '=' => 1,
+        '-' => 2,
+        _ => return None,
+    };
+    let uniform = marks.trim_start_matches(if level == 1 { '=' } else { '-' });
+    (uniform.is_empty() && indent(under) < 4).then_some(level)
+}
+
+/// What a line outside a code block is when its neighbours are not looked at.
+fn lone_kind(line: &str) -> Kind {
+    let text = line.trim();
+    if text.is_empty() {
+        Kind::Blank
+    } else if indent(line) >= 4 {
+        Kind::Code
+    } else if Fence::read(line).is_some() {
+        Kind::Fence
+    } else if let Some(level) = hash_level(text) {
+        Kind::Heading(level)
+    } else if matches!(text, "---" | "***" | "___") {
+        Kind::Rule
+    } else if text.starts_with('|') {
+        Kind::Table
+    } else {
+        Kind::Plain
+    }
+}
+
+/// Every line of a text with its kind and no parent yet. A code block left open runs to the
+/// end. Only a plain line that is no list item and no quote can be underlined.
+fn kinds(text: &str) -> Vec<Line<'_>> {
+    let mut source = text.lines().peekable();
+    let mut lines = Vec::with_capacity(text.len() / 16);
+    let mut open: Option<Fence> = None;
+    let mut push = |kind, text| {
+        lines.push(Line {
+            kind,
+            text,
+            parent: None,
+        });
+    };
+    while let Some(line) = source.next() {
+        if let Some(fence) = open {
+            let closed = fence.closed_by(line);
+            open = open.filter(|_| !closed);
+            push(if closed { Kind::Fence } else { Kind::Code }, line);
+            continue;
+        }
+        let kind = lone_kind(line);
+        if kind == Kind::Fence {
+            open = Fence::read(line).map(|(fence, _)| fence);
+        }
+        let paragraph =
+            kind == Kind::Plain && !list_item(line.trim()) && !line.trim_start().starts_with('>');
+        let level = source
+            .peek()
+            .filter(|_| paragraph)
+            .and_then(|under| underline_level(under));
+        match level {
+            Some(level) => {
+                push(Kind::Heading(level), line);
+                push(Kind::Underline, source.next().unwrap_or_default());
+            }
+            None => push(kind, line),
+        }
+    }
+    lines
+}
+
+/// Hangs each line on its parent. A content line hangs on the content line above it in its
+/// section, or on the section's heading; a list item instead joins its list, and so hangs
+/// where the first item of that list does. A heading hangs on the heading it stands under.
+fn hang(lines: &mut [Line<'_>]) {
+    let mut headings: Vec<(usize, usize)> = Vec::new();
+    let mut lists: [Option<Option<usize>>; 4] = [None; 4];
+    let mut above = None;
+    for (index, line) in lines.iter_mut().enumerate() {
+        match line.kind {
+            Kind::Blank | Kind::Underline => {}
+            Kind::Heading(level) => {
+                assert!((1..=6).contains(&level));
+                while headings.last().is_some_and(|(outer, _)| *outer >= level) {
+                    headings.pop();
+                }
+                line.parent = headings.last().map(|(_, heading)| *heading);
+                headings.push((level, index));
+                assert!(headings.len() <= 6);
+                lists = [None; 4];
+                above = None;
+            }
+            Kind::Rule | Kind::Fence | Kind::Code | Kind::Table | Kind::Plain => {
+                let columns = indent(line.text);
+                let item = line.kind == Kind::Plain && list_item(line.text);
+                lists
+                    .iter_mut()
+                    .skip(columns + usize::from(item))
+                    .for_each(|ended| *ended = None);
+                let joined = if item { lists[columns] } else { None };
+                line.parent = joined
+                    .unwrap_or_else(|| above.or(headings.last().map(|(_, heading)| *heading)));
+                if item {
+                    lists[columns] = Some(line.parent);
+                }
+                above = Some(index);
+            }
+        }
+        assert!(line.parent.is_none_or(|parent| parent < index));
+    }
+}
+
+/// Reads a text, at most `TEXT_BYTES_MAX` bytes, into its lines, each hung on its parent.
+fn outline(text: &str) -> Vec<Line<'_>> {
+    assert!(text.len() <= TEXT_BYTES_MAX);
+    let mut lines = kinds(text);
+    hang(&mut lines);
+    lines
+}
+
+/// Numbers for the chains of parents lines stand under, shared between texts, so two lines
+/// stand in the same place exactly when their numbers match. Zero is no parent.
 #[derive(Default)]
 struct Places<'a> {
     known: BTreeMap<(usize, &'a str), usize>,
 }
 
 impl<'a> Places<'a> {
-    /// The place right under one line. Inputs: the place that line stands in and the line.
-    /// Output: the place's number, never zero, the same for the same pair every time.
-    fn under(&mut self, place: usize, line: &'a str) -> usize {
-        let next = self.known.len() + 1;
-        let found = *self.known.entry((place, line.trim_end())).or_insert(next);
-        assert!((1..=self.known.len()).contains(&found));
-        found
+    /// Each line's place and its text without trailing spaces.
+    fn spots(&mut self, lines: &[Line<'a>]) -> Vec<(usize, &'a str)> {
+        let mut spots: Vec<(usize, &'a str)> = Vec::with_capacity(lines.len());
+        let mut last = None;
+        for line in lines {
+            let place = match (line.parent, last) {
+                (None, _) => 0,
+                (Some(parent), Some((same, place))) if parent == same => place,
+                (Some(parent), _) => {
+                    let chain = (spots[parent].0, lines[parent].key());
+                    let next = self.known.len() + 1;
+                    let place = *self.known.entry(chain).or_insert(next);
+                    last = Some((parent, place));
+                    place
+                }
+            };
+            spots.push((place, line.text.trim_end()));
+        }
+        spots
     }
 }
 
-/// How far a line is indented, in columns: a space is one column and a tab runs to the next
-/// multiple of four. Input: the line. Output: the column of its first other character.
-fn indent(line: &str) -> usize {
-    let mut columns = 0;
-    for found in line.chars() {
-        match found {
-            ' ' => columns += 1,
-            '\t' => columns += 4 - columns % 4,
-            _ => break,
+/// Which lines have a chosen line hanging on them, directly or through others.
+fn holding(lines: &[Line<'_>], chosen: impl Fn(usize) -> bool) -> Vec<bool> {
+    let mut held = vec![false; lines.len()];
+    for (index, line) in lines.iter().enumerate().rev() {
+        if let Some(parent) = line.parent.filter(|_| held[index] || chosen(index)) {
+            held[parent] = true;
         }
     }
-    assert!(columns <= 4 * line.len());
-    columns
+    held
 }
 
-/// Tells whether a line starts a list item: a hyphen, star or plus, or a number with a dot
-/// or a closing bracket, then a space. Input: the line. Output: the answer.
-fn list_item(line: &str) -> bool {
-    let text = line.trim_start();
-    let numbered = text.trim_start_matches(|found: char| found.is_ascii_digit());
-    ["- ", "* ", "+ "].iter().any(|mark| text.starts_with(mark))
-        || (numbered.len() < text.len()
-            && [". ", ") "].iter().any(|mark| numbered.starts_with(mark)))
-}
-
-/// The fence a line opens: its character and run length. A fence line is indented by at
-/// most three spaces and starts with three or more backticks or tildes; a backtick fence's
-/// info text holds no backtick. Input: the line. Output: the fence, or none.
-fn fence_open(line: &str) -> Option<(char, usize)> {
-    let spaces = line.len() - line.trim_start_matches(' ').len();
-    let rest = &line[spaces..];
-    let mark = rest
-        .chars()
-        .next()
-        .filter(|mark| matches!(mark, '`' | '~'))?;
-    let run = rest.chars().take_while(|found| *found == mark).count();
-    let info = &rest[run..];
-    (spaces <= 3 && run >= 3 && !(mark == '`' && info.contains('`'))).then_some((mark, run))
-}
-
-/// Tells whether a line closes an open fence: the same character, at least as many as the
-/// opening run, indented by at most three spaces, with nothing after it. Inputs: the line
-/// and the open fence. Output: the answer.
-fn fence_close(line: &str, open: (char, usize)) -> bool {
-    fence_open(line).is_some_and(|(mark, run)| {
-        mark == open.0 && run >= open.1 && line.trim().chars().all(|found| found == mark)
-    })
-}
-
-/// The level of an ATX heading line, one to six number signs followed by a space or the
-/// line's end. Input: the trimmed line. Output: the level, or none.
-fn heading_level(line: &str) -> Option<usize> {
-    let level = line.chars().take_while(|found| *found == '#').count();
-    let rest = &line[level..];
-    ((1..=6).contains(&level) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
-        .then_some(level)
-}
-
-/// The level of the heading a line becomes when the next line underlines it: one for a
-/// line of equals signs, two for a line of hyphens. Only a paragraph line can be underlined,
-/// so a list item, a quote, a table row or an indented line never is, and neither line is
-/// indented by four columns or more. Inputs: the line and the line after it. Output: the
-/// level, or none.
-fn underlined_level(line: &str, next: Option<&str>) -> Option<usize> {
-    let text = line.trim();
-    let list = list_item(text) || text.starts_with('>') || text.starts_with('|');
-    let rule = matches!(text, "---" | "***" | "___");
-    if text.is_empty() || indent(line) >= 4 || list || rule || heading_level(text).is_some() {
-        return None;
-    }
-    let under = next.filter(|under| indent(under) < 4)?.trim();
-    match under.chars().next()? {
-        '=' if under.chars().all(|found| found == '=') => Some(1),
-        '-' if under.chars().all(|found| found == '-') => Some(2),
-        _ => None,
-    }
-}
-
-/// Reads an instructions text line by line: what each line is, the place it stands in and
-/// the line it hangs on. Lines inside a code block and lines indented by four columns or
-/// more are `Code` whatever they hold, a block left open runs to the end, and the line
-/// under an underlined heading is `Underline`. A line hangs on the nearest line above it in
-/// its section, blank lines aside; a list item passes over the items of its own list and
-/// their deeper lines, so the items of one list all hang on the line that leads the list.
-/// The first line of a section hangs on its heading, and a heading on the heading it stands
-/// under. Inputs: the text, at most `TEXT_BYTES_MAX` bytes, and the place numbers shared
-/// with the other text. Output: one entry per line, in order.
-fn outline<'a>(text: &'a str, places: &mut Places<'a>) -> Vec<Entry<'a>> {
-    assert!(text.len() <= TEXT_BYTES_MAX);
-    let lines: Vec<&str> = text.lines().collect();
-    let mut entries: Vec<Entry<'a>> = Vec::with_capacity(lines.len());
-    let mut path: Vec<(usize, usize, usize)> = Vec::new();
-    let mut lists: Vec<(usize, usize, Option<usize>)> = Vec::new();
-    let mut above: Option<usize> = None;
-    let mut open: Option<(char, usize)> = None;
-    let mut underline = false;
-    for (index, line) in lines.iter().copied().enumerate() {
-        let trimmed = line.trim();
-        let columns = indent(line);
-        let mut level = 0;
-        let kind = if let Some(fence) = open {
-            if fence_close(line, fence) {
-                open = None;
-                LineKind::Fence
-            } else {
-                LineKind::Code
-            }
-        } else if underline {
-            underline = false;
-            LineKind::Underline
-        } else if trimmed.is_empty() {
-            LineKind::Blank
-        } else if columns >= 4 {
-            LineKind::Code
-        } else if let Some(fence) = fence_open(line) {
-            open = Some(fence);
-            LineKind::Fence
-        } else if let Some(found) = heading_level(trimmed) {
-            level = found;
-            LineKind::Heading
-        } else if let Some(found) = underlined_level(line, lines.get(index + 1).copied()) {
-            level = found;
-            underline = true;
-            LineKind::Heading
-        } else if matches!(trimmed, "---" | "***" | "___") {
-            LineKind::Rule
-        } else if trimmed.starts_with('|') {
-            LineKind::Table
-        } else {
-            LineKind::Plain
-        };
-        let section = path.last().map(|(_, place, heading)| (*place, *heading));
-        let (place, anchor) = match kind {
-            LineKind::Heading => {
-                assert!((1..=6).contains(&level));
-                while path.last().is_some_and(|(outer, _, _)| *outer >= level) {
-                    path.pop();
-                }
-                let outer = path.last().map(|(_, place, heading)| (*place, *heading));
-                let place = outer.map_or(0, |(place, _)| place);
-                path.push((level, places.under(place, trimmed), index));
-                assert!(path.len() <= 6);
-                lists.clear();
-                above = None;
-                (place, outer.map(|(_, heading)| heading))
-            }
-            LineKind::Blank | LineKind::Underline => (section.map_or(0, |(place, _)| place), None),
-            LineKind::Rule
-            | LineKind::Fence
-            | LineKind::Code
-            | LineKind::Table
-            | LineKind::Plain => {
-                let item = kind == LineKind::Plain && list_item(line);
-                while lists
-                    .last()
-                    .is_some_and(|(deep, _, _)| *deep > columns || (!item && *deep == columns))
-                {
-                    lists.pop();
-                }
-                let listed = lists
-                    .last()
-                    .filter(|(same, _, _)| item && *same == columns)
-                    .map(|(_, place, anchor)| (*place, *anchor));
-                let found = match (listed, above) {
-                    (Some(found), _) => found,
-                    (None, Some(line)) => (
-                        places.under(entries[line].place, entries[line].text),
-                        Some(line),
-                    ),
-                    (None, None) => (
-                        section.map_or(0, |(place, _)| place),
-                        section.map(|(_, heading)| heading),
-                    ),
-                };
-                if item && listed.is_none() {
-                    lists.push((columns, found.0, found.1));
-                }
-                assert!(lists.len() <= 4);
-                above = Some(index);
-                found
-            }
-        };
-        assert!(anchor.is_none_or(|line| line < index));
-        entries.push(Entry {
-            kind,
-            place,
-            anchor,
-            text: line,
-        });
-    }
-    assert_eq!(entries.len(), lines.len());
-    entries
-}
-
-/// Marks the line a line hangs on and every line that one hangs on in turn, stopping at a
-/// line already marked. Inputs: the lines, the first line to mark or none, and the marks,
-/// one per line.
-fn mark(lines: &[Entry<'_>], from: Option<usize>, marks: &mut [bool]) {
-    assert_eq!(lines.len(), marks.len());
-    let mut next = from;
-    while let Some(index) = next {
-        if marks[index] {
-            break;
-        }
-        marks[index] = true;
-        assert!(lines[index].anchor.is_none_or(|line| line < index));
-        next = lines[index].anchor;
-    }
-}
-
-/// Marks the project lines `without_repeats` leaves out: each plain line the app text also
-/// has in the same place, unless a line the project keeps hangs on it. Inputs: both texts.
-/// Output: the project lines as `outline` reads them, one left-out mark and one needed mark
-/// per line, and whether the project keeps any line that holds content.
-fn repeat_marks<'a>(
-    app: &'a str,
-    project: &'a str,
-) -> (Vec<Entry<'a>>, Vec<bool>, Vec<bool>, bool) {
+/// The project's lines, and for each whether it is a plain line the app text also has in
+/// the same place with nothing the project keeps hanging on it.
+fn compare<'a>(app: &'a str, project: &'a str) -> (Vec<Line<'a>>, Vec<bool>) {
     assert!(app.len() <= TEXT_BYTES_MAX && project.len() <= TEXT_BYTES_MAX);
     let mut places = Places::default();
-    let known: BTreeSet<(usize, &str)> = outline(app, &mut places)
-        .iter()
-        .filter(|entry| entry.kind == LineKind::Plain)
-        .map(|entry| (entry.place, entry.text.trim_end()))
+    let app = outline(app);
+    let known: BTreeSet<(usize, &str)> = places
+        .spots(&app)
+        .into_iter()
+        .zip(&app)
+        .filter_map(|(spot, line)| (line.kind == Kind::Plain).then_some(spot))
         .collect();
-    let lines = outline(project, &mut places);
-    let mut gone: Vec<bool> = lines
+    let lines = outline(project);
+    let matched: Vec<bool> = places
+        .spots(&lines)
         .iter()
-        .map(|entry| {
-            entry.kind == LineKind::Plain && known.contains(&(entry.place, entry.text.trim_end()))
-        })
+        .zip(&lines)
+        .map(|(spot, line)| line.kind == Kind::Plain && known.contains(spot))
         .collect();
-    let mut needed = vec![false; lines.len()];
-    let mut content = false;
-    for (index, entry) in lines.iter().enumerate() {
-        let holds = matches!(
-            entry.kind,
-            LineKind::Plain | LineKind::Code | LineKind::Fence | LineKind::Table
-        );
-        if holds && !gone[index] {
-            content = true;
-            mark(&lines, entry.anchor, &mut needed);
-        }
-    }
-    for (index, held) in needed.iter().enumerate() {
-        gone[index] &= !*held;
-    }
-    assert!(gone.len() == lines.len() && needed.len() == lines.len());
-    (lines, gone, needed, content)
+    let needed = holding(&lines, |index| {
+        lines[index].holds_content() && !matched[index]
+    });
+    let gone = matched
+        .iter()
+        .zip(needed)
+        .map(|(matched, needed)| *matched && !needed)
+        .collect();
+    (lines, gone)
 }
 
 /// Numbers the project lines a joined text leaves out because the app text already has
@@ -327,8 +323,10 @@ fn repeat_marks<'a>(
 /// texts, each at most `TEXT_BYTES_MAX` bytes. Output: the line numbers, counted from 1, in
 /// order; as many as `repeated_lines` counts.
 pub fn repeated_line_numbers(app: &str, project: &str) -> Vec<usize> {
-    let (lines, gone, _, _) = repeat_marks(app, project);
-    let numbers: Vec<usize> = (1..=lines.len()).filter(|line| gone[line - 1]).collect();
+    let numbers: Vec<usize> = (1..)
+        .zip(compare(app, project).1)
+        .filter_map(|(number, gone)| gone.then_some(number))
+        .collect();
     assert!(numbers.is_empty() || !app.trim().is_empty());
     numbers
 }
@@ -338,26 +336,19 @@ pub fn repeated_line_numbers(app: &str, project: &str) -> Vec<usize> {
 /// check. Input: the text, at most `TEXT_BYTES_MAX` bytes. Output: (repeat, first)
 /// line numbers, counted from 1, in reading order.
 pub fn repeats_within(text: &str) -> Vec<(usize, usize)> {
-    let mut places = Places::default();
-    let lines = outline(text, &mut places);
-    let mut first: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    let lines = outline(text);
+    let mut first = BTreeMap::new();
     let mut pairs = Vec::new();
-    for (index, entry) in lines.iter().enumerate() {
-        if entry.kind != LineKind::Plain {
-            continue;
-        }
-        let earlier = *first
-            .entry((entry.place, entry.text.trim_end()))
-            .or_insert(index);
-        if earlier != index {
-            pairs.push((index + 1, earlier + 1));
+    for (number, (spot, line)) in (1..).zip(Places::default().spots(&lines).into_iter().zip(&lines))
+    {
+        if line.kind == Kind::Plain {
+            let earlier = *first.entry(spot).or_insert(number);
+            if earlier != number {
+                pairs.push((number, earlier));
+            }
         }
     }
-    assert!(
-        pairs
-            .iter()
-            .all(|(later, earlier)| earlier < later && *later <= lines.len())
-    );
+    assert!(pairs.iter().all(|(later, earlier)| earlier < later));
     pairs
 }
 
@@ -370,59 +361,66 @@ pub fn repeats_within(text: &str) -> Vec<(usize, usize)> {
 /// more always stay; a heading goes only when lines under it were left out and nothing under
 /// it is kept. A blank line goes only where lines left out would leave two in a row. A text
 /// with no such line comes back as it is; one left with only headings, rules and blank
-/// lines comes back empty. Inputs: both texts. Output: the kept text and how many plain
-/// lines were left out.
-fn without_repeats(app: &str, project: &str) -> (String, usize) {
-    let (lines, mut gone, needed, content) = repeat_marks(app, project);
-    let left_out = gone.iter().filter(|out| **out).count();
-    if left_out == 0 {
-        return (project.to_owned(), 0);
+/// lines comes back empty. Inputs: both texts. Output: the kept text.
+fn without_repeats(app: &str, project: &str) -> String {
+    let (lines, mut gone) = compare(app, project);
+    if !gone.contains(&true) {
+        return project.to_owned();
     }
-    let mut lost = vec![false; lines.len()];
-    for (index, entry) in lines.iter().enumerate() {
-        if gone[index] {
-            mark(&lines, entry.anchor, &mut lost);
-        }
-    }
-    for (index, entry) in lines.iter().enumerate() {
-        if entry.kind == LineKind::Heading {
-            gone[index] =
-                !needed[index] && (lost[index] || entry.anchor.is_some_and(|outer| gone[outer]));
-        } else if entry.kind == LineKind::Underline {
-            gone[index] = index > 0 && gone[index - 1];
-        }
+    let needed = holding(&lines, |index| lines[index].holds_content() && !gone[index]);
+    let lost = holding(&lines, |index| gone[index]);
+    if !lines
+        .iter()
+        .zip(&gone)
+        .any(|(line, gone)| line.holds_content() && !gone)
+    {
+        return String::new();
     }
     let mut kept = String::with_capacity(project.len());
-    let mut blank = false;
-    let mut gap = false;
-    for (index, entry) in lines.iter().enumerate() {
-        let empty = entry.kind == LineKind::Blank;
+    let mut blank_before = false;
+    let mut skipped = false;
+    for (index, line) in lines.iter().enumerate() {
+        gone[index] = match line.kind {
+            Kind::Heading(_) => {
+                !needed[index] && (lost[index] || line.parent.is_some_and(|outer| gone[outer]))
+            }
+            Kind::Underline => index > 0 && gone[index - 1],
+            _ => gone[index],
+        };
+        let blank = line.kind == Kind::Blank;
         if gone[index] {
-            gap = true;
-        } else if !(empty && blank && gap) {
-            blank = empty;
-            gap = false;
-            kept.push_str(entry.text);
+            skipped = true;
+        } else if !(blank && blank_before && skipped) {
+            blank_before = blank;
+            skipped = false;
+            kept.push_str(line.text);
             kept.push('\n');
         }
     }
     assert!(kept.len() <= project.len() + 1);
-    assert!(left_out <= lines.len());
-    if content {
-        (kept, left_out)
-    } else {
-        (String::new(), left_out)
-    }
+    kept
 }
 
 /// Counts the project lines a joined text leaves out because the app text already has
 /// them, for the note beside the choice. Inputs: both texts, each at most `TEXT_BYTES_MAX`
 /// bytes. Output: the count, zero when the app text is blank.
 pub fn repeated_lines(app: &str, project: &str) -> usize {
-    let lines = without_repeats(app, project).1;
-    assert!(lines <= TEXT_BYTES_MAX);
-    assert!(lines == 0 || !app.trim().is_empty());
-    lines
+    repeated_line_numbers(app, project).len()
+}
+
+/// Adds one part under its heading, after the title when it is the first, leaving a blank
+/// part out.
+fn append(text: &mut String, heading: &str, part: &str) {
+    let part = part.trim();
+    if part.is_empty() {
+        return;
+    }
+    if text.is_empty() {
+        text.push_str(TITLE);
+    }
+    for piece in [heading, part, "\n"] {
+        text.push_str(piece);
+    }
 }
 
 /// Renders the app text then the project text under their headings, leaving out a blank
@@ -431,24 +429,11 @@ pub fn repeated_lines(app: &str, project: &str) -> usize {
 /// `TEXT_BYTES_MAX` bytes, and the choice. Output: at most `JOINED_BYTES_MAX` bytes.
 pub fn render(app: &str, project: &str, repeated: Repeated) -> String {
     assert!(app.len() <= TEXT_BYTES_MAX && project.len() <= TEXT_BYTES_MAX);
-    let own = match repeated {
-        Repeated::LeaveOut => without_repeats(app, project).0,
-        Repeated::Keep => project.to_owned(),
-    };
-    assert!(own.len() <= project.len() + 1);
-    let project = own.as_str();
     let mut text = String::new();
-    for (heading, part) in [(APP_HEADING, app), (PROJECT_HEADING, project)] {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        if text.is_empty() {
-            text.push_str(TITLE);
-        }
-        text.push_str(heading);
-        text.push_str(part);
-        text.push('\n');
+    append(&mut text, APP_HEADING, app);
+    match repeated {
+        Repeated::LeaveOut => append(&mut text, PROJECT_HEADING, &without_repeats(app, project)),
+        Repeated::Keep => append(&mut text, PROJECT_HEADING, project),
     }
     assert!(text.len() <= JOINED_BYTES_MAX);
     text
@@ -460,18 +445,7 @@ pub fn render(app: &str, project: &str, repeated: Repeated) -> String {
 /// agent heading and the agent part added.
 pub fn with_agent(mut text: String, agent: &str) -> String {
     assert!(agent.len() <= TEXT_BYTES_MAX);
-    let given = text.len();
-    let part = agent.trim();
-    if part.is_empty() {
-        return text;
-    }
-    if text.is_empty() {
-        text.push_str(TITLE);
-    }
-    text.push_str(AGENT_HEADING);
-    text.push_str(part);
-    text.push('\n');
-    assert!(text.len() <= given + TITLE.len() + AGENT_HEADING.len() + TEXT_BYTES_MAX + 1);
+    append(&mut text, AGENT_HEADING, agent);
     text
 }
 
