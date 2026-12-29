@@ -18,8 +18,14 @@ test("the file's name before the button is typed as a tag into this project's me
   assert.equal(note.textContent, "");
 });
 
+test("a name with spaces is typed between quotes", () => {
+  const { typed, press } = world();
+  assert.equal(press("My notes/to do.md"), true);
+  assert.deepEqual(typed, [["p1", '@"My notes/to do.md"']]);
+});
+
 test("a name that would add a line, an argument or an unseen character types nothing", () => {
-  for (const path of ["a b", "a\nb", "a\u2028b", "a\u00a0b", "a\u001b[201~", "a\u202eb", "a\u200bb", "", "x".repeat(513)]) {
+  for (const path of ['a "b', 'a"', "a\tb", "a\nb", "a\u2028b", "a\u00a0b", "a\u001b[201~", "a\u202eb", "a\u200bb", "", "x".repeat(513)]) {
     const { typed, note, press } = world();
     assert.equal(press(path), true, JSON.stringify(path));
     assert.deepEqual(typed, [], JSON.stringify(path));

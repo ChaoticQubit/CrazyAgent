@@ -2,7 +2,7 @@ import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { files } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { actionable, button, el, row, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
-import { words } from "./words.ts";
+import { leftOutWords, words } from "./words.ts";
 
 /** The most files one search lists. */
 const SHOWN = 20;
@@ -34,6 +34,7 @@ export async function find(host: Host, project: string, query: string): Promise<
     query,
     paths: paths.slice(0, SHOWN),
     cut: read.ok && (read.value.more || paths.length > SHOWN),
+    leftOut: read.ok ? read.value.left_out : 0,
     problem: read.ok ? "" : words(read.refusal),
     turn: found.turn + 1,
   });
@@ -44,13 +45,13 @@ export async function find(host: Host, project: string, query: string): Promise<
 export const pathOf = (turn: string, at: string): string | undefined =>
   turn === String(found.turn) ? found.paths[Number(at)] : undefined;
 
-/** Whether a path can be tagged: no space, control or unseen character, so it adds no line
- * and no second word. */
-export const isPath = (path: string): boolean => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s]{1,512}$/u.test(path);
+/** Whether a path can be tagged: no quote mark, control or unseen character and no white
+ * space but the plain space, so it adds no line and cannot end its quotes. */
+export const isPath = (path: string): boolean => /^(?:(?! )[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s"]| ){1,512}$/u.test(path);
 
 /** Text with a file's tag after it. Inputs: what was typed and the path. */
 export const tagged = (typed: string, path: string): string =>
-  `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}@${path} `;
+  `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}${path.includes(" ") ? `@"${path}"` : `@${path}`} `;
 
 /** One found file: its name, then the message button, which the window reads the name from,
  * then the task button. */
@@ -65,15 +66,22 @@ function result(path: string, at: number, task: string | null, message: Message 
   return row(text(path), ...to);
 }
 
+/** The line under a list that files are left out of, none when none are. Input: how many. */
+const leftOutLine = (count: number): Tree[] => (count === 0 ? [] : [text(leftOutWords(count), "muted")]);
+
 /** What the last search gave: its refusal, that nothing matched, or each file with its
  * buttons and whether more match. */
 function results(task: string | null, message: Message | null): Tree[] {
   if (!found.asked) return [];
   if (found.problem !== "") return [el({ kind: "notice", text: found.problem, tone: "warning" })];
-  if (found.paths.length === 0) return [text(found.cut ? "The search was cut short. Type more of the name." : "No file matches.", "muted")];
+  if (found.paths.length === 0) {
+    const none = found.cut ? "The search was cut short. Type more of the name." : "No file matches.";
+    return [text(none, "muted"), ...leftOutLine(found.leftOut)];
+  }
   return [
     ...found.paths.map((path, at) => result(path, at, task, message)),
     ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+    ...leftOutLine(found.leftOut),
   ];
 }
 

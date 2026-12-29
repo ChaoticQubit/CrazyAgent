@@ -3,6 +3,7 @@ import { counts, list } from "../../../../crates/sdk/ts/src/generated/agent_desk
 import { files } from "../../../../crates/sdk/ts/src/generated/project_policy.ts";
 import { actionable, clean, el, list as rowList, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { leftOutWords } from "../../agents-ui/src/words.ts";
 
 /** The fewest typed characters that search files, and the most files and name characters. */
 const QUERY_MIN = 2;
@@ -38,11 +39,11 @@ async function agents(host: Host): Promise<Tree[]> {
   return rows;
 }
 
-async function found(host: Host, project: string): Promise<{ readonly rows: Tree[]; readonly cut: boolean }> {
+async function found(host: Host, project: string): Promise<{ readonly rows: Tree[]; readonly cut: boolean; readonly leftOut: number }> {
   const read = searched.query.length < QUERY_MIN ? null : await files(host, project, searched.query);
-  if (read === null || !read.ok) return { rows: [], cut: false };
+  if (read === null || !read.ok) return { rows: [], cut: false, leftOut: 0 };
   const rows = read.value.paths.slice(0, FILES_SHOWN).map((path, at) => line(`open:file:${at}`, path));
-  return { rows, cut: read.value.more || read.value.paths.length > FILES_SHOWN };
+  return { rows, cut: read.value.more || read.value.paths.length > FILES_SHOWN, leftOut: read.value.left_out };
 }
 
 /** The rows Go to reads and never shows: the running agents and, inside a project, the files
@@ -58,11 +59,12 @@ export async function gotoPage(host: Host, project: string | null): Promise<Tree
     el({ kind: "field", id: "find.query", label: "Search", value: searched.query, multiline: false }),
   );
   const running = await agents(host);
-  const matching = project === null ? { rows: [], cut: false } : await found(host, project);
+  const matching = project === null ? { rows: [], cut: false, leftOut: 0 } : await found(host, project);
   const rows = [...running, ...matching.rows];
   return stack(
     form,
     ...(rows.length === 0 ? [] : [rowList(...rows)]),
     ...(matching.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+    ...(matching.leftOut === 0 ? [] : [text(leftOutWords(matching.leftOut), "muted")]),
   );
 }

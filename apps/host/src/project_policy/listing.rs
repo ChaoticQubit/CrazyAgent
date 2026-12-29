@@ -58,7 +58,8 @@ const BOUNDS: Bounds = Bounds {
 /// Lists a project's files by name: tracked and unignored untracked regular files whose path
 /// holds the query in any case, reached through no link and outside every hidden folder.
 /// Inputs: the canonical project folder, its saved hidden folders and the query. Output: the
-/// paths, those whose own name holds the query first, and whether the list was cut.
+/// paths, those whose own name holds the query first, whether the list was cut, and how many
+/// matching files have a name a message cannot hold.
 pub(super) fn list(project: &Path, hidden: &[String], query: &str) -> Result<FileList, Refusal> {
     listed(project, hidden, query, BOUNDS)
 }
@@ -81,6 +82,8 @@ fn listed(
     }
     let wanted = query.to_lowercase();
     let (mut matching, mut more) = asked(project, &wanted, deadline, bounds.bytes)?;
+    let (unwritable, rest): (Vec<_>, Vec<_>) = matching.into_iter().partition(|path| !writable(path));
+    matching = rest;
     matching.sort_by_cached_key(|path| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
         (!name.contains(&wanted), path.len(), path.clone())
@@ -102,8 +105,20 @@ fn listed(
         }
         paths.push(path);
     }
+    let mut left_out = 0u32;
+    for path in unwritable {
+        if Instant::now() >= deadline {
+            more = true;
+            break;
+        }
+        left_out += u32::from(reachable(project, &path, &kept, &mut folders));
+    }
     assert!(paths.len() <= bounds.found);
-    Ok(FileList { paths, more })
+    Ok(FileList {
+        paths,
+        more,
+        left_out,
+    })
 }
 
 /// Asks git for the project's files and keeps the listable ones that hold the query, until
@@ -185,19 +200,26 @@ fn asked(
     Ok((found, cut))
 }
 
-/// Whether a path from git may be shown and typed into a message: a short relative file path
-/// with no space, control or unseen character, outside every `.git` and `.crazyagent` folder.
+/// Whether a path from git is a relative file path outside every `.git` and `.crazyagent`
+/// folder.
 fn listable(path: &str) -> bool {
-    let unseen = |c: char| {
-        c.is_control() || c.is_whitespace() || UNSEEN.iter().any(|held| held.contains(&c))
+    path.split('/').all(|part| {
+        !matches!(part, "" | "." | "..")
+            && !part.eq_ignore_ascii_case(".git")
+            && !part.eq_ignore_ascii_case(".crazyagent")
+    })
+}
+
+/// Whether a path can be typed into a message as it is or between quotes: short, with no quote
+/// mark, control or unseen character and no white space but the plain space.
+fn writable(path: &str) -> bool {
+    let refused = |c: char| {
+        c == '"'
+            || c.is_control()
+            || (c.is_whitespace() && c != ' ')
+            || UNSEEN.iter().any(|held| held.contains(&c))
     };
-    path.len() <= PATH_BYTES_MAX
-        && !path.chars().any(unseen)
-        && path.split('/').all(|part| {
-            !matches!(part, "" | "." | "..")
-                && !part.eq_ignore_ascii_case(".git")
-                && !part.eq_ignore_ascii_case(".crazyagent")
-        })
+    path.len() <= PATH_BYTES_MAX && !path.chars().any(refused)
 }
 
 /// Whether a path names a regular file reached from the project folder through folders that
@@ -357,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_that_could_add_a_line_or_an_argument_is_never_listed() {
+    fn a_name_with_spaces_is_listed_and_one_a_message_cannot_hold_is_counted() {
         let (_temp, root) = project();
         put(&root, "a b.txt");
         put(&root, "line\nbreak.txt");
@@ -365,8 +387,15 @@ mod tests {
         put(&root, "sep\u{2028}.txt");
         put(&root, "turn\u{202e}txt.exe");
         put(&root, "zero\u{200b}.txt");
+        put(&root, "q\"uote.txt");
+        put(&root, "no\u{a0}break.txt");
         put(&root, "plain-\u{e9}.txt");
-        assert_eq!(paths(&root, &[], ""), ["plain-\u{e9}.txt"]);
+        put(&root, "private/hid\"den.txt");
+        let hidden = [root.join("private").to_str().unwrap().to_owned()];
+        let found = list(&root, &hidden, "").unwrap();
+        assert_eq!(found.paths, ["a b.txt", "plain-\u{e9}.txt"]);
+        assert_eq!(found.left_out, 7);
+        assert_eq!(list(&root, &hidden, "plain").unwrap().left_out, 0);
     }
 
     #[test]

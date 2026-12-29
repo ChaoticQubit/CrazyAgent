@@ -2388,6 +2388,7 @@ interface project-policy-types {
   record file-list {
     paths: list<string>,
     more: bool,
+    left-out: u32,
   }
 }
 

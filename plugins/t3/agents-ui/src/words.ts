@@ -97,3 +97,8 @@ export function failed(what: string, refusal: Refusal): Tree {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
+
+/** Why files that match are not in a list. Input: how many, at least one. Output: the line. */
+export const leftOutWords = (count: number): string => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;

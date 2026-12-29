@@ -3852,7 +3852,11 @@ function failed(what        , refusal         )       {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
-return { words, failed };
+
+const leftOutWords = (count        )         => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
+return { words, failed, leftOutWords };
 })();
 
 const __m21 = (() => {

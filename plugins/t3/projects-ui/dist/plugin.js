@@ -3187,7 +3187,11 @@ function failed(what        , refusal         )       {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
-return { words, failed };
+
+const leftOutWords = (count        )         => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
+return { words, failed, leftOutWords };
 })();
 
 const __m13 = (() => {
@@ -4200,6 +4204,7 @@ const __m22 = (() => {
 const { counts, list } = __m5;
 const { files } = __m21;
 const { actionable, clean, el, list: rowList, stack, text } = __m4;
+const { leftOutWords } = __m12;
 const QUERY_MIN = 2;
 const FILES_SHOWN = 8;
 const NAME_MAX = 80;
@@ -4232,11 +4237,11 @@ async function agents(host      )                  {
   return rows;
 }
 
-async function found(host      , project        )                                                            {
+async function found(host      , project        )                                                                                      {
   const read = searched.query.length < QUERY_MIN ? null : await files(host, project, searched.query);
-  if (read === null || !read.ok) return { rows: [], cut: false };
+  if (read === null || !read.ok) return { rows: [], cut: false, leftOut: 0 };
   const rows = read.value.paths.slice(0, FILES_SHOWN).map((path, at) => line(`open:file:${at}`, path));
-  return { rows, cut: read.value.more || read.value.paths.length > FILES_SHOWN };
+  return { rows, cut: read.value.more || read.value.paths.length > FILES_SHOWN, leftOut: read.value.left_out };
 }
 
 async function gotoPage(host      , project               )                {
@@ -4249,12 +4254,13 @@ async function gotoPage(host      , project               )                {
     el({ kind: "field", id: "find.query", label: "Search", value: searched.query, multiline: false }),
   );
   const running = await agents(host);
-  const matching = project === null ? { rows: [], cut: false } : await found(host, project);
+  const matching = project === null ? { rows: [], cut: false, leftOut: 0 } : await found(host, project);
   const rows = [...running, ...matching.rows];
   return stack(
     form,
     ...(rows.length === 0 ? [] : [rowList(...rows)]),
     ...(matching.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+    ...(matching.leftOut === 0 ? [] : [text(leftOutWords(matching.leftOut), "muted")]),
   );
 }
 return { search, gotoPage };

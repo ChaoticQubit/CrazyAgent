@@ -46,7 +46,7 @@ capability project_policy.readme(project: text) -> option<Readme>
   needs: project_policy.read
   access: read
   words: "Read your project's README"
-type FileList { paths: list<text>, more: bool }
+type FileList { paths: list<text>, more: bool, left_out: u32 }
 capability project_policy.files(project: text, query: text) -> FileList
   tier: kernel
   needs: project_policy.read

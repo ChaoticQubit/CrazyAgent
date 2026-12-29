@@ -836,7 +836,11 @@ function failed(what        , refusal         )       {
   return stack(el({ kind: "load_error", text: `Couldn't load ${what}.` }), text(words(refusal), "muted"),
     button("Try again", `retry:${what.replaceAll(" ", "-")}`));
 }
-return { words, failed };
+
+const leftOutWords = (count        )         => count === 1
+  ? "1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."
+  : `${count} files are left out: their names have a quote mark, a line break or a character that does not show, or are too long.`;
+return { words, failed, leftOutWords };
 })();
 
 const __m6 = (() => {
@@ -1075,7 +1079,7 @@ return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHO
 const __m8 = (() => {
 const { files } = __m7;
 const { actionable, button, el, row, text } = __m3;
-const { words } = __m5;
+const { leftOutWords, words } = __m5;
 const SHOWN = 20;
 
 const found = {
@@ -1099,6 +1103,7 @@ async function find(host      , project        , query        )                {
     query,
     paths: paths.slice(0, SHOWN),
     cut: read.ok && (read.value.more || paths.length > SHOWN),
+    leftOut: read.ok ? read.value.left_out : 0,
     problem: read.ok ? "" : words(read.refusal),
     turn: found.turn + 1,
   });
@@ -1107,10 +1112,10 @@ async function find(host      , project        , query        )                {
 const pathOf = (turn        , at        )                     =>
   turn === String(found.turn) ? found.paths[Number(at)] : undefined;
 
-const isPath = (path        )          => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s]{1,512}$/u.test(path);
+const isPath = (path        )          => /^(?:(?! )[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s"]| ){1,512}$/u.test(path);
 
 const tagged = (typed        , path        )         =>
-  `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}@${path} `;
+  `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}${path.includes(" ") ? `@"${path}"` : `@${path}`} `;
 
 function result(path        , at        , task               , message                )       {
   const to         = [];
@@ -1123,13 +1128,19 @@ function result(path        , at        , task               , message          
   return row(text(path), ...to);
 }
 
+const leftOutLine = (count        )         => (count === 0 ? [] : [text(leftOutWords(count), "muted")]);
+
 function results(task               , message                )         {
   if (!found.asked) return [];
   if (found.problem !== "") return [el({ kind: "notice", text: found.problem, tone: "warning" })];
-  if (found.paths.length === 0) return [text(found.cut ? "The search was cut short. Type more of the name." : "No file matches.", "muted")];
+  if (found.paths.length === 0) {
+    const none = found.cut ? "The search was cut short. Type more of the name." : "No file matches.";
+    return [text(none, "muted"), ...leftOutLine(found.leftOut)];
+  }
   return [
     ...found.paths.map((path, at) => result(path, at, task, message)),
     ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
+    ...leftOutLine(found.leftOut),
   ];
 }
 

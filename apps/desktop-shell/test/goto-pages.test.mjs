@@ -15,7 +15,7 @@ const running = {
 const project = { page: "goto", target: { kind: "project", id: "p1" } };
 
 test("the page lists the running agents, and files only for two or more typed characters", async () => {
-  const plugin = await loadPlugin("projects-ui", { ...running, "project_policy.files": ok({ paths: ["src/totals.rs"], more: true }) });
+  const plugin = await loadPlugin("projects-ui", { ...running, "project_policy.files": ok({ paths: ["src/totals.rs"], more: true, left_out: 0 }) });
   let page = (await plugin.render(project)).page;
   assert.deepEqual(actions(page), ["open:agent:p1:ag-7"]);
   assert.ok(texts(page).includes("Fix the totals"));
@@ -58,4 +58,12 @@ test("the Agents page takes a file from Go to after what was typed for the task"
   await plugin.act("tag:given", { path: "a b\nc", typed: "" });
   const after = (await plugin.render(agentsPage)).page;
   assert.equal(after.nodes.find((node) => node.component.id === "task.turn1").component.value, "Read @src/a.rs ");
+});
+
+test("Go to says that files were left out", async () => {
+  const plugin = await loadPlugin("projects-ui", { ...running, "project_policy.files": ok({ paths: ["a.rs"], more: false, left_out: 1 }) });
+  await plugin.render(project);
+  await plugin.act("find", { "find.query": "rs" });
+  const page = (await plugin.render(project)).page;
+  assert.ok(texts(page).includes("1 file is left out: its name has a quote mark, a line break or a character that does not show, or is too long."));
 });
