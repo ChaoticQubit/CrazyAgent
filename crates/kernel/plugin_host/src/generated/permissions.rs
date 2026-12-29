@@ -624,7 +624,7 @@ pub const PERMISSIONS: [Permission; 294] = [
     Permission {
         name: "github.cancel_sign_in",
         tier: Tier::T2,
-        needs: "github.write",
+        needs: "github.account",
         emits: &["GithubChanged"],
     },
     Permission {
@@ -732,7 +732,7 @@ pub const PERMISSIONS: [Permission; 294] = [
     Permission {
         name: "github.save_token",
         tier: Tier::T2,
-        needs: "github.write",
+        needs: "github.account",
         emits: &["GithubChanged"],
     },
     Permission {
@@ -744,13 +744,13 @@ pub const PERMISSIONS: [Permission; 294] = [
     Permission {
         name: "github.sign_in",
         tier: Tier::T2,
-        needs: "github.write",
+        needs: "github.account",
         emits: &["GithubChanged"],
     },
     Permission {
         name: "github.sign_out",
         tier: Tier::T2,
-        needs: "github.write",
+        needs: "github.account",
         emits: &["GithubChanged"],
     },
     Permission {
@@ -2774,7 +2774,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 25] = [
     BundledGrant {
         plugin: "github-ui",
         tier: Tier::T3,
-        permissions: &["github.events", "github.read", "github.write"],
+        permissions: &["github.account", "github.events", "github.read"],
         essential: false,
         capabilities: &[],
         subscribes: &[],

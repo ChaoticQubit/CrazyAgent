@@ -1,4 +1,4 @@
-use super::{CONFIRMED, PERMISSIONS, UI_PERMISSIONS};
+use super::{CONFIRMED, PERMISSIONS, UI_PERMISSIONS, ui_held};
 use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
@@ -44,27 +44,15 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 5] = [
         "steps of a sign-in the owner already confirmed and the choice of a found program",
     ),
     (
-        "github.write",
+        "github.account",
         &[
-            "github.answer_prompt",
             "github.cancel_sign_in",
-            "github.clone",
-            "github.owners",
-            "github.publish_continue",
-            "github.publish_discard",
-            "github.publish_exclude",
-            "github.publish_recheck",
-            "github.publish_start",
-            "github.repos",
-            "github.rules",
-            "github.save_defaults",
             "github.save_token",
-            "github.set_rule",
             "github.sign_in",
             "github.sign_out",
-            "github.use_cli",
         ],
-        "the owner's own GitHub account, from its pages; publishing a project asks",
+        "signing this app in and out; the code is approved on GitHub's own page and a token is \
+         pasted into the frame's sheet",
     ),
     (
         "projects.write",
@@ -141,4 +129,26 @@ fn a_ui_write_on_a_stem_with_confirmed_verbs_is_confirmed_or_listed_with_its_rea
         assert_eq!(unconfirmed, expected, "{allowed}");
     }
     assert_eq!(listed, UNCONFIRMED_WRITES.len());
+}
+
+#[test]
+fn a_ui_manifest_gets_the_github_sign_in_and_nothing_else_that_writes() {
+    for word in ["github.write", "github.drain"] {
+        assert_eq!(ui_held(word), Err("plugin_manifest_not_allowed"), "{word}");
+    }
+    let mut account: Vec<&str> = PERMISSIONS
+        .iter()
+        .filter(|row| row.needs == "github.account")
+        .map(|row| row.name)
+        .collect();
+    account.sort_unstable();
+    assert_eq!(
+        account,
+        [
+            "github.cancel_sign_in",
+            "github.save_token",
+            "github.sign_in",
+            "github.sign_out",
+        ]
+    );
 }

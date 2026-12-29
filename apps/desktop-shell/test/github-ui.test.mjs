@@ -28,7 +28,7 @@ test("the page is placed in Settings and follows GitHub's events", async () => {
   assert.deepEqual(desktop.kinds, ["github.GithubChanged"]);
   assert.deepEqual(tui.kinds, ["github.GithubChanged"]);
   const manifest = readFileSync(new URL("../../../plugins/t3/github-ui/plugin.toml", import.meta.url), "utf8");
-  assert.match(manifest, /"github\.events"/u);
+  assert.match(manifest, /^permissions = \["github\.account", "github\.events", "github\.read"\]$/mu);
 });
 
 test("signed out offers one press to sign in and one to paste, and no field", async () => {

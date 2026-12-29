@@ -5,8 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bus_gateway::Grants;
-use kernel_plugin_host::generated::permissions::{BUNDLED_HOSTS, PERMISSIONS};
+use kernel_plugin_host::generated::permissions::BUNDLED_HOSTS;
 use kernel_sandbox::egress::Curl;
 use kernel_security::error::StoreError;
 use kernel_security::net::request::{Egress, RawReply, Sealed};
@@ -14,13 +13,13 @@ use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
 use kernel_security::store::{SecretRef, Store, reference};
 use rusqlite::{Connection, TransactionBehavior};
-use sdk::Tier;
 use serde_json::Value;
 
 use super::{Worker, githubs_own, spawn};
 use crate::daemon::dispatch::{Dispatch, Phase, Security};
 use crate::gateway::bundled_grants;
 use crate::serving::Serving;
+use crate::session::{SessionStore, system_fill};
 use crate::store;
 use crate::switches::HostSwitches;
 
@@ -31,6 +30,12 @@ const GRANTED: &str = r#"{"access_token":"gho_Sekr3tT0kenValue","token_type":"be
 const USER: &str = r#"{"login":"octocat","id":583231}"#;
 const PASTED: &str = "gho_PastedCanary4711";
 const WAIT: Duration = Duration::from_secs(20);
+/// The bundled settings page, whose own manifest grants its calls.
+const PAGE: &str = "github-ui";
+
+fn page_only(id: &str) -> Option<&'static str> {
+    (id == PAGE).then_some(PAGE)
+}
 
 /// A secret store whose reads wait while `hung` is set, until the test lets one go.
 struct Items {
@@ -133,31 +138,6 @@ struct Rig {
     clock: Arc<AtomicU64>,
 }
 
-fn screen() -> &'static Grants {
-    Box::leak(Box::new(
-        Grants::new_serving(
-            &[
-                (
-                    "github",
-                    Tier::T2,
-                    &[
-                        "net.request",
-                        "secrets.find",
-                        "secrets.forget",
-                        "secrets.put",
-                        "storage.read",
-                        "storage.write",
-                    ],
-                ),
-                ("screen", Tier::T3, &["github.read", "github.write"]),
-            ],
-            &[("github", "github")],
-            &PERMISSIONS,
-        )
-        .unwrap(),
-    ))
-}
-
 fn rig(script: &[&'static str]) -> Rig {
     let root = tempfile::tempdir().unwrap();
     let serving = Arc::new(Serving::new());
@@ -165,7 +145,7 @@ fn rig(script: &[&'static str]) -> Rig {
     let first = writer();
     let dispatch = Dispatch::new(
         root.path().to_path_buf(),
-        screen(),
+        bundled_grants(),
         HostSwitches::load(&first),
         first,
         Arc::clone(&serving),
@@ -211,14 +191,14 @@ fn rig(script: &[&'static str]) -> Rig {
 
 impl Rig {
     fn act(&self, verb: &str) -> Value {
-        let reply = self.dispatch.call("screen", Phase::Act, verb, b"{}", None);
+        let reply = self.dispatch.call(PAGE, Phase::Act, verb, b"{}", None);
         serde_json::from_slice(&reply).unwrap()
     }
 
     fn status(&self) -> Value {
         let reply = self
             .dispatch
-            .call("screen", Phase::Render, "github.status", b"{}", None);
+            .call(PAGE, Phase::Render, "github.status", b"{}", None);
         serde_json::from_slice::<Value>(&reply).unwrap()["output"].clone()
     }
 
@@ -260,6 +240,59 @@ fn a_queued_sign_in_ends_signed_in() {
     assert_eq!(status["login"], "octocat");
     assert_eq!(rig.items.count(), 1, "the token alone");
     assert_eq!(rig.times().len(), 4);
+}
+
+#[test]
+fn an_open_page_hears_the_sign_in_the_worker_finishes() {
+    let rig = Arc::new(rig(&[DEVICE_STARTED, GRANTED, USER]));
+    assert!(rig.act("github.sign_in")["refusal"].is_null());
+    rig.pass();
+    let reader = store::reader(rig.root.path()).unwrap();
+    let client = SessionStore::new(reader, bundled_grants(), page_only, system_fill);
+    let token = client.mint(PAGE, 0, 0).unwrap();
+    let id = client.open(&token, 0).unwrap();
+    let follow = |after| {
+        client
+            .after(&id, "github", &["GithubChanged"], after, 0)
+            .unwrap()
+    };
+    rig.clock.fetch_add(10_000, Ordering::SeqCst);
+    rig.pass();
+    assert_eq!(rig.status()["state"], "checking");
+    rig.items.hung.store(true, Ordering::SeqCst);
+    rig.clock.fetch_add(10_000, Ordering::SeqCst);
+    let job = Arc::clone(&rig);
+    let running = std::thread::spawn(move || job.pass());
+    rig.entered
+        .lock()
+        .unwrap()
+        .recv_timeout(WAIT)
+        .expect("the last job reaches the store");
+    let seen = follow(0);
+    assert!(!seen.more);
+    assert!(follow(seen.next).events.is_empty());
+    rig.items.hung.store(false, Ordering::SeqCst);
+    rig.release.send(()).unwrap();
+    running.join().unwrap();
+    let heard = follow(seen.next);
+    assert_eq!(rig.status()["state"], "signed_in");
+    assert!(!heard.events.is_empty(), "the finished job is not heard");
+}
+
+#[test]
+fn the_page_signs_in_and_out_and_calls_no_other_write() {
+    let rig = rig(&[]);
+    for verb in [
+        "github.sign_in",
+        "github.cancel_sign_in",
+        "github.save_token",
+        "github.sign_out",
+    ] {
+        let refusal = rig.act(verb)["refusal"].clone();
+        assert_ne!(refusal["kind"], "not_granted", "{verb}: {refusal}");
+    }
+    let refusal = rig.act("github.use_cli")["refusal"].clone();
+    assert_eq!(refusal["kind"], "not_granted", "{refusal}");
 }
 
 #[test]
@@ -323,9 +356,7 @@ fn a_pasted_token_is_sent_only_to_github() {
         hosts: vec!["api.github.com".to_owned(), "github.com".to_owned()],
         value: SecretString::new(PASTED.as_bytes().to_vec()).unwrap(),
     };
-    let reply = rig
-        .dispatch
-        .paste("screen", "github.save_token", b"{}", entry);
+    let reply = rig.dispatch.paste(PAGE, "github.save_token", b"{}", entry);
     let reply: Value = serde_json::from_slice(&reply).unwrap();
     assert!(reply["refusal"].is_null(), "{reply}");
     rig.drive(1_000, 10_000);

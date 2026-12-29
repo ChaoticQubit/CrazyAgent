@@ -215,7 +215,7 @@ function status(host      )                          {
 const SIGN_IN             = {
   name: "github.sign_in",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.account",
 };
 
 function signIn(host      )                        {
@@ -225,7 +225,7 @@ function signIn(host      )                        {
 const CANCEL_SIGN_IN             = {
   name: "github.cancel_sign_in",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.account",
 };
 
 function cancelSignIn(host      )                        {
@@ -245,7 +245,7 @@ function useCli(host      )                        {
 const SAVE_TOKEN             = {
   name: "github.save_token",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.account",
 };
 
 function saveToken(host      )                        {
@@ -255,7 +255,7 @@ function saveToken(host      )                        {
 const SIGN_OUT             = {
   name: "github.sign_out",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.account",
 };
 
 function signOut(host      )                        {
