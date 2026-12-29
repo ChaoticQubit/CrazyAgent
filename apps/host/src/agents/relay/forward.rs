@@ -134,32 +134,21 @@ impl Curl {
         incoming: &Incoming,
         scheme: KeyHeader,
     ) -> Result<Self, u16> {
-        let pipe = (!incoming.body.is_empty())
-            .then(|| kernel_processes::spawn_gate::guarded(std::io::pipe))
-            .transpose()
-            .map_err(|_| 500_u16)?;
-        let (reader, body) = pipe.unzip();
+        let (reader, body) = body_pipe(&incoming.body)?.unzip();
         let path = reader.as_ref().map(handed_path);
-        let mut config = upstream_config(
-            &shared.upstream,
-            incoming,
-            scheme,
-            &shared.key,
-            path.as_deref(),
-        )
-        .map_err(|_| 400_u16)?;
-        let mut command = upstream_command(&shared.upstream);
-        match spawn(&mut command, reader) {
-            Ok(child) => Ok(Self {
-                child,
-                config,
-                body,
-            }),
-            Err(_) => {
-                wipe(&mut config);
-                Err(502)
-            }
-        }
+        let at = path.as_deref();
+        let mut config = upstream_config(&shared.upstream, incoming, scheme, &shared.key, at)
+            .map_err(|_| 400_u16)?;
+        let started = spawn(&mut upstream_command(&shared.upstream), reader);
+        let child = started.map_err(|_| {
+            wipe(&mut config);
+            502_u16
+        })?;
+        Ok(Self {
+            child,
+            config,
+            body,
+        })
     }
 
     /// Hands the running curl to the connection `id`, gives it its config and body and
@@ -193,6 +182,17 @@ impl Curl {
         };
         shared.connections.finish(id);
         answered
+    }
+}
+
+/// The pipe for a request body, or none for an empty one. Output: it, or 500.
+fn body_pipe(body: &[u8]) -> Result<Option<(PipeReader, PipeWriter)>, u16> {
+    if body.is_empty() {
+        return Ok(None);
+    }
+    match kernel_processes::spawn_gate::guarded(std::io::pipe) {
+        Ok(ends) => Ok(Some(ends)),
+        Err(_) => Err(500),
     }
 }
 

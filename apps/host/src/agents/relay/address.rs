@@ -51,13 +51,13 @@ pub(super) fn upstream(base_url: &str) -> Result<Upstream, &'static str> {
 /// or below it, with no `.` or `..` segment as written or percent-decoded.
 /// Output: Ok, or 404.
 pub(super) fn confined(target: &str, upstream: &Upstream) -> Result<(), u16> {
-    let path = target.find('?').map_or(target, |query| &target[..query]);
-    let below = |rest: &str| rest.is_empty() || rest.starts_with('/');
-    let inside = upstream.path.is_empty() || path.strip_prefix(&upstream.path).is_some_and(below);
-    if inside && !dot_segment(path) {
-        Ok(())
-    } else {
-        Err(404)
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    let base = upstream.path.as_str();
+    match path.strip_prefix(base) {
+        Some(rest) if base.is_empty() || matches!(rest.bytes().next(), None | Some(b'/')) => {
+            (!dot_segment(path)).then_some(()).ok_or(404)
+        }
+        _ => Err(404),
     }
 }
 

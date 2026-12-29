@@ -13,7 +13,7 @@ use kernel_processes::fd_wait::{self, Wake};
 use kernel_security::relay_token::RelayToken;
 use kernel_security::secret::SecretString;
 use reply::refuse;
-use request::{authorized, read_body, read_head};
+use request::{Incoming, KeyHeader, authorized, read_body, read_head};
 use std::io::{BufRead, BufReader};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,7 @@ use ports::{closing_bound, first_bound};
 #[cfg(test)]
 use reply::relay_reply;
 #[cfg(test)]
-use request::{BODY_BYTES_MAX, HEADER_BYTES_MAX, HEADERS_MAX, Incoming, KeyHeader, LINE_BYTES_MAX};
+use request::{BODY_BYTES_MAX, HEADER_BYTES_MAX, HEADERS_MAX, LINE_BYTES_MAX};
 #[cfg(test)]
 use std::io::{Read, Write};
 #[cfg(test)]
@@ -46,6 +46,11 @@ const UNAVAILABLE: &str = "agents_key_relay_unavailable";
 const CLIENT_TIME: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(50);
 const WAIT_MAX: Duration = Duration::from_millis(250);
+
+/// A relay's lock, taken whether or not a thread panicked holding it.
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// What every thread of one relay works from.
 struct Shared {
@@ -64,10 +69,6 @@ impl Shared {
 
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::Acquire)
-    }
-
-    fn workers(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
-        self.workers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -141,7 +142,7 @@ impl Drop for Relay {
         self.wake.rouse();
         self.accept.take().map(JoinHandle::join);
         self.shared.connections.cut_all();
-        let finishing: Vec<_> = self.shared.workers().drain(..).collect();
+        let finishing: Vec<_> = held(&self.shared.workers).drain(..).collect();
         finishing.into_iter().for_each(|worker| {
             let _ = worker.join();
         });
@@ -179,16 +180,21 @@ impl<'a> Doorway<'a> {
     /// wake, for at most `WAIT_MAX`; after a failed accept it sleeps `POLL`, since a
     /// listener whose caller cannot be accepted stays ready.
     fn watch(mut self, listener: &TcpListener, woken: &Wake) {
-        use std::io::ErrorKind::WouldBlock;
         while !self.shared.stopping() {
-            match kernel_processes::spawn_gate::accept_tcp_std(listener) {
-                Ok((stream, peer)) if peer.ip().is_loopback() => self.admit(stream),
-                Ok(_) => {}
-                Err(error) if error.kind() == WouldBlock => {
-                    let deadline = Instant::now() + WAIT_MAX;
-                    fd_wait::wait_for_clients(&[listener], woken, deadline, POLL);
+            let failed = match kernel_processes::spawn_gate::accept_tcp_std(listener) {
+                Ok((stream, peer)) => {
+                    if peer.ip().is_loopback() {
+                        self.admit(stream);
+                    }
+                    continue;
                 }
-                Err(_) => std::thread::sleep(POLL),
+                Err(error) => error.kind(),
+            };
+            if failed == std::io::ErrorKind::WouldBlock {
+                let clients = [listener];
+                fd_wait::wait_for_clients(&clients, woken, Instant::now() + WAIT_MAX, POLL);
+            } else {
+                std::thread::sleep(POLL);
             }
         }
     }
@@ -218,7 +224,7 @@ impl<'a> Doorway<'a> {
             .name("key-relay-request".into())
             .spawn(move || serve(stream, &slot));
         if let Ok(worker) = spawned {
-            let mut workers = self.shared.workers();
+            let mut workers = held(&self.shared.workers);
             workers.retain(|worker| !worker.is_finished());
             workers.push(worker);
         }
@@ -226,27 +232,43 @@ impl<'a> Doorway<'a> {
 }
 
 /// Answers the one request of a connection and closes it.
-fn serve(mut stream: TcpStream, slot: &Slot) {
-    let outcome = stream
-        .try_clone()
-        .map_err(|_| 500)
-        .and_then(|reading| exchange(&mut BufReader::new(reading), &mut stream, slot));
-    if let Err(status) = outcome {
-        let _ = refuse(&mut stream, status);
-    }
-    let _ = stream.shutdown(Shutdown::Both);
+fn serve(mut caller: TcpStream, slot: &Slot) {
+    let outcome = match caller.try_clone() {
+        Ok(reading) => forward_one(BufReader::new(reading), &mut caller, slot),
+        Err(_) => Err(500),
+    };
+    outcome.unwrap_or_else(|status| {
+        let _ = refuse(&mut caller, status);
+    });
+    let _ = caller.shutdown(Shutdown::Both);
 }
 
-/// Checks a request, the token before anything else is looked at or read, and forwards it.
+/// Forwards a request that passes the checks.
 /// Output: Ok once the reply is relayed, or the status the harness is refused with.
-fn exchange(reader: &mut impl BufRead, stream: &mut TcpStream, slot: &Slot) -> Result<(), u16> {
+fn forward_one(mut reader: impl BufRead, caller: &mut TcpStream, slot: &Slot) -> Result<(), u16> {
     let Slot { shared, id } = slot;
-    let mut incoming = read_head(reader)?;
-    let scheme = authorized(&incoming, &shared.token).ok_or(401_u16)?;
-    shared.connections.authorize(*id);
-    confined(&incoming.target, &shared.upstream)?;
-    incoming.body = read_body(reader, &incoming.headers)?;
-    Curl::start(shared, &incoming, scheme)?.relay(shared, *id, &incoming.body, stream)
+    let (request, form) = checked(&mut reader, shared, *id)?;
+    let curl = Curl::start(shared, &request, form)?;
+    curl.relay(shared, *id, &request.body, caller)
+}
+
+/// Reads one request, the token before anything else is looked at or read.
+/// Output: the whole request and the header its token came in, or a refusal status.
+fn checked(
+    reader: &mut impl BufRead,
+    shared: &Shared,
+    id: u64,
+) -> Result<(Incoming, KeyHeader), u16> {
+    let mut request = read_head(reader)?;
+    let Some(form) = authorized(&request, &shared.token) else {
+        return Err(401);
+    };
+    shared.connections.authorize(id);
+    confined(&request.target, &shared.upstream)?;
+    read_body(reader, &request.headers).map(|body| {
+        request.body = body;
+        (request, form)
+    })
 }
 
 #[cfg(all(test, unix))]

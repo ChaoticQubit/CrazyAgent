@@ -1,6 +1,7 @@
+use super::held;
 use std::net::{Shutdown, TcpStream};
 use std::process::Child;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 pub(super) const CONNECTIONS_MAX: usize = 16;
 
@@ -20,7 +21,7 @@ pub(super) struct Connections(Mutex<Vec<Open>>);
 
 impl Connections {
     pub(super) fn lock(&self) -> MutexGuard<'_, Vec<Open>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        held(&self.0)
     }
 
     /// Takes a slot for a new connection. When all 16 are taken, the oldest connection
