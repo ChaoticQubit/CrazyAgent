@@ -73,21 +73,21 @@ pub(super) fn appearance_on(
     }
 }
 
-/// Builds a reader command with no input and no error output.
+/// Prepares a program that answers about the system, silent but for its output.
 /// Inputs: the program, which must be an absolute path so no PATH lookup can pick a
-/// planted program, and its arguments. Output: the command, stdout piped.
+/// planted program, and its arguments. Output: the command.
 fn command(program: &str, args: &[&str]) -> Command {
     assert!(
         absolute(program),
         "a reader program must be an absolute path: {program}"
     );
-    let mut command = Command::new(program);
-    command
-        .args(args)
+    let mut reader = Command::new(program);
+    reader
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .stdout(Stdio::piped());
-    command
+        .args(args);
+    reader
 }
 
 /// Starts the command through the spawn gate.
@@ -143,28 +143,26 @@ fn kdeglobals(var: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
         .map(|folder| folder.join("kdeglobals"))
 }
 
-/// Reads a small regular file through one open handle, so a file swapped or grown after
+/// Reads a small text file through one open handle, so a file swapped or grown after
 /// the check is never read whole. Input: the path. Output: its text, or None when it is
 /// missing, not a regular file, larger than the cap (checked on the handle and again on the
 /// bytes read) or not UTF-8. On Unix the open does not wait on a pipe planted at the path.
 fn read_bounded(path: &Path) -> Option<String> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    let mut how = std::fs::File::options();
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let file = options.open(path).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > KDEGLOBALS_BYTES_MAX {
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut how, libc::O_NONBLOCK);
+    let opened = how.read(true).open(path).ok()?;
+    let found = opened.metadata().ok()?;
+    let small = |bytes: u64| bytes <= KDEGLOBALS_BYTES_MAX;
+    if !(found.is_file() && small(found.len())) {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.take(KDEGLOBALS_BYTES_MAX + 1)
-        .read_to_end(&mut bytes)
+    let mut text = String::new();
+    let got = opened
+        .take(KDEGLOBALS_BYTES_MAX + 1)
+        .read_to_string(&mut text)
         .ok()?;
-    if u64::try_from(bytes.len()).ok()? > KDEGLOBALS_BYTES_MAX {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
+    small(u64::try_from(got).ok()?).then_some(text)
 }
 
 fn from_defaults(out: &[u8]) -> Appearance {
