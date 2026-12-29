@@ -1418,7 +1418,9 @@ return { codeOf, sentence, notice, prose, RULE_LABELS, ruleLabel };
 
 const __m6 = (() => {
 const { el } = __m2;
-const PLAN_INPUTS                    = ["owner", "name", "description", "visibility", "docs"];
+const NAMES = ["owner", "name", "description", "visibility", "docs"];
+
+const planInputs = (prefix = "")                    => NAMES.map((name) => `${prefix}${name}`);
 
 const UNSAFE = /[^A-Za-z0-9_.-]+/gu;
 const EDGES = /^[-.]+|[-.]+$/gu;
@@ -1429,28 +1431,29 @@ const repositoryName = (name        )         => name.replace(UNSAFE, "-").slice
 const startingPlan = (owner        , project        )       =>
   ({ owner, name: repositoryName(project), description: "", is_private: true, docs: false });
 
-function planFields(logins                   , plan      )                  {
+function planFields(logins                   , plan      , prefix = "")                  {
   const offered = logins.includes(plan.owner) ? logins : [plan.owner, ...logins];
   return [
-    el({ kind: "select", id: "owner", label: "Account or organization",
+    el({ kind: "select", id: `${prefix}owner`, label: "Account or organization",
       choices: offered.map((login) => ({ value: login, label: login })), selected: offered.indexOf(plan.owner) }),
-    el({ kind: "field", id: "name", label: "Repository name", value: plan.name, multiline: false }),
-    el({ kind: "field", id: "description", label: "Description (optional)", value: plan.description, multiline: false }),
-    el({ kind: "segmented", id: "visibility", label: "Who can see it", choices: VISIBILITY, selected: plan.is_private ? 0 : 1 }),
-    el({ kind: "switch", id: "docs", label: "Also publish the docs folder", on: plan.docs }),
+    el({ kind: "field", id: `${prefix}name`, label: "Repository name", value: plan.name, multiline: false }),
+    el({ kind: "field", id: `${prefix}description`, label: "Description (optional)", value: plan.description, multiline: false }),
+    el({ kind: "segmented", id: `${prefix}visibility`, label: "Who can see it", choices: VISIBILITY, selected: plan.is_private ? 0 : 1 }),
+    el({ kind: "switch", id: `${prefix}docs`, label: "Also publish the docs folder", on: plan.docs }),
   ];
 }
 
-function readPlan(inputs                                  )       {
+function readPlan(inputs                                  , prefix = "")       {
+  const sent = (name        )         => inputs[`${prefix}${name}`] ?? "";
   return {
-    owner: inputs["owner"] ?? "",
-    name: (inputs["name"] ?? "").trim(),
-    description: (inputs["description"] ?? "").trim(),
-    is_private: inputs["visibility"] !== "public",
-    docs: inputs["docs"] === "true",
+    owner: sent("owner"),
+    name: sent("name").trim(),
+    description: sent("description").trim(),
+    is_private: sent("visibility") !== "public",
+    docs: sent("docs") === "true",
   };
 }
-return { PLAN_INPUTS, repositoryName, startingPlan, planFields, readPlan };
+return { planInputs, repositoryName, startingPlan, planFields, readPlan };
 })();
 
 const __m7 = (() => {
@@ -1458,7 +1461,7 @@ const { answerPrompt, owners, ownersLoad, prompt, publish, publishApprove, publi
 const { list: projects } = __m4;
 const { button, clean, el, heading, reply, row, stack, text } = __m2;
 const { codeOf, notice, prose, ruleLabel, sentence } = __m5;
-const { PLAN_INPUTS, planFields, readPlan, startingPlan } = __m6;
+const { planFields, planInputs, readPlan, startingPlan } = __m6;
 const KINDS = ["github.GithubChanged"];
 const PROJECT_PAGES_MAX = 20;
 const FINDING_KINDS                                      = {
@@ -1525,7 +1528,7 @@ async function formCard(host      , project        , form              )        
     ...(accounts.ok && accounts.value.more ? [text("Only the first organizations are listed.", "muted")] : []),
     ...(problem === null ? [] : [notice(sentence(problem), "warning")]),
     text("Nothing is sent until you have seen it and pressed Publish.", "muted"),
-    row(press("Check what will be sent", "start", project, "primary", PLAN_INPUTS), cancel),
+    row(press("Check what will be sent", "start", project, "primary", planInputs()), cancel),
   ];
 }
 

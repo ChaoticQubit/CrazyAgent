@@ -9,7 +9,7 @@ import { button, clean, el, heading, reply, row, stack, text } from "../../../..
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
 import { codeOf, notice, prose, ruleLabel, sentence } from "./common.ts";
-import { PLAN_INPUTS, planFields, readPlan, startingPlan } from "./plan_form.ts";
+import { planFields, planInputs, readPlan, startingPlan } from "./plan_form.ts";
 
 const KINDS = ["github.GithubChanged"];
 const PROJECT_PAGES_MAX = 20;
@@ -85,7 +85,7 @@ async function formCard(host: Host, project: string, form: Plan | "new"): Promis
     ...(accounts.ok && accounts.value.more ? [text("Only the first organizations are listed.", "muted")] : []),
     ...(problem === null ? [] : [notice(sentence(problem), "warning")]),
     text("Nothing is sent until you have seen it and pressed Publish.", "muted"),
-    row(press("Check what will be sent", "start", project, "primary", PLAN_INPUTS), cancel),
+    row(press("Check what will be sent", "start", project, "primary", planInputs()), cancel),
   ];
 }
 
