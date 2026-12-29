@@ -82,7 +82,8 @@ fn listed(
     }
     let wanted = query.to_lowercase();
     let (mut matching, mut more) = asked(project, &wanted, deadline, bounds.bytes)?;
-    let (unwritable, rest): (Vec<_>, Vec<_>) = matching.into_iter().partition(|path| !writable(path));
+    let (unwritable, rest): (Vec<_>, Vec<_>) =
+        matching.into_iter().partition(|path| !writable(path));
     matching = rest;
     matching.sort_by_cached_key(|path| {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
