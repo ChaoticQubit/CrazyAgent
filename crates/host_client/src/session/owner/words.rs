@@ -89,6 +89,9 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The project is sent to this GitHub repository."
         ["project" "Project", "full_name" "Repository", "is_private" "Visibility",
          "lines" "Ignore lines"];
+    "harness.choose_path" "Choose which file runs a harness"
+        "Agents and sign-ins of this harness run this file. With no file named, the one the app finds runs."
+        ["id" "Harness", "path" "File"];
     "harness.sign_in" "Sign an account in" "The account is signed in with its maker."
         ["harness" "Harness", "account" "Account number", "device_code" "Sign-in"];
     "harness.sign_out" "Sign an account out" "The account is signed out."
