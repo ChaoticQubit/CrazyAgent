@@ -269,13 +269,7 @@ impl ExecCaps {
     /// The program and first words that start a pipe launch, as the finder resolves its
     /// name. Input: the name. Output: the program and its words, or `PROGRAM_MISSING`.
     pub(crate) fn found(&self, name: &str) -> Result<(OsString, Vec<OsString>), &'static str> {
-        let mut words = resolve_program(name, &self.places)
-            .map_err(|_| PROGRAM_MISSING)?
-            .argv()
-            .into_iter();
-        let found = words.next().ok_or(PROGRAM_MISSING)?;
-        let program = plain_program(found, cfg!(windows)).ok_or(PROGRAM_MISSING)?;
-        Ok((program, words.collect()))
+        start_words(resolve_program(name, &self.places).map_err(|_| PROGRAM_MISSING)?)
     }
 
     /// Makes a run's files: the profile file with no follow and no reuse, then the run folder
@@ -540,6 +534,17 @@ fn refusal(code: &'static str) -> Refusal {
     } else {
         Refusal::Failed { code }
     }
+}
+
+/// The program and first words that start a found file. Input: the found file. Output: the
+/// program and its words, or `PROGRAM_MISSING`.
+pub(crate) fn start_words(
+    found: finding::Resolved,
+) -> Result<(OsString, Vec<OsString>), &'static str> {
+    let mut words = found.argv().into_iter();
+    let first = words.next().ok_or(PROGRAM_MISSING)?;
+    let program = plain_program(first, cfg!(windows)).ok_or(PROGRAM_MISSING)?;
+    Ok((program, words.collect()))
 }
 
 /// The file names the finder is asked for a program name, in order, as the engine searches:
