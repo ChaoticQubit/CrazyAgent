@@ -184,6 +184,48 @@ function decodeAgent(value      )        {
   };
 }
 
+function encodeActivity(value          )       {
+  return {
+    at_ms: encodeU64(value.at_ms),
+    agent: value.agent,
+    kind: value.kind,
+    goal: value.goal,
+    text: value.text,
+  };
+}
+
+function decodeActivity(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity");
+  }
+  const record = value                                    ;
+  return {
+    at_ms: decodeU64(record.at_ms),
+    agent: record.agent          ,
+    kind: record.kind          ,
+    goal: record.goal          ,
+    text: record.text          ,
+  };
+}
+
+function encodeActivityList(value              )       {
+  return {
+    items: value.items.map(encodeActivity),
+    more: value.more,
+  };
+}
+
+function decodeActivityList(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeActivity),
+    more: record.more           ,
+  };
+}
+
 function encodeAgentList(value           )       {
   return {
     items: value.items.map(encodeAgent),
@@ -581,6 +623,20 @@ function removeLeftover(host      , project        , name        )              
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
 
+const ACTIVITY             = {
+  name: "agent_desk.activity",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function activity(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, ACTIVITY, { project, after }, decodeActivityList);
+}
+
 const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
 
 function decodeAgentDeskEvent(kind        , body      )                        {
@@ -591,7 +647,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {
@@ -1388,6 +1444,48 @@ function decodeUsageTable(value      )             {
   };
 }
 
+function encodeLimitRead(value           )       {
+  return {
+    account: encodeU64(value.account),
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    tried_ms: value.tried_ms === null ? null : encodeU64(value.tried_ms),
+    failed: value.failed,
+    asked: value.asked,
+    next_ms: encodeU64(value.next_ms),
+  };
+}
+
+function decodeLimitRead(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_read");
+  }
+  const record = value                                    ;
+  return {
+    account: decodeU64(record.account),
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    tried_ms: record.tried_ms === null ? null : decodeU64(record.tried_ms),
+    failed: record.failed                 ,
+    asked: record.asked           ,
+    next_ms: decodeU64(record.next_ms),
+  };
+}
+
+function encodeLimitReads(value            )       {
+  return {
+    items: value.items.map(encodeLimitRead),
+  };
+}
+
+function decodeLimitReads(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_limit_reads");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeLimitRead),
+  };
+}
+
 const ACCOUNTS             = {
   name: "model.accounts",
   tier: "t1",
@@ -1686,6 +1784,26 @@ function setReset(
   );
 }
 
+const LIMIT_READS             = {
+  name: "model.limit_reads",
+  tier: "t1",
+  needs: "model.read",
+};
+
+function limitReads(host      )                              {
+  return call(host, LIMIT_READS, {}, decodeLimitReads);
+}
+
+const CHECK_LIMITS             = {
+  name: "model.check_limits",
+  tier: "t1",
+  needs: "model.write",
+};
+
+function checkLimits(host      )                        {
+  return call(host, CHECK_LIMITS, {}, () => null);
+}
+
 const MODEL_EVENT_KINDS = ["ModelChanged"]         ;
 
 function decodeModelEvent(kind        , body      )                    {
@@ -1696,7 +1814,7 @@ function decodeModelEvent(kind        , body      )                    {
       return null;
   }
 }
-return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
+return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
 const __m9 = (() => {

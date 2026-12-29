@@ -20,6 +20,8 @@ const fixtures = (changed = {}) => ({
   "model.usage_table": ok({ rows: [used(1, "claude-opus-4", 9_000_000_000n, 2000, 1234)], more: false }),
   "model.set_money": ok(null),
   "model.set_reset": ok(null),
+  "model.limit_reads": ok({ items: [] }),
+  "model.check_limits": ok(null),
   "model.project_usage": ok({ rows: [used(1, "gpt-5", 100, 20, 7)], more: false }),
   "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
   ...changed,
@@ -391,4 +393,75 @@ test("a refused read still offers the range", async () => {
   const plugin = await loadPlugin("usage-ui", fixtures({ "model.money": refused() }));
   const { page } = await plugin.render({ page: "metrics" });
   assert.deepEqual(rowOf(page, "range"), ["range"]);
+});
+
+const limitRead = (id, changed = {}) => ({
+  account: String(id), read_ms: null, tried_ms: null, failed: null, asked: false, next_ms: "0", ...changed,
+});
+const clockOf = (ms) => new Date(Number(ms)).toTimeString().slice(0, 5);
+const readsOf = (...items) => ({ "model.limit_reads": ok({ items }) });
+const buttons = (page) => page.nodes.map((node) => node.component).filter((part) => part.kind === "button");
+const checkButton = (page) => buttons(page).find((part) => part.label === "Check limits now");
+
+test("Check limits now asks once and the card says when the last read was", async () => {
+  const at = Date.now();
+  const plugin = await loadPlugin("usage-ui", fixtures(readsOf(limitRead(1, { read_ms: String(at), tried_ms: String(at) }))));
+  const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
+  for (const drawn of [desktop, tui]) {
+    assert.ok(checkButton(drawn.page));
+    assert.ok(texts(drawn.page).includes(`Last read ${clockOf(at)}`));
+  }
+  await plugin.act(checkButton(desktop.page).action.id);
+  assert.equal(calls(plugin, "model.check_limits").length, 1);
+});
+
+test("an account never read says so, and no account to read means no button", async () => {
+  const never = await loadPlugin("usage-ui", fixtures(readsOf(limitRead(1))));
+  assert.ok(texts((await never.render({ page: "metrics" })).page).includes("Not read yet"));
+  const none = await loadPlugin("usage-ui", fixtures());
+  assert.equal(checkButton((await none.render({ page: "metrics" })).page), undefined);
+});
+
+test("a press inside the gap shows the last read and when the next can go out", async () => {
+  const at = Date.now();
+  const next = at + 60_000;
+  const plugin = await loadPlugin("usage-ui", fixtures(readsOf(limitRead(1, { read_ms: String(at), tried_ms: String(at), next_ms: String(next) }))));
+  await plugin.act("check");
+  const seen = texts((await plugin.render({ page: "metrics" })).page);
+  assert.ok(seen.includes(`Last read ${clockOf(at)}`));
+  assert.ok(seen.includes(`Can be checked again from ${clockOf(next)}`));
+  assert.ok(!seen.some((words) => words.startsWith("Couldn't")));
+});
+
+test("a read on its way says Checking now", async () => {
+  const plugin = await loadPlugin("usage-ui", fixtures(readsOf(limitRead(1, { asked: true }))));
+  assert.ok(texts((await plugin.render({ page: "metrics" })).page).includes("Checking now"));
+});
+
+test("a failed read says why in plain words and never shows its code", async () => {
+  const at = Date.now();
+  const why = {
+    usage_sign_in_lapsed: "this account is signed out. Sign in again",
+    usage_rate_limited: "the provider got too many requests",
+    usage_unreachable: "no network, or the provider did not answer",
+    usage_reply_invalid: "the provider's answer could not be read",
+    usage_poll_failed: "the provider could not give the limits",
+    some_new_code: "the provider could not give the limits",
+  };
+  for (const [code, words] of Object.entries(why)) {
+    const plugin = await loadPlugin("usage-ui", fixtures(readsOf(limitRead(1, { tried_ms: String(at), failed: code }))));
+    const seen = texts((await plugin.render({ page: "metrics" })).page);
+    assert.ok(seen.includes(`Check at ${clockOf(at)} failed: ${words}.`), code);
+    assert.ok(!seen.some((line) => line.includes(code)), code);
+  }
+});
+
+test("a refused check or a refused read of the times leaves the numbers on the page", async () => {
+  const pressed = await loadPlugin("usage-ui", fixtures({ ...readsOf(limitRead(1)), "model.check_limits": refused("unavailable") }));
+  await pressed.act("check");
+  assert.ok(texts((await pressed.render({ page: "metrics" })).page).includes("Couldn't check the limits."));
+  const unread = await loadPlugin("usage-ui", fixtures({ "model.limit_reads": refused("unavailable") }));
+  const seen = texts((await unread.render({ page: "metrics" })).page);
+  assert.ok(seen.includes("Couldn't load when limits were last checked."));
+  assert.ok(seen.includes("Work"));
 });

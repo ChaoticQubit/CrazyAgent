@@ -184,6 +184,48 @@ function decodeAgent(value      )        {
   };
 }
 
+function encodeActivity(value          )       {
+  return {
+    at_ms: encodeU64(value.at_ms),
+    agent: value.agent,
+    kind: value.kind,
+    goal: value.goal,
+    text: value.text,
+  };
+}
+
+function decodeActivity(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity");
+  }
+  const record = value                                    ;
+  return {
+    at_ms: decodeU64(record.at_ms),
+    agent: record.agent          ,
+    kind: record.kind          ,
+    goal: record.goal          ,
+    text: record.text          ,
+  };
+}
+
+function encodeActivityList(value              )       {
+  return {
+    items: value.items.map(encodeActivity),
+    more: value.more,
+  };
+}
+
+function decodeActivityList(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_activity_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeActivity),
+    more: record.more           ,
+  };
+}
+
 function encodeAgentList(value           )       {
   return {
     items: value.items.map(encodeAgent),
@@ -581,6 +623,20 @@ function removeLeftover(host      , project        , name        )              
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
 
+const ACTIVITY             = {
+  name: "agent_desk.activity",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function activity(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, ACTIVITY, { project, after }, decodeActivityList);
+}
+
 const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
 
 function decodeAgentDeskEvent(kind        , body      )                        {
@@ -591,7 +647,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {

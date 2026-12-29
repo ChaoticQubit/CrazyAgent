@@ -1260,6 +1260,17 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model::SetResetOutput::from),
             )
         }
+        "model.limit_reads" => {
+            crate::wire::call_input::<model::LimitReadsInput>(input)?.into_parts();
+            crate::wire::call_output(host.model_limit_reads().map(model::LimitReadsOutput::from))
+        }
+        "model.check_limits" => {
+            crate::wire::call_input::<model::CheckLimitsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_check_limits()
+                    .map(model::CheckLimitsOutput::from),
+            )
+        }
         "model_rows.accounts" => {
             let (p0, p1) =
                 crate::wire::call_input::<model_rows::AccountsInput>(input)?.into_parts();
@@ -1385,6 +1396,20 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.model_store_set_reset(p0, p1, p2)
                     .map(model_store::SetResetOutput::from),
+            )
+        }
+        "model_store.limit_reads" => {
+            crate::wire::call_input::<model_store::LimitReadsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_limit_reads()
+                    .map(model_store::LimitReadsOutput::from),
+            )
+        }
+        "model_store.ask_limits" => {
+            crate::wire::call_input::<model_store::AskLimitsInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_ask_limits()
+                    .map(model_store::AskLimitsOutput::from),
             )
         }
         "net.request" => {
@@ -2110,6 +2135,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.usage_table" => Some(&super::model::USAGE_TABLE),
         "model.project_usage" => Some(&super::model::PROJECT_USAGE),
         "model.set_reset" => Some(&super::model::SET_RESET),
+        "model.limit_reads" => Some(&super::model::LIMIT_READS),
+        "model.check_limits" => Some(&super::model::CHECK_LIMITS),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),
         "model_rows.usage" => Some(&super::model_rows::USAGE),
@@ -2128,6 +2155,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.usage_table" => Some(&super::model_store::USAGE_TABLE),
         "model_store.project_usage" => Some(&super::model_store::PROJECT_USAGE),
         "model_store.set_reset" => Some(&super::model_store::SET_RESET),
+        "model_store.limit_reads" => Some(&super::model_store::LIMIT_READS),
+        "model_store.ask_limits" => Some(&super::model_store::ASK_LIMITS),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
         "programs.find" => Some(&super::programs::FIND),
