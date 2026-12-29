@@ -3,7 +3,7 @@ use std::path::Path;
 
 /// The screen permissions on a stem with confirmed verbs that still write without the
 /// owner's confirmation: each with exactly those verbs and why a screen may call them.
-const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 4] = [
+const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 5] = [
     (
         "agent_desk.write",
         &[
@@ -42,6 +42,29 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 4] = [
             "harness.sign_in_code",
         ],
         "steps of a sign-in the owner already confirmed and the choice of a found program",
+    ),
+    (
+        "github.write",
+        &[
+            "github.answer_prompt",
+            "github.cancel_sign_in",
+            "github.clone",
+            "github.owners",
+            "github.publish_continue",
+            "github.publish_discard",
+            "github.publish_exclude",
+            "github.publish_recheck",
+            "github.publish_start",
+            "github.repos",
+            "github.rules",
+            "github.save_defaults",
+            "github.save_token",
+            "github.set_rule",
+            "github.sign_in",
+            "github.sign_out",
+            "github.use_cli",
+        ],
+        "the owner's own GitHub account, from its pages; publishing a project asks",
     ),
     (
         "projects.write",
