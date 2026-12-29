@@ -415,11 +415,10 @@ pub(crate) fn home_staging(exchange: u64) -> String {
     staging
 }
 
-/// The test for a staging folder of the exchange's move: its prefix followed by exactly the
-/// 16 lowercase hex digits a copy appends, so no claim folder or user folder matches. Input:
-/// the exchange. Output: the test.
-fn staging_of(exchange: u64) -> impl Fn(&str) -> bool {
-    let staging = home_staging(exchange);
+/// The test for a staging folder of one move: its prefix followed by exactly the 16
+/// lowercase hex digits a copy appends, so no claim folder or user folder matches. Input: the
+/// move's prefix. Output: the test.
+pub(super) fn staging_of(staging: String) -> impl Fn(&str) -> bool {
     move |name: &str| {
         name.strip_prefix(staging.as_str()).is_some_and(|token| {
             token.len() == 16
@@ -433,7 +432,9 @@ fn staging_of(exchange: u64) -> impl Fn(&str) -> bool {
 /// Removes the copy staging folders the exchange's move left in a held home, links never
 /// followed. Inputs: the held home and the exchange. Output: how many were removed.
 pub(crate) fn sweep_target(home: &Held, exchange: u64) -> usize {
-    Tree::held(handle(home), &home.path).map_or(0, |tree| walk::sweep(&tree, &staging_of(exchange)))
+    Tree::held(handle(home), &home.path).map_or(0, |tree| {
+        walk::sweep(&tree, &staging_of(home_staging(exchange)))
+    })
 }
 
 /// The open folder a held home keeps, as [`Tree::held`] takes it. Input: the held home.

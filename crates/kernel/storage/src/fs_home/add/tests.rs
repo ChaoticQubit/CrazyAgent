@@ -188,3 +188,49 @@ fn a_dropped_place_is_no_longer_kept_and_the_folder_stays() {
     assert!(places(&db).unwrap().is_empty());
     assert!(source.is_dir());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_moves_copy_names_its_folder_before_that_takes_the_name() {
+    use super::{FolderMark, copy_for_move, refused};
+    let case = case();
+    let source = case.folder("elsewhere/Ledger");
+    let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+    let target = case.home.join("Ledger");
+    let refusal = copy_for_move(&case.home, &checked, 7, &|_| Err(refused("told"))).unwrap_err();
+    assert_eq!(refusal.0, "told");
+    assert!(!target.exists() && case.staging_left() == 0);
+
+    let told = std::cell::Cell::new(None);
+    copy_for_move(&case.home, &checked, 7, &|mark| {
+        assert!(!target.exists());
+        told.set(Some(mark));
+        Ok(())
+    })
+    .unwrap();
+    let mark = told.get().expect("told once");
+    assert!(mark.same(&FolderMark::of(&target).unwrap()));
+    assert!(!mark.same(&FolderMark::of(&source).unwrap()));
+}
+
+#[test]
+fn only_the_staging_of_the_named_move_is_removed() {
+    let case = case();
+    let mine = ".crazyagent-adding-p0000000000000007-0123456789abcdef";
+    let kept = [
+        ".crazyagent-adding-0123456789abcdef",
+        ".crazyagent-adding-p0000000000000008-0123456789abcdef",
+        ".crazyagent-adding-p0000000000000007-notes",
+        ".crazyagent-adding-h0000000000000007-0123456789abcdef",
+        "project",
+    ];
+    for name in kept.iter().chain([&mine]) {
+        fs::create_dir(case.home.join(name)).unwrap();
+        fs::write(case.home.join(name).join("file"), "x").unwrap();
+    }
+    assert_eq!(super::sweep_move(&case.home, 7), 1);
+    assert!(!case.home.join(mine).exists());
+    for name in kept {
+        assert!(case.home.join(name).join("file").is_file(), "{name}");
+    }
+}

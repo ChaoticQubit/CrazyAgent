@@ -72,7 +72,8 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
              path TEXT NOT NULL UNIQUE CHECK (length(CAST(path AS BLOB)) BETWEEN 1 AND 1024)
          );",
     )
-    .map_err(error)
+    .map_err(error)?;
+    super::landing::initialize(db)
 }
 
 pub fn home(db: &Connection) -> Result<Option<PathBuf>, StorageError> {
@@ -270,8 +271,8 @@ pub fn record_project_pending(
     Ok(())
 }
 
-/// Clears the project move in flight when its exchange asks. Inputs: the open transaction
-/// and the exchange. Output: whether a pending was cleared.
+/// Clears the project move in flight and the folder on record for it when its exchange asks.
+/// Inputs: the open transaction and the exchange. Output: whether a pending was cleared.
 pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool, StorageError> {
     let Some(exchange) = sqlite_exchange(exchange) else {
         return Ok(false);
@@ -282,6 +283,7 @@ pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool
             [exchange],
         )
         .map_err(error)?;
+    super::landing::clear(tx, exchange)?;
     Ok(rows == 1)
 }
 
@@ -310,7 +312,7 @@ fn check_project(project: &str) -> Result<(), StorageError> {
     kernel_common::names::validate_identity(project).map_err(|_| error(PROJECT_RECORD_INVALID))
 }
 
-fn sqlite_exchange(exchange: u64) -> Option<i64> {
+pub(super) fn sqlite_exchange(exchange: u64) -> Option<i64> {
     i64::try_from(exchange)
         .ok()
         .filter(|exchange| *exchange > 0)

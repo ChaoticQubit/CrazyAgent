@@ -63,6 +63,7 @@ fn a_file_encrypted_after_its_listing_is_refused_encrypted() {
         &CopyProgress::default(),
         &skip,
         &RefCell::new(Vec::new()),
+        &|_, _| Ok(()),
     )
     .map(drop)
     .map_err(|error| error.0);
