@@ -396,20 +396,44 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
 }
 
 #[test]
-fn the_sheet_for_an_engine_restart_says_how_much_running_work_ends() {
-    block_on(async {
-        let stub = Stub::start(|request| match request["op"].as_str() {
-            Some("version") => Reply::Say(r#"{"version":"2.5.0","build":"a","agents":2}"#),
-            _ => confirming(request),
-        })
-        .await;
-        let session = stub.session();
-        let answer = ask_of(&session, "update.restart_engine", json!({})).await;
-        assert_eq!(
-            answer["ask"]["rows"],
-            json!([["Running work that ends", "2"]])
-        );
-    });
+fn the_sheet_for_an_engine_restart_names_the_running_work_that_ends() {
+    let told = [
+        (
+            r#"{"agents":4,"work":{"agents":2,"copies":1,"landings":1},"uncounted":false}"#,
+            "2 agents, 1 folder copy, 1 change set being landed",
+        ),
+        (r#"{"agents":0,"work":{},"uncounted":false}"#, "None"),
+        (
+            r#"{"agents":2,"work":{"moves":1},"uncounted":true}"#,
+            "1 folder move, and work that could not be counted",
+        ),
+        (
+            r#"{"agents":1,"work":{},"uncounted":true}"#,
+            "Unknown. The engine could not count it.",
+        ),
+        (
+            r#"{"agents":3,"work":{"a_new_kind":3},"uncounted":false}"#,
+            "3 other pieces of work",
+        ),
+        (r#"{"version":"2.5.0","agents":2}"#, "2 pieces of work"),
+        ("{}", "Unknown. The engine did not say."),
+    ];
+    for (reply, row) in told {
+        block_on(async {
+            let stub = Stub::start(move |request| match request["op"].as_str() {
+                Some("version") => Reply::Say(reply),
+                _ => confirming(request),
+            })
+            .await;
+            let session = stub.session();
+            let answer = ask_of(&session, "update.restart_engine", json!({})).await;
+            assert_eq!(
+                answer["ask"]["rows"],
+                json!([["Running work that ends", row]]),
+                "{reply}"
+            );
+        });
+    }
 }
 
 /// Every capability the shell can raise a sheet for.

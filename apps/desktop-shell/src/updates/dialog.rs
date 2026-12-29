@@ -10,8 +10,8 @@ const TITLE: &str = "CrazyAgent";
 fn question(running: u64) -> String {
     format!(
         "CrazyAgent was updated, but its background service is still the old one and has \
-         {running} running task(s): agents, terminals, sign-ins, harness installs or workflow \
-         runs. Stopping it ends them now; their work so far stays on disk. Keep running leaves \
+         {running} running task(s): agents, terminals, sign-ins, installs, clones, folder moves \
+         or copies, landings or workflow runs. Stopping it ends them now; their work so far stays on disk. Keep running leaves \
          them as they are, and you are asked again when you next open the app."
     )
 }

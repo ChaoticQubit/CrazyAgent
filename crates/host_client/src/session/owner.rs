@@ -226,9 +226,9 @@ impl Session {
         let mut sheet = sheet;
         if capability == RESTART_ENGINE
             && let Ok(endpoint) = &self.host
-            && let Some(running) = host_version::running_work(endpoint).await
         {
-            sheet.say("Running work that ends", running.to_string());
+            let running = host_version::running_work(endpoint).await;
+            sheet.say("Running work that ends", running);
         }
         let mut shows_all = !sheet.unnamed;
         let mut change = action.change;

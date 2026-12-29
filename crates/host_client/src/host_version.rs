@@ -14,6 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::block_on;
 use crate::sidecar::{Link, Sidecar};
+use crate::work;
 
 #[cfg(all(test, unix))]
 #[path = "host_version_tests.rs"]
@@ -106,10 +107,13 @@ async fn stop(endpoint: &Path, slot: u8, stop_agents: bool) {
     }
 }
 
-/// How many pieces of work the host at `endpoint` runs, or none when it does not say.
-pub(crate) async fn running_work(endpoint: &Path) -> Option<u64> {
-    let reply = listener::exchange(endpoint, LOOK, WAIT).await.ok()?;
-    serde_json::from_slice::<Value>(&reply).ok()?["agents"].as_u64()
+/// The work the host at `endpoint` runs, in words for the owner.
+pub(crate) async fn running_work(endpoint: &Path) -> String {
+    let reply = listener::exchange(endpoint, LOOK, WAIT).await;
+    let reply = reply
+        .ok()
+        .and_then(|reply| serde_json::from_slice(&reply).ok());
+    work::words(&reply.unwrap_or_default())
 }
 
 /// Stops the client's host, its running work with it, and starts this client's own once the

@@ -58,7 +58,7 @@ fn a_restart_stops_a_real_host_of_this_build_before_starting_another() {
         panic!("the host serves");
     };
     let endpoint = endpoint.clone();
-    assert_eq!(block_on(running_work(&endpoint)), Some(0));
+    assert_eq!(block_on(running_work(&endpoint)), "None");
     let (new, link) = restart(old, &endpoint, DESKTOP_SLOT, || {
         assert_eq!(block_on(look(&endpoint)), Found::Gone);
         start_in(host_binary(), &home)
