@@ -898,7 +898,8 @@ async function settingsPage(host      )                {
     ...top,
     ...(said.problem === "" ? [] : [el({ kind: "notice", text: said.problem, tone: "danger" })]),
     ...(said.note === "" ? [] : [el({ kind: "notice", text: said.note, tone: "success" })]),
-    el(
+    text("Only the agent's copy of your project goes: the code checkout and its build files. An agent whose work has not landed stays.", "muted"),
+    el({ kind: "card" }, el(
       { kind: "form", id: "cleanup", label: "Save changes", submit: { id: "cleanup", inputs: ["mode", "days"] } },
       el({
         kind: "select", id: "mode", label: "Remove finished agents' copies",
@@ -906,8 +907,7 @@ async function settingsPage(host      )                {
         selected: Math.max(0, MODES.indexOf(mode)),
       }),
       el({ kind: "field", id: "days", label: "Days after the agent finishes", value: String(days), multiline: false }),
-    ),
-    text("Only the agent's copy of your project goes: the code checkout and its build files. An agent whose work has not landed stays.", "muted"),
+    )),
   );
 }
 
