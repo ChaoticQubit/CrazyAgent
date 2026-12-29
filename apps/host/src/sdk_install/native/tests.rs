@@ -488,3 +488,51 @@ fn farm_places_the_real_claude_code_binary() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("(Claude Code)"));
 }
+
+#[test]
+fn a_state_root_under_a_file_reads_as_missing() {
+    let tree = Tree::new();
+    fs::write(tree.dir.path().join("plain"), b"x").expect("a file");
+    let under = tree.dir.path().join("plain/state");
+    assert_eq!(open_root(&under).err(), Some("install_native_missing"));
+    let file = tree.dir.path().join("plain");
+    assert_eq!(open_root(&file).err(), Some("install_native_kind"));
+}
+
+#[test]
+fn a_manifest_of_exactly_the_limit_is_read() {
+    let tree = Tree::new();
+    let mut body = wrapper_json(VERSION, VERSION).into_bytes();
+    body.resize(MANIFEST_BYTES_MAX as usize, b' ');
+    fs::write(tree.wrapper_manifest(), &body).expect("at the limit");
+    assert_eq!(tree.place(), Ok(()));
+    body.push(b' ');
+    fs::write(tree.wrapper_manifest(), &body).expect("past the limit");
+    assert_eq!(tree.place(), Err("install_native_size"));
+}
+
+#[test]
+fn a_staging_file_of_a_process_number_no_system_gives_is_kept() {
+    let tree = Tree::new();
+    let odd = [".claude.exe.place.0.1", ".claude.exe.place.4294967295.1"];
+    for name in odd {
+        fs::write(tree.bin_dir().join(name), b"x").expect("a staged file");
+    }
+    assert_eq!(tree.place(), Ok(()));
+    for name in odd {
+        assert!(tree.bin_dir().join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn a_copy_that_cannot_take_the_place_leaves_no_staging_file() {
+    let tree = Tree::new();
+    fs::remove_file(tree.dest()).expect("placeholder");
+    fs::create_dir_all(tree.dest().join("full")).expect("a folder in the way");
+    assert_eq!(tree.place(), Err("install_native_place"));
+    let left: Vec<_> = fs::read_dir(tree.bin_dir())
+        .expect("bin")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["claude.exe"]);
+}

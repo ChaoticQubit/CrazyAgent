@@ -244,3 +244,22 @@ fn the_installed_node_tree_gives_the_npm_runner_its_npm() {
         Err(UNPACK_FAILED)
     );
 }
+
+#[test]
+fn a_uv_folder_that_is_a_link_or_a_file_is_refused() {
+    let case = Case::new();
+    let (mut from, sha256) = case.archive("u", "uv-top/uv", "uv 0.13.5 (abc)");
+    from.inside = "uv-top/uv".to_owned();
+    let elsewhere = case.base.join("elsewhere");
+    fs::create_dir_all(&elsewhere).expect("a folder");
+    fs::create_dir_all(case.setup.uv.parent().expect("a parent")).expect("the parent");
+    symlink(&elsewhere, &case.setup.uv).expect("a linked uv folder");
+    let linked = install(&case.setup, &uv(&sha256), &from);
+    assert_eq!(linked.err(), Some("install_store_unavailable"));
+    assert!(!elsewhere.join("uv").exists());
+    fs::remove_file(&case.setup.uv).expect("unlink");
+    fs::write(&case.setup.uv, b"plain").expect("a file");
+    let plain = install(&case.setup, &uv(&sha256), &from);
+    assert_eq!(plain.err(), Some("install_store_unavailable"));
+    assert_eq!(fs::read(&case.setup.uv).expect("kept"), b"plain");
+}
