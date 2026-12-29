@@ -99,6 +99,9 @@ test("refused counts still list the projects, with names kept as text", async ()
   assert.deepEqual(rows(page), [{ icon: "folder", parts: [["text", "normal", "<b>x</b>"]] }]);
 });
 
+const github = (state) => ok({
+  state, login: state === "signed_in" ? "octo" : null, method: null, user_code: null, url: null, expires_ms: null, problem: null,
+});
 const creation = (more = {}) => ({
   ...served([]),
   ...READY,
@@ -112,6 +115,11 @@ const creation = (more = {}) => ({
   "projects.save_setup": ok(null),
   "model.save_pool": ok(null),
   "workflow.start": ok("9"),
+  "github.status": github("signed_in"),
+  "github.owners": ok({ logins: ["octo", "acme"], more: false, read_ms: "5", loading: false, problem: null }),
+  "github.owners_load": ok(null),
+  "github.publish_start": ok(null),
+  "github.prompt_load": ok(null),
   ...more,
 });
 const KINDS_ON = ["market_research", "competitor_research", "design_research"];
@@ -138,7 +146,7 @@ test("New project is one form: name focused, the first pool picked and three res
   for (const drawn of [desktop, tui]) assert.ok(texts(drawn.page).includes("New project"));
   const parts = desktop.page.nodes.map((node) => node.component);
   assert.equal(parts.find((part) => part.kind === "field" && part.id === "name").focus, true);
-  assert.deepEqual(parts.filter((part) => part.kind === "switch" && part.on).map((part) => part.id), KINDS_ON.map((kind) => `research-${kind}`));
+  assert.deepEqual(parts.filter((part) => part.kind === "switch" && part.on).map((part) => part.id), [...KINDS_ON.map((kind) => `research-${kind}`), "publish"]);
   const pool = parts.find((part) => part.kind === "select");
   assert.deepEqual([pool.choices.map((choice) => choice.label), pool.selected], [["Work", "Choose later"], 0]);
   assert.equal(form(desktop.page).submit.id, "new:create");
@@ -353,12 +361,12 @@ test("an existing folder is added where it is, and a copy still running is added
   const plugin = await loadPlugin("projects-ui", {
     "projects.cards": ok({ cards: [], more: false }),
     "owner.add_folder_in_place": ok({ folder: "Ledger" }),
-    "projects.adopt": ok({ id: "p9", name: "Ledger", repository_count: 0 }),
+    "projects.adopt": ok({ id: "p9", name: "Ledger", repository_count: 0 }), "github.prompt_load": ok(null),
     "owner.copy_folder_in": ok({ folder: "Big", copying: true }),
   });
   await plugin.act("existing:open");
   await plugin.act("existing:here");
-  assert.deepEqual(plugin.calls.at(-1), ["projects.adopt", { folder: "Ledger" }]);
+  assert.deepEqual(plugin.calls.slice(-2), [["projects.adopt", { folder: "Ledger" }], ["github.prompt_load", { project: "p9" }]]);
   assert.ok(texts((await plugin.render(HOME_PAGE)).page).includes("Ledger is added."));
   await plugin.act("existing:close");
   await plugin.act("existing:open");
@@ -466,4 +474,61 @@ test("Clone from GitHub opens its page when nothing could be read, so the page s
   const plugin = await loadPlugin("projects-ui", { ...served([]), "github.repos_load": refused("github_not_signed_in") });
   await plugin.act("clone:open");
   assert.equal((await plugin.render({ page: "projects" })).go, "go:clone");
+});
+
+const sent = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).map(([, input]) => input);
+const kinds = (page, kind) => page.nodes.map((node) => node.component).filter((one) => one.kind === kind);
+const said = (page) => texts(page).join("\n");
+
+test("New project publishes on GitHub unless turned off, private unless made public", async () => {
+  const plugin = await loadPlugin("projects-ui", creation());
+  await plugin.act("new:open");
+  assert.equal(sent(plugin, "github.owners_load").length, 1);
+  const { page } = await plugin.render({ page: "projects" });
+  const publish = kinds(page, "switch").find((one) => one.id === "publish");
+  assert.equal(publish.on, true);
+  const [seen] = kinds(page, "segmented");
+  assert.equal(seen.choices[seen.selected].value, "private");
+  for (const id of ["publish", "repo-owner", "repo-name", "repo-description", "repo-visibility", "repo-docs"]) {
+    assert.ok(form(page).submit.inputs.includes(id), id);
+  }
+});
+
+test("Create publishes the new project under the plan of the form and opens its card", async () => {
+  const { plugin, drawn } = await opened({}, {
+    ...FILLED, publish: "true", "repo-owner": "acme", "repo-name": "", "repo-description": "A site",
+    "repo-visibility": "public", "repo-docs": "true",
+  });
+  assert.deepEqual(sent(plugin, "github.publish_start"), [{
+    project: "site-1", plan: { owner: "acme", name: "site", description: "A site", is_private: false, docs: true },
+  }]);
+  assert.equal(sent(plugin, "github.prompt_load").length, 0);
+  assert.equal(drawn.go, OPEN);
+  assert.match(said(drawn.page), /press Publish/u);
+});
+
+test("signed out, Create waits with a sentence and makes nothing", async () => {
+  const { plugin, drawn } = await opened({ "github.status": github("signed_out") }, { ...FILLED, publish: "true" });
+  assert.match(said(drawn.page), /Sign in to GitHub, or turn publishing off\./u);
+  assert.deepEqual(writes(plugin), []);
+  assert.ok(actions(drawn.page).includes("go:settings:github"));
+});
+
+test("with publishing off the project is looked at, so its Overview can offer it", async () => {
+  const { plugin } = await opened({}, { ...FILLED, publish: "false" });
+  assert.equal(sent(plugin, "github.publish_start").length, 0);
+  assert.deepEqual(sent(plugin, "github.prompt_load"), [{ project: "site-1" }]);
+});
+
+test("a publish that cannot start leaves the project created and says why", async () => {
+  const { drawn } = await opened({ "github.publish_start": refused("github_repo_name_invalid") }, { ...FILLED, publish: "true" });
+  assert.match(said(drawn.page), /publishing wasn't started/u);
+  assert.match(said(drawn.page), /letters, digits, dots, dashes and underscores/u);
+});
+
+test("a form with GitHub off shows no publish switch and publishes nothing", async () => {
+  const plugin = await loadPlugin("projects-ui", creation({ "github.status": refused("offline") }));
+  await plugin.act("new:open");
+  const { page } = await plugin.render({ page: "projects" });
+  assert.ok(!kinds(page, "switch").some((one) => one.id === "publish"));
 });

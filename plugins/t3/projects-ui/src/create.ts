@@ -10,6 +10,8 @@ import { PLATFORMS, codeOf, prose } from "../../project-ui/src/common.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { blocker } from "./reasons.ts";
 import { startInput } from "./runs.ts";
+import { PUBLISHING, loadAccounts, publishCreated, publishingFields, publishingWaits, typedPublishing } from "./publish.ts";
+import type { Publishing } from "./publish.ts";
 import { start } from "../../../../crates/sdk/ts/src/generated/workflow.ts";
 
 const RESEARCH: readonly { readonly value: string; readonly label: string }[] = [
@@ -44,9 +46,10 @@ type Draft = {
   readonly platforms: readonly string[];
   readonly research: readonly string[];
   readonly pool: string;
+  readonly publishing: Publishing;
 };
 
-const EMPTY: Draft = { name: "", about: "", tech: "", platforms: [], research: RESEARCH_ON, pool: "" };
+const EMPTY: Draft = { name: "", about: "", tech: "", platforms: [], research: RESEARCH_ON, pool: "", publishing: PUBLISHING };
 
 type Added = { readonly id: string; readonly name: string };
 
@@ -54,7 +57,7 @@ type Flow =
   | { readonly step: "closed" }
   | { readonly step: "form"; readonly draft: Draft; readonly made: string | null; readonly added: Added | null; readonly note: string }
   | { readonly step: "creating" }
-  | { readonly step: "created"; readonly id: string; readonly name: string; readonly missed: readonly string[]; readonly note: string; readonly open: boolean };
+  | { readonly step: "created"; readonly id: string; readonly name: string; readonly missed: readonly string[]; readonly note: string; readonly published: boolean; readonly open: boolean };
 
 let flow: Flow = { step: "closed" };
 
@@ -91,12 +94,13 @@ const sentence = (missed: readonly string[]): string => `Did not run: ${missed.j
  * the tree, and the `go` that opens a created project, given once. */
 export async function createPage(host: Host): Promise<{ readonly tree: Tree; readonly go: string | null }> {
   if (flow.step === "created") {
-    const { id, name, missed, note, open } = flow;
+    const { id, name, missed, note, published, open } = flow;
     flow = { ...flow, open: false };
     const tree = stack(
       heading(clean(`Created ${name}`)),
       ...[note, missed.length === 0 ? "" : sentence(missed)].filter((each) => each !== "")
         .map((each) => el({ kind: "notice", text: each, tone: "warning" })),
+      ...(published ? [text("Open the project to check what will be sent to GitHub, then press Publish.")] : []),
       row(...(actionable(id) ? [button("Open project", openAction(id))] : []), button("Back to projects", "new:cancel")),
     );
     return { tree, go: open && actionable(id) ? openAction(id) : null };
@@ -119,7 +123,8 @@ async function formPage(host: Host): Promise<Tree> {
     );
   }
   const pool = await poolFields(host, draft.pool);
-  const inputs = pool.within.length > 0 ? [...INPUTS, "pool"] : INPUTS;
+  const publishing = await publishingFields(host, draft.publishing);
+  const inputs = [...INPUTS, ...(pool.within.length > 0 ? ["pool"] : []), ...publishing.inputs];
   return stack(
     heading("New project"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
@@ -136,6 +141,7 @@ async function formPage(host: Host): Promise<Tree> {
       text("Research left on starts when you press Create project and spends your accounts' tokens.", "muted"),
       ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
       ...pool.within,
+      ...publishing.trees,
     ),
     row(cancel, ...(added !== null && actionable(added.id) ? [button("Open project", openAction(added.id))] : [])),
   );
@@ -150,6 +156,7 @@ function drafted(inputs: Readonly<Record<string, string>>): Draft {
     platforms: PLATFORMS.filter((each) => on("platform", each)).map((each) => each.value),
     research: RESEARCH.filter((each) => on("research", each)).map((each) => each.value),
     pool: inputs.pool ?? "",
+    publishing: typedPublishing(inputs),
   };
 }
 
@@ -186,13 +193,17 @@ async function finish(host: Host, draft: Draft, project: Added, pooled: Result<u
     && await blocker(host, project.id) === null
     && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
-  return { step: "created", id: project.id, name: project.name, missed, note, open: true };
+  const sent = await publishCreated(host, draft.publishing, project);
+  const said = [note, sent.note].filter((each) => each !== "").join(" ");
+  return { step: "created", id: project.id, name: project.name, missed, note: said, published: sent.started, open: true };
 }
 
 async function create(host: Host, draft: Draft, made: string | null, added: Added | null): Promise<Flow> {
   const back = (note: string, folder: string | null, held: Added | null): Flow =>
     ({ step: "form", draft, made: folder, added: held, note });
   let project = added;
+  const waits = await publishingWaits(host, draft.publishing);
+  if (waits !== "") return back(waits, made, added);
   if (project === null) {
     if (draft.name === "") return back("Give the project a name.", made, null);
     if (made !== draft.name) {
@@ -218,7 +229,10 @@ async function create(host: Host, draft: Draft, made: string | null, added: Adde
  * the only one that can: later ones go on with it. Inputs: the bound host, the action id and
  * the named inputs. Output: none. */
 export async function createAct(host: Host, id: string, inputs: Readonly<Record<string, string>>): Promise<void> {
-  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
+  if (id === "new:open") {
+    flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
+    await loadAccounts(host);
+  }
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
   else if (id === "new:create" && flow.step === "form") {

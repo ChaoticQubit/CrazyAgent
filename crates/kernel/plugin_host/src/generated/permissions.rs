@@ -3015,6 +3015,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 28] = [
         plugin: "dashboard-ui",
         tier: Tier::T3,
         permissions: &[
+            "github.publish",
             "harness.events",
             "harness.read",
             "installer.events",
@@ -3241,6 +3242,8 @@ pub const BUNDLED_GRANTS: [BundledGrant; 28] = [
             "agent_desk.events",
             "agent_desk.read",
             "github.clone",
+            "github.publish",
+            "github.read",
             "harness.read",
             "model.events",
             "model.pick",

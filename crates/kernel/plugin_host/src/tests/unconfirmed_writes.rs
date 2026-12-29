@@ -223,11 +223,11 @@ fn cloning_has_a_screen_word_of_its_own_held_by_the_github_page_and_home() {
 }
 
 #[test]
-fn only_the_github_page_publishes() {
+fn publishing_is_held_by_the_github_page_new_project_and_found_folders() {
     let holders: Vec<&str> = BUNDLED_GRANTS
         .iter()
         .filter(|grant| grant.permissions.contains(&"github.publish"))
         .map(|grant| grant.plugin)
         .collect();
-    assert_eq!(holders, ["github-ui"]);
+    assert_eq!(holders, ["dashboard-ui", "github-ui", "projects-ui"]);
 }

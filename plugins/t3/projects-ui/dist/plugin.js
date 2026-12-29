@@ -3358,6 +3358,236 @@ return { startInput, title, runsSection, runAct };
 })();
 
 const __m16 = (() => {
+const { clean, el, text } = __m4;
+const UNKNOWN = "Publishing didn't work. Try again.";
+const PUSH_AGAIN = "Press Try again to send it.";
+
+const SENTENCES                                      = {
+  github_not_signed_in: "You're not signed in to GitHub. Sign in on the GitHub settings page.",
+  github_unreachable: "Couldn't reach GitHub. Check your connection and try again.",
+  github_rate_limited: "GitHub is limiting requests from your account. Wait a few minutes and try again.",
+  github_token_refused: "GitHub no longer accepts your sign-in. Sign out and sign in again on the GitHub settings page.",
+  github_access_refused: "GitHub refused access. If it is an organization, allow this sign-in for it on GitHub, then try again.",
+  github_reply_invalid: "GitHub's answer couldn't be read. Try again in a few minutes.",
+  github_not_granted: "GitHub isn't allowed to do that. Turn the GitHub plugin on and try again.",
+  github_job_stale: "A newer request replaced that one. Press it again.",
+  github_job_invalid: "The app couldn't run that request. Press it again.",
+  github_input_too_large: "Something here is longer than GitHub takes. Shorten it and try again.",
+  github_git_missing: "Git wasn't found on this computer. Install it, then try again.",
+  github_orgs_refused: "GitHub did not list your organizations. Allow this sign-in for them on GitHub, then reopen this form.",
+  github_orgs_cut: "Only the first organizations are listed.",
+  github_scope_missing_read_org: "This sign-in can't see your organizations. Sign in again to publish under one.",
+  github_repo_name_invalid: "Use only letters, digits, dots, dashes and underscores in the name.",
+  github_repo_name_unsupported: "That name isn't supported. Choose another one.",
+  github_repo_name_taken: "A repository with that name is already there. Choose another name.",
+  github_repo_description_invalid: "The description is too long or has characters GitHub can't take.",
+  github_repo_create_refused: "GitHub refused to create the repository. Check that you may create one under that account.",
+  github_repo_not_found: "GitHub no longer shows that repository to your account.",
+  github_repo_changed: "Another repository now has that name on GitHub, so nothing was sent to it.",
+  github_repo_visibility_mismatch: "GitHub made the repository with another visibility, so nothing was sent to it. Fix or delete it on GitHub.",
+  github_publish_approval_differs: "The project or the plan changed since it was shown. Read it again, then press Publish.",
+  github_publish_busy: "Too many projects are waiting to publish. Try again shortly.",
+  github_publish_running: "This publish is still working. Wait for it to finish.",
+  github_publish_stopped: "Publishing stopped before this step finished.",
+  github_publish_step_invalid: "That step has passed. The card shows where the publish is now.",
+  github_publish_not_started: "There is no publish for this project any more.",
+  github_publish_in_progress: "An earlier publish may already have made its repository. Finish or discard it first.",
+  github_publish_other_account: "You're signed in to GitHub as someone else now. Sign in with the account that started this.",
+  github_publish_project_invalid: "This project can't be published.",
+  github_publish_project_missing: "The project's folder can't be found.",
+  github_publish_private_folder: "A private folder of the app is in the way. Move it out of the project, then check again.",
+  github_publish_unsupported: "Publishing isn't available on this computer yet.",
+  github_publish_unsupported_repository: "This project's git setup isn't one that can be published yet.",
+  github_publish_not_plain_repo: "This project's git folder is linked or unusual, so it can't be published safely.",
+  github_publish_shallow_clone: "This project has only part of its history. Fetch the rest, then check again.",
+  github_publish_nested_repository: "A folder inside this project is its own git repository. Leave it out or remove its .git, then check again.",
+  github_publish_detached: "The project isn't on a branch. Switch to a branch, then check again.",
+  github_publish_head_moved: "The branch moved since it was shown. Check again.",
+  github_publish_older_private_files: "Older commits hold files of this app's own that weren't shown. Check again.",
+  github_publish_secret_found: "These files look like they hold secrets, so nothing was published.",
+  github_publish_secret_in_history: "The secret is already in a commit. Remove it from the history, then check again.",
+  github_publish_exclude_invalid: "That file can't be left out this way. Add your own line and check again.",
+  github_publish_ignore_invalid: "The lines have characters git can't take. Fix them and try again.",
+  github_publish_ignore_file_invalid: "An ignore file in the project can't be read. Fix it, then check again.",
+  github_publish_gitignore_invalid: "The project's .gitignore can't be read or is too large. Fix it, then check again.",
+  github_publish_file_invalid: "A file the publish needs to write is a link or a folder. Fix it, then check again.",
+  github_publish_file_changed: "A file changed while it was being read. Try again.",
+  github_publish_unreadable_file: "A file in the project can't be read. Fix its permissions or leave it out, then check again.",
+  github_publish_path_invalid: "A file name in the project can't be published. Rename it or leave it out.",
+  github_publish_identity_invalid: "The GitHub account's name can't be used for a commit. Sign in again.",
+  github_publish_index_locked: "Another git command is running in the project. Try again when it has finished.",
+  github_publish_config_locked: "The project's git settings are in use. Try again in a moment.",
+  github_publish_sandbox_refused: "This computer refused to run git safely, so nothing was done.",
+  github_publish_timed_out: "This took too long and was stopped. Try again.",
+  github_publish_too_large: "The project is too large to publish from here. Leave large folders out.",
+  github_publish_failed: "Git couldn't finish this step. Try again.",
+  github_publish_workflow_scope: "This sign-in may not add GitHub Actions workflows. Sign in again with a token that may.",
+  github_publish_origin_kept: "The project already had a remote, so it was left as it is.",
+  github_publish_origin_invalid: "The repository's address couldn't be saved in the project.",
+  github_publish_left_empty: "You discarded the publish. The empty repository is still on GitHub.",
+  github_publish_left_maybe: "You discarded the publish. A repository may still be on GitHub.",
+  github_rules_busy: "The rules are still being changed. Wait a moment, then try again.",
+  github_rules_not_published: "Publish this project from its Overview first.",
+  github_rule_is_a_file: "That rule is a file written when the project is published.",
+  github_rule_unknown: "That rule isn't one the app knows.",
+  github_push_failed: `GitHub didn't take the push. ${PUSH_AGAIN}`,
+  github_push_stopped: `The push stopped before it finished. ${PUSH_AGAIN}`,
+  github_push_timed_out: `The push took too long and was stopped. ${PUSH_AGAIN}`,
+  github_push_unsupported: "Pushing isn't available on this computer yet.",
+  github_push_commit_invalid: "The commit to send can't be used. Discard and start again.",
+  github_push_commit_not_kept: "The checked commit is no longer kept. The project is being looked at again.",
+};
+
+const WORDS = /(?<=\.) /u;
+
+const codeOf = (refusal         )         => ("code" in refusal ? refusal.code : refusal.kind);
+const sentence = (code        )         => (Object.hasOwn(SENTENCES, code) ? SENTENCES[code]           : UNKNOWN);
+const notice = (words        , tone       = "danger")       => el({ kind: "notice", text: words, tone });
+const prose = (words        , tone       = "normal")                  =>
+  words.split(WORDS).map((part) => text(clean(part), tone));
+
+const RULE_LABELS                                      = {
+  squash_only: "Squash merge only",
+  delete_head_branches: "Delete branches after merge",
+  issues_on: "Issues on",
+  wiki_off: "Wiki off",
+  projects_off: "Projects off",
+  auto_merge_off: "Auto-merge off",
+  pull_request: "Changes go through pull requests",
+  conversation_resolution: "Resolve conversations before merging",
+  no_force_push: "No force pushes to main",
+  no_deletion: "Main can't be deleted",
+  linear_history: "Linear history",
+  required_checks: "Required checks pass before merging",
+  signed_commits: "Signed commits",
+  tag_protection: "Release tags protected",
+  dependabot_alerts: "Dependabot alerts",
+  dependabot_security_updates: "Dependabot security updates",
+  secret_scanning: "Secret scanning",
+  push_protection: "Push protection for secrets",
+  private_vulnerability_reporting: "Private vulnerability reporting",
+  actions_verified_only: "Actions from GitHub and verified creators only",
+  actions_read_only_token: "Read-only token for Actions",
+  actions_outside_pr_approval: "Approval for outside contributors' workflows",
+  codeql_default_setup: "CodeQL code scanning",
+  dependabot_version_updates: "Dependabot version updates",
+  security_policy: "Security policy (SECURITY.md)",
+};
+
+const ruleLabel = (rule        )         => (Object.hasOwn(RULE_LABELS, rule) ? RULE_LABELS[rule]           : clean(rule));
+return { codeOf, sentence, notice, prose, RULE_LABELS, ruleLabel };
+})();
+
+const __m17 = (() => {
+const { el } = __m4;
+const NAMES = ["owner", "name", "description", "visibility", "docs"];
+
+const planInputs = (prefix = "")                    => NAMES.map((name) => `${prefix}${name}`);
+
+const UNSAFE = /[^A-Za-z0-9_.-]+/gu;
+const EDGES = /^[-.]+|[-.]+$/gu;
+const VISIBILITY = [{ value: "private", label: "Private" }, { value: "public", label: "Public" }];
+
+const repositoryName = (name        )         => name.replace(UNSAFE, "-").slice(0, 100).replace(EDGES, "");
+
+const startingPlan = (owner        , project        )       =>
+  ({ owner, name: repositoryName(project), description: "", is_private: true, docs: false });
+
+function planFields(logins                   , plan      , prefix = "")                  {
+  const offered = logins.includes(plan.owner) ? logins : [plan.owner, ...logins];
+  return [
+    el({ kind: "select", id: `${prefix}owner`, label: "Account or organization",
+      choices: offered.map((login) => ({ value: login, label: login })), selected: offered.indexOf(plan.owner) }),
+    el({ kind: "field", id: `${prefix}name`, label: "Repository name", value: plan.name, multiline: false }),
+    el({ kind: "field", id: `${prefix}description`, label: "Description (optional)", value: plan.description, multiline: false }),
+    el({ kind: "segmented", id: `${prefix}visibility`, label: "Who can see it", choices: VISIBILITY, selected: plan.is_private ? 0 : 1 }),
+    el({ kind: "switch", id: `${prefix}docs`, label: "Also publish the docs folder", on: plan.docs }),
+  ];
+}
+
+function readPlan(inputs                                  , prefix = "")       {
+  const sent = (name        )         => inputs[`${prefix}${name}`] ?? "";
+  return {
+    owner: sent("owner"),
+    name: sent("name").trim(),
+    description: sent("description").trim(),
+    is_private: sent("visibility") !== "public",
+    docs: sent("docs") === "true",
+  };
+}
+return { planInputs, repositoryName, startingPlan, planFields, readPlan };
+})();
+
+const __m18 = (() => {
+const { owners, ownersLoad, promptLoad, publishStart, status } = __m2;
+const { button, el, heading, row, text } = __m4;
+const { sentence, codeOf } = __m16;
+const { planFields, planInputs, readPlan, repositoryName } = __m17;
+const PREFIX = "repo-";
+const WAITS = "Sign in to GitHub, or turn publishing off.";
+
+const PUBLISHING             = {
+  on: true,
+  plan: { owner: "", name: "", description: "", is_private: true, docs: false },
+};
+
+const typedPublishing = (inputs                                  )             =>
+  ({ on: inputs["publish"] === "true", plan: readPlan(inputs, PREFIX) });
+
+async function signIn(host      )                         {
+  const read = await status(host);
+  return read.ok && read.value.problem !== "github_sign_in_unavailable" ? read.value : null;
+}
+
+const signedIn = (read        )          => read.state === "signed_in" && read.login !== null;
+
+async function loadAccounts(host      )                {
+  await ownersLoad(host);
+}
+
+async function publishingFields(host      , held            )                                                                                   {
+  const read = await signIn(host);
+  if (read === null) return { trees: [], inputs: [] };
+  const toggle = el({ kind: "switch", id: "publish", label: "Publish this project on GitHub", on: held.on });
+  const top = [heading("GitHub"), toggle];
+  if (!signedIn(read)) {
+    return {
+      trees: [...top, text(WAITS, "muted"), row(button("Open GitHub settings", "go:settings:github", [], { look: "quiet" }))],
+      inputs: ["publish"],
+    };
+  }
+  const accounts = await owners(host);
+  const plan = { ...held.plan, owner: held.plan.owner === "" ? read.login ?? "" : held.plan.owner };
+  return {
+    trees: [
+      ...top,
+      text("Nothing is sent until you have seen it and pressed Publish. Leave the name empty to use the project's.", "muted"),
+      ...planFields(accounts.ok ? accounts.value.logins : [], plan, PREFIX),
+    ],
+    inputs: ["publish", ...planInputs(PREFIX)],
+  };
+}
+
+async function publishingWaits(host      , held            )                  {
+  if (!held.on) return "";
+  const read = await signIn(host);
+  return read === null || signedIn(read) ? "" : WAITS;
+}
+
+async function publishCreated(host      , held            , project                                                )                                                                {
+  if (!held.on) {
+    await promptLoad(host, project.id);
+    return { note: "", started: false };
+  }
+  const name = held.plan.name === "" ? repositoryName(project.name) : held.plan.name;
+  const done = await publishStart(host, project.id, { ...held.plan, name });
+  if (done.ok) return { note: "", started: true };
+  return { note: `The project was created, but publishing wasn't started. ${sentence(codeOf(done.refusal))}`, started: false };
+}
+return { PUBLISHING, typedPublishing, loadAccounts, publishingFields, publishingWaits, publishCreated };
+})();
+
+const __m19 = (() => {
 const { createRepository, repository } = __m5;
 const { pools } = __m6;
 const { adopt, home, saveSetup } = __m3;
@@ -3367,6 +3597,7 @@ const { PLATFORMS, codeOf, prose } = __m7;
 const { chooseFolder } = __m10;
 const { blocker } = __m13;
 const { startInput } = __m15;
+const { PUBLISHING, loadAccounts, publishCreated, publishingFields, publishingWaits, typedPublishing } = __m18;
 const { start } = __m1;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
@@ -3393,7 +3624,7 @@ const SENTENCES                                   = {
   tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
 };
 
-const EMPTY        = { name: "", about: "", tech: "", platforms: [], research: RESEARCH_ON, pool: "" };
+const EMPTY        = { name: "", about: "", tech: "", platforms: [], research: RESEARCH_ON, pool: "", publishing: PUBLISHING };
 
 let flow       = { step: "closed" };
 
@@ -3426,12 +3657,13 @@ const sentence = (missed                   )         => `Did not run: ${missed.j
 
 async function createPage(host      )                                                               {
   if (flow.step === "created") {
-    const { id, name, missed, note, open } = flow;
+    const { id, name, missed, note, published, open } = flow;
     flow = { ...flow, open: false };
     const tree = stack(
       heading(clean(`Created ${name}`)),
       ...[note, missed.length === 0 ? "" : sentence(missed)].filter((each) => each !== "")
         .map((each) => el({ kind: "notice", text: each, tone: "warning" })),
+      ...(published ? [text("Open the project to check what will be sent to GitHub, then press Publish.")] : []),
       row(...(actionable(id) ? [button("Open project", openAction(id))] : []), button("Back to projects", "new:cancel")),
     );
     return { tree, go: open && actionable(id) ? openAction(id) : null };
@@ -3454,7 +3686,8 @@ async function formPage(host      )                {
     );
   }
   const pool = await poolFields(host, draft.pool);
-  const inputs = pool.within.length > 0 ? [...INPUTS, "pool"] : INPUTS;
+  const publishing = await publishingFields(host, draft.publishing);
+  const inputs = [...INPUTS, ...(pool.within.length > 0 ? ["pool"] : []), ...publishing.inputs];
   return stack(
     heading("New project"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
@@ -3471,6 +3704,7 @@ async function formPage(host      )                {
       text("Research left on starts when you press Create project and spends your accounts' tokens.", "muted"),
       ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
       ...pool.within,
+      ...publishing.trees,
     ),
     row(cancel, ...(added !== null && actionable(added.id) ? [button("Open project", openAction(added.id))] : [])),
   );
@@ -3485,6 +3719,7 @@ function drafted(inputs                                  )        {
     platforms: PLATFORMS.filter((each) => on("platform", each)).map((each) => each.value),
     research: RESEARCH.filter((each) => on("research", each)).map((each) => each.value),
     pool: inputs.pool ?? "",
+    publishing: typedPublishing(inputs),
   };
 }
 
@@ -3521,13 +3756,17 @@ async function finish(host      , draft       , project       , pooled          
     && await blocker(host, project.id) === null
     && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
-  return { step: "created", id: project.id, name: project.name, missed, note, open: true };
+  const sent = await publishCreated(host, draft.publishing, project);
+  const said = [note, sent.note].filter((each) => each !== "").join(" ");
+  return { step: "created", id: project.id, name: project.name, missed, note: said, published: sent.started, open: true };
 }
 
 async function create(host      , draft       , made               , added              )                {
   const back = (note        , folder               , held              )       =>
     ({ step: "form", draft, made: folder, added: held, note });
   let project = added;
+  const waits = await publishingWaits(host, draft.publishing);
+  if (waits !== "") return back(waits, made, added);
   if (project === null) {
     if (draft.name === "") return back("Give the project a name.", made, null);
     if (made !== draft.name) {
@@ -3548,7 +3787,10 @@ async function create(host      , draft       , made               , added      
 }
 
 async function createAct(host      , id        , inputs                                  )                {
-  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
+  if (id === "new:open") {
+    flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
+    await loadAccounts(host);
+  }
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
   else if (id === "new:create" && flow.step === "form") {
@@ -3560,7 +3802,8 @@ async function createAct(host      , id        , inputs                         
 return { creating, createPage, createAct };
 })();
 
-const __m17 = (() => {
+const __m20 = (() => {
+const { promptLoad } = __m2;
 const { adopt } = __m3;
 const { button, clean, el, heading, row, stack, text } = __m4;
 const SENTENCES                                   = {
@@ -3614,7 +3857,10 @@ function existingPage()       {
 
 async function add(host      , folder        , copying         )                {
   const added = await adopt(host, folder);
-  if (added.ok) return { step: "added", id: added.value.id, name: added.value.name };
+  if (added.ok) {
+    await promptLoad(host, added.value.id);
+    return { step: "added", id: added.value.id, name: added.value.name };
+  }
   const refusal = added.refusal;
   const note = said("code" in refusal ? refusal.code : refusal.kind);
   return copying ? { step: "copying", folder, note } : { step: "open", note };
@@ -3641,7 +3887,7 @@ async function existingAct(host      , id        )                {
 return { adding, existingPage, existingAct };
 })();
 
-const __m18 = (() => {
+const __m21 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeNewQuestion(value             )       {
   return {
@@ -3945,10 +4191,10 @@ function decodeQuestionsEvent(kind        , body      )                        {
 return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
 })();
 
-const __m19 = (() => {
+const __m22 = (() => {
 const { counts: running } = __m5;
 const { list } = __m3;
-const { counts: waiting } = __m18;
+const { counts: waiting } = __m21;
 const { actionable, clean, el, stack, text } = __m4;
 const NAV_KINDS = [
   "projects.ProjectsChanged",
@@ -4048,9 +4294,9 @@ const { recovery } = __m1;
 const { reposLoad } = __m2;
 const { found, home } = __m3;
 const { actionable, button, clean, el, heading, icon, reply, row, stack, text } = __m4;
-const { createAct, createPage, creating } = __m16;
-const { adding, existingAct, existingPage } = __m17;
-const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m19;
+const { createAct, createPage, creating } = __m19;
+const { adding, existingAct, existingPage } = __m20;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m22;
 const { sentence } = __m13;
 const { runAct, runsSection, title } = __m15;
 

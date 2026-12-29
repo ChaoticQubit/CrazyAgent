@@ -86,13 +86,13 @@ test("found folders skip projects, keep their order and Add project adopts one",
   const plugin = await loadPlugin("dashboard-ui", reads({
     "projects.list": ok({ items: [{ id: "p1", name: "beta", repository_count: 1 }], more: false }),
     "projects.found": ok({ folders: ["alpha", "beta", "Gamma App"], more: false, readable: true }),
-    "projects.adopt": ok({ id: "gamma-1", name: "Gamma App", repository_count: 0 }),
+    "projects.adopt": ok({ id: "gamma-1", name: "Gamma App", repository_count: 0 }), "github.prompt_load": ok(null),
   }));
   const shown = texts(await drawn(plugin, FOUND));
   assert.ok(!shown.includes("beta"));
   assert.ok(shown.indexOf("alpha") < shown.indexOf("Gamma App"));
   await plugin.act("adopt:1");
-  assert.deepEqual(plugin.calls.at(-1), ["projects.adopt", { folder: "Gamma App" }]);
+  assert.deepEqual(plugin.calls.slice(-2), [["projects.adopt", { folder: "Gamma App" }], ["github.prompt_load", { project: "gamma-1" }]]);
   assert.ok(texts(await drawn(plugin, FOUND)).includes("Gamma App was added."));
 });
 
