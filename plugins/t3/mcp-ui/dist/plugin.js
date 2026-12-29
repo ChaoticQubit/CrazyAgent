@@ -960,7 +960,7 @@ function keys(server        , owned         )                  {
     )),
     ...(server.keys.every((key) => key.saved)
       ? [] : [text("Agents don't get this server until every key is saved.", "muted")]),
-    ...(server.url === null ? [] : [text("Agents never see these keys. CrazyAgent adds them to each request to this address and to no other. If the server refuses a key, agents start without its tools or their calls to it fail. Replace the key, then start the agent again.", "muted")]),
+    ...(server.url === null ? [] : [text("Agents never see these keys. CrazyAgent adds them to each request to this address and to no other. If the server refuses a key, agents start without its tools or their calls to it fail. Replace the key, then start the agent again. On Windows no agent gets a server with key headers yet.", "muted")]),
   ];
 }
 
@@ -997,7 +997,7 @@ function card(server        , here               , name         , tools         
       ...checked(server, tools.length > 0),
       ...tools,
       ...(LOOPBACK.test(server.url ?? "")
-        ? [text("On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only. On Windows, only with Full access.", "muted")] : []),
+        ? [text(`On this computer: agents reach it when the project's network is Open or it has Full access, and on macOS also at port 443 under Port 443 only.${server.keys.length === 0 ? " On Windows, only with Full access." : ""}`, "muted")] : []),
       ...(waiting ? [text("Agents don't get it until you approve exactly this.", "muted")] : []),
       row(...approve, ...check, ...toggle(server, here), ...manage),
     ),

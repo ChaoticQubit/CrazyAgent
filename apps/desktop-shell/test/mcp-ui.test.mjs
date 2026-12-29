@@ -253,6 +253,10 @@ test("a server by URL takes keys by header, and says agents never see them", asy
     assert.match(said, /Type Authorization again\. The address changed/u);
     assert.doesNotMatch(said, /can read|command changed/u);
   }
+  const near = await served([command({ runs: null, url: "http://127.0.0.1:9000/mcp", keys })]);
+  const card = texts((await near.render(settings)).page).join("\n");
+  assert.match(card, /On Windows no agent gets a server with key headers yet\./u);
+  assert.doesNotMatch(card, /On Windows, only with Full access/u);
   await plugin.act("save-key:docs:Authorization");
   await plugin.act("edit:docs");
   const form = await plugin.render(settings);
