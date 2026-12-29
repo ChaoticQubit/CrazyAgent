@@ -74,6 +74,7 @@ try {
   const answer = join(home, "answer");
   writeFileSync(answer, join(home, "CrazyAgent"));
   app = await start(shots, { CRAZYAGENT_TEST_FOLDER_ANSWER: answer });
+  assert.equal(app.opened, 1180, "the window opens wide enough for every tab with its icon");
   await go("#/home");
   await shot("home-empty");
   await step("choosing the projects folder", async () => {
@@ -135,6 +136,8 @@ try {
     await app.size(640, 480);
     await settled(app);
     await shot("project-settings-narrow", ["dark"]);
+    await app.size(760, 560);
+    await settled(app);
     await oneRow(760);
     await app.size(1600, 900);
     await settled(app);

@@ -250,6 +250,8 @@ async function ready(shell, drive, shots) {
   };
   app.assertThrowaway();
   assert.notEqual(frontPid(), shell.pid, "the app took the front");
+  app.opened = await page(`return innerWidth`);
+  await app.size(900, 640);
   return app;
 }
 
