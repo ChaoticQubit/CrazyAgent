@@ -12,7 +12,7 @@ const waiting = (over = {}) => status({
 });
 
 const open = async (reply, more = {}) => {
-  const plugin = await loadPlugin("github-ui", { "github.status": reply, ...more });
+  const plugin = await loadPlugin("github-ui", { "github.status": reply, "github.defaults": ok([]), ...more });
   const drawn = await plugin.renderBoth({ page: "account" });
   return { plugin, ...drawn };
 };

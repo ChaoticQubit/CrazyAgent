@@ -6,6 +6,8 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Client, RenderInput, RenderReply, Tone } from "../../../../crates/sdk/ts/src/ui.ts";
 import { cloneAct, clonePage } from "./clone.ts";
 import { publishAct, publishPage } from "./publish.ts";
+import { defaultsAct, defaultsCard } from "./defaults.ts";
+import { rulesAct, rulesPage } from "./rules.ts";
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -103,16 +105,20 @@ function body(read: Status, client: Client): readonly Tree[] {
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "clone") return clonePage(host);
   if (input.page === "publish") return publishPage(host, input);
+  if (input.page === "rules") return rulesPage(host, input);
   const read = await status(host);
   if (!read.ok) {
     return reply(stack(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." })), KINDS);
   }
-  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client));
+  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client), ...(read.value.state === "signed_in" ? await defaultsCard(host) : []));
   return reply(tree, KINDS, toClone ? { go: "go:clone" } : {});
 }
 
 export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
   if (press.id.startsWith("publish-")) return publishAct(host, press.id, press.inputs ?? {});
+  const inputs = press.inputs ?? {};
+  if (press.id.startsWith("rules-default:") || press.id === "rules-standard") return defaultsAct(host, press.id, inputs);
+  if (press.id.startsWith("rules-")) return rulesAct(host, press.id, inputs);
   failed = "";
   toClone = press.id === "clone-open";
   if (toClone) await reposLoad(host, 1);

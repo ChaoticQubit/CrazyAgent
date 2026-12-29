@@ -1364,6 +1364,10 @@ const SENTENCES                                      = {
   github_publish_origin_invalid: "The repository's address couldn't be saved in the project.",
   github_publish_left_empty: "You discarded the publish. The empty repository is still on GitHub.",
   github_publish_left_maybe: "You discarded the publish. A repository may still be on GitHub.",
+  github_rules_busy: "The rules are still being changed. Wait a moment, then try again.",
+  github_rules_not_published: "Publish this project from its Overview first.",
+  github_rule_is_a_file: "That rule is a file written when the project is published.",
+  github_rule_unknown: "That rule isn't one the app knows.",
   github_push_failed: `GitHub didn't take the push. ${PUSH_AGAIN}`,
   github_push_stopped: `The push stopped before it finished. ${PUSH_AGAIN}`,
   github_push_timed_out: `The push took too long and was stopped. ${PUSH_AGAIN}`,
@@ -1705,10 +1709,122 @@ async function publishAct(host      , id        , inputs                        
 return { publishPage, publishAct };
 })();
 
+const __m8 = (() => {
+const { defaults, saveDefaults } = __m1;
+const { button, el, heading, row, text } = __m2;
+const { codeOf, notice, ruleLabel, sentence } = __m5;
+const NOT_STANDARD = "signed_commits";
+
+let note = "";
+
+async function defaultsCard(host      )                           {
+  const read = await defaults(host);
+  if (read.ok && read.value.length === 0) return [];
+  const kids                  = read.ok
+    ? [
+      text("A project you publish starts with these branch rules.", "muted"),
+      ...read.value.map(({ rule, on }) => el({
+        kind: "switch", id: `default.${rule}`, label: ruleLabel(rule), on,
+        change: { id: `rules-default:${rule}`, inputs: [`default.${rule}`] },
+      })),
+      row(button("Use the standard setup", "rules-standard")),
+    ]
+    : [notice("Couldn't load the rules for new repositories.")];
+  return [el({ kind: "card", action: null }, heading("New repositories"), ...(note === "" ? [] : [notice(sentence(note))]), ...kids)];
+}
+
+async function standard(host      )                                           {
+  const read = await defaults(host);
+  return read.ok ? read.value.map(({ rule }) => ({ rule, on: rule !== NOT_STANDARD })) : read.refusal;
+}
+
+async function defaultsAct(host      , id        , inputs                                  )                {
+  note = "";
+  const [verb, rule = ""] = id.split(":");
+  const rules = verb === "rules-standard" ? await standard(host) : [{ rule, on: inputs[`default.${rule}`] === "true" }];
+  if (!Array.isArray(rules)) {
+    note = codeOf(rules           );
+    return;
+  }
+  const done = await saveDefaults(host, rules                         );
+  if (!done.ok) note = codeOf(done.refusal);
+}
+return { defaultsCard, defaultsAct };
+})();
+
+const __m9 = (() => {
+const { rules, rulesLoad, setRule } = __m1;
+const { button, clean, el, heading, reply, row, stack, text } = __m2;
+const { codeOf, notice, prose, ruleLabel, sentence } = __m5;
+const KINDS = ["github.GithubChanged"];
+const FILES                    = ["dependabot_version_updates", "security_policy"];
+
+const notes = new Map                ();
+
+function words(one           , checks                   )                  {
+  const message = one.message === null ? [] : prose(one.message, one.state === "refused" ? "danger" : "muted");
+  const named = one.rule === "required_checks" && checks.length > 0
+    ? [text(`Checks required: ${checks.map((each) => clean(each)).join(", ")}`, "muted")] : [];
+  return [...message, ...named];
+}
+
+function ruleRow(project        , one           , checks                   )       {
+  const label = ruleLabel(one.rule);
+  if (FILES.includes(one.rule) || one.state === "not_applicable") {
+    const reason = one.message === null ? [text("Written when the project is published.", "muted")] : words(one, checks);
+    return stack(text(label), ...reason);
+  }
+  const toggle = el({
+    kind: "switch", id: `rule.${one.rule}`, label, on: one.on === true,
+    change: { id: `rules-set:${project}:${one.rule}`, inputs: [`rule.${one.rule}`] },
+  });
+  const said = words(one, checks);
+  return said.length === 0 ? toggle : stack(toggle, ...said);
+}
+
+const load = (label        , project        , look                     )       =>
+  row(button(label, `rules-load:${project}`, [], { look }));
+
+function body(project        , report            )                  {
+  if (report.full_name === null) {
+    return [text("Publish this project from its Overview first. Its branch rules show here then."),
+      row(button("Go to Overview", `go:project:overview:${project}`, [], { look: "primary" }))];
+  }
+  const head = text(`${clean(report.full_name)}, ${report.is_private ? "Private" : "Public"}. A switch changes the repository on GitHub, after you confirm it.`);
+  const problem = report.problem === null ? [] : [notice(sentence(report.problem))];
+  if (report.loading) {
+    return [head, row(el({ kind: "status_chip", tone: "accent", text: "Working" }), text("Talking to GitHub. This can take a few minutes."))];
+  }
+  if (report.rules.length === 0) return [head, ...problem, load("Read the rules from GitHub", project, "primary")];
+  return [head, ...problem, ...report.rules.map((one) => ruleRow(project, one, report.checks)), load("Read again", project, "quiet")];
+}
+
+async function rulesPage(host      , input             )                       {
+  if (input.target.kind !== "project") return reply(stack(), KINDS);
+  const project = input.target.id;
+  const read = await rules(host, project);
+  const note = notes.get(project);
+  const kids = read.ok ? body(project, read.value) : [el({ kind: "load_error", text: "Couldn't load this project's branch rules." })];
+  return reply(el({ kind: "card", action: null }, heading("GitHub branch rules"), ...(note === undefined ? [] : [notice(sentence(note))]), ...kids), KINDS);
+}
+
+async function rulesAct(host      , id        , inputs                                  )                {
+  const [verb, project = "", rule = ""] = id.split(":");
+  notes.delete(project);
+  const done = verb === "rules-set"
+    ? await setRule(host, project, rule, inputs[`rule.${rule}`] === "true")
+    : await rulesLoad(host, project);
+  if (!done.ok && codeOf(done.refusal) !== "owner_declined") notes.set(project, codeOf(done.refusal));
+}
+return { rulesPage, rulesAct };
+})();
+
 const { cancelSignIn, reposLoad, saveToken, signIn, signOut, status } = __m1;
 const { button, clean, el, heading, reply, row, stack, text } = __m2;
 const { cloneAct, clonePage } = __m3;
 const { publishAct, publishPage } = __m7;
+const { defaultsAct, defaultsCard } = __m8;
+const { rulesAct, rulesPage } = __m9;
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -1805,16 +1921,20 @@ function body(read        , client        )                  {
 async function render(host      , input             )                       {
   if (input.page === "clone") return clonePage(host);
   if (input.page === "publish") return publishPage(host, input);
+  if (input.page === "rules") return rulesPage(host, input);
   const read = await status(host);
   if (!read.ok) {
     return reply(stack(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." })), KINDS);
   }
-  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client));
+  const tree = stack(heading("GitHub"), ...notice(failed), ...body(read.value, input.client), ...(read.value.state === "signed_in" ? await defaultsCard(host) : []));
   return reply(tree, KINDS, toClone ? { go: "go:clone" } : {});
 }
 
 async function act(host      , press                                                                             )                {
   if (press.id.startsWith("publish-")) return publishAct(host, press.id, press.inputs ?? {});
+  const inputs = press.inputs ?? {};
+  if (press.id.startsWith("rules-default:") || press.id === "rules-standard") return defaultsAct(host, press.id, inputs);
+  if (press.id.startsWith("rules-")) return rulesAct(host, press.id, inputs);
   failed = "";
   toClone = press.id === "clone-open";
   if (toClone) await reposLoad(host, 1);
