@@ -56,9 +56,9 @@ struct Hashed<'w, W> {
 
 impl<W: Write> Write for Hashed<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        let taken = self.to.write(bytes)?;
-        self.hash.update(&bytes[..taken]);
-        Ok(taken)
+        let Self { to, hash } = self;
+        to.write(bytes)
+            .inspect(|&taken| hash.update(&bytes[..taken]))
     }
 
     fn flush(&mut self) -> std::io::Result<()> {

@@ -120,17 +120,21 @@ impl Held {
 /// Settles every job a stopped host left and removes its private folders. A record whose
 /// project cannot be opened now stays for the next start. Input: the folder both are in.
 pub(super) fn settle(folder: &Path) {
-    let Ok(entries) = std::fs::read_dir(folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
+    let left = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    for entry in left {
         let place = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = std::fs::remove_dir_all(&place);
-        } else if place.extension().is_none_or(|end| end != END) || settled(&place) {
-            let _ = std::fs::remove_file(&place);
+        let private = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        if private {
+            let _ = std::fs::remove_dir_all(place);
+        } else if done_with(&place) {
+            let _ = std::fs::remove_file(place);
         }
     }
+}
+
+/// Whether a loose file may go: anything but a record whose project cannot be opened.
+fn done_with(place: &Path) -> bool {
+    place.extension() != Some(std::ffi::OsStr::new(END)) || settled(place)
 }
 
 fn settled(place: &Path) -> bool {

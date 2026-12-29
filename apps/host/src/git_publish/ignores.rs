@@ -59,31 +59,24 @@ pub(super) fn settings_of(
 
 /// The bytes of a file of the owner's, or none when nothing is there.
 pub(super) fn own(path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
-    let opened = File::options()
-        .read(true)
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed())
-        .open(path);
-    let file = match opened {
-        Ok(file) => file,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return Ok(None);
-        }
-        Err(_) => return Err(IGNORE_INVALID),
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let unblocking = rustix::fs::OFlags::NONBLOCK.bits().cast_signed();
+    let mut reading = File::options();
+    let file = match reading.custom_flags(unblocking).read(true).open(path) {
+        Err(error) if [NotFound, NotADirectory].contains(&error.kind()) => return Ok(None),
+        opened => opened.map_err(|_| IGNORE_INVALID)?,
     };
-    let found = file.metadata().map_err(|_| IGNORE_INVALID)?;
-    if !found.is_file() || found.len() > IGNORE_BYTES_MAX {
+    let readable = file
+        .metadata()
+        .is_ok_and(|found| found.is_file() && found.len() <= IGNORE_BYTES_MAX);
+    if !readable {
         return Err(IGNORE_INVALID);
     }
-    let mut bytes = Vec::new();
-    file.take(IGNORE_BYTES_MAX)
-        .read_to_end(&mut bytes)
-        .map_err(|_| IGNORE_INVALID)?;
-    Ok(Some(bytes))
+    let mut held = Vec::new();
+    match file.take(IGNORE_BYTES_MAX).read_to_end(&mut held) {
+        Ok(_) => Ok(Some(held)),
+        Err(_) => Err(IGNORE_INVALID),
+    }
 }
 
 fn last<'s>(settings: &'s [(String, Option<String>)], name: &str) -> Option<&'s Option<String>> {

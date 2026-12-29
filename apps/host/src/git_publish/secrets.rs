@@ -284,44 +284,44 @@ fn name_byte(byte: u8) -> bool {
 /// Where a line has a run that starts with a known token prefix and goes on as a generated
 /// token does, with a digit and an uppercase letter. Output: the place of the prefix, or none.
 pub(super) fn token(line: &str, pace: &Pace<'_>) -> Result<Option<Range<usize>>, &'static str> {
-    let bytes = line.as_bytes();
-    let mut start = 0;
-    while start < bytes.len() {
-        if !name_byte(bytes[start]) {
-            start += 1;
+    let mut next = 0;
+    for run in line.as_bytes().split(|byte| !name_byte(*byte)) {
+        let start = next;
+        next += run.len() + 1;
+        if run.is_empty() {
             continue;
         }
-        let length = bytes[start..]
-            .iter()
-            .take_while(|byte| name_byte(**byte))
-            .count();
-        let end = start + length;
-        pace.step(length)?;
-        let run = &line[start..end];
-        let found = PREFIXES.iter().find(|prefix| {
-            run.strip_prefix(**prefix).is_some_and(|body| {
-                body.len() >= TOKEN_BODY_MIN
-                    && body.bytes().any(|byte| byte.is_ascii_digit())
-                    && body.bytes().any(|byte| byte.is_ascii_uppercase())
-                    && (**prefix != "eyJ" || line[end..].starts_with(".eyJ"))
-            })
-        });
-        if let Some(prefix) = found {
+        pace.step(run.len())?;
+        let (head, after) = line.split_at(next - 1);
+        if let Some(prefix) = opening(&head[start..], after) {
             return Ok(Some(start..start + prefix.len()));
         }
-        start = end;
     }
     Ok(None)
 }
 
+/// The known prefix a run starts with when the rest of it looks generated; `eyJ` counts
+/// only when what follows the run opens a second part.
+fn opening(run: &str, after: &str) -> Option<&'static str> {
+    PREFIXES.into_iter().find(|prefix| {
+        let Some(body) = run.strip_prefix(prefix) else {
+            return false;
+        };
+        let has = |wanted: fn(&u8) -> bool| body.as_bytes().iter().any(wanted);
+        let generated =
+            body.len() >= TOKEN_BODY_MIN && has(u8::is_ascii_digit) && has(u8::is_ascii_uppercase);
+        generated && (*prefix != "eyJ" || after.starts_with(".eyJ"))
+    })
+}
+
 /// Whether a file of this name holds settings, whose named values are looked at too.
 pub(super) fn settings_file(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    SETTINGS_NAMES.contains(&name.as_str())
-        || name.starts_with(".env.")
-        || SETTINGS_EXTENSIONS
-            .iter()
-            .any(|extension| name.ends_with(extension))
+    let leaf = path.rsplit_once('/').map_or(path, |(_, leaf)| leaf);
+    let name = leaf.to_ascii_lowercase();
+    let ending = |extension: &&str| name.ends_with(extension);
+    name.starts_with(".env.")
+        || SETTINGS_EXTENSIONS.iter().any(ending)
+        || SETTINGS_NAMES.contains(&name.as_str())
 }
 
 /// Whether a settings line gives a credential-named key a literal value. Every byte is
