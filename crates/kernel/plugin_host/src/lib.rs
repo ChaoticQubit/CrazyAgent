@@ -25,6 +25,7 @@ pub mod permission;
 pub mod problem;
 #[cfg(feature = "store")]
 pub mod registry;
+pub mod shipped;
 #[cfg(feature = "store")]
 pub mod sources;
 #[cfg(feature = "store")]

@@ -53,16 +53,14 @@ try {
     await until(`"${then}" after ${name}`, () => sees(then))
       .catch(async (error) => { console.error(await app.page(`return document.body.innerText`)); throw error; });
   };
-  await press("Choose folder", ".frame-main", "asks you to choose a folder");
-  await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Set up tools");
+  await press("Choose folder", ".frame-main", "Set up tools");
   await app.snapshot("set-up-tools");
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Shells");
-  await press("Create project", ".frame-main", "asks you to confirm");
-  await press("Confirm", ".ask-panel", "git repository");
+  await press("Create project", ".frame-main", "Make a new project folder");
+  await press("Confirm", ".ask-panel", "Make this project a git repository");
   await press("Confirm", ".ask-panel", "Quick info");
   await press("Terminals", undefined, "New shell");
   await press("New shell", ".frame-main", "Close terminal");

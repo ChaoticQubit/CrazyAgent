@@ -1,9 +1,17 @@
-use super::{ASKS_MAX, KEY_BYTES_MAX, Phase, Session};
+use super::words::ACTIONS;
+use super::{ASKS_MAX, Folder, KEY_BYTES_MAX, PUT_KEY, Phase, Session};
 use crate::block_on;
 use crate::session::tests::{Reply, Stub};
+use crate::session::{State, Timing};
+use kernel_plugin_host::generated::permissions::CONFIRMED;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+/// A length past anything the sheet once cut.
+const LONG: usize = 4_000;
 
 const NEEDS: &str = r#"{"refusal":{"kind":"rejected","code":"capability_needs_owner"}}"#;
 
@@ -31,7 +39,7 @@ fn a_call_that_needs_the_owner_raises_an_ask_and_sends_no_mint() {
         assert_eq!(answer["reply"]["refused"]["code"], "capability_needs_owner");
         assert_eq!(answer["ask"]["plugin"], "projects-ui");
         assert_eq!(answer["ask"]["capability"], "projects.remove");
-        assert_eq!(answer["ask"]["words"], "Remove a project from CrazyAgent");
+        assert_eq!(answer["ask"]["action"], "Remove a project from CrazyAgent");
         assert_eq!(answer["ask"]["detail"], "{\n  \"project\": \"one\"\n}");
         assert_eq!(stub.count("confirm"), 0);
     });
@@ -52,7 +60,7 @@ fn an_approved_ask_mints_for_the_held_input_and_spends_once() {
         let seen = stub.seen.lock().unwrap().clone();
         let calls: Vec<_> = seen
             .iter()
-            .filter(|request| request["op"] == "call")
+            .filter(|request| request["capability"] == "projects.remove" && request["op"] == "call")
             .collect();
         let mint = seen
             .iter()
@@ -83,7 +91,11 @@ fn a_declined_ask_and_a_released_plugin_send_nothing() {
         let released = session.settle(ticket, true, None).await;
         assert_eq!(released["reply"]["refused"]["code"], "owner_ask_gone");
         assert_eq!(stub.count("confirm"), 0);
-        assert_eq!(stub.count("call"), 2);
+        let seen = stub.seen.lock().unwrap();
+        let removals = seen
+            .iter()
+            .filter(|request| request["capability"] == "projects.remove");
+        assert_eq!(removals.count(), 2);
     });
 }
 
@@ -197,6 +209,7 @@ fn a_home_move_sends_only_the_owners_folder_and_the_pick_it_was_given() {
         let input = json!({ "target": "1" });
         let answer = ask_of(&session, "projects.move_home", input).await;
         assert_eq!(answer["ask"]["kind"], "folder");
+        assert_eq!(answer["ask"]["review"], true, "a move is looked at twice");
         assert!(
             stub.seen.lock().unwrap().is_empty(),
             "nothing is sent before the owner"
@@ -220,6 +233,7 @@ fn a_folder_call_without_a_pick_sends_nothing() {
         let stub = Stub::start(folders).await;
         let session = picking(&stub);
         let answer = ask_of(&session, "owner.set_projects_folder", json!({})).await;
+        assert_eq!(answer["ask"]["review"], false);
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
         let done = session.settle(ticket, true, None).await;
         assert_eq!(done["reply"]["refused"]["code"], "owner_declined");
@@ -227,7 +241,7 @@ fn a_folder_call_without_a_pick_sends_nothing() {
         let named = json!({ "name": "app" });
         let answer = ask_of(&session, "owner.new_project_folder", named).await;
         assert_eq!(answer["ask"]["kind"], "confirm");
-        assert_eq!(answer["ask"]["detail"], "app");
+        assert_eq!(answer["ask"]["rows"], json!([["Folder name", "app"]]));
         let ticket = answer["ask"]["ticket"].as_u64().unwrap();
         let done = session.settle(ticket, true, None).await;
         assert_eq!(done["reply"]["ok"], json!({}));
@@ -276,8 +290,462 @@ fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
             "{detail}"
         );
         assert_eq!(
-            answer["ask"]["words"],
-            "Give your project's agents Full access, with no sandbox. Read the warning below first."
+            answer["ask"]["action"],
+            "Give this project's agents Full access, with no sandbox"
         );
+    });
+}
+
+/// Every capability the shell can raise a sheet for.
+fn askable() -> BTreeSet<&'static str> {
+    let folders = [
+        Folder::SetHome,
+        Folder::New,
+        Folder::MoveHome,
+        Folder::CopyIn,
+        Folder::KeepPlace,
+        Folder::Trash,
+    ]
+    .map(|folder| {
+        let name = match folder {
+            Folder::SetHome => "owner.set_projects_folder",
+            Folder::New => "owner.new_project_folder",
+            Folder::MoveHome => "projects.move_home",
+            Folder::CopyIn => "owner.copy_folder_in",
+            Folder::KeepPlace => "owner.add_folder_in_place",
+            Folder::Trash => "owner.trash_project",
+        };
+        assert_eq!(Folder::of(name), Some(folder));
+        name
+    });
+    let others = CONFIRMED.iter().copied().chain([PUT_KEY]);
+    others.chain(folders).collect()
+}
+
+#[test]
+fn every_action_that_reaches_the_sheet_has_words_of_its_own() {
+    let rows: BTreeSet<_> = ACTIONS.iter().map(|row| row.capability).collect();
+    assert_eq!(rows, askable());
+    assert_eq!(ACTIONS.len(), rows.len(), "one row per action");
+    let titles: BTreeSet<_> = ACTIONS.iter().map(|row| row.action).collect();
+    assert_eq!(titles.len(), ACTIONS.len(), "no two actions share a title");
+    for row in ACTIONS {
+        for part in [row.action, row.change] {
+            assert!(!part.is_empty(), "{}", row.capability);
+            assert!(!part.contains(row.capability), "{part}");
+            assert!(!part.contains('_'), "no verb name: {part}");
+        }
+    }
+}
+
+fn naming(request: &Value) -> Reply {
+    let capability = request["capability"].as_str().unwrap_or_default();
+    match (request["op"].as_str(), capability) {
+        (Some("call"), "projects.list") if !request["input"].to_string().contains(":32}") => {
+            Reply::Say(r#"{"refusal":{"kind":"rejected","code":"owner_page_limit"}}"#)
+        }
+        (Some("call"), "projects.list") => {
+            Reply::Say(r#"{"output":{"items":[{"id":"p1","name":"Shop"}],"more":false}}"#)
+        }
+        (Some("call"), "agent_desk.list") => {
+            Reply::Say(r#"{"output":{"items":[{"id":"a1","task":"Fix the cart"}],"more":false}}"#)
+        }
+        (Some("call"), "questions.list") => Reply::Say(
+            r#"{"output":{"items":[{"id":"7","question":"Which db?","options":["SQLite","Postgres"]}],"next":null}}"#,
+        ),
+        _ => confirming(request),
+    }
+}
+
+async fn asked(capability: &str, input: Value) -> Value {
+    let stub = Stub::start(naming).await;
+    let session = stub.session();
+    let answer = session
+        .call("agents-ui", Phase::Act, capability, &input)
+        .await;
+    answer["ask"].clone()
+}
+
+#[test]
+fn the_sheet_names_the_project_the_host_holds_and_never_the_id_alone() {
+    block_on(async {
+        let ask = asked("projects.remove", json!({ "project": "p1" })).await;
+        assert_eq!(ask["rows"], json!([["Project", "Shop"]]));
+        let ask = asked("agent_desk.discard", json!({ "id": "a1" })).await;
+        assert_eq!(
+            ask["rows"],
+            json!([["Project", "Shop"], ["Agent's task", "Fix the cart"]])
+        );
+        let ask = asked("agent_desk.discard", json!({ "id": "a9" })).await;
+        assert_eq!(ask["rows"], json!([["Agent", "a9"]]));
+        let input = json!({ "id": "7", "version": "1", "picks": [1], "comment": null });
+        let ask = asked("questions.answer", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Project", "Shop"],
+                ["Question", "Which db?"],
+                ["Chosen answer", "Postgres"]
+            ])
+        );
+        let input = json!({ "project": "p1", "policy": r#"{"access":"full"}"#, "read_paths": [], "hidden_paths": ["/a"], "version": "0" });
+        let ask = asked("project_policy.save", input).await;
+        assert_eq!(ask["rows"][0], json!(["Project", "Shop"]));
+        assert_eq!(ask["rows"][1], json!(["Access", "Full access"]));
+    });
+}
+
+#[test]
+fn text_a_page_supplies_reaches_the_sheet_whole() {
+    block_on(async {
+        let message = format!("a\nConfirm\u{202e}b\u{7}{}", "x".repeat(LONG));
+        let input = json!({ "project": "p1", "message": message.as_str() });
+        let ask = asked("agent_desk.commit_owner_files", input).await;
+        assert_eq!(ask["rows"][1], json!(["Commit message", message]));
+        assert_eq!(ask["open"], false);
+        assert_eq!(ask["action"], "Commit your own changed files");
+    });
+}
+
+#[test]
+fn the_essential_lock_reads_the_way_it_acts() {
+    block_on(async {
+        for (on, words) in [(true, "Allowed"), (false, "Not allowed")] {
+            let ask = asked("app_settings.unlock_essential", json!({ "on": on })).await;
+            assert_eq!(ask["rows"], json!([["Turning them off", words]]));
+        }
+    });
+}
+
+#[test]
+fn a_folder_sheet_keeps_the_whole_name_and_path() {
+    block_on(async {
+        let long = format!("/home/{}/shop", "d".repeat(LONG));
+        let planned = format!(r#"{{"path":"{long}"}}"#);
+        let stub = Stub::start(move |request| match request["op"].as_str() {
+            Some("pick") => Reply::Text(planned.clone()),
+            _ => Reply::Usual,
+        })
+        .await;
+        let session = stub.session();
+        let trash = ask_of(&session, "owner.trash_project", json!({ "project": "p1" })).await;
+        assert_eq!(trash["ask"]["detail"], long);
+        let named = json!({ "name": "a\u{202e}b" });
+        let new = ask_of(&session, "owner.new_project_folder", named).await;
+        assert_eq!(new["ask"]["detail"], "a\u{202e}b");
+        assert_eq!(new["ask"]["rows"], json!([["Folder name", "a\u{202e}b"]]));
+    });
+}
+
+#[test]
+fn a_read_made_for_the_words_leaves_that_screens_session_usable() {
+    block_on(async {
+        let stub = Stub::start(naming).await;
+        let session = stub.session();
+        let input = json!({ "id": "a1" });
+        session
+            .call("changes-ui", Phase::Act, "agent_desk.discard", &input)
+            .await;
+        assert!(session.admit("agents-ui", 0).await);
+        session.close("agents-ui", true).await;
+        assert_eq!(stub.count("close"), 1);
+    });
+}
+
+#[test]
+fn an_outside_plugin_is_called_one() {
+    block_on(async {
+        let input = json!({ "id": "helper", "sha256": "ab" });
+        let ask = asked("app_settings.trust_plugin", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([["Outside plugin", "helper"], ["Fingerprint", "ab"]])
+        );
+        let input = json!({ "id": "github", "on": false, "stop_runs": true });
+        let ask = asked("app_settings.switch_plugin", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Built-in plugin", "github"],
+                ["Change", "Turn off"],
+                ["Running work", "Stop it"]
+            ])
+        );
+    });
+}
+
+fn full_access(policy: &str) -> Value {
+    json!({
+        "access_warning": "Agents can do anything you can.", "project": "p1", "policy": policy,
+        "read_paths": ["/data", "/more"], "hidden_paths": [], "version": 3,
+    })
+}
+
+const EVERY_PART: &str = r#"{"access":"full","toolchains":[{"toolchain":"node","allowed":false}],"ide_git_hooks":true,"network":"https","tool_cache":"per_agent","home_caches":"keep","ide_agent_files":"read_only","apply_changes":"next_start","grants":[{"kind":"socket","path":"/tmp/a_b.sock"},{"kind":"port","port":5432},{"kind":"temp_folder"}],"shared_folders":{"scope":"chosen","access":"read_write","chosen":["my_data"],"secrets":["app/.env"]}}"#;
+
+#[test]
+fn a_policy_is_one_row_for_each_part_and_no_part_is_cut() {
+    block_on(async {
+        let ask = asked("project_policy.save_full_access", full_access(EVERY_PART)).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Project", "Shop"],
+                ["Access", "Full access"],
+                ["Network", "Port 443 only"],
+                ["Toolchains agents may use", "Node.js: not allowed"],
+                ["IDE git runs the project's hooks", "On"],
+                ["Tool cache for uv and pnpm", "One per agent"],
+                ["Tool caches in agent homes", "Keep"],
+                ["IDE changes in agent folders", "Read only"],
+                ["Apply access changes", "At its next start"],
+                ["Saved permissions", "Socket /tmp/a_b.sock"],
+                ["Saved permissions", "Port 5432 on this computer"],
+                ["Saved permissions", "Your temp folder"],
+                ["Shared project folders", "Chosen folders"],
+                ["Shared folders access", "Read-write"],
+                ["Chosen folders", "my_data"],
+                ["Secret files agents may read", "app/.env"],
+                ["Extra read-only folders", "/data"],
+                ["Extra read-only folders", "/more"],
+                ["Folders agents can't open", "None"]
+            ])
+        );
+        assert_eq!(ask["words"], "Agents can do anything you can.");
+        assert_eq!(ask["open"], false);
+    });
+}
+
+#[test]
+fn a_part_the_policy_leaves_out_shows_what_the_engine_gives_it() {
+    block_on(async {
+        let input = full_access(r#"{"access":"own_branch","toolchains":[]}"#);
+        let ask = asked("project_policy.save_full_access", input).await;
+        let rows = ask["rows"].as_array().expect("rows");
+        for row in [
+            json!(["Network", "Open"]),
+            json!(["IDE git runs the project's hooks", "Off"]),
+            json!([
+                "Tool cache for uv and pnpm",
+                "Shared by agents with the same access"
+            ]),
+            json!(["Tool caches in agent homes", "Clear when access is raised"]),
+            json!(["IDE changes in agent folders", "Allow all changes"]),
+            json!(["Apply access changes", "When the agent is idle"]),
+            json!(["Toolchains agents may use", "Whichever the project uses"]),
+            json!(["Saved permissions", "None"]),
+            json!(["Shared project folders", "All local folders"]),
+            json!(["Shared folders access", "Read-only"]),
+        ] {
+            assert!(rows.contains(&row), "{row} in {rows:?}");
+        }
+    });
+}
+
+#[test]
+fn the_fold_is_open_for_anything_no_row_names() {
+    block_on(async {
+        let mut extra = full_access(EVERY_PART);
+        extra["made_up"] = json!("x");
+        let ask = asked("project_policy.save_full_access", extra).await;
+        assert_eq!(ask["open"], true);
+        for policy in [
+            r#"{"access":"full","toolchains":[],"made_up":1}"#,
+            r#"{"access":"full","toolchains":[{"toolchain":"rust","allowed":true,"made_up":1}]}"#,
+            r#"{"access":"full","toolchains":[],"grants":[{"kind":"port","port":1,"made_up":1}]}"#,
+            r#"{"access":"full","toolchains":[],"shared_folders":{"made_up":1}}"#,
+            "not a policy",
+        ] {
+            let ask = asked("project_policy.save_full_access", full_access(policy)).await;
+            assert_eq!(ask["open"], true, "{policy}");
+        }
+        let input = json!({ "project": "p1", "workflow": "planning", "input": "AAAAAA==" });
+        assert_eq!(asked("workflow.start", input.clone()).await["open"], false);
+        let mut chosen = input;
+        chosen["input"] = json!("AQAAAAE=");
+        assert_eq!(asked("workflow.start", chosen).await["open"], true);
+    });
+}
+
+#[test]
+fn the_warning_on_the_sheet_is_the_one_the_call_writes() {
+    block_on(async {
+        let mut input = full_access(EVERY_PART);
+        input["access_warning"] = json!("Another wording.");
+        let ask = asked("project_policy.save_full_access", input.clone()).await;
+        assert_eq!(ask["words"], "Another wording.");
+        input
+            .as_object_mut()
+            .expect("fields")
+            .remove("access_warning");
+        let ask = asked("project_policy.save_full_access", input).await;
+        assert_eq!(ask["open"], true);
+    });
+}
+
+#[test]
+fn long_answers_that_differ_at_the_end_stay_two_answers() {
+    block_on(async {
+        let same = "a".repeat(LONG);
+        let listed = format!(
+            r#"{{"output":{{"items":[{{"id":7,"question":"Which?","options":["{same}1","{same}2"]}}],"next":null}}}}"#
+        );
+        let stub = Stub::start(move |request| match request["capability"].as_str() {
+            Some("questions.list") => Reply::Text(listed.clone()),
+            _ => naming(request),
+        })
+        .await;
+        let session = stub.session();
+        let input = json!({ "id": 7, "version": 1, "picks": [0, 1], "comment": null });
+        let answer = session
+            .call("agents-ui", Phase::Act, "questions.answer", &input)
+            .await;
+        let rows = &answer["ask"]["rows"];
+        assert_eq!(rows[2], json!(["Chosen answer", format!("{same}1")]));
+        assert_eq!(rows[3], json!(["Chosen answer", format!("{same}2")]));
+        assert_eq!(answer["ask"]["open"], false);
+        let many = json!({ "items": [{ "id": 7, "version": 1 }, { "id": 8, "version": 1 }] });
+        let answer = session
+            .call("agents-ui", Phase::Act, "questions.dismiss_many", &many)
+            .await;
+        assert_eq!(
+            answer["ask"]["rows"],
+            json!([["Question", "Which?"], ["Question", "Number 8"]])
+        );
+    });
+}
+
+#[test]
+fn an_answer_the_host_does_not_hold_is_counted_from_one() {
+    block_on(async {
+        let input = json!({ "id": 9, "version": 1, "picks": [0, 2], "comment": "keep_this" });
+        let ask = asked("questions.answer", input).await;
+        assert_eq!(
+            ask["rows"],
+            json!([
+                ["Question", "9"],
+                ["Chosen option numbers", "1"],
+                ["Chosen option numbers", "3"],
+                ["Comment", "keep_this"]
+            ])
+        );
+    });
+}
+
+#[test]
+fn a_plugin_that_ships_with_the_app_is_never_called_outside() {
+    block_on(async {
+        for plugin in ["openai", "ollama", "voyage"] {
+            let ask = asked("app_settings.remove_plugin", json!({ "id": plugin })).await;
+            assert_eq!(ask["rows"], json!([["Built-in plugin", plugin]]));
+        }
+    });
+}
+
+#[test]
+fn a_lookup_that_hangs_leaves_the_id_and_the_host_as_it_was() {
+    block_on(async {
+        let stub = Stub::start(|request| match request["capability"].as_str() {
+            Some("projects.list") => Reply::Hang,
+            _ => confirming(request),
+        })
+        .await;
+        let timing = Timing {
+            exchange: Duration::from_secs(8),
+            retry: Duration::from_millis(5),
+        };
+        let session = Session::new(Ok(stub.endpoint.clone()), Box::new(|| false), timing);
+        let begun = Instant::now();
+        let input = json!({ "project": "p1" });
+        let answer = ask_of(&session, "projects.remove", input).await;
+        assert!(
+            begun.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            begun.elapsed()
+        );
+        assert_eq!(answer["ask"]["rows"], json!([["Project", "p1"]]));
+        assert_ne!(session.state(), State::HostSilent);
+        assert_eq!(stub.count("confirm"), 0);
+        let ticket = answer["ask"]["ticket"].as_u64().expect("a ticket");
+        let settled = session.settle(ticket, true, None).await;
+        assert_ne!(
+            settled["reply"]["refused"]["code"], "host_unanswered",
+            "{settled}"
+        );
+    });
+}
+
+#[test]
+fn the_sheets_words_are_the_ones_the_sandbox_and_settings_page_use() {
+    let held = [
+        include_str!("../../../kernel/sandbox/src/policy.rs"),
+        include_str!("../../../kernel/sandbox/src/shared_folders.rs"),
+        include_str!("../../../kernel/sandbox/src/toolchains.rs"),
+    ]
+    .concat();
+    let sheet = include_str!("owner/parts.rs");
+    for word in [
+        "Sandboxed",
+        "Own branch",
+        "Full access",
+        "Open",
+        "Port 443 only",
+        "Shared by agents with the same access",
+        "One per agent",
+        "Keep",
+        "Clear when access is raised",
+        "Clear every launch",
+        "Allow all changes",
+        "No delete or rename",
+        "Read only",
+        "When the agent is idle",
+        "At its next start",
+        "All local folders",
+        "Chosen folders",
+        "Read-only",
+        "Read-write",
+        "Node.js",
+        "Python",
+    ] {
+        let quoted = format!("\"{word}\"");
+        assert!(held.contains(&quoted) && sheet.contains(&quoted), "{word}");
+    }
+    for (kind, default) in [
+        ("AgentNetwork", "Open"),
+        ("ToolCacheScope", "Shared"),
+        ("HomeCaches", "ClearWhenRaised"),
+        ("IdeAgentFiles", "AllowAll"),
+        ("AccessApply", "WhenIdle"),
+        ("SharedScope", "All"),
+        ("SharedAccess", "ReadOnly"),
+    ] {
+        let (_, body) = held.split_once(&format!("pub enum {kind} {{")).expect(kind);
+        let (body, _) = body.split_once('}').expect(kind);
+        assert!(
+            body.contains(&format!("#[default]\n    {default},")),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_plugin_switch_says_what_happens_to_running_work() {
+    block_on(async {
+        let off = json!({ "id": "github", "on": false, "stop_runs": false });
+        let ask = asked("app_settings.switch_plugin", off).await;
+        assert_eq!(
+            ask["rows"][2],
+            json!([
+                "Running work",
+                "Not stopped. Its later calls to the plugin are refused"
+            ])
+        );
+        let on = json!({ "id": "github", "on": true, "stop_runs": false });
+        let ask = asked("app_settings.switch_plugin", on).await;
+        assert_eq!(
+            ask["rows"],
+            json!([["Built-in plugin", "github"], ["Change", "Turn on"]])
+        );
+        assert_eq!(ask["open"], false);
     });
 }

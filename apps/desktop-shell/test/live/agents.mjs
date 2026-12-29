@@ -81,18 +81,34 @@ try {
     await app.page(`[...document.querySelectorAll(".frame-main select")].find((each) => [...each.options].some((one) => one.text === ${JSON.stringify(label)})).focus(); return null`);
     await app.send("key", label);
   };
+  const shot = async (name, down = 0) => {
+    for (const theme of ["light", "dark"]) {
+      await app.page(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return null`);
+      await settled(app);
+      await app.page(`for (const moving of document.getAnimations()) if (moving.effect.getComputedTiming().endTime !== Infinity) moving.finish(); document.querySelector(".frame-main").scrollTop = ${down}; return null`);
+      await app.snapshot(`${name}-${theme}`);
+    }
+  };
+  const sheetShot = async (name) => {
+    await shot(name);
+    await app.size(640, 480);
+    await settled(app);
+    await shot(`${name}-narrow`);
+    await app.size(900, 640);
+    await settled(app);
+  };
   await go("#/home");
-  await press("Choose folder", ".frame-main", "asks you to choose a folder");
-  await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Set up tools");
+  await press("Choose folder", ".frame-main", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
   signIn();
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => app.page(`return document.activeElement?.tagName === "INPUT"`));
   await app.send("key", "Test");
   await app.send("key", "\r");
-  await until("the folder's sheet after Enter", () => sees("asks you to confirm"));
-  await press("Confirm", ".ask-panel", "git repository");
+  await until("the folder's sheet after Enter", () => sees("Make a new project folder"));
+  await sheetShot("sheet-new-folder");
+  await press("Confirm", ".ask-panel", "Make this project a git repository");
+  await sheetShot("sheet-first-commit");
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");
@@ -102,14 +118,6 @@ try {
     await app.send("key", task);
   };
   const boxes = () => app.page(`return document.querySelectorAll(".frame-main section.terminal-box").length`);
-  const shot = async (name, down = 0) => {
-    for (const theme of ["light", "dark"]) {
-      await app.page(`document.documentElement.dataset.theme = ${JSON.stringify(theme)}; return null`);
-      await settled(app);
-      await app.page(`for (const moving of document.getAnimations()) if (moving.effect.getComputedTiming().endTime !== Infinity) moving.finish(); document.querySelector(".frame-main").scrollTop = ${down}; return null`);
-      await app.snapshot(`${name}-${theme}`);
-    }
-  };
   await go(`#/project/${project}/agents`);
   await until("what is missing, on the first draw", () => sees(PICK_A_POOL));
   assert.equal(await boxes(), 0, "no terminal box");

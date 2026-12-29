@@ -73,9 +73,6 @@ try {
   await shot("home-empty");
   await step("choosing the projects folder", async () => {
     await press("Choose folder", ".frame-main");
-    await shot("owner-sheet");
-    await press("Choose folder", ".ask-panel");
-    await press("Confirm", ".ask-panel");
   });
   await step("leaving the first run", () => press("Skip for now", ".frame-main"));
   await shot("home-after-skip");
@@ -136,6 +133,18 @@ try {
     await shot("project-settings-wide", ["dark"]);
     await app.size(900, 640);
     await settled(app);
+    await step("the Full access sheet", async () => {
+      await press("Full access", ".frame-main");
+      await press("Save access", ".frame-main");
+      await until("the sheet", () => app.page(`return document.querySelector(".ask-panel") !== null`));
+      await shot("sheet-full-access");
+      await app.size(640, 480);
+      await settled(app);
+      await shot("sheet-full-access-narrow", ["dark", "light"]);
+      await app.size(900, 640);
+      await settled(app);
+      await press("Cancel", ".ask-panel");
+    });
   }
   await go("#/metrics");
   await shot("metrics");
