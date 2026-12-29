@@ -531,6 +531,47 @@ return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
 
 const __m3 = (() => {
+const { createRepository, repository } = __m1;
+const { button, clean, heading, row, text } = __m2;
+let drawn                                                                 = null;
+
+const listed = (title        , lines                   )         =>
+  lines.length === 0 ? [] : [text(title, "muted"), ...lines.map((line) => text(clean(line)))];
+
+const why = (path        )         => {
+  if (path.startsWith("and ")) return path;
+  return path.endsWith("/")
+    ? `${path} (a git repository of its own)`
+    : `${path} (looks like it holds a secret)`;
+};
+
+async function gitStep(host      , project        , action        )                  {
+  drawn = null;
+  const read = await repository(host, project);
+  if (!read.ok || read.value.state === "ready") return [];
+  const held = read.value;
+  drawn = { project, held };
+  const missing = held.state === "no_repository" ? "a git repository" : "a first commit";
+  return [
+    heading("Before agents can start"),
+    text(`Agents work from a git commit, and this project needs ${missing}. Nothing in your folder changes until you confirm.`),
+    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")] : listed("Goes into the first commit", held.commit)),
+    ...listed("Stays out", held.left_out.map(why)),
+    text("Files your .gitignore lists stay out too.", "muted"),
+    row(button("Make the first commit", action)),
+  ];
+}
+
+async function makeCommit(host      , project        )                          {
+  if (drawn === null || drawn.project !== project) return null;
+  const { commit, left_out, digest } = drawn.held;
+  const made = await createRepository(host, project, commit, left_out, digest);
+  return made.ok ? null : made.refusal;
+}
+return { gitStep, makeCommit };
+})();
+
+const __m4 = (() => {
 const { button, el, stack, text } = __m2;
 const WORDS                                      = {
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
@@ -562,6 +603,7 @@ const WORDS                                      = {
   agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",
@@ -602,10 +644,10 @@ function failed(what        , refusal         )       {
 return { words, failed };
 })();
 
-const __m4 = (() => {
+const __m5 = (() => {
 const { cleanup, saveCleanup } = __m1;
 const { el, heading, stack, text } = __m2;
-const { failed, words } = __m3;
+const { failed, words } = __m4;
 const DAYS_MIN = 1;
 const DAYS_MAX = 365;
 const MODES                         = ["after_days", "once_landed", "manual"];
@@ -657,7 +699,7 @@ async function save(host      , inputs                                   )      
 return { settingsPage, save };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { output } = __m1;
 const { el, stack, text } = __m2;
 const ENTRIES_MAX = 40;
@@ -749,10 +791,11 @@ return { transcript, entries, follow, shown };
 })();
 
 const { finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop } = __m1;
+const { gitStep, makeCommit } = __m3;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { save, settingsPage } = __m4;
-const { follow, shown, transcript } = __m5;
-const { failed, words } = __m3;
+const { save, settingsPage } = __m5;
+const { follow, shown, transcript } = __m6;
+const { failed, words } = __m4;
 
 const HARNESSES = [
   { value: "claude-code", label: "Claude Code" },
@@ -880,13 +923,13 @@ async function agentsPage(host      , project        )                {
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
+  const git = await gitStep(host, project, "git");
   return stack(
     heading("Agents"),
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    startForm(),
-    ...sessions(project),
+    ...(git.length > 0 ? git : [startForm(), ...sessions(project)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
@@ -919,6 +962,12 @@ function settled(result                 , harness = "")          {
   return result.ok;
 }
 
+async function commitFirst(host      )                {
+  const refusal = await makeCommit(host, page.project);
+  const declined = refusal !== null && "code" in refusal && refusal.code === "owner_declined";
+  page.problem = refusal === null || declined ? "" : words(refusal);
+}
+
 async function startAgent(host      , inputs                                   )                {
   const harness = inputs["harness"] ?? "";
   const task = inputs[`task.${page.turn}`] ?? "";
@@ -946,6 +995,7 @@ async function act(
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
+  else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
     const message = action.inputs?.[`message.${page.turn}`] ?? "";
     if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;

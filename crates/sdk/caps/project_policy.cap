@@ -18,6 +18,12 @@ capability project_policy.save(project: text, policy: option<text>, read_paths: 
   access: write
   confirm: owner
   words: "Change what your project's agents may reach"
+capability project_policy.save_full_access(access_warning: text, project: text, policy: text, read_paths: list<text>, hidden_paths: list<text>, version: u64) -> u64
+  tier: kernel
+  needs: project_policy.write
+  access: write
+  confirm: owner
+  words: "Give your project's agents Full access, with no sandbox. Read the warning below first."
 type InstructionFile { found: bool, chunks: list<text>, refused: option<text> }
 capability project_policy.instruction_file(project: text, name: text) -> InstructionFile
   tier: kernel

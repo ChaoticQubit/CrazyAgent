@@ -562,6 +562,7 @@ const WORDS                                      = {
   agents_commit_message_invalid: "Write a commit message of 8 KB or less.",
   agents_cleanup_days_invalid: "Enter a whole number of days from 1 to 365.",
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
+  sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",

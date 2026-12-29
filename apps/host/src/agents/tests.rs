@@ -28,6 +28,7 @@ use crate::layout::{HostLayout, LayoutScope, agent_sandbox, host_finding_seed};
 use crate::model_rows::ModelRows;
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
+use crate::projects_served_tests::owner_confirmed;
 use crate::sdk_settings::SettingsCaps;
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::serving::{self, Serving};
@@ -759,10 +760,21 @@ fn the_dispatcher_starts_an_agent_that_cannot_read_a_hidden_folder() {
 
 /// Starts one agent over a seeded host store. Input: whether the project hides its folder.
 /// Output: what the harness read from it.
-fn started_agent_reads(hide: bool) -> String {
+/// A dispatch over a real host store with one project `demo-1`, one signed-in Claude
+/// account and a fake harness. Inputs: the harness script and whether the project hides its
+/// `private` folder. Output: the dispatch, the project and what keeps them alive.
+fn hosted(
+    script: &str,
+    hide: bool,
+) -> (Dispatch, PathBuf, PathBuf, tempfile::TempDir, LayoutScope) {
     static GRANTS: OnceLock<Grants> = OnceLock::new();
     let grants = GRANTS.get_or_init(|| {
-        Grants::new(&[("screen", Tier::T1, &["agents.manage", "agents.read"])]).expect("grants")
+        Grants::new(&[(
+            "screen",
+            Tier::T1,
+            &["agents.manage", "agents.read", "project_policy.write"],
+        )])
+        .expect("grants")
     });
     let root = tempfile::tempdir().expect("a temp folder");
     let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
@@ -773,7 +785,7 @@ fn started_agent_reads(hide: bool) -> String {
     for folder in [&data, &bin, &private] {
         fs::create_dir_all(folder).expect("a fixture folder");
     }
-    fs::write(bin.join("claude"), PROBE).expect("the fake harness");
+    fs::write(bin.join("claude"), script).expect("the fake harness");
     fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).expect("executable");
     git(&project, &["init", "-q", "-b", "main"]);
     git(&project, &["config", "user.name", "Owner"]);
@@ -810,6 +822,11 @@ fn started_agent_reads(hide: bool) -> String {
         Arc::new(Serving::new()),
     )
     .with_agents(agents);
+    (dispatch, project, state_root, root, _scope)
+}
+
+fn started_agent_reads(hide: bool) -> String {
+    let (dispatch, project, state_root, _root, _scope) = hosted(PROBE, hide);
     let mut other = Connection::open(state_root.join(ENGINE_DATABASE)).expect("the database");
     let held = other
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -848,6 +865,54 @@ const PROBE: &str = "#!/bin/sh\n\
     read -r task\n\
     { cat ../../../private/s.txt 2>/dev/null || printf denied; echo; } > seen.txt\n\
     while read -r line; do :; done\n";
+
+#[test]
+fn saving_a_narrower_network_stops_the_agent_that_has_more() {
+    let (dispatch, _project, _state_root, _root, _scope) = hosted(
+        "#!/bin/sh\nread -r task\nwhile read -r line; do :; done\n",
+        false,
+    );
+    let call = |capability: &str, phase, input: &str, confirmed| {
+        let reply = dispatch.call("screen", phase, capability, input.as_bytes(), confirmed);
+        serde_json::from_slice::<serde_json::Value>(&reply).expect("a reply")
+    };
+    let start = r#"{"project":"demo-1","harness":"claude-code","task":"look"}"#;
+    let started = call("agents.start", Phase::Act, start, None);
+    let id = started["output"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"));
+    let state = || {
+        let input = r#"{"project":"demo-1","after":0}"#;
+        let listed = call("agents.list", Phase::Act, input, None);
+        let items = listed["output"]["items"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{listed}"));
+        let found = items
+            .iter()
+            .find(|item| item["id"] == id)
+            .expect("the agent");
+        found["state"].as_str().expect("a state").to_owned()
+    };
+    let save = |network: &str, version: &str| {
+        let policy = format!(r#"{{"access":"sandboxed","network":"{network}","toolchains":[]}}"#);
+        let input = serde_json::json!({
+            "project": "demo-1", "policy": policy,
+            "read_paths": [], "hidden_paths": [], "version": version,
+        });
+        let confirmed = Some(owner_confirmed("project_policy.save"));
+        let saved = call(
+            "project_policy.save",
+            Phase::Act,
+            &input.to_string(),
+            confirmed,
+        );
+        assert!(saved["output"].is_string(), "{saved}");
+    };
+    save("open", "1");
+    assert_eq!(state(), "running", "nothing was narrowed");
+    save("none", "2");
+    assert_eq!(state(), "stopped");
+}
 
 /// Records the projects folder, one project and its hidden folder, and one signed-in
 /// Claude account in a pool of that project, as the host's plugins store them.

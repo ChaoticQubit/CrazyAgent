@@ -258,3 +258,26 @@ fn a_release_that_arrives_late_leaves_the_new_pages_session_alone() {
         assert_eq!(stub.count("close"), 2);
     });
 }
+
+#[test]
+fn the_ask_for_full_access_shows_the_owner_the_warning_first() {
+    block_on(async {
+        let stub = Stub::start(confirming).await;
+        let session = stub.session();
+        let warning = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+        let input = json!({
+            "access_warning": warning, "project": "one", "policy": r#"{"access":"full"}"#,
+            "read_paths": [], "hidden_paths": [], "version": "0",
+        });
+        let answer = ask_of(&session, "project_policy.save_full_access", input).await;
+        let detail = answer["ask"]["detail"].as_str().expect("a detail");
+        assert!(
+            detail.starts_with(&format!("{{\n  \"access_warning\": \"{warning}\",")),
+            "{detail}"
+        );
+        assert_eq!(
+            answer["ask"]["words"],
+            "Give your project's agents Full access, with no sandbox. Read the warning below first."
+        );
+    });
+}

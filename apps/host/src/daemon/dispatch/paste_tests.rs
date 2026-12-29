@@ -129,6 +129,12 @@ fn an_agent_runs_on_the_key_the_owner_pasted() {
             "codex",
             "https://api.openai.com/v1",
         ),
+        (
+            "openrouter",
+            "openrouter.ai",
+            "codex",
+            "https://openrouter.ai/api/v1",
+        ),
     ] {
         let (root, dispatch, store) = rig();
         let draft = DRAFT.replace("openrouter", provider);
@@ -155,4 +161,37 @@ fn an_agent_runs_on_the_key_the_owner_pasted() {
         assert_eq!(key.upstream, upstream);
         assert_eq!(key.value.expose(), KEY);
     }
+}
+
+#[test]
+fn a_local_model_reaches_codex_as_2_4_4_gave_it_and_never_claude_code() {
+    use crate::agents::Accounts as _;
+    use crate::agents::host::HostAccounts;
+    use crazyagent_plugin_harnesses::launch::Account;
+    let (root, dispatch, store) = rig();
+    let draft = r#"{"draft":{"provider":"local","method":"url","name":"L","url":null,"model":"q","with_key":false}}"#;
+    let reply = dispatch.call("viewer", Phase::Act, "model.add", draft.as_bytes(), None);
+    let saved: Value = serde_json::from_slice(&reply).unwrap();
+    assert!(saved["output"].is_string(), "{saved}");
+    let db = crate::store::open(root.path()).unwrap();
+    db.execute_batch(
+        "INSERT INTO model_pools(id,name) VALUES('p','P');
+         INSERT INTO model_pool_projects(pool,project) VALUES('p','p1');
+         INSERT INTO model_pool_members(pool,position,account)
+         SELECT 'p',0,seq FROM model_accounts;",
+    )
+    .unwrap();
+    let keys = super::SavedKeys::holding(root.path(), store);
+    let accounts = HostAccounts(root.path().to_path_buf(), Box::new(keys));
+    let picked = accounts.pick("codex", "p1", "look").expect("an account");
+    assert!(picked.key.is_none());
+    let Account::Endpoint { base_url, key_file } = picked.account else {
+        panic!("not an address");
+    };
+    assert!(base_url.starts_with("http://"), "{base_url}");
+    assert_eq!(key_file, None);
+    assert_eq!(
+        accounts.pick("claude-code", "p1", "look").err(),
+        Some("agents_no_account")
+    );
 }
