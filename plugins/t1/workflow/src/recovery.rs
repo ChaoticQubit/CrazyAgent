@@ -267,8 +267,9 @@ pub(crate) fn remember_changed(
 
 /// Keeps a run that would end after a failed or refused block: the head stays as it
 /// stood, paused, with every failed fan-out item left to run, and the end event is dropped.
-/// The run ends instead when the block already had its one retry, when the step limit ends
-/// it, since a retry would meet it again, or when the banner is full. An `ask_owner` block
+/// A block that already had its one retry is listed to be dismissed only. The run ends
+/// instead when the step limit ends it, since a retry would meet it again, or when the banner
+/// is full. An `ask_owner` block
 /// the owner dismissed is no failure. Inputs: the host, the run, its graph, the head before
 /// the step, the head after it, the step's events and the code a failed block gave. The run
 /// is listed under that code, or under the latest one an item of its fan-out gave. Output:
@@ -325,8 +326,8 @@ pub(crate) fn hold_failed(
         return Ok((next, events));
     };
     let mask = tried.failed | bit;
-    let hold =
-        (failure || mask != 0) && !asks && reason != EndReason::StepLimit && tried.retried != block;
+    let spent = tried.retried == block;
+    let hold = (failure || mask != 0) && !asks && reason != EndReason::StepLimit;
     let name = &graph.blocks[usize::from(block)].name;
     let listed = match code {
         Some(code) => Some(code.into()),
@@ -348,7 +349,15 @@ pub(crate) fn hold_failed(
         keep_tried(host, run, Tried::NONE)?;
         return Ok((next, events));
     }
-    keep_tried(host, run, Tried::NONE)?;
+    let kept = if spent {
+        Tried {
+            failed: 0,
+            retried: block,
+        }
+    } else {
+        Tried::NONE
+    };
+    keep_tried(host, run, kept)?;
     events.retain(|event| !matches!(event, Event::RunEnded { .. }));
     let mut held = before.clone();
     held.paused = Some(RUN_FAILED.into());
@@ -363,11 +372,20 @@ pub(crate) fn hold_failed(
     Ok((Some(held), events))
 }
 
+/// Whether a listed run stopped at a block that already had its one retry. Inputs: the host
+/// and the run. Output: the answer, or the bus refusal.
+fn spent(host: &dyn sdk::Host, run: u64) -> Result<bool, Refusal> {
+    Ok(tried(host, run)?.retried != NO_BLOCK)
+}
+
 /// The stopped runs of a project, oldest first, from one record read. Inputs: the host and
 /// the project. Output: the banner, or the bus refusal.
 pub fn recovery_banner(host: &dyn sdk::Host, project: &str) -> Result<RecoveryBanner, Refusal> {
     let mut runs = read(host)?;
     runs.retain(|item| item.project == project);
+    for item in &mut runs {
+        item.retry &= !spent(host, item.run)?;
+    }
     Ok(RecoveryBanner { runs })
 }
 
@@ -380,7 +398,7 @@ pub fn recovery_retry(host: &dyn sdk::Host, run: u64) -> Result<(), Refusal> {
     let Some(at) = items.iter().position(|item| item.run == run) else {
         return Err(rejected("workflow_run_unknown"));
     };
-    if !items[at].retry {
+    if !items[at].retry || spent(host, run)? {
         return Err(rejected("workflow_recovery_not_retryable"));
     }
     let key = run_key(run);
