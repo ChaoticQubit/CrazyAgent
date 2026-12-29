@@ -1,0 +1,288 @@
+use std::collections::VecDeque;
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use host_client::session::{Lost, Phase};
+use serde_json::{Value, json};
+
+use super::public;
+use super::view::{started, workbench};
+
+const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+struct Root {
+    held: tempfile::TempDir,
+}
+
+impl Root {
+    fn new() -> Self {
+        let held = tempfile::tempdir().unwrap();
+        fs::create_dir(held.path().join("host")).unwrap();
+        fs::write(held.path().join("host/token"), TOKEN).unwrap();
+        fs::write(held.path().join("host/workspace"), "{}").unwrap();
+        fs::write(held.path().join("outside"), TOKEN).unwrap();
+        Self { held }
+    }
+
+    fn path(&self, name: &str) -> String {
+        self.held.path().join(name).to_str().unwrap().to_owned()
+    }
+
+    fn reply(&self) -> Value {
+        json!({
+            "address": "http://127.0.0.1:4100",
+            "webview_port": 4100,
+            "token_file": self.path("host/token"),
+            "workspace": self.path("host/workspace"),
+        })
+    }
+
+    fn opens(&self, reply: &Value) -> Result<(String, u16), &'static str> {
+        workbench(reply, &self.held.path().join("host"))
+            .map(|found| (found.address.to_string(), found.webview_port))
+    }
+
+    fn with(&self, field: &str, value: Value) -> Result<(String, u16), &'static str> {
+        let mut reply = self.reply();
+        reply[field] = value;
+        self.opens(&reply)
+    }
+}
+
+#[test]
+fn a_good_reply_opens_with_the_token_and_the_workspace() {
+    let root = Root::new();
+    let (address, port) = root.opens(&root.reply()).unwrap();
+    assert_eq!(port, 4100);
+    assert!(address.starts_with(&format!("http://127.0.0.1:4100/?tkn={TOKEN}&workspace=")));
+}
+
+#[test]
+fn an_address_that_is_not_the_loopback_port_opens_nothing() {
+    let root = Root::new();
+    for address in [
+        "http://localhost:4100",
+        "https://127.0.0.1:4100",
+        "http://127.0.0.1:4101",
+        "http://127.0.0.1",
+        "http://user@127.0.0.1:4100",
+        "http://127.0.0.1:4100/path",
+        "http://127.0.0.1:4100.example.com",
+        "http://10.0.0.1:4100",
+    ] {
+        assert_eq!(
+            root.with("address", json!(address)),
+            Err("editor_address_refused"),
+            "{address}"
+        );
+    }
+    assert_eq!(
+        root.with("webview_port", json!(0)),
+        Err("editor_address_refused")
+    );
+}
+
+#[test]
+fn a_token_file_that_is_not_inside_the_state_root_opens_nothing() {
+    let root = Root::new();
+    symlink(root.path("outside"), root.path("host/linked")).unwrap();
+    for name in ["outside", "host/linked", "host/../outside", "host/absent"] {
+        assert_eq!(
+            root.with("token_file", json!(root.path(name))),
+            Err("editor_token_unreadable"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_token_of_the_wrong_shape_opens_nothing() {
+    let root = Root::new();
+    for text in ["", "abc", &"g".repeat(64), &"a".repeat(65)] {
+        fs::write(root.path("host/token"), text).unwrap();
+        assert_eq!(root.opens(&root.reply()), Err("editor_token_unreadable"));
+    }
+}
+
+#[test]
+fn a_workspace_that_is_not_inside_the_state_root_opens_nothing() {
+    let root = Root::new();
+    assert_eq!(
+        root.with("workspace", json!(root.path("outside"))),
+        Err("editor_workspace_refused")
+    );
+}
+
+#[test]
+fn the_page_gets_the_state_and_no_path_address_or_token() {
+    let reply = json!({
+        "state": "downloading", "bytes": 1, "total": 2, "running": false,
+        "token_file": "/secret", "address": "http://127.0.0.1:1", "root": "/secret",
+    });
+    assert_eq!(
+        public(reply),
+        Ok(json!({ "state": "downloading", "bytes": 1, "total": 2, "running": false }))
+    );
+    assert_eq!(
+        public(json!({ "refused": "editor_closed" })),
+        Err("editor_closed".to_owned())
+    );
+    assert_eq!(
+        public(json!({ "refused": "Path /secret" })),
+        Err("editor_reply_malformed".to_owned())
+    );
+    assert_eq!(
+        public(json!({ "state": "failed", "code": "/secret" })),
+        Err("editor_reply_malformed".to_owned())
+    );
+}
+
+/// What the host answers each request with, in turn.
+struct Host {
+    answers: Mutex<VecDeque<Result<Value, Lost>>>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl Host {
+    fn new(answers: Vec<Result<Value, Lost>>) -> Self {
+        Self {
+            answers: Mutex::new(answers.into()),
+            asked: Mutex::default(),
+        }
+    }
+
+    fn open(&self, within: Duration) -> Result<Value, String> {
+        self.open_while(within, || true)
+    }
+
+    fn open_while(&self, within: Duration, wanted: impl Fn() -> bool) -> Result<Value, String> {
+        let ask = |_: Phase, action: Value| {
+            let asked = action["do"].as_str().unwrap().to_owned();
+            self.asked.lock().unwrap().push(asked);
+            let answer = self.answers.lock().unwrap().pop_front();
+            async move { answer.unwrap_or(Err(Lost::NoFrame("exchange_timed_out"))) }
+        };
+        let pause = Duration::from_millis(1);
+        tauri::async_runtime::block_on(started(ask, "p1", wanted, within, pause))
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+fn lost() -> Result<Value, Lost> {
+    Err(Lost::NoFrame("exchange_timed_out"))
+}
+
+fn starting() -> Result<Value, Lost> {
+    Ok(json!({ "starting": true }))
+}
+
+const LONG: Duration = Duration::from_secs(5);
+
+#[test]
+fn a_start_is_followed_until_it_listens_and_then_opened() {
+    let opened = json!({ "address": "a" });
+    let host = Host::new(vec![
+        starting(),
+        starting(),
+        Ok(json!({ "running": true })),
+        Ok(opened.clone()),
+    ]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(host.asked(), ["open", "progress", "progress", "open"]);
+}
+
+#[test]
+fn a_start_refused_however_late_keeps_the_hosts_code() {
+    let host = Host::new(vec![
+        starting(),
+        starting(),
+        Ok(json!({ "refused": "editor_server_exited" })),
+    ]);
+    assert_eq!(host.open(LONG), Err("editor_server_exited".to_owned()));
+    assert_eq!(host.asked(), ["open", "progress", "progress"]);
+}
+
+#[test]
+fn answers_lost_during_a_start_are_asked_for_again() {
+    let opened = json!({ "address": "a" });
+    let host = Host::new(vec![
+        starting(),
+        lost(),
+        Err(Lost::NotSent("host_connect_failed")),
+        Err(Lost::NotSent("host_unanswered")),
+        Ok(json!({ "running": true })),
+        Ok(opened.clone()),
+    ]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(
+        host.asked(),
+        [
+            "open", "progress", "progress", "progress", "progress", "open"
+        ]
+    );
+}
+
+#[test]
+fn a_lost_open_is_asked_again_before_any_question_about_a_start() {
+    let opened = json!({ "address": "a" });
+    let host = Host::new(vec![
+        lost(),
+        Err(Lost::NotSent("host_unanswered")),
+        Ok(opened.clone()),
+    ]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(host.asked(), ["open", "open", "open"]);
+}
+
+#[test]
+fn a_restarted_host_that_knows_of_no_start_is_asked_to_open_once_more() {
+    let opened = json!({ "address": "a" });
+    let gone = || Ok(json!({ "running": false }));
+    let host = Host::new(vec![starting(), gone(), Ok(opened.clone())]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(host.asked(), ["open", "progress", "open"]);
+    let host = Host::new(vec![starting(), gone(), starting(), gone()]);
+    assert_eq!(
+        host.open(LONG),
+        Err("editor_server_start_failed".to_owned())
+    );
+    assert_eq!(host.asked(), ["open", "progress", "open", "progress"]);
+}
+
+#[test]
+fn a_start_nobody_waits_for_is_followed_no_further() {
+    let host = Host::new(vec![starting()]);
+    assert_eq!(
+        host.open_while(LONG, || false),
+        Err("editor_open_left".to_owned())
+    );
+    assert_eq!(host.asked(), ["open"]);
+}
+
+#[test]
+fn a_host_that_never_answers_or_never_finishes_ends_the_wait() {
+    let within = Duration::from_millis(20);
+    assert_eq!(
+        Host::new(Vec::new()).open(within),
+        Err("editor_host_unanswered".to_owned())
+    );
+    let endless = Host::new((0..10_000).map(|_| starting()).collect());
+    assert_eq!(
+        endless.open(within),
+        Err("editor_server_start_timeout".to_owned())
+    );
+}
+
+#[test]
+fn a_refused_open_keeps_the_hosts_code_and_an_unreachable_host_is_not_waited_for() {
+    let host = Host::new(vec![Ok(json!({ "refused": "editor_servers_full" }))]);
+    assert_eq!(host.open(LONG), Err("editor_servers_full".to_owned()));
+    let host = Host::new(vec![Err(Lost::NotSent("host_connect_failed"))]);
+    assert_eq!(host.open(LONG), Err("host_connect_failed".to_owned()));
+    assert_eq!(host.asked(), ["open"]);
+}

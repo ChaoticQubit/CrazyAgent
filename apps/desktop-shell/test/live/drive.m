@@ -7,8 +7,10 @@
 
 /** Loaded into the debug shell by `app.mjs`: the app never activates or shows a window.
  * Files in `CA_DRIVE` drive the page: `.js` an async body, `.shot` a snapshot path, `.mouse`
- * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.views` the
- * windows and their native views, `.close`. Each answers in `.out`. */
+ * "x y" in page pixels and how many ms the button stays down, `.key` typed text, `.type` keys on the terminal view, `.picture` a path for the window, `.responder` which view has the keys, `.views` the
+ * windows and their native views, `.editortype` keys on the editor view when it has them, `.compose` a path for the page with
+ * the editor view drawn on it,
+ * `.stroke` one key with a key code, `.menus` the app menu's titles, `.close`. Each answers in `.out`. */
 
 static void replace(Class type, SEL name, IMP with) {
     Method method = class_getInstanceMethod(type, name);
@@ -31,8 +33,9 @@ static BOOL accessory(id self, SEL name, NSInteger wanted) {
     return ((BOOL (*)(id, SEL, NSInteger))setPolicy)(self, name, NSApplicationActivationPolicyProhibited);
 }
 
+/** The page's web view under a view, never an editor view, which loads over http. */
 static WKWebView *webviewIn(NSView *view) {
-    if ([view isKindOfClass:WKWebView.class]) return (WKWebView *)view;
+    if ([view isKindOfClass:WKWebView.class]) return [((WKWebView *)view).URL.scheme isEqualToString:@"http"] ? nil : (WKWebView *)view;
     for (NSView *child in view.subviews) {
         WKWebView *found = webviewIn(child);
         if (found) return found;
@@ -88,7 +91,12 @@ static void describe(NSView *view, NSMutableArray *into, NSView *root) {
     [into addObject:@{@"class": NSStringFromClass(view.class), @"x": @(box.origin.x), @"y": @(top),
         @"width": @(box.size.width), @"height": @(box.size.height), @"hidden": @(view.isHiddenOrHasHiddenAncestor),
         @"text": [view.accessibilityValue isKindOfClass:NSString.class] ? view.accessibilityValue : @""}];
-    if ([view isKindOfClass:WKWebView.class]) return;
+    if ([view isKindOfClass:WKWebView.class]) {
+        NSMutableDictionary *last = [into.lastObject mutableCopy];
+        last[@"http"] = @([((WKWebView *)view).URL.scheme isEqualToString:@"http"]);
+        into[into.count - 1] = last;
+        return;
+    }
     for (NSView *child in view.subviews) describe(child, into, root);
 }
 
@@ -128,6 +136,50 @@ static NSNumber *typeKeys(WKWebView *web, NSString *text) {
         [view keyDown:event];
     }
     return @YES;
+}
+
+/** Types keys on the view that has them, when that view is a web view on an http address: the
+ * editor's. Answers NO otherwise, so a test cannot give the editor keys it did not have. */
+static NSNumber *typeInEditor(WKWebView *web, NSString *text) {
+    NSView *keys = [web.window.firstResponder isKindOfClass:NSView.class] ? (NSView *)web.window.firstResponder : nil;
+    NSView *view = keys;
+    while (view && ![view isKindOfClass:WKWebView.class]) view = view.superview;
+    if (![((WKWebView *)view).URL.scheme isEqualToString:@"http"]) return @NO;
+    for (NSUInteger at = 0; at < text.length; at++) {
+        NSString *one = [text substringWithRange:NSMakeRange(at, 1)];
+        for (NSNumber *type in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)]) {
+            NSEvent *event = [NSEvent keyEventWithType:type.unsignedIntegerValue location:NSZeroPoint modifierFlags:0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:web.window.windowNumber
+                context:nil characters:one charactersIgnoringModifiers:one isARepeat:NO keyCode:0];
+            if (event.type == NSEventTypeKeyDown) [keys keyDown:event];
+            else [keys keyUp:event];
+        }
+    }
+    return @YES;
+}
+
+/** Presses one key on the view that has the keys, with Command held or not. Input: the key
+ * code, the character and `cmd` or `bare`, spaced. */
+static void stroke(NSWindow *window, NSString *text) {
+    NSArray<NSString *> *parts = [text componentsSeparatedByString:@" "];
+    NSString *one = [parts[1] isEqualToString:@"escape"] ? @"\x1b" : parts[1];
+    NSEvent *event = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:[parts[2] isEqualToString:@"cmd"] ? NSEventModifierFlagCommand : 0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+        context:nil characters:one charactersIgnoringModifiers:one isARepeat:NO keyCode:(unsigned short)parts[0].intValue];
+    if ([window performKeyEquivalent:event]) return;
+    [window sendEvent:event];
+}
+
+/** The titles of the app menu's items, one list for each of its menus. */
+static NSArray *menus(void) {
+    NSMutableArray *all = [NSMutableArray array];
+    for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+        NSMutableArray *titles = [NSMutableArray array];
+        for (NSMenuItem *item in top.submenu.itemArray) if (!item.isSeparatorItem) [titles addObject:item.title];
+        [all addObject:titles];
+    }
+    return all;
 }
 
 /** Writes a picture of the app's own window, the native views included, and answers the red,
@@ -170,6 +222,39 @@ static NSString *windowPicture(WKWebView *web, NSString *path) {
     return colour;
 }
 
+static void save(NSImage *image, NSString *path) {
+    NSBitmapImageRep *bits = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];
+    [[bits representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+}
+
+/** Writes the page with the editor view, when one is shown, drawn where it lies. This asks
+ * each web view for itself, so it needs no unlocked screen. */
+static void compose(WKWebView *web, NSString *path, void (^done)(NSError *)) {
+    WKWebView *editor = nil;
+    for (NSView *each in web.window.contentView.subviews) {
+        if ([each isKindOfClass:WKWebView.class] && each != web && !each.isHidden) editor = (WKWebView *)each;
+    }
+    [web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *page, NSError *error) {
+        if (!page || !editor) {
+            if (page) save(page, path);
+            done(error);
+            return;
+        }
+        [editor takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *inner, NSError *failed) {
+            if (inner) {
+                NSRect at = [editor convertRect:editor.bounds toView:web];
+                if (web.isFlipped) at.origin.y = web.bounds.size.height - NSMaxY(at);
+                at.origin.y += web.safeAreaInsets.top;
+                [page lockFocus];
+                [inner drawInRect:at];
+                [page unlockFocus];
+                save(page, path);
+            }
+            done(failed);
+        }];
+    }];
+}
+
 static void run(NSString *folder, NSString *file, WKWebView *web) {
     NSString *path = [folder stringByAppendingPathComponent:file];
     NSString *stem = file.stringByDeletingPathExtension;
@@ -186,10 +271,22 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
             [png writeToFile:text atomically:YES];
             answer(folder, stem, png ? text : nil, error);
         }];
+    } else if ([file.pathExtension isEqualToString:@"responder"]) {
+        NSResponder *keys = web.window.firstResponder;
+        answer(folder, stem, keys == web ? @"page" : NSStringFromClass(keys.class), nil);
     } else if ([file.pathExtension isEqualToString:@"views"]) {
         answer(folder, stem, windows(), nil);
     } else if ([file.pathExtension isEqualToString:@"type"]) {
         answer(folder, stem, typeKeys(web, text), nil);
+    } else if ([file.pathExtension isEqualToString:@"compose"]) {
+        compose(web, text, ^(NSError *error) { answer(folder, stem, text, error); });
+    } else if ([file.pathExtension isEqualToString:@"editortype"]) {
+        answer(folder, stem, typeInEditor(web, text), nil);
+    } else if ([file.pathExtension isEqualToString:@"stroke"]) {
+        stroke(web.window, text);
+        answer(folder, stem, nil, nil);
+    } else if ([file.pathExtension isEqualToString:@"menus"]) {
+        answer(folder, stem, menus(), nil);
     } else if ([file.pathExtension isEqualToString:@"picture"]) {
         answer(folder, stem, windowPicture(web, text), nil);
     } else if ([file.pathExtension isEqualToString:@"size"]) {
@@ -211,9 +308,10 @@ static void run(NSString *folder, NSString *file, WKWebView *web) {
  * them, unlike those of a window the owner sees. This turns that check off and has WebKit look
  * again, which it does only when told of a change. */
 static void see(WKWebView *web) {
-    static BOOL done = NO;
-    if (done) return;
-    done = YES;
+    static NSHashTable *done;
+    done = done ?: [NSHashTable weakObjectsHashTable];
+    if ([done containsObject:web]) return;
+    [done addObject:web];
     SEL occlusion = NSSelectorFromString(@"_setWindowOcclusionDetectionEnabled:");
     NSCAssert([web respondsToSelector:occlusion], @"WebKit can count a covered window as seen");
     ((void (*)(id, SEL, BOOL))[web methodForSelector:occlusion])(web, occlusion, NO);
@@ -225,6 +323,7 @@ static void poll(NSString *folder) {
     for (NSWindow *window in NSApp.windows) web = web ?: webviewIn(window.contentView);
     if (web.window && !web.loading && web.URL) {
         see(web);
+        for (NSView *each in web.window.contentView.subviews) if ([each isKindOfClass:WKWebView.class]) see((WKWebView *)each);
         NSString *ready = [folder stringByAppendingPathComponent:@"ready"];
         NSNumber *content = [web valueForKey:@"_webProcessIdentifier"];
         NSNumber *network = [web.configuration.websiteDataStore valueForKey:@"_networkProcessIdentifier"];
@@ -233,7 +332,7 @@ static void poll(NSString *folder) {
             [pids writeToFile:ready atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:folder error:nil]) {
-            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close"] containsObject:file.pathExtension]) run(folder, file, web);
+            if ([@[@"js", @"shot", @"mouse", @"key", @"size", @"views", @"type", @"picture", @"close", @"responder", @"editortype", @"stroke", @"menus", @"compose"] containsObject:file.pathExtension]) run(folder, file, web);
         }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ poll(folder); });

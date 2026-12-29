@@ -1,3 +1,6 @@
+mod editor_commands;
+#[cfg(target_os = "macos")]
+mod editor_view;
 mod link;
 mod notify;
 mod terminal_commands;
@@ -104,10 +107,10 @@ async fn session_feed(
 }
 
 /// The session store over a started link and the host process it watches.
-fn session_over(link: link::Link, host: Arc<Mutex<Option<link::Sidecar>>>) -> Session {
+fn session_over(link: &link::Link, host: Arc<Mutex<Option<link::Sidecar>>>) -> Session {
     let endpoint = match link {
-        link::Link::Serving(endpoint) => Ok(endpoint),
-        link::Link::Failed(reason) => Err(reason),
+        link::Link::Serving(endpoint) => Ok(endpoint.clone()),
+        link::Link::Failed(reason) => Err(reason.clone()),
     };
     let exited = move || {
         host.lock()
@@ -170,7 +173,11 @@ fn main() {
             terminal_look::terminal_fonts,
             terminal_look::terminal_style,
             terminal_look::terminal_input,
-            window_theme::window_theme
+            window_theme::window_theme,
+            editor_commands::editor_ask,
+            editor_commands::editor_open,
+            editor_commands::editor_place,
+            editor_commands::editor_leave
         ])
         .manage(terminal_menu::MenuTarget::default())
         .manage(terminal_look::Look::default())
@@ -178,6 +185,14 @@ fn main() {
         .on_page_load(|webview, load| {
             if load.event() == tauri::webview::PageLoadEvent::Started {
                 native_terminal::host::window_gone(webview.app_handle(), webview.label());
+                let app = webview.app_handle().clone();
+                if webview.label() == "main" {
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(editor) = app.try_state::<editor_commands::Editor>() {
+                            editor.leave(&app);
+                        }
+                    });
+                }
             }
         })
         .setup(|app| {
@@ -190,7 +205,11 @@ fn main() {
             if matches!(link, link::Link::Failed(_)) {
                 updates::offer_without_host(app.handle().clone());
             }
-            app.manage(session_over(link, Arc::clone(&host)));
+            app.manage(editor_commands::Editor::new(session_over(
+                &link,
+                Arc::clone(&host),
+            )));
+            app.manage(session_over(&link, Arc::clone(&host)));
             app.manage(Host(host));
             app.manage(Feed::default());
             app.manage(Arc::new(terminals::Terminals::default()));
@@ -201,6 +220,8 @@ fn main() {
                 .min_inner_size(760.0, 560.0)
                 .on_web_resource_request(secure)
                 .build()?;
+            #[cfg(target_os = "macos")]
+            app.get_webview("main").ok_or("page_missing")?.set_focus()?;
             Ok(())
         })
         .build(tauri::generate_context!())

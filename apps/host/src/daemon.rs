@@ -235,6 +235,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         };
         #[cfg(unix)]
         dispatch.settle_project_move();
+        #[cfg(unix)]
+        let editor = dispatch.editor_host();
+        #[cfg(unix)]
+        editor.at_start();
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
         #[cfg(unix)]
@@ -327,6 +331,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         )
         .await;
         running.stop();
+        #[cfg(unix)]
+        editor.close();
         let _ = ticking.await;
         git_remote::drain(&installs);
         #[cfg(unix)]

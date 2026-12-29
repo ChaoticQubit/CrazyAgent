@@ -21,6 +21,7 @@ try {
   mkdirSync(join(home, "Projects"));
   writeFileSync(answers.CRAZYAGENT_TEST_FOLDER_ANSWER, join(home, "Projects"));
   app = await start(shots, answers);
+  assert.equal(await app.send("responder", ""), "page", "the page has the keys as the window opens");
   const status = await app.page(`return window.__TAURI__.core.invoke("shell_status")`);
   assert.equal(status.state, "connected");
   await app.page(`globalThis.beats = 0; globalThis.beating = setInterval(() => { beats += 1; }, ${BEAT_MS}); return null`);

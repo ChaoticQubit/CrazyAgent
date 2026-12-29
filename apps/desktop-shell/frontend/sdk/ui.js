@@ -555,7 +555,7 @@ export function checkReply(value         )          {
 }
 
 /** How the TUI draws a component. Input: the component. Output: nothing for an icon, the
- * desktop-only line for a chart, terminal or graph, else drawn. */
+ * desktop-only line for a chart, terminal, graph or editor, else drawn. */
 export function tuiForm(value           )          {
   if (value.kind === "icon") return { form: "nothing" };
   if (value.kind === "desktop_only") return { form: "line", line: DESKTOP_ONLY_LINE };

@@ -59,7 +59,9 @@ test("Cmd and a number opens that project tab in the order shown, and nothing of
   at("#/project/p1");
   press("2");
   assert.equal(location.hash, "#/project/p1/agents");
-  assert.equal(press("9").prevented, 0);
+  press("4");
+  assert.equal(location.hash, "#/project/p1/ide");
+  assert.equal(press("0").prevented, 0);
 });
 
 test("a field keeps the keys that would leave the page, and still opens Go to", () => {

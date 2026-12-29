@@ -192,6 +192,15 @@ fn each_none_provider_answers_provider_absent() {
         .map(drop),
     );
     {
+        use sdk::generated::editor::{Provide, RunMode};
+        let editor = none.editor;
+        seen(Provide::extensions(editor, "plugin", String::new()).map(drop));
+        let (project, id, version) = (String::new(), String::new(), String::new());
+        seen(Provide::approve_extension(editor, "plugin", project, id, version).map(drop));
+        seen(Provide::run_mode(editor, "plugin", String::new()).map(drop));
+        seen(Provide::save_run_mode(editor, "plugin", String::new(), RunMode::Off).map(drop));
+    }
+    {
         use sdk::generated::folders::Provide;
         let folders = none.folders;
         seen(Provide::files(folders, "plugin", String::new()).map(drop));
@@ -657,5 +666,5 @@ fn each_none_provider_answers_provider_absent() {
         .filter(|capability| capability.tier == Tier::Kernel)
         .count();
     assert_eq!(calls.get(), kernel);
-    assert_eq!(kernel, 159);
+    assert_eq!(kernel, 163);
 }

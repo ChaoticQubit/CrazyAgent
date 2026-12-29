@@ -2,7 +2,7 @@
 //! page.
 
 use serde::Deserialize;
-use tauri::{Theme, WebviewWindow};
+use tauri::{Runtime, Theme, Webview};
 
 /// What the owner picked: the system's setting, or light or dark held.
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -30,8 +30,9 @@ impl Choice {
 ///
 /// `window_theme_failed` when the system refuses.
 #[tauri::command]
-pub fn window_theme(window: WebviewWindow, choice: Choice) -> Result<(), String> {
+pub fn window_theme<R: Runtime>(window: Webview<R>, choice: Choice) -> Result<(), String> {
     window
+        .window()
         .set_theme(choice.held())
         .map_err(|_| "window_theme_failed".to_owned())
 }

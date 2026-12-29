@@ -57,6 +57,41 @@ impl sdk::generated::editor::Provide for UnusedEditor {
     ) -> Result<u32, Refusal> {
         panic!("the editor provider was reached by {caller}");
     }
+
+    fn extensions(
+        &self,
+        caller: &'static str,
+        _: String,
+    ) -> Result<sdk::generated::editor::Extensions, Refusal> {
+        panic!("the editor provider was reached by {caller}");
+    }
+
+    fn approve_extension(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<sdk::generated::editor::Extension, Refusal> {
+        panic!("the editor provider was reached by {caller}");
+    }
+
+    fn run_mode(
+        &self,
+        caller: &'static str,
+        _: String,
+    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
+        panic!("the editor provider was reached by {caller}");
+    }
+
+    fn save_run_mode(
+        &self,
+        caller: &'static str,
+        _: String,
+        _: sdk::generated::editor::RunMode,
+    ) -> Result<(), Refusal> {
+        panic!("the editor provider was reached by {caller}");
+    }
 }
 
 /// The process provider of rows that never reach it.

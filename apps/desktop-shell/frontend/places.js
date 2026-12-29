@@ -153,6 +153,8 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "project/settings-access", slot: "main", plugin: "project-ui", page: "settings-access", label: "Agent access", target: "id" }),
   Object.freeze({ route: "project/settings-sandbox", slot: "main", plugin: "project-ui", page: "settings-sandbox", label: "Sandbox", target: "id" }),
   Object.freeze({ route: "project/settings-remove", slot: "main", plugin: "project-ui", page: "settings-remove", label: "Remove project", target: "id" }),
+  Object.freeze({ route: "project/ide", slot: "tabs", plugin: "ide-ui", page: "ide", label: "IDE", target: "id" }),
+  Object.freeze({ route: "project/ide", slot: "main", plugin: "ide-ui", page: "ide", label: "IDE", target: "id" }),
   Object.freeze({ route: "project/terminals", slot: "tabs", plugin: "terminals-ui", page: "tab", label: "Terminals", target: "id" }),
   Object.freeze({ route: "project/terminals", slot: "main", plugin: "terminals-ui", page: "terminals", label: "Terminals", target: "id" }),
   Object.freeze({ route: "metrics", slot: "main", plugin: "usage-ui", page: "metrics", label: "Metrics", target: null }),

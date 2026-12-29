@@ -1,9 +1,5 @@
 {
   "crates/native_terminal/src/windows/rows.rs": 3,
-  "apps/ide-extension/test/fin1/probe/extension.js": 1,
-  "apps/ide-extension/test/fin1/verdict5.fin1.mjs": 4,
-  "apps/ide-extension/test/pty.test.mjs": 2,
-  "apps/ide-extension/test/run-command.test.mjs": 2,
   "crates/crazyagent-win-sandbox/src/win/tree.rs": 1,
   "crates/crazyagent-win-sandbox/tests/pipe_windows.rs": 2,
   "crates/kernel/bus_gateway/src/endpoint.rs": 2,

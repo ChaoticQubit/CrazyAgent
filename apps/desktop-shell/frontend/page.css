@@ -637,6 +637,13 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .settings-theme.settings-terminal { justify-items: stretch; max-width: 560px; }
 .terminal-composer > .textarea { flex: 1 1 0; min-width: 0; min-height: 0; resize: none; }
 .terminal-box [hidden] { display: none; }
+.editor-box, .editor-status { display: flex; flex-direction: column; gap: var(--space-2); }
+.editor-status { align-items: flex-start; }
+.editor-line { margin: 0; }
+.editor-progress { width: min(320px, 100%); accent-color: var(--accent-text); }
+.editor-screen { height: 320px; border-radius: var(--radius-control); }
+.editor-box [hidden] { display: none; }
+.frame-main:has(> [data-plugin="ide-ui"] .editor-box) { padding-bottom: var(--space-3); }
 .frame-main:has(> [data-plugin="agents-ui"] .ui-fill) { overflow: hidden; padding: var(--space-3) var(--space-4); }
 [data-plugin="agents-ui"] .ui-split.ui-fill { flex: 1 1 0; flex-wrap: nowrap; min-height: 0; }
 [data-plugin="agents-ui"] .ui-fill > .ui-split-side { width: auto; min-height: 0; }

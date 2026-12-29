@@ -346,6 +346,41 @@ impl editor::Provide for Unprovided {
     ) -> Result<u32, Refusal> {
         Err(unprovided())
     }
+
+    fn extensions(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::editor::Extensions, Refusal> {
+        Err(unprovided())
+    }
+
+    fn approve_extension(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _id: alloc::string::String,
+        _version: alloc::string::String,
+    ) -> Result<sdk::generated::editor::Extension, Refusal> {
+        Err(unprovided())
+    }
+
+    fn run_mode(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<sdk::generated::editor::RunMode, Refusal> {
+        Err(unprovided())
+    }
+
+    fn save_run_mode(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _mode: sdk::generated::editor::RunMode,
+    ) -> Result<(), Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl events::Provide for Unprovided {

@@ -33,53 +33,14 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.SESSION_TAKEN = void 0;
 exports.activate = activate;
-exports.deactivate = deactivate;
 const vscode = __importStar(require("vscode"));
-const base_content_js_1 = require("./base-content.js");
-const comments_js_1 = require("./comments.js");
-const engine_js_1 = require("./engine.js");
-const extensions_js_1 = require("./extensions.js");
-const git_js_1 = require("./git.js");
-const lock_js_1 = require("./lock.js");
-const readonly_js_1 = require("./readonly.js");
-const reveal_js_1 = require("./reveal.js");
-const run_command_js_1 = require("./run-command.js");
-const agents_js_1 = require("./sidebar/agents.js");
-const changes_js_1 = require("./sidebar/changes.js");
-const context_js_1 = require("./sidebar/context.js");
-const memories_js_1 = require("./sidebar/memories.js");
-const scm_js_1 = require("./scm.js");
-const terminal_js_1 = require("./terminal.js");
-const trust_js_1 = require("./trust.js");
-exports.SESSION_TAKEN = "CrazyAgent ended this IDE's connection because its access was used twice: by another extension in it, by a second window of it opening at the same moment, or after CrazyAgent could not remove its access file. Close the IDE and open it again from CrazyAgent. If it happens again with one window, an extension you approved for this project may not be safe.";
-const features = [
-    base_content_js_1.registerBaseContent,
-    scm_js_1.registerChanges,
-    comments_js_1.registerComments,
-    memories_js_1.sidebarMemories,
-    agents_js_1.sidebarAgents,
-    changes_js_1.sidebarChanges,
-    context_js_1.sidebarContext,
-    readonly_js_1.readonly,
-    extensions_js_1.extensions,
-    reveal_js_1.reveal,
-    run_command_js_1.runCommand,
-    terminal_js_1.sandboxedTerminal,
-    terminal_js_1.terminalMenu,
-    terminal_js_1.terminalGit,
-    trust_js_1.registerTrust,
-    git_js_1.remoteGit,
-];
+const agents_js_1 = require("./agents.js");
+const context_js_1 = require("./context.js");
+const session_js_1 = require("./session.js");
+const settings_js_1 = require("./settings.js");
+const LOST = "CrazyAgent is not connected to this editor: its one-time key could not be used. Another extension may have taken it. Open the IDE again from CrazyAgent; if this comes back, do not trust the extensions you approved for this project.";
 function activate(context) {
-    (0, lock_js_1.startLock)(context, process.env);
-    const taken = () => void vscode.window.showErrorMessage(exports.SESSION_TAKEN);
-    const engine = engine_js_1.Engine.fromEnv(process.env, context.secrets, taken);
-    if (engine === undefined)
-        return;
-    context.subscriptions.push(engine);
-    for (const feature of features)
-        feature(context, engine);
+    const call = (0, session_js_1.connectHost)(process.env, context.secrets, () => void vscode.window.showErrorMessage(LOST));
+    context.subscriptions.push(...(0, settings_js_1.holdSettings)(process.env), ...(0, agents_js_1.agentsView)(call), ...(0, context_js_1.contextView)());
 }
-function deactivate() { }

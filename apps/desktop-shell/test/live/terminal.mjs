@@ -80,6 +80,7 @@ try {
   await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
   await keepOffGitHub(app);
   await app.send("key", "Test");
+  await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "\r");
   await until("the folder's sheet", () => sees("Make a new project folder"));
   await press("Confirm", ".ask-panel", "Quick info");

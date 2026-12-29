@@ -1,0 +1,258 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sdk::Refusal;
+use sdk::generated::agents::Provide as _;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::build::{self, Builds, Pin, State};
+use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
+use super::workspace::Section;
+use crate::agents::AgentCaps;
+use crate::layout::HOST_HOOKS;
+use crate::sdk_storage::{HostLog, StorageCaps};
+use crate::{project_policy, store};
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests;
+
+/// The caller name the host reads its agents under.
+const HOST: &str = "host";
+
+/// One thing the owner does with a project's editor. The shell sends it over the owner's
+/// own request; no capability and no plugin reaches it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+enum Action {
+    State { project: String },
+    Fetch {},
+    Open { project: String },
+    Progress { project: String },
+    Touch { project: String },
+    Stop { project: String },
+}
+
+/// The editor of one host: its build and its servers.
+pub struct EditorHost {
+    state: PathBuf,
+    pin: Result<Pin, &'static str>,
+    builds: Arc<Builds>,
+    servers: Arc<Servers>,
+}
+
+impl EditorHost {
+    /// The editor under one state root, which starts nothing until asked. Input: the root.
+    pub fn new(state: &Path) -> Self {
+        Self::with(
+            state,
+            pin_where(kernel_sandbox::editor::qualified()),
+            Timing::default(),
+        )
+    }
+
+    /// The editor whose servers are each given a bridge to these agents. Each launch gets a
+    /// one-time capability, after the shipped extension alone was put in its place.
+    pub(crate) fn bridged(state: &Path, agents: Arc<AgentCaps>) -> Self {
+        let mut host = Self::new(state);
+        let servers = Servers::new(state, &HOST_HOOKS, Timing::default());
+        host.servers = Arc::new(servers.with_bridge(agents));
+        host
+    }
+
+    fn with(state: &Path, pin: Result<Pin, &'static str>, timing: Timing) -> Self {
+        Self {
+            state: state.to_path_buf(),
+            pin,
+            builds: Arc::new(Builds::new(state)),
+            servers: Arc::new(Servers::new(state, &HOST_HOOKS, timing)),
+        }
+    }
+
+    /// Serves one action. Inputs: the host's agents, for the workspace's folders, and the
+    /// action. Output: the reply.
+    pub(crate) fn serve(&self, agents: Option<&AgentCaps>, action: Value) -> Vec<u8> {
+        let reply = serde_json::from_value::<Action>(action)
+            .map_err(|_| "editor_action_invalid".to_owned())
+            .and_then(|action| self.act(agents, action));
+        let reply = reply.unwrap_or_else(|code| json!({ "refused": code }));
+        reply.to_string().into_bytes()
+    }
+
+    fn act(&self, agents: Option<&AgentCaps>, action: Action) -> Result<Value, String> {
+        match action {
+            Action::State { project } => {
+                let running = self.servers.running().contains(&project);
+                self.state_reply(running)
+            }
+            Action::Fetch {} => {
+                let pin = self.pin.clone()?;
+                self.builds.ensure(pin);
+                self.state_reply(false)
+            }
+            Action::Open { project } => {
+                let pin = self.pin.clone()?;
+                let (policy, root) = saved(&self.state, &project)?;
+                let build = self.builds.root(&pin).ok_or("editor_build_missing")?;
+                let launch = Launch {
+                    agents: agents
+                        .map_or_else(Vec::new, |agents| sections(agents, &project, &root)),
+                    project,
+                    root,
+                    build,
+                    policy,
+                };
+                let (state, project) = (self.state.clone(), launch.project.clone());
+                let records = move || saved(&state, &project).ok();
+                Ok(match self.servers.begin(launch, records)? {
+                    Answer::Listening(info) => json!({
+                        "address": info.address,
+                        "webview_port": info.port,
+                        "token_file": info.token_file,
+                        "workspace": info.workspace,
+                    }),
+                    Answer::Starting => json!({ "starting": true }),
+                })
+            }
+            Action::Progress { project } => match self.servers.progress(&project) {
+                Progress::Starting => Ok(json!({ "starting": true })),
+                Progress::Running => Ok(json!({ "running": true })),
+                Progress::Idle => Ok(json!({ "running": false })),
+                Progress::Refused(code) => Err(code.to_owned()),
+            },
+            Action::Touch { project } => {
+                let running = self.held(&project, true)?;
+                Ok(json!({ "running": running }))
+            }
+            Action::Stop { project } => {
+                self.servers.stop(&project)?;
+                Ok(json!({ "running": false }))
+            }
+        }
+    }
+
+    fn state_reply(&self, running: bool) -> Result<Value, String> {
+        let state: State = self.builds.state(&self.pin.clone()?);
+        let mut reply = serde_json::to_value(state).map_err(|_| "editor_state_unavailable")?;
+        reply["running"] = json!(running);
+        Ok(reply)
+    }
+
+    fn held(&self, project: &str, used: bool) -> Result<bool, &'static str> {
+        let saved = saved(&self.state, project).ok();
+        let saved = saved
+            .as_ref()
+            .map(|(policy, root)| (*policy, root.as_path()));
+        self.servers.touch(project, saved, used)
+    }
+
+    /// Stops every running editor whose saved policy or folder changed, or whose project is
+    /// gone, after a change to either. One that is starting follows the change by itself, and
+    /// this does not wait for it.
+    pub(crate) fn enforce(&self) {
+        for project in self.servers.running() {
+            if let Err(code) = self.held(&project, false) {
+                eprintln!("{code}");
+            }
+        }
+    }
+
+    /// The host's start: ends what an earlier host left, and fetches the build nobody has
+    /// asked for yet, only for this account's default state root, so a host on any other
+    /// never downloads, and not soon after a failure. Output: true when a fetch started.
+    pub fn at_start(&self) -> bool {
+        self.start_of(account_home().as_deref())
+    }
+
+    /// [`Self::at_start`] for the account whose home folder is given.
+    fn start_of(&self, home: Option<&Path>) -> bool {
+        self.servers.sweep_left();
+        let Ok(pin) = self.pin.clone() else {
+            return false;
+        };
+        home.is_some_and(|home| is_default_root(&self.state, home))
+            && !self.builds.backing_off()
+            && self.builds.ensure(pin)
+    }
+
+    /// Ends the running fetch and every editor, and refuses any later one.
+    pub fn close(&self) {
+        self.builds.stop();
+        self.servers.close();
+    }
+}
+
+impl Drop for EditorHost {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// A project's folder and editor policy as the host's records say them now.
+fn saved(state: &Path, project: &str) -> Result<(Policy, PathBuf), String> {
+    let code = |refusal: Refusal| match refusal {
+        Refusal::Failed { code } | Refusal::Rejected { code } => code,
+        _ => "editor_project_unreadable".to_owned(),
+    };
+    let mut db = store::reader(state).map_err(|_| "editor_project_unreadable")?;
+    let tx = db.transaction().map_err(|_| "editor_project_unreadable")?;
+    let log = HostLog::reading(&tx);
+    let storage = StorageCaps::new(&log, 0);
+    let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
+    let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
+    let saved = paths.policy();
+    let policy = Policy {
+        access: saved.access,
+        network: saved.network,
+        hooks: saved.ide_git_hooks,
+        agent_files: saved.ide_agent_files,
+    };
+    Ok((policy, root))
+}
+
+/// The build this app ships for this computer, or why there is none. Input: whether an editor
+/// can start here, without which nothing is fetched.
+fn pin_where(qualified: bool) -> Result<Pin, &'static str> {
+    match qualified {
+        true => build::pinned(),
+        false => Err("editor_platform_unqualified"),
+    }
+}
+
+/// Whether a state root is the one this account's home gives when nothing moves it, whatever
+/// the host's environment says.
+fn is_default_root(state: &Path, home: &Path) -> bool {
+    let account = |name: &str| (name == "HOME").then(|| home.as_os_str().to_owned());
+    kernel_processes::host_root::host_data_root_from(account).is_some_and(|root| state == root)
+}
+
+/// The home folder this account's record names, which a changed `HOME` does not change.
+fn account_home() -> Option<PathBuf> {
+    let record = said("/usr/bin/id", &["-P"])?;
+    let home = PathBuf::from(record.split(':').nth(8)?);
+    home.is_absolute().then_some(home)
+}
+
+/// The project's agents as workspace folders, newest first.
+fn sections(agents: &AgentCaps, project: &str, root: &Path) -> Vec<Section> {
+    let mut listed = agents
+        .list(HOST, project.to_owned(), 0)
+        .map_or_else(|_| Vec::new(), |list| list.items);
+    listed.sort_by_key(|agent| std::cmp::Reverse(agent.started_ms));
+    let worktrees = root
+        .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
+        .join("worktrees");
+    listed
+        .into_iter()
+        .map(|agent| Section {
+            name: agent
+                .task
+                .lines()
+                .next()
+                .filter(|line| !line.trim().is_empty())
+                .unwrap_or(&agent.id)
+                .to_owned(),
+            path: worktrees.join(&agent.id),
+        })
+        .collect()
+}

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use native_terminal::host::{self, Command, NativeEvent, Open, WIRE_MAX};
 use serde_json::{Value, json};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Manager, State, Webview};
 use tokio::sync::mpsc;
 
 use crate::terminal_look::Look;
@@ -21,7 +21,7 @@ const PLACE_MAX: f64 = 100_000.0;
 /// # Errors
 ///
 /// `native_terminal_rect_invalid` for a value that is not finite or is out of bounds.
-fn placed(rect: [f64; 4], viewport: f64) -> Result<(), &'static str> {
+pub(crate) fn placed(rect: [f64; 4], viewport: f64) -> Result<(), &'static str> {
     let bounded = rect
         .iter()
         .all(|side| side.is_finite() && side.abs() <= PLACE_MAX);
@@ -74,7 +74,7 @@ pub(crate) async fn apply(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn terminal_open(
-    window: WebviewWindow,
+    window: Webview,
     terminals: State<'_, Arc<Terminals>>,
     session: State<'_, Session>,
     look: State<'_, Look>,
@@ -147,7 +147,7 @@ pub async fn terminal_open(
 /// Puts a view over the page's box, or hides it while something of the page covers it.
 #[tauri::command]
 pub async fn terminal_place(
-    window: WebviewWindow,
+    window: Webview,
     view: u64,
     rect: [f64; 4],
     viewport: f64,
@@ -180,7 +180,7 @@ pub(crate) fn calls_for(ask: &str) -> Option<Vec<Command>> {
 ///
 /// `terminal_ask_unknown` for another word, else the view's own code.
 #[tauri::command]
-pub async fn terminal_ask(window: WebviewWindow, view: u64, ask: String) -> Result<(), String> {
+pub async fn terminal_ask(window: Webview, view: u64, ask: String) -> Result<(), String> {
     let calls = calls_for(&ask).ok_or("terminal_ask_unknown")?;
     apply(window.app_handle(), window.label(), view, calls).await
 }
@@ -206,7 +206,7 @@ fn message(text: String) -> Result<Command, &'static str> {
 ///
 /// `terminal_message_invalid`, else the view's own code.
 #[tauri::command]
-pub async fn terminal_send(window: WebviewWindow, view: u64, text: String) -> Result<(), String> {
+pub async fn terminal_send(window: Webview, view: u64, text: String) -> Result<(), String> {
     let call = message(text)?;
     apply(window.app_handle(), window.label(), view, vec![call]).await
 }
@@ -214,7 +214,7 @@ pub async fn terminal_send(window: WebviewWindow, view: u64, text: String) -> Re
 /// Ends what runs in a terminal the shell opened and takes its view away.
 #[tauri::command]
 pub async fn terminal_close(
-    window: WebviewWindow,
+    window: Webview,
     terminals: State<'_, Arc<Terminals>>,
     session: State<'_, Session>,
     terminal: String,

@@ -211,6 +211,28 @@ impl editor::Provide for Absent {
     fn spawn(&self, _: &'static str, _: editor::EditorLaunch) -> Result<u32, Refusal> {
         Err(absent())
     }
+
+    fn extensions(&self, _: &'static str, _: String) -> Result<editor::Extensions, Refusal> {
+        Err(absent())
+    }
+
+    fn approve_extension(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<editor::Extension, Refusal> {
+        Err(absent())
+    }
+
+    fn run_mode(&self, _: &'static str, _: String) -> Result<editor::RunMode, Refusal> {
+        Err(absent())
+    }
+
+    fn save_run_mode(&self, _: &'static str, _: String, _: editor::RunMode) -> Result<(), Refusal> {
+        Err(absent())
+    }
 }
 
 impl net::Provide for Absent {

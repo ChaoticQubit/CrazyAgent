@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 18] = [
+const PERMISSIONS_ALLOWED: [&str; 22] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
@@ -22,6 +22,10 @@ const PERMISSIONS_ALLOWED: [&str; 18] = [
     "allow-terminal-input",
     "allow-terminal-send",
     "allow-window-theme",
+    "allow-editor-ask",
+    "allow-editor-open",
+    "allow-editor-place",
+    "allow-editor-leave",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -410,12 +414,17 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             ]
         } else if name == "terminal-box.js" {
             &["./terminals.js"]
+        } else if name == "editor-box.js" {
+            &["./editor-words.js", "./terminal-box.js"]
+        } else if name == "editor-words.js" {
+            &[]
         } else if name == "terminal-settings.js" {
             &["./theme.js"]
         } else {
             assert_eq!(name, "shell.js", "an unexpected page script");
             &[
                 "./context-menu.js",
+                "./editor-box.js",
                 "./frame.js",
                 "./session.js",
                 "./terminal-box.js",

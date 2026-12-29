@@ -324,6 +324,11 @@ function drawComponent(component, key, kids, scope, budget) {
     case "kv": return kv(key, component);
     case "meter": return meter(key, component);
     case "desktop_only":
+      if (component.feature === "editor") {
+        return h("section", key, "editor-box", {
+          attrs: { "aria-label": component.title, "data-run": component.handle ?? "" },
+        });
+      }
       if (component.feature === "terminal") {
         return h("section", key, "terminal-box", {
           attrs: { "aria-label": component.title, "data-run": component.handle ?? "" },

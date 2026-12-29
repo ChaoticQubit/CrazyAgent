@@ -24,6 +24,8 @@ use serde::Deserialize;
 #[cfg(unix)]
 use crate::agents::AgentCaps;
 use crate::context_rows::ContextRows;
+#[cfg(unix)]
+use crate::editor::serve::EditorHost;
 use crate::gateway::host_refusals;
 use crate::generated_served::served::served;
 use crate::layout::installed_layout;
@@ -87,10 +89,11 @@ pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
 /// network and never write the host's store through the call, so they run outside its write
 /// lock.
-const OUTSIDE_THE_STORE: [&str; 9] = [
+const OUTSIDE_THE_STORE: [&str; 10] = [
     "agent_desk.",
     "app_settings.check_update",
     "agents.",
+    "editor.",
     "exec.",
     "harness.sign_",
     "model.check",
@@ -157,6 +160,8 @@ pub struct Dispatch {
     exec: Option<ExecCaps>,
     #[cfg(unix)]
     agents: Option<Arc<AgentCaps>>,
+    #[cfg(unix)]
+    editor: Arc<EditorHost>,
     moving: Mutex<Option<Moving>>,
     #[cfg(unix)]
     copying: Arc<std::sync::atomic::AtomicBool>,
@@ -184,6 +189,8 @@ impl Dispatch {
             exec: None,
             #[cfg(unix)]
             agents: None,
+            #[cfg(unix)]
+            editor: Arc::new(EditorHost::new(&state_root)),
             moving: Mutex::new(None),
             #[cfg(unix)]
             copying: Arc::default(),
@@ -211,8 +218,10 @@ impl Dispatch {
     /// running agents. Without it `agents` answers its absent refusal.
     #[cfg(unix)]
     pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
+        let agents = agents.into();
         Self {
-            agents: Some(agents.into()),
+            editor: Arc::new(EditorHost::bridged(&self.state_root, Arc::clone(&agents))),
+            agents: Some(agents),
             ..self
         }
     }
@@ -317,6 +326,10 @@ impl Dispatch {
                 agents.forget_activity(input);
             }
         }
+        #[cfg(unix)]
+        if capability.starts_with("project_policy.save") || capability == PROJECT_REMOVE {
+            self.editor.enforce();
+        }
         match turn.asked() {
             Some(asker) => asking(reply, asker, &paste::hosts_of(capability, input)),
             None => reply,
@@ -333,6 +346,23 @@ impl Dispatch {
         {
             let _ = action;
             refused("terminal_unserved")
+        }
+    }
+
+    /// The editor this host runs, for its start and its end.
+    #[cfg(unix)]
+    pub(crate) fn editor_host(&self) -> Arc<EditorHost> {
+        Arc::clone(&self.editor)
+    }
+
+    /// Serves one action of the owner's editor. Input: the action. Output: the reply.
+    pub(crate) fn editor(&self, action: serde_json::Value) -> Vec<u8> {
+        #[cfg(unix)]
+        return self.editor.serve(self.agents.as_deref(), action);
+        #[cfg(not(unix))]
+        {
+            let _ = action;
+            refused("editor_unserved")
         }
     }
 

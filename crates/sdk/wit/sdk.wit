@@ -772,16 +772,57 @@ interface context-rows {
 }
 
 interface editor-types {
+  enum run-mode {
+    type-and-run,
+    type-only,
+    off,
+  }
+
   record editor-launch {
     project: string,
+  }
+
+  record extension {
+    id: string,
+    version: string,
+    sha256: string,
+  }
+
+  record wanted {
+    id: string,
+    version: string,
+    current: option<string>,
+  }
+
+  record extensions {
+    approved: list<extension>,
+    asks: list<wanted>,
+    newer: list<wanted>,
   }
 }
 
 interface editor {
   use sdk-types.{refusal};
-  use editor-types.{editor-launch};
+  use editor-types.{
+    editor-launch,
+    extension,
+    extensions as editor-extensions,
+    run-mode as editor-run-mode,
+  };
 
   spawn: func(launch: editor-launch) -> result<u32, refusal>;
+
+  extensions: func(project: string) -> result<editor-extensions, refusal>;
+
+  approve-extension: func(
+    project: string,
+    id: string,
+    version: string,
+  ) -> result<extension, refusal>;
+
+  run-mode: func(project: string) -> result<editor-run-mode, refusal>;
+
+  save-run-mode: func(project: string, mode: editor-run-mode) -> result<_, refusal>;
 }
 
 interface events-types {

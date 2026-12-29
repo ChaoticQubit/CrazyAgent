@@ -58,7 +58,7 @@ export type Component =
   | { readonly kind: "status_chip" | "notice"; readonly text: string; readonly tone: Tone }
   | { readonly kind: "empty" | "loading" | "load_error"; readonly text: string }
   | { readonly kind: "icon"; readonly name: string }
-  | { readonly kind: "desktop_only"; readonly feature: "chart" | "terminal" | "graph";
+  | { readonly kind: "desktop_only"; readonly feature: "chart" | "terminal" | "graph" | "editor";
       readonly title: string; readonly handle?: string }
   | { readonly kind: "split"; readonly direction: "row" | "column"; readonly ratio: number;
       readonly fill?: boolean | null }

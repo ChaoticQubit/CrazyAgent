@@ -54,7 +54,7 @@ const SPECS                                                                  = {
   loading: { text: "text" },
   load_error: { text: "text" },
   icon: { name: "text" },
-  desktop_only: { feature: ["chart", "terminal", "graph"], title: "text", handle: "text?" },
+  desktop_only: { feature: ["chart", "terminal", "graph", "editor"], title: "text", handle: "text?" },
   split: { direction: ["row", "column"], ratio: "u8", fill: "bool?" },
   table: { columns: "columns", rows: "table_rows" },
   kv: { rows: "kv_rows" },

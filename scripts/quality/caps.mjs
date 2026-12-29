@@ -85,6 +85,7 @@ const MARKS = new Set(["linguist-generated", "linguist-generated=true"]);
  * the root `.gitattributes`, and a capgen-tested path also needs a `make capgen-check` line.
  */
 export const GENERATED = new Map([
+  ["apps/ide-extension/out/", "apps/ide-extension/test/build.test.mjs"],
   ["plugins/t3/agents-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/changes-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["crates/sdk/rust/src/generated/", "crates/sdk/capgen/src/tests.rs::settings_cap_generates_the_checked_in_files"],
@@ -123,6 +124,7 @@ export const GENERATED = new Map([
   ["plugins/t3/first-run-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/guide-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
   ["plugins/t3/terminals-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
+  ["plugins/t3/ide-ui/dist/", "apps/desktop-shell/test/plugins-build.test.mjs"],
 ]);
 
 /**

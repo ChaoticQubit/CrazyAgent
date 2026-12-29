@@ -399,6 +399,52 @@ fn a_guarded_call_needs_the_owners_token() {
     assert_eq!(reply["refusal"]["code"], "workflow_run_unknown", "{reply}");
 }
 
+/// An editor extension is approved only with the owner's spent token, and the approval does
+/// not wait for the store's write lock, since it downloads.
+#[test]
+fn approving_an_editor_extension_needs_the_owners_token() {
+    const APPROVE: &str = "editor.approve_extension";
+    let grants: &'static Grants = Box::leak(Box::new(
+        Grants::new(&[("keys-help", Tier::T3, &["editor.approve"])]).unwrap(),
+    ));
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let input = r#"{"project":"p","id":"acme.tool","version":"1.0.0"}"#;
+    let without = call(&dispatch, "keys-help", Phase::Act, APPROVE, input);
+    assert_eq!(
+        without["refusal"]["code"], "capability_needs_owner",
+        "{without}"
+    );
+
+    let mut table = Confirms::new();
+    table
+        .mint(b"t", b"s", APPROVE, input.as_bytes(), 1)
+        .unwrap();
+    let confirmed = table
+        .spend(b"t", b"s", APPROVE, input.as_bytes(), 1)
+        .unwrap();
+    let held = dispatch.writer.lock().unwrap();
+    let reply = std::thread::scope(|scope| {
+        let (done, answered) = std::sync::mpsc::channel();
+        let dispatch = &dispatch;
+        scope.spawn(move || {
+            let bytes = dispatch.call(
+                "keys-help",
+                Phase::Act,
+                APPROVE,
+                input.as_bytes(),
+                Some(confirmed),
+            );
+            let _ = done.send(bytes);
+        });
+        let reply = answered.recv_timeout(std::time::Duration::from_secs(10));
+        drop(held);
+        reply
+    });
+    let reply: Value = serde_json::from_slice(&reply.expect("no store lock")).unwrap();
+    assert_eq!(reply["refusal"]["code"], "cap_provider_absent", "{reply}");
+}
+
 /// A saved home is paged from the host's live watch, which follows the saved home when it
 /// changes; a scan would answer generation 0.
 #[test]
