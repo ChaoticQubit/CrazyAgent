@@ -1,9 +1,28 @@
+use super::parts::{self, Sheet};
 use super::{Phase, Session};
 use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+use kernel_plugin_host::shipped;
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::Instant;
 
-/// The most characters of one value on the sheet.
-pub(super) const VALUE_CHARS_MAX: usize = 160;
+/// How long all the lookups that name what a sheet is about may take together.
+const NAMING: Duration = Duration::from_secs(2);
+
+/// The input fields with no row: a revision or digest the host checks and writes nowhere, and
+/// the warning the sheet shows as its own words.
+const ROWLESS: [(&str, &str); 7] = [
+    ("agent_desk.create_repository", "digest"),
+    ("project_policy.save", "version"),
+    ("project_policy.save_full_access", "version"),
+    ("project_policy.save_full_access", "access_warning"),
+    ("questions.answer", "version"),
+    ("questions.dismiss", "version"),
+    ("sandbox.save_settings", "version"),
+];
+
+/// A workflow start input that carries nothing, as it is on the wire.
+const NO_START_INPUT: &str = "AAAAAA==";
 
 /// The most projects searched for what an agent or question id belongs to.
 const PROJECTS_SEARCHED_MAX: usize = 16;
@@ -68,15 +87,17 @@ pub(super) const ACTIONS: &[Action] = actions![
         ["project" "Project", "full_name" "Repository", "is_private" "Visibility",
          "lines" "Ignore lines"];
     "harness.sign_in" "Sign an account in" "The account is signed in with its maker."
-        ["harness" "Harness", "account" "Account number"];
+        ["harness" "Harness", "account" "Account number", "device_code" "Sign-in"];
     "harness.sign_out" "Sign an account out" "The account is signed out."
         ["harness" "Harness", "account" "Account number"];
     "project_policy.save" "Change what this project's agents may reach"
         "The project's sandbox rules are replaced with these."
-        ["project" "Project", "policy" "Access", "read_paths" "Extra folders to read",
-         "hidden_paths" "Hidden paths"];
+        ["project" "Project", "policy" "Access rules", "read_paths" "Extra read-only folders",
+         "hidden_paths" "Folders agents can't open"];
     "project_policy.save_full_access" "Give this project's agents Full access, with no sandbox"
-        "Read the warning below first." ["project" "Project"];
+        "Agents in this project will run with no sandbox."
+        ["project" "Project", "policy" "Access rules", "read_paths" "Extra read-only folders",
+         "hidden_paths" "Folders agents can't open"];
     "projects.end_move" "Finish or undo a move of your projects folder"
         "A move that stopped part way is ended." ["finish" "What happens"];
     "projects.move_home" "Move your projects folder"
@@ -114,7 +135,7 @@ pub(super) const ACTIONS: &[Action] = actions![
     "workflow.retry" "Try a failed workflow run again" "The failed step runs again."
         ["run" "Run"];
     "workflow.start" "Start a workflow on a project" "Agents start working on the project."
-        ["project" "Project", "workflow" "Workflow"];
+        ["project" "Project", "workflow" "Workflow", "input" "Workflow input"];
     "secrets.put_from_owner" "Save a key you type"
         "The key is kept and sent only to the addresses listed below." [];
     "owner.set_projects_folder" "Choose your projects folder"
@@ -135,86 +156,50 @@ pub(super) fn action_of(capability: &str) -> Option<&'static Action> {
     ACTIONS.iter().find(|row| row.capability == capability)
 }
 
-/// A supplied text as one line of data: line ends and tabs become spaces, control and format
-/// characters are removed and a long text is cut with the number of characters left out.
-/// Input: any text. Output: at most [`VALUE_CHARS_MAX`] characters of it and that count.
-pub(super) fn data(text: &str) -> String {
-    let mut line = text
-        .chars()
-        .map(|mark| {
-            if matches!(mark, '\n' | '\r' | '\t' | '\u{2028}' | '\u{2029}') {
-                ' '
-            } else {
-                mark
-            }
-        })
-        .filter(|mark| !hidden(*mark));
-    let kept: String = line.by_ref().take(VALUE_CHARS_MAX).collect();
-    match line.count() {
-        0 => kept,
-        more => format!("{kept} ({more} more characters)"),
-    }
-}
-
-fn hidden(mark: char) -> bool {
-    mark.is_control()
-        || matches!(mark,
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
-            | '\u{e0000}'..='\u{e007f}')
-}
-
 /// Whether a plugin ships with the app.
 pub(super) fn bundled(plugin: &str) -> bool {
     BUNDLED_GRANTS.iter().any(|grant| grant.plugin == plugin)
+        || shipped::bundled().iter().any(|(name, _)| *name == plugin)
 }
 
-/// The words for one input value. Inputs: the field and its value. Output: the words, none
-/// for a value that says nothing.
-fn spoken(field: &str, value: &Value) -> Option<String> {
-    let words = match (field, value) {
-        ("on", Value::Bool(on)) => if *on { "Turn on" } else { "Turn off" }.to_owned(),
-        ("stop_runs", Value::Bool(stop)) => stop.then(|| "Stop it".to_owned())?,
-        ("is_private", Value::Bool(private)) => {
-            if *private { "Private" } else { "Public" }.to_owned()
-        }
-        ("finish", Value::Bool(finish)) => if *finish {
-            "Finish the move"
-        } else {
-            "Undo the move"
-        }
-        .to_owned(),
-        ("items", Value::Array(items)) => items.len().to_string(),
-        ("policy", Value::String(text)) => match serde_json::from_str(text) {
-            Ok(policy @ Value::Object(_)) => return spoken("", &policy),
-            _ => text.clone(),
-        },
-        ("policy", Value::Null) => "The app's default".to_owned(),
-        (_, Value::String(text)) => text.clone(),
-        (_, Value::Null) => return None,
-        (_, Value::Array(items)) if items.is_empty() => return None,
-        (_, Value::Array(items)) => items
-            .iter()
-            .map(|item| {
-                item.as_str()
-                    .map_or_else(|| item.to_string(), str::to_owned)
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        (_, Value::Object(map)) => map
-            .iter()
-            .filter(|(_, value)| !value.is_null())
-            .map(|(name, value)| {
-                let value = value
-                    .as_str()
-                    .map_or_else(|| value.to_string(), str::to_owned);
-                format!("{}: {}", name.replace('_', " "), value.replace('_', " "))
-            })
-            .collect::<Vec<_>>()
-            .join(", "),
-        (_, other) => other.to_string(),
+/// The words for a yes or no field.
+fn yes_no(capability: &str, field: &str, on: bool) -> &'static str {
+    let (yes, no) = match field {
+        "on" if capability == "app_settings.unlock_essential" => ("Allowed", "Not allowed"),
+        "on" => ("Turn on", "Turn off"),
+        "stop_runs" => (
+            "Stop it",
+            "Not stopped. Its later calls to the plugin are refused",
+        ),
+        "is_private" => ("Private", "Public"),
+        "finish" => ("Finish the move", "Undo the move"),
+        "device_code" => ("With a sign-in code", "In the browser"),
+        _ => ("Yes", "No"),
     };
-    Some(words)
+    if on { yes } else { no }
+}
+
+/// The rows for one input field the host holds no name for.
+fn plain(sheet: &mut Sheet, action: &Action, field: &str, label: &'static str, value: &Value) {
+    match (field, value) {
+        ("policy", _) => parts::policy(sheet, value),
+        ("landing", _) => parts::landing(sheet, value),
+        ("settings", _) => parts::sandbox(sheet, value),
+        ("input", _) => sheet.unnamed |= value != NO_START_INPUT,
+        ("picks", Value::Array(picks)) if !picks.is_empty() => {
+            for pick in picks {
+                let counted = pick.as_u64().and_then(|at| at.checked_add(1));
+                let number = counted.map_or_else(|| pick.to_string(), |at| at.to_string());
+                sheet.say(label, number);
+            }
+        }
+        (_, Value::Null) => {}
+        (_, Value::Bool(on)) => sheet.say(label, yes_no(action.capability, field, *on)),
+        (_, Value::String(text)) if text.is_empty() => sheet.say(label, "None"),
+        (_, Value::String(text)) => sheet.say(label, text.as_str()),
+        (_, Value::Number(number)) => sheet.say(label, number.to_string()),
+        _ => parts::list(sheet, label, value),
+    }
 }
 
 /// The item of a reply's list with this id, as a number or a text.
@@ -226,22 +211,35 @@ fn item<'a>(reply: &'a Value, id: &Value) -> Option<&'a Value> {
 }
 
 impl Session {
-    /// A read the shell makes for its own words. Inputs: the bundled screen whose reads are
-    /// used, the capability and its input. Output: the value, none when the host refused.
-    async fn held(&self, screen: &str, capability: &str, input: Value) -> Option<Value> {
-        let read = self.call(screen, Phase::Render, capability, &input);
-        let mut answer = Box::pin(read).await;
+    /// A read the shell makes for its own words. Inputs: when naming ends, the bundled screen
+    /// whose reads are used, the capability and its input. Output: the value, none when the
+    /// host refused or the time ran out.
+    async fn held(
+        &self,
+        until: Instant,
+        screen: &str,
+        capability: &str,
+        input: Value,
+    ) -> Option<Value> {
+        if Instant::now() >= until {
+            return None;
+        }
+        let read = Box::pin(self.call(screen, Phase::Render, capability, &input));
+        let mut answer = tokio::time::timeout_at(until, read).await.ok()?;
         let value = answer["reply"]["ok"].take();
         (!value.is_null()).then_some(value)
     }
 
     /// The host's projects as id and name, up to [`PROJECT_PAGES_MAX`] pages.
-    async fn projects(&self) -> Vec<(String, String)> {
+    async fn projects(&self, until: Instant) -> Vec<(String, String)> {
         let mut found: Vec<(String, String)> = Vec::new();
         for _ in 0..PROJECT_PAGES_MAX {
             let after = found.last().map(|(id, _)| id.as_str());
             let input = json!({ "after": after, "limit": PROJECT_PAGE });
-            let Some(page) = self.held("projects-ui", "projects.list", input).await else {
+            let held = self
+                .held(until, "projects-ui", "projects.list", input)
+                .await;
+            let Some(page) = held else {
                 break;
             };
             let held = page["items"].as_array().into_iter().flatten();
@@ -257,17 +255,18 @@ impl Session {
         found
     }
 
-    /// The rows for an agent the host holds: its project and task. Inputs: the projects and
-    /// the agent's id.
+    /// The rows for an agent the host holds: its project and task. Inputs: when naming ends,
+    /// the projects and the agent's id.
     async fn agent_rows(
         &self,
+        until: Instant,
         projects: &[(String, String)],
         id: &Value,
     ) -> Option<Vec<(&'static str, String)>> {
         for (project, name) in projects.iter().take(PROJECTS_SEARCHED_MAX) {
             for list in ["agent_desk.list", "agent_desk.finished"] {
                 let input = json!({ "project": project, "after": 0 });
-                let Some(page) = self.held("agents-ui", list, input).await else {
+                let Some(page) = self.held(until, "agents-ui", list, input).await else {
                     continue;
                 };
                 if let Some(agent) = item(&page, id) {
@@ -279,111 +278,158 @@ impl Session {
         None
     }
 
+    /// The questions of each project the host holds, with the project's name.
+    async fn question_pages(
+        &self,
+        until: Instant,
+        projects: &[(String, String)],
+        wanted: &[&Value],
+    ) -> Vec<(String, Value)> {
+        let mut pages: Vec<(String, Value)> = Vec::new();
+        for (project, name) in projects.iter().take(PROJECTS_SEARCHED_MAX) {
+            let found = |id: &&Value| pages.iter().any(|(_, page)| item(page, id).is_some());
+            if wanted.iter().all(found) {
+                break;
+            }
+            let input = json!({ "project": project, "after": null });
+            let held = self.held(until, "questions-ui", "questions.list", input);
+            if let Some(page) = held.await {
+                pages.push((name.clone(), page));
+            }
+        }
+        pages
+    }
+
     /// The rows for a question the host holds: its project, its text and the options picked.
     async fn question_rows(
         &self,
+        until: Instant,
         projects: &[(String, String)],
         id: &Value,
         picks: &Value,
     ) -> Option<Vec<(&'static str, String)>> {
-        for (project, name) in projects.iter().take(PROJECTS_SEARCHED_MAX) {
-            let input = json!({ "project": project, "after": null });
-            let Some(page) = self.held("questions-ui", "questions.list", input).await else {
-                continue;
-            };
-            if let Some(question) = item(&page, id) {
-                let text = question["question"].as_str()?.to_owned();
-                let mut rows = vec![("Project", name.clone()), ("Question", text)];
-                for pick in picks.as_array().into_iter().flatten() {
-                    let at = usize::try_from(pick.as_u64()?).ok()?;
-                    let option = question["options"].get(at)?.as_str()?.to_owned();
-                    rows.push(("Chosen answer", option));
-                }
-                return Some(rows);
+        let pages = self.question_pages(until, projects, &[id]).await;
+        let (name, question) = pages
+            .iter()
+            .find_map(|(name, page)| Some((name, item(page, id)?)))?;
+        let text = question["question"].as_str()?.to_owned();
+        let mut rows = vec![("Project", name.clone()), ("Question", text)];
+        for pick in picks.as_array().into_iter().flatten() {
+            let at = usize::try_from(pick.as_u64()?).ok()?;
+            let option = question["options"].get(at)?.as_str()?.to_owned();
+            rows.push(("Chosen answer", option));
+        }
+        Some(rows)
+    }
+
+    /// One row for each question of a list, by its text when the host holds it.
+    async fn listed_questions(
+        &self,
+        sheet: &mut Sheet,
+        until: Instant,
+        projects: &[(String, String)],
+        items: &[Value],
+    ) {
+        let wanted: Vec<&Value> = items.iter().map(|entry| &entry["id"]).collect();
+        let pages = self.question_pages(until, projects, &wanted).await;
+        for entry in items {
+            let keys = entry.as_object().into_iter().flatten();
+            sheet.unnamed |= keys
+                .into_iter()
+                .any(|(key, _)| !["id", "version"].contains(&key.as_str()));
+            let text = pages
+                .iter()
+                .find_map(|(_, page)| item(page, &entry["id"])?["question"].as_str());
+            match text {
+                Some(text) => sheet.say("Question", text),
+                None => sheet.say("Question", format!("Number {}", entry["id"])),
             }
         }
-        None
     }
 
     /// The rows for a workflow run the host holds: its project and workflow.
     async fn run_rows(
         &self,
+        until: Instant,
         projects: &[(String, String)],
         run: &Value,
     ) -> Option<Vec<(&'static str, String)>> {
         let input = json!({ "run": run });
-        let view = self.held("projects-ui", "workflow.status", input).await?;
+        let held = self.held(until, "projects-ui", "workflow.status", input);
+        let view = held.await?;
         let project = view["project"].as_str()?;
         let name = projects.iter().find(|(id, _)| id == project)?.1.clone();
         let workflow = view["workflow"].as_str()?.to_owned();
         Some(vec![("Project", name), ("Workflow", workflow)])
     }
 
-    /// The sheet's rows for one call, each a label and a value that is data. A project, agent,
-    /// question or run is named as the host holds it, and by what the call sent when the host
-    /// does not. Inputs: the action and the call's input. Output: the rows.
-    pub(super) async fn rows(&self, action: &Action, input: &Value) -> Value {
+    /// The sheet's rows for one call. A project, agent, question or run is named as the host
+    /// holds it, and by what the call sent when the host does not or takes longer than
+    /// [`NAMING`]. Inputs: the action and the call's input. Output: the rows, and whether the
+    /// input holds anything no row names.
+    pub(super) async fn rows(&self, action: &Action, input: &Value) -> Sheet {
+        let until = Instant::now() + NAMING;
         let needs_projects = action
             .fields
             .iter()
-            .any(|(field, _)| matches!(*field, "project" | "id" | "run"));
+            .any(|(field, _)| matches!(*field, "project" | "id" | "run" | "items"));
         let agent = action.capability.starts_with("agent_desk.");
         let question = action.capability.starts_with("questions.");
         let projects = if needs_projects && !action.capability.starts_with("app_settings.") {
-            self.projects().await
+            self.projects(until).await
         } else {
             Vec::new()
         };
-        let mut rows: Vec<(&str, String)> = Vec::new();
+        let mut sheet = Sheet::default();
+        let sent = input.as_object().into_iter().flatten();
+        sheet.unnamed = sent.into_iter().any(|(key, _)| {
+            !action.fields.iter().any(|(field, _)| field == key)
+                && !ROWLESS.contains(&(action.capability, key.as_str()))
+        });
         let mut answered_by_text = false;
         for &(field, label) in action.fields {
+            let Some(value) = input.get(field) else {
+                continue;
+            };
             if field == "picks" && answered_by_text {
                 continue;
             }
-            let value = &input[field];
             let held = match field {
-                "id" if agent => self.agent_rows(&projects, value).await,
+                "id" if agent => self.agent_rows(until, &projects, value).await,
                 "id" if question => {
                     let picks = &input["picks"];
-                    let held = self.question_rows(&projects, value, picks).await;
+                    let held = self.question_rows(until, &projects, value, picks).await;
                     answered_by_text = held.is_some();
                     held
                 }
-                "run" => self.run_rows(&projects, value).await,
+                "run" => self.run_rows(until, &projects, value).await,
                 _ => None,
             };
             if let Some(held) = held {
-                rows.extend(held);
+                sheet.rows.extend(held);
                 continue;
             }
-            let unlocking = action.capability == "app_settings.unlock_essential";
-            let said = match value.as_bool() {
-                Some(true) if unlocking => Some("Allowed".to_owned()),
-                Some(false) if unlocking => Some("Not allowed".to_owned()),
-                _ => spoken(field, value),
-            };
-            let Some(mut words) = said else {
+            if let ("items", Some(items)) = (field, value.as_array()) {
+                self.listed_questions(&mut sheet, until, &projects, items)
+                    .await;
                 continue;
+            }
+            if field == "project"
+                && let Some((_, name)) = projects.iter().find(|(id, _)| value == id.as_str())
+            {
+                sheet.say(label, name.as_str());
+                continue;
+            }
+            let label = match (label, value.as_str()) {
+                ("Plugin", Some(name)) if bundled(name) => "Built-in plugin",
+                ("Plugin", _) => "Outside plugin",
+                _ => label,
             };
-            let mut label = label;
-            if field == "project" {
-                let name = projects.iter().find(|(id, _)| *id == words);
-                if let Some((_, name)) = name {
-                    words = name.clone();
-                }
+            if field == "stop_runs" && input["on"] == true && value == false {
+                continue;
             }
-            if label == "Plugin" {
-                label = if bundled(&words) {
-                    "Built-in plugin"
-                } else {
-                    "Outside plugin"
-                };
-            }
-            rows.push((label, words));
+            plain(&mut sheet, action, field, label, value);
         }
-        let rows = rows
-            .into_iter()
-            .map(|(label, value)| json!([label, data(&value)]));
-        Value::Array(rows.collect())
+        sheet
     }
 }

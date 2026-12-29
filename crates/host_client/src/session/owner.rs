@@ -1,3 +1,4 @@
+mod parts;
 mod words;
 
 use super::{Phase, Session, Slot, Waiting, answer_of, code_of, failed, lock};
@@ -14,6 +15,16 @@ pub const ASKS_MAX: usize = 8;
 
 /// The most bytes of a key the owner types, the kernel's own cap on a secret.
 pub const KEY_BYTES_MAX: usize = 1_024;
+
+/// The capability whose sheet says the warning the call writes.
+const FULL_ACCESS: &str = "project_policy.save_full_access";
+
+/// The rows as the frame takes them, each a label and a value.
+fn shown_rows(rows: Vec<(&'static str, String)>) -> Value {
+    rows.into_iter()
+        .map(|(label, value)| json!([label, value]))
+        .collect()
+}
 
 /// The capability whose words name a request for a key.
 const PUT_KEY: &str = "secrets.put_from_owner";
@@ -170,17 +181,28 @@ impl Session {
         if lock(&self.asks).held.len() >= ASKS_MAX {
             return None;
         }
-        let rows = match &want {
+        let sheet = match &want {
             Want::Key { asker, .. } => {
                 let label = if words::bundled(asker) {
                     "Built-in plugin"
                 } else {
                     "Outside plugin"
                 };
-                json!([[label, words::data(asker)]])
+                let mut sheet = parts::Sheet::default();
+                sheet.say(label, asker.as_str());
+                sheet.unnamed = sent_input.as_object().is_some_and(|sent| !sent.is_empty());
+                sheet
             }
             Want::Confirm | Want::Folder { .. } => self.rows(action, &sent_input).await,
         };
+        let mut shows_all = !sheet.unnamed;
+        let mut change = action.change;
+        if capability == FULL_ACCESS {
+            match sent_input["access_warning"].as_str() {
+                Some(warning) if !warning.is_empty() => change = warning,
+                _ => shows_all = false,
+            }
+        }
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
             return None;
@@ -193,9 +215,10 @@ impl Session {
             "plugin": sent.plugin,
             "capability": capability,
             "action": action.action,
-            "words": action.change,
-            "rows": rows,
+            "words": change,
+            "rows": shown_rows(sheet.rows),
             "detail": detail,
+            "open": !shows_all,
         });
         if let Want::Key { asker, hosts } = &want {
             ask["kind"] = Value::from("secret");
@@ -248,7 +271,7 @@ impl Session {
         asks.last += 1;
         let ticket = asks.last;
         let rows = match folder {
-            Folder::New => json!([["Folder name", words::data(&detail)]]),
+            Folder::New => json!([["Folder name", detail]]),
             _ => json!([]),
         };
         let kind = match folder.title() {
@@ -326,7 +349,7 @@ impl Session {
             "capability": "owner.trash_project",
             "action": action.action,
             "words": action.change,
-            "rows": [["Folder", words::data(path)]],
+            "rows": [["Folder", path]],
             "detail": path,
         });
         let held = Held {
