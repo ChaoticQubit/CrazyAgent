@@ -25,8 +25,9 @@ const SOURCE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const HOST_CALLS_PER_CALL_MAX: usize = 256;
 const CAPABILITY_BYTES_MAX: usize = 128;
 
-/// The standard objects a plugin gets: no typed arrays, proxies, weak references or DOM
-/// exceptions. Eval stays: QuickJS needs it to compile the plugin's own module.
+/// The standard objects a plugin gets: none of the engine's typed arrays, proxies, weak
+/// references or DOM exceptions. Eval stays: QuickJS needs it to compile the plugin's own
+/// module.
 type Intrinsics = (
     Date,
     Eval,
@@ -37,9 +38,10 @@ type Intrinsics = (
     rquickjs::context::intrinsic::Promise,
 );
 
-/// Runs before any plugin code. Adds the one global the host gives a plugin: `Host`, frozen,
-/// whose `call` answers every capability call with the transport refusal, since this host
-/// has no engine session. Evaluates to the runner, which calls a plugin entry from a promise
+/// Runs before any plugin code. Adds the two globals the host gives a plugin. `Host`, frozen,
+/// has a `call` that answers every capability call with the transport refusal, since this
+/// host has no engine session. `Uint8Array` is what the wire's bytes are read into: a list of
+/// the same name made of plain values, so the engine's own buffers stay out of reach. Evaluates to the runner, which calls a plugin entry from a promise
 /// job so plugin code runs inside the pump with the time cap armed. Both keep the promise
 /// functions as they were before the plugin loaded, so a plugin that replaces them changes
 /// neither.
@@ -67,6 +69,22 @@ const PRELUDE: &str = r#"(() => {
   Object.defineProperty(globalThis, "Host", {
     value: freeze({ call: () => resolve.call(P, unbound), subscribe }),
     enumerable: false, writable: false, configurable: false,
+  });
+  const isWhole = Number.isSafeInteger;
+  class Bytes extends Array {
+    constructor(from = 0) {
+      super();
+      if (typeof from !== "number") {
+        for (const value of from) this[this.length] = value & 255;
+        return;
+      }
+      if (!isWhole(from) || from < 0) throw new RangeError("invalid length");
+      for (let at = 0; at < from; at += 1) this[at] = 0;
+    }
+    static from(values) { return new Bytes(values); }
+  }
+  Object.defineProperty(globalThis, "Uint8Array", {
+    value: Bytes, enumerable: false, writable: false, configurable: false,
   });
   const run = (entry, input) => {
     turn += 1;

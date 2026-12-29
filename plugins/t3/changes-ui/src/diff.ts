@@ -3,6 +3,8 @@ import { diff } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import type { Diff, DiffFile } from "../../../../crates/sdk/ts/src/generated/agent_desk.ts";
 import { button, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { lossyUtf8 } from "../../../../crates/sdk/ts/src/utf8.ts";
+import { utf8Bytes } from "../../../../crates/sdk/ts/src/ui_shape.ts";
 import type { DiffKind, DiffLine } from "../../../../crates/sdk/ts/src/ui.ts";
 import { failed } from "../../agents-ui/src/words.ts";
 
@@ -37,8 +39,6 @@ export const reading = (refusal: Refusal): boolean => "code" in refusal && refus
 /** What stands where a change that is still read will be. Output: the line. */
 export const wait = (): Tree => el({ kind: "loading", text: "Reading the changes..." });
 
-const utf8 = (value: string): number => new TextEncoder().encode(value).length;
-
 /** Agent text made safe to draw: a tab becomes spaces and any hidden character a mark the
  * owner can see. */
 const visible = (value: string): string => value.replaceAll("\t", "    ").replace(HIDDEN, "�");
@@ -51,7 +51,7 @@ const path = (value: string | null | undefined): string => {
 function line(row: string): DiffLine {
   const characters = [...visible(row.slice(2))];
   let clipped = row[1] === "!";
-  while (utf8(characters.join("")) > LINE_BYTES_MAX) {
+  while (utf8Bytes(characters.join("")) > LINE_BYTES_MAX) {
     characters.length = Math.floor(characters.length * 0.9);
     clipped = true;
   }
@@ -60,7 +60,7 @@ function line(row: string): DiffLine {
 
 /** The page's lines in as many diff blocks as the page bounds need. */
 function blocks(name: string, data: Uint8Array): Tree[] {
-  const lines = new TextDecoder().decode(data).split("\n").filter((row) => row !== "").map(line);
+  const lines = lossyUtf8(data).split("\n").filter((row) => row !== "").map(line);
   const built: Tree[] = [];
   let held: DiffLine[] = [];
   let bytes = 0;
@@ -70,7 +70,7 @@ function blocks(name: string, data: Uint8Array): Tree[] {
     bytes = 0;
   };
   for (const next of lines) {
-    const size = utf8(next.text);
+    const size = utf8Bytes(next.text);
     if (held.length === LINES_PER_BLOCK || bytes + size > BYTES_PER_BLOCK) close();
     held.push(next);
     bytes += size;

@@ -832,8 +832,306 @@ return { words, failed, leftOutWords };
 })();
 
 const __m5 = (() => {
+function lossyUtf8(bytes            )         {
+  const out           = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const first = bytes[at];
+    if (first < 0x80) {
+      out.push(String.fromCharCode(first));
+      at += 1;
+      continue;
+    }
+    let need = 0;
+    let point = 0;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 1;
+      point = first & 0x1f;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 2;
+      point = first & 0x0f;
+      if (first === 0xe0) lower = 0xa0;
+      if (first === 0xed) upper = 0x9f;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 3;
+      point = first & 0x07;
+      if (first === 0xf0) lower = 0x90;
+      if (first === 0xf4) upper = 0x8f;
+    }
+    let next = at + 1;
+    let taken = 0;
+    while (taken < need && next < bytes.length && bytes[next] >= lower && bytes[next] <= upper) {
+      point = (point << 6) | (bytes[next] & 0x3f);
+      lower = 0x80;
+      upper = 0xbf;
+      next += 1;
+      taken += 1;
+    }
+    out.push(need > 0 && taken === need ? String.fromCodePoint(point) : "\ufffd");
+    at = next;
+  }
+  return out.join("");
+}
+return { lossyUtf8 };
+})();
+
+const __m6 = (() => {
+const NODES_MAX = 2_048;
+const ITEMS_MAX = 64;
+const TABLE_COLUMNS_MAX = 8;
+const DIFF_LINES_MAX = 512;
+const KEEP_BYTES_MAX = 1_024;
+const ICON_NAMES                      = new Set(`
+arrow-left arrow-right blocks book-open bot boxes brain check chevron-down chevron-left
+chevron-right circle-alert circle-check circle-dashed circle-pause circle-stop circle-x clock
+copy cpu ellipsis external-link file file-code file-image file-spreadsheet file-text folder
+folder-input folder-open folder-plus funnel git-branch globe hard-drive hourglass house inbox
+info key-round layers layout-template lightbulb link list-checks loader-circle lock log-in
+log-out message-square minus monitor moon palette pencil plug plus power-off puzzle
+refresh-cw search send server settings shield-check sparkles square square-terminal sun
+swords terminal trash trending-up triangle-alert upload user-round users wifi-off wrench x
+zap
+`.trim().split(/\s+/u));
+const REPLY_BYTES_MAX = 4_194_304;
+
+const LOOKS = ["primary", "quiet", "danger"]         ;
+const TONES = ["normal", "muted", "accent", "success", "warning", "danger"]         ;
+const DIFF_KINDS = ["hunk", "context", "add", "remove", "no_newline"]         ;
+const SPECS                                                                  = {
+  stack: { direction: ["row", "column"], gap: "u8" },
+  heading: { text: "text" },
+  text: { text: "text", tone: TONES },
+  button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?" },
+  list: { selectable: "bool" },
+  list_row: { action: "action?", icon: "text?", current: "bool?" },
+  card: { action: "action?" },
+  key_list: { title: "text", rows: "rows", key_width: "u8?" },
+  field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },
+  select: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  segmented: { id: "text", label: "text", choices: "choices", selected: "u16", change: "action?" },
+  switch: { id: "text", label: "text", on: "bool", change: "action?" },
+  dialog: { title: "text", close: "text?" },
+  drawer: { title: "text", close: "text?" },
+  tabs: { id: "text", labels: "labels", selected: "u16", change: "action?" },
+  status_chip: { text: "text", tone: TONES },
+  notice: { text: "text", tone: TONES },
+  empty: { text: "text" },
+  loading: { text: "text" },
+  load_error: { text: "text" },
+  icon: { name: "text" },
+  desktop_only: { feature: ["chart", "terminal", "graph", "editor"], title: "text", handle: "text?" },
+  split: { direction: ["row", "column"], ratio: "u8", fill: "bool?" },
+  table: { columns: "columns", rows: "table_rows" },
+  kv: { rows: "kv_rows" },
+  form: { id: "text", label: "text", submit: "action" },
+  markdown: { text: "text" },
+  diff: { path: "text", lines: "diff_lines" },
+  grid: { columns: "u8" },
+  message: { author: "text", tone: TONES, text: "text", time: "text?" },
+  chart: { title: "text", series: "labels", bars: "bars" },
+  meter: { label: "text", percent: "u8", text: "text", tone: TONES },
+  menu: { label: "text" },
+  fold: { title: "text", open: "bool" },
+  owner_confirmation: {},
+};
+
+function invariant(belief         , name        )                 {
+  if (!belief) {
+    throw new Error(`ui invariant broken: ${name}`);
+  }
+}
+
+class Spent {}
+
+function charge(budget        , work        )       {
+  budget.left -= work;
+  if (budget.left < 0) throw new Spent();
+}
+
+function isBag(value         , budget        )               {
+  charge(budget, 1);
+  if (typeof value !== "object" || value === null) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function hasKeys(
+  bag     ,
+  required                   ,
+  optional                   ,
+  budget        ,
+)          {
+  const keys = Object.keys(bag);
+  charge(budget, keys.length);
+  return required.every((key) => key in bag)
+    && keys.every((key) => required.includes(key) || optional.includes(key));
+}
+
+function utf8Bytes(text        )         {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const unit = text.charCodeAt(index);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return -1;
+      bytes += 4;
+      index += 1;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return -1;
+    else bytes += 3;
+  }
+  invariant(bytes >= text.length, "utf8 length covers every unit");
+  return bytes;
+}
+
+function isText(value         , budget        )                  {
+  charge(budget, 1);
+  if (typeof value !== "string") return false;
+  charge(budget, value.length);
+  const bytes = utf8Bytes(value);
+  if (bytes < 0) return false;
+  charge(budget, bytes - value.length);
+  return true;
+}
+
+function isUint(value         , max        , budget        )                  {
+  charge(budget, 1);
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+function isAbsent(value         , budget        )          {
+  charge(budget, 1);
+  return value === undefined || value === null;
+}
+
+function isArrayOf(
+  value         ,
+  item                            ,
+  budget        ,
+)                     {
+  charge(budget, 1);
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  const length = value.length;
+  for (let index = 0; index < length; index += 1) {
+    charge(budget, 1);
+    if (!Object.prototype.propertyIsEnumerable.call(value, index)) return false;
+    if (!item(value[index])) return false;
+  }
+  return Object.keys(value).length === length;
+}
+
+function isAction(value         , budget        )          {
+  return isBag(value, budget) && hasKeys(value, ["id"], ["inputs"], budget)
+    && isText(value.id, budget)
+    && (value.inputs === undefined || isArrayOf(value.inputs, (each) => isText(each, budget), budget));
+}
+
+function fits(value         , spec      , budget        )          {
+  if (typeof spec !== "string") {
+    charge(budget, 1);
+    return typeof value === "string" && spec.includes(value);
+  }
+  const text = (each         )          => isText(each, budget);
+  switch (spec) {
+    case "text": case "id": return isText(value, budget);
+    case "text?": return isAbsent(value, budget) || isText(value, budget);
+    case "u8": return isUint(value, 0xff, budget);
+    case "u8?": return isAbsent(value, budget) || isUint(value, 0xff, budget);
+    case "u16": return isUint(value, 0xffff, budget);
+    case "bool": charge(budget, 1); return typeof value === "boolean";
+    case "bool?": return isAbsent(value, budget) || typeof value === "boolean";
+    case "look?": return isAbsent(value, budget) || fits(value, LOOKS, budget);
+    case "action": return isAction(value, budget);
+    case "action?": return isAbsent(value, budget) || isAction(value, budget);
+    case "labels": return isArrayOf(value, text, budget);
+    case "rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["keys", "meaning"], [], budget) && text(row.keys) && text(row.meaning),
+    budget);
+    case "choices": return isArrayOf(value, (choice) => isBag(choice, budget)
+      && hasKeys(choice, ["value", "label"], [], budget) && text(choice.value) && text(choice.label),
+    budget);
+    case "columns": return isArrayOf(value, (column) => isBag(column, budget)
+      && hasKeys(column, ["label"], ["width"], budget) && text(column.label)
+      && (column.width === undefined || isAbsent(column.width, budget)
+        || isUint(column.width, 0xff, budget)),
+    budget);
+    case "table_rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["cells"], ["action"], budget)
+      && isArrayOf(row.cells, text, budget)
+      && (row.action === undefined || isAbsent(row.action, budget) || isAction(row.action, budget)),
+    budget);
+    case "kv_rows": return isArrayOf(value, (row) => isBag(row, budget)
+      && hasKeys(row, ["key", "value", "tone"], [], budget) && text(row.key) && text(row.value)
+      && fits(row.tone, TONES, budget),
+    budget);
+    case "bars": return isArrayOf(value, (bar) => isBag(bar, budget)
+      && hasKeys(bar, ["label", "values", "texts"], [], budget) && text(bar.label)
+      && isArrayOf(bar.values, (each) => isUint(each, 0xffff_ffff, budget), budget)
+      && isArrayOf(bar.texts, text, budget),
+    budget);
+    case "diff_lines": return isArrayOf(value, (line) => isBag(line, budget)
+      && hasKeys(line, ["kind", "text", "clipped"], [], budget) && fits(line.kind, DIFF_KINDS, budget)
+      && text(line.text) && fits(line.clipped, "bool", budget),
+    budget);
+  }
+}
+
+function isComponent(value         , budget        )          {
+  if (!isBag(value, budget) || typeof value.kind !== "string" || !Object.hasOwn(SPECS, value.kind)) {
+    return false;
+  }
+  const spec = SPECS[value.kind];
+  invariant(spec !== undefined, "a known kind has a spec");
+  const fields = Object.keys(spec);
+  const optional = fields.filter((field) => {
+    const each = spec[field];
+    return typeof each === "string" && each.endsWith("?");
+  });
+  const required = ["kind", ...fields.filter((field) => !optional.includes(field))];
+  return hasKeys(value, required, optional, budget)
+    && fields.every((field) => fits(value[field], spec[field] , budget));
+}
+
+function isNode(node         , budget        )          {
+  return isBag(node, budget)
+    && hasKeys(node, ["component"], ["children", "width"], budget)
+    && isComponent(node.component, budget)
+    && (node.width === undefined || isAbsent(node.width, budget) || isUint(node.width, 0xffff, budget))
+    && (node.children === undefined
+      || isArrayOf(node.children, (at) => isUint(at, 0xffff, budget), budget));
+}
+
+function replyShape(value         )        {
+  const budget         = { left: REPLY_BYTES_MAX };
+  try {
+    if (!isBag(value, budget) || !hasKeys(value, ["page", "kinds"], ["keep", "go"], budget)
+      || ![value.keep, value.go].every((each) => isAbsent(each, budget) || isText(each, budget))) {
+      return "malformed";
+    }
+    const page = value.page;
+    if (!isBag(page, budget) || !hasKeys(page, ["nodes", "root"], [], budget)
+      || !isUint(page.root, 0xffff, budget)) {
+      return "malformed";
+    }
+    const nodes = isArrayOf(page.nodes, (node) => isNode(node, budget), budget);
+    return nodes && isArrayOf(value.kinds, (kind) => isText(kind, budget), budget)
+      ? "fits" : "malformed";
+  } catch (error) {
+    if (error instanceof Spent) return "too_large";
+    throw error;
+  }
+}
+return { NODES_MAX, ITEMS_MAX, TABLE_COLUMNS_MAX, DIFF_LINES_MAX, KEEP_BYTES_MAX, ICON_NAMES, REPLY_BYTES_MAX, invariant, utf8Bytes, replyShape };
+})();
+
+const __m7 = (() => {
 const { diff } = __m1;
 const { button, el, heading, row, stack, text } = __m3;
+const { lossyUtf8 } = __m5;
+const { utf8Bytes } = __m6;
 const { failed } = __m4;
 const LINES_PER_BLOCK = 512;
 const BYTES_PER_BLOCK = 98_304;
@@ -853,8 +1151,6 @@ const reading = (refusal         )          => "code" in refusal && refusal.code
 
 const wait = ()       => el({ kind: "loading", text: "Reading the changes..." });
 
-const utf8 = (value        )         => new TextEncoder().encode(value).length;
-
 const visible = (value        )         => value.replaceAll("\t", "    ").replace(HIDDEN, "�");
 
 const path = (value                           )         => {
@@ -865,7 +1161,7 @@ const path = (value                           )         => {
 function line(row        )           {
   const characters = [...visible(row.slice(2))];
   let clipped = row[1] === "!";
-  while (utf8(characters.join("")) > LINE_BYTES_MAX) {
+  while (utf8Bytes(characters.join("")) > LINE_BYTES_MAX) {
     characters.length = Math.floor(characters.length * 0.9);
     clipped = true;
   }
@@ -873,7 +1169,7 @@ function line(row        )           {
 }
 
 function blocks(name        , data            )         {
-  const lines = new TextDecoder().decode(data).split("\n").filter((row) => row !== "").map(line);
+  const lines = lossyUtf8(data).split("\n").filter((row) => row !== "").map(line);
   const built         = [];
   let held             = [];
   let bytes = 0;
@@ -883,7 +1179,7 @@ function blocks(name        , data            )         {
     bytes = 0;
   };
   for (const next of lines) {
-    const size = utf8(next.text);
+    const size = utf8Bytes(next.text);
     if (held.length === LINES_PER_BLOCK || bytes + size > BYTES_PER_BLOCK) close();
     held.push(next);
     bytes += size;
@@ -992,10 +1288,10 @@ async function review(host      , shown       )                   {
 return { unseen, reading, wait, unchanged, turn, review };
 })();
 
-const __m6 = (() => {
+const __m8 = (() => {
 const { changes } = __m1;
 const { actionable, clean, el, text } = __m3;
-const { reading } = __m5;
+const { reading } = __m7;
 const STATES                                                                               = {
   running: { word: "Agent is working", tone: "accent" },
   stopped: { word: "Ready to review", tone: "warning" },
@@ -1046,12 +1342,12 @@ async function changed(host      , agents                  , picked        )    
 return { chip, sets, forget, changed };
 })();
 
-const __m7 = (() => {
+const __m9 = (() => {
 const { changes } = __m1;
 const { actionable, button, clean, el, heading, row, stack, text } = __m3;
 const { failed } = __m4;
-const { reading, review, wait } = __m5;
-const { chip } = __m6;
+const { reading, review, wait } = __m7;
+const { chip } = __m8;
 const STATUS                                        = {
   added: "Added", deleted: "Deleted", modified: "Modified", renamed: "Renamed", copied: "Copied",
 };
@@ -1131,7 +1427,8 @@ async function detail(
 return { detail };
 })();
 
-const __m8 = (() => {
+const __m10 = (() => {
+const { utf8Bytes } = __m6;
 const { button, el, row, text } = __m3;
 const MESSAGE_BYTES_MAX = 4_096;
 const SUBJECT_BYTES_MAX = 72;
@@ -1165,8 +1462,6 @@ const none = (turn = 0)        => ({ id: "", open: false, turn, seed: "", typed:
 
 const fieldId = (draft       )         => `message.turn${draft.turn}`;
 
-const bytes = (value        )         => new TextEncoder().encode(value).length;
-
 function hiddenAt(points                   , at        )          {
   if (!within(points[at], HIDDEN)) return false;
   const point = code(points[at]);
@@ -1185,7 +1480,7 @@ function drawable(value        , tab        , mark                           )  
 
 function mayCommit(message        )          {
   const points = [...message];
-  return message.trim() !== "" && bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
+  return message.trim() !== "" && utf8Bytes(message) <= MESSAGE_BYTES_MAX && !message.startsWith("-")
     && !points.some((_, at) => hiddenAt(points, at));
 }
 
@@ -1193,7 +1488,7 @@ function proposed(task        )                                     {
   const [first = ""] = task.trim().split(/\r?\n/u);
   let kept = "";
   for (const point of first) {
-    if (bytes(kept + point) > SUBJECT_BYTES_MAX) break;
+    if (utf8Bytes(kept + point) > SUBJECT_BYTES_MAX) break;
     kept += point;
   }
   const shown = drawable(kept, " ", () => "�");
@@ -1204,7 +1499,7 @@ function held(typed        )         {
   let kept = "";
   let size = 0;
   for (const point of drawable(typed, "    ", (mark) => `[U+${code(mark).toString(16).toUpperCase()}]`)) {
-    size += bytes(point);
+    size += utf8Bytes(point);
     if (size > FIELD_BYTES_MAX) break;
     kept += point;
   }
@@ -1243,10 +1538,10 @@ const { accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, u
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
-const { detail } = __m7;
-const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m8;
-const { turn, unchanged, unseen, wait } = __m5;
-const { changed, forget, sets } = __m6;
+const { detail } = __m9;
+const { INVALID, MOVED, dialog, fieldId, mayCommit, none, opened } = __m10;
+const { turn, unchanged, unseen, wait } = __m7;
+const { changed, forget, sets } = __m8;
 
 const KINDS = ["agent_desk.AgentsChanged"];
 

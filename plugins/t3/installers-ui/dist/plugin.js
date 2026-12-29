@@ -503,6 +503,53 @@ return { encodeEnded, decodeEnded, SETTINGS, settings, SAVE_SETTINGS, saveSettin
 })();
 
 const __m4 = (() => {
+function lossyUtf8(bytes            )         {
+  const out           = [];
+  let at = 0;
+  while (at < bytes.length) {
+    const first = bytes[at];
+    if (first < 0x80) {
+      out.push(String.fromCharCode(first));
+      at += 1;
+      continue;
+    }
+    let need = 0;
+    let point = 0;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (first >= 0xc2 && first <= 0xdf) {
+      need = 1;
+      point = first & 0x1f;
+    } else if (first >= 0xe0 && first <= 0xef) {
+      need = 2;
+      point = first & 0x0f;
+      if (first === 0xe0) lower = 0xa0;
+      if (first === 0xed) upper = 0x9f;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+      need = 3;
+      point = first & 0x07;
+      if (first === 0xf0) lower = 0x90;
+      if (first === 0xf4) upper = 0x8f;
+    }
+    let next = at + 1;
+    let taken = 0;
+    while (taken < need && next < bytes.length && bytes[next] >= lower && bytes[next] <= upper) {
+      point = (point << 6) | (bytes[next] & 0x3f);
+      lower = 0x80;
+      upper = 0xbf;
+      next += 1;
+      taken += 1;
+    }
+    out.push(need > 0 && taken === need ? String.fromCodePoint(point) : "\ufffd");
+    at = next;
+  }
+  return out.join("");
+}
+return { lossyUtf8 };
+})();
+
+const __m5 = (() => {
+const { lossyUtf8 } = __m4;
 const { last } = __m3;
 const { clean, text } = __m0;
 const OUTPUT_SHOWN = 240;
@@ -552,7 +599,7 @@ function jobLines(found     )         {
   const ended = found.ended;
   if (ended === null) return [];
   if (ended.ok) return [text("The last install finished.", "success")];
-  const output = new TextDecoder().decode(ended.output).trim();
+  const output = lossyUtf8(ended.output).trim();
   return [
     text(codeWords(ended.code ?? "install_failed"), "danger"),
     ...(output === "" ? [] : [text(clean(output.slice(-OUTPUT_SHOWN)), "muted")]),
@@ -561,11 +608,11 @@ function jobLines(found     )         {
 return { codeWords, refusalWords, marker, job, jobLines };
 })();
 
-const __m5 = (() => {
+const __m6 = (() => {
 const { choosePath, find, list, versions } = __m2;
 const { install, installMany, queued, settings, update } = __m3;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { job, jobLines, marker, refusalWords } = __m4;
+const { job, jobLines, marker, refusalWords } = __m5;
 const chip = (value        , tone                                           )       =>
   el({ kind: "status_chip", text: value, tone });
 
@@ -666,7 +713,7 @@ async function harnessAct(host      , id        , inputs        )               
 return { harnessSection, harnessAct };
 })();
 
-const __m6 = (() => {
+const __m7 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "setup.status",
@@ -723,11 +770,11 @@ function decodeSetupEvent(kind        , body      )                    {
 return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { last, queued } = __m3;
-const { run, status } = __m6;
+const { run, status } = __m7;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { job, jobLines, refusalWords } = __m4;
+const { job, jobLines, refusalWords } = __m5;
 const NAMES                              = new Map([["uv", "uv"], ["node", "Node.js"], ["graphify", "graphify"], ["headroom", "headroom"], ["git", "git"]]);
 const STATUS_ONLY = "git";
 
@@ -871,7 +918,7 @@ async function installTool(host      , _id        )                  {
 return { toolName, recall, held, forgetInstalls, keepDrawing, installing, ask, follow, failedWords, stallLines, toolSection, installTool };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { saveSettings, settings } = __m3;
 const { el, heading, list, listRow, stack, text } = __m0;
 const UNSAVED = "Couldn't save the setting because CrazyAgent couldn't write its settings.";
@@ -913,9 +960,9 @@ return { updateSection, save };
 })();
 
 const { button, clean, heading, reply, row, stack, text } = __m0;
-const { harnessAct, harnessSection } = __m5;
-const { installTool, toolSection } = __m7;
-const { save, updateSection } = __m8;
+const { harnessAct, harnessSection } = __m6;
+const { installTool, toolSection } = __m8;
+const { save, updateSection } = __m9;
 
 const KINDS = [
   "harness.HarnessPathChosen",
