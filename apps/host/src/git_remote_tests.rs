@@ -11,7 +11,7 @@ use sdk::generated::git_remote::Provide as _;
 use sdk::generated::secrets::Secret;
 
 use super::clone::sweep;
-use super::{Cli, GitRemote, Limits, Setup, drain, host_git};
+use super::{Cli, GitRemote, Limits, Setup, drain, git_in};
 use crate::layout::{HostLayout, LayoutScope};
 use crate::sdk_install::Installs;
 
@@ -298,7 +298,11 @@ fn the_git_the_host_finds_starts() {
     layout.prepare().expect("prepared");
     let _scope = LayoutScope::enter(&layout);
 
-    let words = host_git().expect("this computer has a git");
+    let seed = crate::layout::host_finding_seed(&layout);
+    let places =
+        kernel_processes::finding::Places::from_environment(Some(layout.state_root()), seed);
+
+    let words = git_in(&places).expect("this computer has a git");
 
     let mut command = std::process::Command::new(&words[0]);
     command.args(&words[1..]).arg("--version").env_clear();

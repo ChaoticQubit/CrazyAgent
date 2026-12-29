@@ -6,7 +6,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use kernel_processes::finding::Places;
 use kernel_security::secrets::Secrets;
 use sdk::Refusal;
 use sdk::generated::git_remote::{self, Cloned};
@@ -89,9 +88,12 @@ impl Setup {
 /// can write.
 fn host_git() -> Option<Vec<OsString>> {
     let layout = crate::layout::installed_layout()?;
-    let seed = crate::layout::host_finding_seed(&layout);
-    let places = Places::from_environment(Some(layout.state_root()), seed);
-    crate::sdk_exec::resolve_program("git", &places)
+    git_in(&crate::search_places::places(&layout))
+}
+
+/// The words that start the git found in the places. Input: the places. Output: the words.
+fn git_in(places: &kernel_processes::finding::Places) -> Option<Vec<OsString>> {
+    crate::sdk_exec::resolve_program("git", places)
         .ok()
         .map(|found| found.argv())
 }
