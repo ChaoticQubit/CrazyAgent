@@ -32,6 +32,12 @@ impl Now {
         (!own).then_some(engine)
     }
 
+    /// Whether an engine gave an answer. One that holds its endpoint and says nothing names no
+    /// process.
+    fn answers(&self) -> bool {
+        self.engine.as_ref().is_some_and(|it| it.pid.is_some())
+    }
+
     /// The work that ends with the engine that runs, or none when nothing would be lost.
     fn work(&self) -> Option<String> {
         let nothing = Engine {
@@ -93,7 +99,7 @@ fn serves(service: &Service, control: &dyn Control) -> Result<bool, ServiceError
     let asked = Instant::now();
     for _ in 0..SERVES_MAX {
         let now = Now::read(service, control)?;
-        if now.status.running && now.engine.is_some() && now.others().is_none() {
+        if now.status.running && now.answers() && now.others().is_none() {
             return Ok(true);
         }
         if asked.elapsed() >= SERVES_WAIT {
@@ -225,7 +231,7 @@ fn install(
 ) -> Result<String, ServiceError> {
     let now = Now::read(service, control)?;
     let (name, program) = (&service.name, service.executable.display());
-    if now.status.running && now.engine.is_some() && now.others().is_none() && service.current() {
+    if now.status.running && now.answers() && now.others().is_none() && service.current() {
         return Ok(format!(
             "{name} is already installed and running; it runs {program}."
         ));

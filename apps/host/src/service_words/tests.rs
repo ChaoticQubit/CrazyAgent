@@ -2,7 +2,8 @@ use super::control::{answering, end_process};
 #[cfg(unix)]
 use super::refuse_other_link;
 use super::{Control, Engine, act, program_for};
-use crate::sdk_service::{HOOKS, Manager, host_service};
+use crate::layout::HostLayout;
+use crate::sdk_service::{HOOKS, Manager, OsManager, host_service};
 use kernel_common::Platform;
 use kernel_processes::service::{Service, ServiceError, Status, write_definition};
 use sha2::{Digest, Sha256};
@@ -336,6 +337,36 @@ fn a_program_the_manager_started_that_serves_nothing_is_not_said_to_run() {
         let again = act("start", false, &service, &played).unwrap_err();
         says(&again, &["doesn't answer yet"]);
     }
+}
+
+/// An engine that holds its endpoint open and says nothing is there, and does not serve.
+#[test]
+fn an_engine_that_gives_no_answer_is_not_said_to_run() {
+    let (_folder, service) = service();
+    installed(&service);
+    let played = Played::serving(0);
+    *played.engine.borrow_mut() = Some(Engine::default());
+    for word in ["start", "install"] {
+        let said = act(word, true, &service, &played).unwrap_err();
+        says(&said, &["doesn't answer yet"]);
+    }
+}
+
+/// The words look for the lock where a real host of the same environment takes it.
+#[test]
+fn the_real_manager_sees_the_lock_of_the_host_of_this_environment() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let var =
+        |name: &str| matches!(name, "HOME" | "LOCALAPPDATA").then(|| base.clone().into_os_string());
+    let root = kernel_processes::host_root::host_data_root_from(var).unwrap();
+    let service = host_service(base.join("crazyagent-host"), &root).unwrap();
+    let layout = HostLayout::from_env(var).unwrap();
+    assert!(!OsManager.held(&service));
+    let held = layout.lock_instance().unwrap();
+    assert!(OsManager.held(&service));
+    drop(held);
+    assert!(!OsManager.held(&service));
 }
 
 #[test]
