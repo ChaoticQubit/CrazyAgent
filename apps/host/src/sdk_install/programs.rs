@@ -45,17 +45,37 @@ fn probed(program: &Path, seed: FindingSeed) -> Option<String> {
     finding::probe::version(program, || seed)
 }
 
+/// Where the app keeps its own copy of a tool it only ever runs itself. The installs start no
+/// other uv or Node, so a copy the owner installed is never listed as the one they need.
+/// Inputs: the layout and the program. Output: the folders, or none for a program that is
+/// looked for on the whole computer.
+fn own_folders(layout: &HostLayout, program: &str) -> Option<Vec<PathBuf>> {
+    let linked = installers::TOOL_PINS.iter().any(|pin| pin.id == program);
+    if !linked && !matches!(program, "uv" | "node") {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        let setup = layout.setup();
+        Some(vec![match program {
+            "uv" => setup.uv,
+            "node" => setup.node.join("bin"),
+            _ => setup.setup.join(super::uv_tool::PROGRAMS_FOLDER),
+        }])
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = layout;
+        linked.then(Vec::new)
+    }
+}
+
 impl Programs {
-    /// The search for one program. A tool the app installs with uv is looked for only
-    /// where the app links it, so a copy the owner installed is never listed or run.
+    /// The search for one program, only in [`own_folders`] for a tool that has them.
     fn of(layout: &HostLayout, program: &str) -> Self {
         let seed = layout::host_finding_seed(layout);
         let places = crate::search_places::places(layout);
-        if installers::TOOL_PINS.iter().any(|pin| pin.id == program) {
-            #[cfg(unix)]
-            let own = vec![layout.setup().setup.join(super::uv_tool::PROGRAMS_FOLDER)];
-            #[cfg(not(unix))]
-            let own = Vec::new();
+        if let Some(own) = own_folders(layout, program) {
             return Self::over(places, seed, own, probed);
         }
         #[cfg(unix)]

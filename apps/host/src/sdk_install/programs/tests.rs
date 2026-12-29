@@ -152,6 +152,20 @@ fn a_uv_tool_is_looked_for_only_where_the_app_links_it() {
     assert_eq!((pin.version.as_str(), pin.sha256.as_str()), ("0.9.9", ""));
 }
 
+/// The installs run the app's own uv and Node and no other, so another copy on this computer
+/// does not count as the one they need.
+#[test]
+fn uv_and_node_are_looked_for_only_where_the_app_keeps_its_own() {
+    let case = Case::new();
+    let setup = case.layout.setup();
+    let own = |program: &str| own_folders(&case.layout, program);
+    assert_eq!(own("uv"), Some(vec![setup.uv.clone()]));
+    assert_eq!(own("node"), Some(vec![setup.node.join("bin")]));
+    for program in ["git", "claude", "codex"] {
+        assert_eq!(own(program), None, "{program}");
+    }
+}
+
 /// Through the bundled grant table the harnesses plugin lists what this search finds in a
 /// temp folder, and holds `programs.find` to do it.
 #[test]

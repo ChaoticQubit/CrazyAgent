@@ -845,7 +845,7 @@ function removal(id        , found     )         {
   ];
 }
 
-async function card(host      , one      , waiting                          , removes         )                 {
+async function card(host      , one      , waiting                          , each         )                 {
   const present = one.path !== null;
   const found = one.id === STATUS_ONLY ? null : follow(one.id, await job(host, one.id, waiting ?? []), present);
   const busy = !present && found !== null && found.state !== "idle";
@@ -862,21 +862,22 @@ async function card(host      , one      , waiting                          , re
         { key: "Found at", value: clean(one.path ?? ""), tone: "normal" },
       ] })]
       : []),
-    ...(present && removes && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
+    ...(present && each && found !== null && REMOVABLE.has(one.id) ? removal(one.id, found) : []),
     ...(!present && one.id === STATUS_ONLY ? [text("Install git yourself.", "muted")] : []),
     ...(busy ? jobLines(found) : []),
     ...(failed ? [text(failedWords(toolName(one.id), found?.ended?.code ?? null), "danger")] : []),
+    ...(missing && each && waiting !== null && !busy ? [row(button("Install", `tool:${one.id}`))] : []),
   );
   return { tree, busy: busy ? toolName(one.id) : null, missing, failed };
 }
 
-async function toolSection(host      , onward = "", removes = false)                {
+async function toolSection(host      , onward = "", each = false)                {
   const read = await status(host);
   if (!read.ok) return stack(heading("Tools"), text("Couldn't check tools.", "danger"));
   const waiting = await queued(host);
   const cards          = [];
   for (const one of read.value.filter((tool) => actionable(tool.id))) {
-    cards.push(await card(host, one, waiting.ok ? waiting.value : null, removes));
+    cards.push(await card(host, one, waiting.ok ? waiting.value : null, each));
   }
   const busy = cards.flatMap((one) => (one.busy === null ? [] : [one.busy]));
   if (busy.length > 0) keepDrawing();
@@ -888,17 +889,17 @@ async function toolSection(host      , onward = "", removes = false)            
   );
 }
 
-async function installTool(host      , _id        )                  {
+async function installTool(host      , id        )                  {
   const read = await status(host);
   if (!read.ok) return "Couldn't check tools.";
   const ids = read.value
-    .filter((one) => one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
+    .filter((one) => (id === "all" || one.id === id) && one.installable && one.path === null && one.id !== STATUS_ONLY && actionable(one.id))
     .map((one) => one.id);
   const accepted = await ask(host, ids);
   let note = "";
-  for (const id of ids) {
-    const done = await run(host, id);
-    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(id);
+  for (const each of ids) {
+    const done = await run(host, each);
+    if (done.ok || ("code" in done.refusal && done.refusal.code === ALREADY_UNDER_WAY)) accepted(each);
     else note ||= refusalWords(done.refusal);
   }
   return note;

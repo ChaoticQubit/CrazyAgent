@@ -213,3 +213,15 @@ test("a tool the app installed can be removed, and says while it waits, runs and
   assert.ok(!texts(gone).some((line) => /remov/iu.test(line)), texts(gone).join("\n"));
   assert.ok(actions(gone).includes("tool:all"));
 });
+
+test("one missing tool can be installed without the others", async () => {
+  const tools = [tool("uv", "/s/uv"), tool("graphify"), tool("context-mode"), tool("git", null, false)];
+  const { draw, plugin } = await open(undefined, { "setup.status": ok(tools) });
+  const ids = actions(await draw()).filter((id) => id.startsWith("tool:"));
+  assert.deepEqual(ids, ["tool:all", "tool:graphify", "tool:context-mode"]);
+  await plugin.act("tool:graphify");
+  await plugin.act("tool:git");
+  await plugin.act("tool:uv");
+  assert.deepEqual(plugin.calls.filter(([name]) => name === "setup.run").map(([, input]) => input.id), ["graphify"]);
+  assert.ok(!actions(await draw()).includes("tool:graphify"));
+});
