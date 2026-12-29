@@ -262,9 +262,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         #[cfg(unix)]
         let working =
             agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
-        if let Err(error) = github_worker::start(layout.state_root(), &running, security) {
-            eprintln!("host_github_worker_unavailable {}", error.0);
-        }
+        github_worker::start(layout.state_root(), &running, security);
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");

@@ -93,13 +93,19 @@ impl secrets::Provide for Asking<'_, '_> {
 /// exists before the secret does.
 pub(super) const STORED_AFTER_COMMIT: [&str; 1] = ["github.save_token"];
 
+/// The refusal of a paste while the one a stopped host left behind is not yet settled.
+const PASTES_HELD: &str = "github_sign_in_busy";
+
 /// The addresses a pasted GitHub token may be sent to.
 const GITHUB_ADDRESSES: [&str; 2] = ["https://api.github.com", "https://github.com"];
 
 impl Dispatch {
     /// Runs a call of [`STORED_AFTER_COMMIT`]: its write, then the store of the paste with no
     /// lock held, then the report of how the store ended. A paste the store refuses cancels
-    /// what the write queued; one kept after the owner cancelled is queued for deletion. Inputs: as [`Self::call`]. Output: the reply.
+    /// what the write queued; one kept after the owner cancelled is queued for deletion. The
+    /// report is retried until it commits or the host stops, and the call is refused
+    /// `github_sign_in_busy` while the report a stopped host left is still to be made. Inputs:
+    /// as [`Self::call`]. Output: the reply.
     pub(super) fn stored_after_commit(
         &self,
         plugin: &'static str,
@@ -109,6 +115,12 @@ impl Dispatch {
         turn: &Turn,
     ) -> Vec<u8> {
         let entry = turn.take_paste();
+        if self.serving.pastes_held() {
+            let busy = Refusal::Rejected {
+                code: PASTES_HELD.to_owned(),
+            };
+            return super::reply(Err(busy), true);
+        }
         turn.later.set(Some(entry.is_some()));
         let secrets = self.secrets(entry);
         let (reply, committed) = self.write(plugin, capability, input, confirmed, turn);
@@ -116,9 +128,7 @@ impl Dispatch {
             return reply;
         };
         let stored = secrets::Provide::put_from_owner(&secrets, caller, name);
-        if let Err(error) = github_worker::settle_paste(&self.parts(), stored.is_ok()) {
-            eprintln!("host_github_paste_unsettled {}", error.0);
-        }
+        github_worker::settle_paste_until_stopped(&self.parts(), stored.is_ok());
         match stored {
             Ok(_) => reply,
             Err(refusal) => super::reply(Err(refusal), true),
