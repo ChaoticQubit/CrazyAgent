@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, keepOffGitHub, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, keepOffGitHub, passProfile, settled, start, until } from "./harness.mjs";
 
 /** Shows in the real app that the chosen terminal size, colours, typing place and window theme
  * reach an open shell and survive a restart:
@@ -74,6 +74,7 @@ try {
   await app.size(1100, 760);
   const system = await darkWindow();
   await go("#/home");
+  await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");

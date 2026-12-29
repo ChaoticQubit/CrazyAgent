@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { dispose, home, keepOffGitHub, run, settled, start, until } from "./harness.mjs";
+import { dispose, home, keepOffGitHub, passProfile, run, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, addCodexAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, REFUSAL, standIn, watch } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -91,6 +91,7 @@ try {
     await settled(app);
   };
   await go("#/home");
+  await passProfile(app);
   await press("Choose folder", ".frame-main", "Set up tools");
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");

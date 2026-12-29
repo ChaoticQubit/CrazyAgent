@@ -131,6 +131,16 @@ const openFiles = (pid) => {
 
 const frontPid = () => Number(/"pid"=(\d+)/u.exec(run("lsappinfo", ["info", "-only", "pid", run("lsappinfo", ["front"]).trim()]))?.[1] ?? 0);
 
+/** Passes the first run's profile step with a typed name. Input: the app, standing on Home. */
+export async function passProfile(app) {
+  await app.shows("Tell CrazyAgent about you");
+  await settled(app);
+  await app.page(`document.querySelector(".frame-main input").focus(); return null`);
+  await app.send("key", "Ada");
+  await app.tap("Save and continue", ".frame-main");
+  await app.shows("Choose your projects folder");
+}
+
 /** Leaves publishing off on the New project form, pressing its switch only when it is on, and
  * gives the name the keys again. Input: the running app, its form open. Output: nothing. */
 export async function keepOffGitHub(app) {
