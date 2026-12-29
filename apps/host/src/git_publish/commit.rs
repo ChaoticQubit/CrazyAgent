@@ -8,7 +8,7 @@ use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use sdk::generated::git_publish::{Committed, Local, Scan};
+use sdk::generated::git_publish::{Approved, Committed, Local, Scan};
 
 use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
@@ -17,7 +17,7 @@ use super::ignores;
 use super::kept;
 use super::scan::{self, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
 use super::secrets;
-use super::seen;
+use super::seen::{self, Seen};
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
 use super::{FAILED, GitPublish};
 
@@ -26,7 +26,9 @@ pub(super) const NESTED: &str = "github_publish_nested_repository";
 const FILE_INVALID: &str = "github_publish_file_invalid";
 const IDENTITY_INVALID: &str = "github_publish_identity_invalid";
 const LOCKED: &str = "github_publish_index_locked";
-const MOVED: &str = "github_publish_head_moved";
+pub(super) const MOVED: &str = "github_publish_head_moved";
+/// The commit holds a file the owner was not shown.
+const NOT_SEEN: &str = "github_publish_files_not_seen";
 const SECRET: &str = "github_publish_secret_found";
 const OLDER: &str = "github_publish_older_private_files";
 const STOPPED: &str = "github_publish_stopped";
@@ -198,7 +200,7 @@ fn unreadable(errors: &[u8]) -> bool {
         .any(|words| text.contains(words))
 }
 
-/// Adds the whole folder as the ignore rules leave it. A repository
+/// Adds the whole folder as the ignore rules leave it and notes what was added. A repository
 /// inside the project is a refusal.
 fn add_whole(
     work: &Work<'_>,
@@ -207,6 +209,7 @@ fn add_whole(
     choice: &Choice<'_>,
     folders: &mut Folders<'_>,
     stream: &mut Stream,
+    seen: &mut Seen,
 ) -> Result<(), &'static str> {
     let listing = listed(work, project, Some(repository))?;
     work.publish.reached("listed");
@@ -214,7 +217,8 @@ fn add_whole(
         if let Some(code) = work.give_up() {
             return Err(code);
         }
-        stream.add(folders, path)?.ok_or(CHANGED)?;
+        let mark = stream.add(folders, path)?.ok_or(CHANGED)?;
+        seen.files.insert(path.to_vec(), mark);
     }
     Ok(())
 }
@@ -231,6 +235,8 @@ struct Built {
     commit: String,
     scan: Scan,
     workflows: bool,
+    /// What the files were as they were taken.
+    seen: Seen,
 }
 
 fn known(written: &[String]) -> Result<Vec<&str>, &'static str> {
@@ -265,16 +271,23 @@ fn build(
     let to = File::create_new(work.path(STREAM)).map_err(|_| FAILED)?;
     let mut stream = Stream::new(to, MADE, author, MESSAGE, base)?;
     let mut folders = Folders::new(project.top.as_fd());
+    let mut seen = Seen::of(Some(repository));
     if history {
         for path in &choice.written {
             files::plain(project.top.as_fd(), path).map_err(|_| FILE_INVALID)?;
         }
         work.publish.reached("listed");
         for path in &choice.written {
-            stream.add(&mut folders, path.as_bytes())?;
+            if let Some(mark) = stream.add(&mut folders, path.as_bytes())? {
+                seen.files.insert(path.as_bytes().to_vec(), mark);
+            }
         }
+        seen::mark_written(&mut folders, &mut seen, &choice.written);
     } else {
-        add_whole(work, project, repository, choice, &mut folders, &mut stream)?;
+        let (folders, stream) = (&mut folders, &mut stream);
+        add_whole(
+            work, project, repository, choice, folders, stream, &mut seen,
+        )?;
     }
     stream.end()?;
     let making = ["fast-import", "--quiet", "--done", "--date-format=now"];
@@ -307,6 +320,7 @@ fn build(
         commit,
         scan,
         workflows,
+        seen,
     })
 }
 
@@ -539,13 +553,6 @@ fn hand_over(work: &Work<'_>, repository: &Repository, commit: &str) -> Result<(
     files::keep_pack(repository.git.as_fd(), &name, &mut pack, &mut index)
 }
 
-/// What the owner approved: the commit the branch was at and how many files of the app's own
-/// folder its history was shown to hold.
-pub(super) struct Approved<'c> {
-    pub head: Option<&'c str>,
-    pub older: u32,
-}
-
 /// Commits what a publish pushes, once its scan finds nothing: the objects that were scanned
 /// are kept for the push and go into the project, the branch moves only from the HEAD it was built on, and the owner's
 /// index, held from before it is read, is put to match. Inputs: the provider, the project,
@@ -557,7 +564,7 @@ pub(super) fn commit(
     project: &str,
     written: &[String],
     docs: bool,
-    approved: &Approved<'_>,
+    approved: &Approved,
     (login, id): (&str, u64),
 ) -> Result<Committed, &'static str> {
     let choice = Choice {
@@ -576,7 +583,7 @@ pub(super) fn commit(
     let project = Project::open(publish, project)?;
     let _running = publish.installs.begin().ok_or(STOPPED)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
-    if repository.head.as_deref() != approved.head {
+    if repository.head != approved.head {
         return Err(MOVED);
     }
     let git = repository.git.as_fd();
@@ -594,8 +601,11 @@ pub(super) fn commit(
         return Err(SECRET);
     }
     assert!(!built.scan.more);
-    if built.scan.older_count != approved.older {
+    if built.scan.older_count != approved.older_count {
         return Err(OLDER);
+    }
+    if approved.digest.as_deref().ok_or(NOT_SEEN)? != built.seen.digest() {
+        return Err(MOVED);
     }
     kept::keep(&work, &built.commit)?;
     let commit = &built.commit;

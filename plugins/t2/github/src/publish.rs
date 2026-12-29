@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Committed, Local, Scan};
+use sdk::generated::git_publish::{Approved, Committed, Local, Prepared, Scan};
 use sdk::generated::github::{Ended, Finding, Plan, Publish, Step, Work};
 use sdk::json::{self, Json};
 use sdk::secrets::Secret;
@@ -39,28 +39,32 @@ const STOPPED: &str = "github_publish_stopped";
 const SECRET_FOUND: &str = "github_publish_secret_found";
 const HEAD_MOVED: &str = "github_publish_head_moved";
 const OLDER_FILES: &str = "github_publish_older_private_files";
+const NOT_SEEN: &str = "github_publish_files_not_seen";
 const NOT_KEPT: &str = "github_push_commit_not_kept";
 
 /// The kernel calls publishing adds to the sign-in's.
 pub(crate) trait Publisher: Kernel {
     fn inspect(&mut self, project: &str, docs: bool) -> Result<Local, Refusal>;
     fn scan(&mut self, project: &str, written: &[String], docs: bool) -> Result<Scan, Refusal>;
-    /// Writes the approved lines and the chosen files. Output: the paths written.
+    /// Writes the approved lines and the chosen files, unless the project changed since the
+    /// look whose digest is `seen`. Output: the paths written and the digest of what a commit
+    /// would now take.
     fn prepare(
         &mut self,
         project: &str,
         lines: &str,
         docs: bool,
         files: Files,
-    ) -> Result<Vec<String>, Refusal>;
+        seen: Option<String>,
+    ) -> Result<Prepared, Refusal>;
     /// Commits what was approved. Inputs: the project, the paths written, whether the docs go,
-    /// the commit and the number of older files approved, and the account.
+    /// what the owner approved and the account.
     fn commit(
         &mut self,
         project: &str,
         written: &[String],
         docs: bool,
-        approved: (Option<String>, u32),
+        approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal>;
     fn push(
@@ -102,13 +106,15 @@ impl Publisher for Live<'_> {
         lines: &str,
         docs: bool,
         files: Files,
-    ) -> Result<Vec<String>, Refusal> {
+        seen: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         self.0.git_publish_prepare(
             project.into(),
             lines.into(),
             docs,
             files.dependabot,
             files.security,
+            seen,
         )
     }
 
@@ -117,15 +123,14 @@ impl Publisher for Live<'_> {
         project: &str,
         written: &[String],
         docs: bool,
-        (head, older): (Option<String>, u32),
+        approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal> {
         self.0.git_publish_commit(
             project.into(),
             written.to_vec(),
             docs,
-            head,
-            older,
+            approved,
             account.login.clone(),
             account.user_id,
         )
@@ -200,7 +205,9 @@ struct Row {
     file_count: Option<u32>,
     older_count: u32,
     more: bool,
-    written: Vec<String>,
+    /// The digest of what the latest look saw, or of what that became once the approved files
+    /// were written. Empty while some of it could not be read.
+    digest: String,
     /// The rules on for a new repository when the publish started.
     rules: Chosen,
     commit: String,
@@ -281,7 +288,7 @@ impl Row {
                 file_count: count(&value),
                 older_count: small(&value, "older_count"),
                 more: flag(&value, "more"),
-                written: texts(&value, "written"),
+                digest: text_of(&value, "digest"),
                 rules: rules::chosen(&texts(&value, "rules")),
                 commit: text_of(&value, "commit"),
                 workflows: flag(&value, "workflows"),
@@ -320,10 +327,7 @@ impl Row {
             ),
             ("older_count", number(self.older_count.into())),
             ("more", Json::bool(self.more)),
-            (
-                "written",
-                Json::list(self.written.iter().map(|path| Json::text(path))),
-            ),
+            ("digest", Json::text(&self.digest)),
             ("rules", rules::words(&self.rules)),
             ("commit", Json::text(&self.commit)),
             ("workflows", Json::bool(self.workflows)),
@@ -355,7 +359,7 @@ impl Row {
             file_count: None,
             older_count: 0,
             more: false,
-            written: Vec::new(),
+            digest: String::new(),
             rules: Chosen::new(),
             commit: String::new(),
             workflows: false,
@@ -398,6 +402,7 @@ impl Row {
     fn look_again(&mut self) {
         self.step = Step::Lines;
         self.ready = false;
+        self.digest.clear();
         self.commit.clear();
     }
 }
@@ -529,9 +534,8 @@ pub(crate) fn start(kernel: &mut dyn Kernel, project: &str, plan: Plan) -> Resul
     }
     kernel.remove(&lines_key(project))?;
     kernel.remove(&paths_key(project))?;
-    let attempt = last.as_ref().map_or(0, |last| last.attempt);
+    let attempt = last.map_or(0, |last| last.attempt);
     let row = Row {
-        written: last.map(|last| last.written).unwrap_or_default(),
         rules: defaults::wanted(kernel)?,
         ..Row::new(attempt, plan, (&account.login, account.user_id))
     };
@@ -748,7 +752,6 @@ pub(crate) fn discard(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refu
     kernel.remove(&paths_key(project))?;
     Row {
         step: Step::NotStarted,
-        written: row.written,
         stopped: stopped.into(),
         left,
         ..Row::new(row.attempt, row.plan, ("", 0))
@@ -892,6 +895,7 @@ fn looked(
     row.head = text_of(output, "head");
     row.branch = text_of(output, "branch");
     row.history = flag(output, "history");
+    row.digest = text_of(output, "digest");
     row.sends = text_of(output, "sends");
     row.file_count = count(output);
     row.older_count = small(output, "older_count");
@@ -910,13 +914,11 @@ fn looked(
     Ok(false)
 }
 
-/// Records the check and the commit. A project that changed since the owner approved is looked
-/// at again for a new approval.
+/// Records the check and the commit. A project that changed since the owner approved, or one
+/// with files the owner was not shown, is looked at again for a new approval.
 fn checked(row: &mut Row, output: &Json, code: &str) -> bool {
-    for path in texts(output, "written") {
-        if !row.written.contains(&path) {
-            row.written.push(path);
-        }
+    if output.field("digest").is_some() {
+        row.digest = text_of(output, "digest");
     }
     row.stopped = code.into();
     match code {
@@ -934,7 +936,7 @@ fn checked(row: &mut Row, output: &Json, code: &str) -> bool {
             row.step = Step::Blocked;
             false
         }
-        HEAD_MOVED | OLDER_FILES => {
+        HEAD_MOVED | OLDER_FILES | NOT_SEEN => {
             row.look_again();
             true
         }

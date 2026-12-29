@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{self, Committed, Local, Scan};
+use sdk::generated::git_publish::{self, Approved, Committed, Local, Prepared, Scan};
 
 use kernel_processes::finding::Places;
 
@@ -159,19 +159,14 @@ impl git_publish::Provide for GitPublish<'_> {
         docs: bool,
         dependabot: bool,
         security: bool,
-    ) -> Result<Vec<String>, Refusal> {
+        approved: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         let choices = files::Choices {
             docs,
             dependabot,
             security,
         };
-        commit::Project::open(self, &project)
-            .and_then(|project| {
-                let ignored = files::gitignore(project.top())?;
-                files::prepare(project.top(), &ignored, &lines, &choices)
-            })
-            .map(|written| written.into_iter().map(|(path, _)| path.into()).collect())
-            .map_err(refused)
+        seen::prepare(self, &project, &lines, &choices, approved.as_deref()).map_err(refused)
     }
 
     fn commit(
@@ -180,15 +175,10 @@ impl git_publish::Provide for GitPublish<'_> {
         project: String,
         written: Vec<String>,
         docs: bool,
-        head: Option<String>,
-        older_count: u32,
+        approved: Approved,
         login: String,
         user_id: u64,
     ) -> Result<Committed, Refusal> {
-        let approved = commit::Approved {
-            head: head.as_deref(),
-            older: older_count,
-        };
         commit::commit(self, &project, &written, docs, &approved, (&login, user_id))
             .map_err(refused)
     }
@@ -224,7 +214,8 @@ impl git_publish::Provide for GitPublish<'_> {
         _: bool,
         _: bool,
         _: bool,
-    ) -> Result<Vec<String>, Refusal> {
+        _: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 
@@ -234,8 +225,7 @@ impl git_publish::Provide for GitPublish<'_> {
         _: String,
         _: Vec<String>,
         _: bool,
-        _: Option<String>,
-        _: u32,
+        _: Approved,
         _: String,
         _: u64,
     ) -> Result<Committed, Refusal> {

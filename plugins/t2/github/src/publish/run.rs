@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
+use sdk::generated::git_publish::Approved;
 use sdk::generated::github::{Ended, Step, Work};
 use sdk::json::Json;
 
@@ -116,9 +117,10 @@ fn look(kernel: &mut dyn Publisher, project: &str, row: &Row) -> Learned {
         ),
         (false, false) => format!(
             "Every file the ignore lines do not leave out, as one commit on the branch {branch} \
-             of a new git repository"
+             of a new git repository: {files} before the lines below"
         ),
     };
+    let digest = local.digest.unwrap_or_default();
     let sends = format!(
         "{sends}. Then {} of the {} standard rules are turned on for the repository, \
          where GitHub allows them",
@@ -142,6 +144,7 @@ fn look(kernel: &mut dyn Publisher, project: &str, row: &Row) -> Learned {
         ("head", Json::text(&head)),
         ("branch", Json::text(&branch)),
         ("history", Json::bool(local.history)),
+        ("digest", Json::text(&digest)),
         ("sends", Json::text(&sends)),
         (
             "file_count",
@@ -174,17 +177,23 @@ fn check(kernel: &mut dyn Publisher, project: &str, row: &Row, account: &Account
         dependabot: row.rules.contains(&Rule::DependabotVersionUpdates),
         security: row.rules.contains(&Rule::SecurityPolicy),
     };
-    let mut written = kernel
-        .prepare(project, &lines, docs, files)
+    let prepared = kernel
+        .prepare(
+            project,
+            &lines,
+            docs,
+            files,
+            repos::some(row.digest.clone()),
+        )
         .map_err(|refusal| stopped(code_of(refusal)))?;
-    for path in &row.written {
-        if !written.contains(path) {
-            written.push(path.clone());
-        }
-    }
-    let kept = ("written", paths(&written));
-    let approved = (repos::some(row.head.clone()), row.older_count);
-    let committed = kernel.commit(project, &written, docs, approved, account);
+    let digest = prepared.digest.as_deref().unwrap_or_default();
+    let kept = ("digest", Json::text(digest));
+    let approved = Approved {
+        head: repos::some(row.head.clone()),
+        older_count: row.older_count,
+        digest: prepared.digest.clone(),
+    };
+    let committed = kernel.commit(project, &prepared.written, docs, approved, account);
     match committed.map_err(code_of) {
         Ok(done) => Ok(Json::object([
             kept,
@@ -194,7 +203,7 @@ fn check(kernel: &mut dyn Publisher, project: &str, row: &Row, account: &Account
         ])),
         Err(code) if code == SECRET_FOUND => {
             let scan = kernel
-                .scan(project, &written, docs)
+                .scan(project, &prepared.written, docs)
                 .map_err(|refusal| stopped(code_of(refusal)))?;
             let blocked = Json::object([
                 kept,

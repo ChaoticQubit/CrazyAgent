@@ -4383,14 +4383,17 @@ impl sdk::Host for Bound<'_, '_> {
         docs: bool,
         dependabot: bool,
         security: bool,
-    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        approved: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::git_publish::Prepared, Refusal> {
         self.caller.call(
             &git_publish::PREPARE,
-            (project, lines, docs, dependabot, security),
-            |(project, lines, docs, dependabot, security)| {
-                git_publish::check_prepare_input(project, lines, docs, dependabot, security)
+            (project, lines, docs, dependabot, security, approved),
+            |(project, lines, docs, dependabot, security, approved)| {
+                git_publish::check_prepare_input(
+                    project, lines, docs, dependabot, security, approved,
+                )
             },
-            |(project, lines, docs, dependabot, security)| {
+            |(project, lines, docs, dependabot, security, approved)| {
                 self.providers.git_publish.prepare(
                     self.caller.plugin(),
                     project,
@@ -4398,9 +4401,10 @@ impl sdk::Host for Bound<'_, '_> {
                     docs,
                     dependabot,
                     security,
+                    approved,
                 )
             },
-            |output| git_publish::check_prepare_output(output),
+            git_publish::check_prepare_output,
         )
     }
 
@@ -4411,33 +4415,23 @@ impl sdk::Host for Bound<'_, '_> {
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
         docs: bool,
-        head: core::option::Option<alloc::string::String>,
-        older_count: u32,
+        approved: sdk::generated::git_publish::Approved,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {
         self.caller.call(
             &git_publish::COMMIT,
-            (project, written, docs, head, older_count, login, user_id),
-            |(project, written, docs, head, older_count, login, user_id)| {
-                git_publish::check_commit_input(
-                    project,
-                    written,
-                    docs,
-                    head,
-                    older_count,
-                    login,
-                    user_id,
-                )
+            (project, written, docs, approved, login, user_id),
+            |(project, written, docs, approved, login, user_id)| {
+                git_publish::check_commit_input(project, written, docs, approved, login, user_id)
             },
-            |(project, written, docs, head, older_count, login, user_id)| {
+            |(project, written, docs, approved, login, user_id)| {
                 self.providers.git_publish.commit(
                     self.caller.plugin(),
                     project,
                     written,
                     docs,
-                    head,
-                    older_count,
+                    approved,
                     login,
                     user_id,
                 )

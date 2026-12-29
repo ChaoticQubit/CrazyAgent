@@ -633,7 +633,8 @@ pub trait Host {
         docs: bool,
         dependabot: bool,
         security: bool,
-    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal>;
+        approved: core::option::Option<alloc::string::String>,
+    ) -> Result<git_publish::Prepared, Refusal>;
 
     /// Calls git_publish.commit (git_publish.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn git_publish_commit(
@@ -641,8 +642,7 @@ pub trait Host {
         project: alloc::string::String,
         written: alloc::vec::Vec<alloc::string::String>,
         docs: bool,
-        head: core::option::Option<alloc::string::String>,
-        older_count: u32,
+        approved: git_publish::Approved,
         login: alloc::string::String,
         user_id: u64,
     ) -> Result<git_publish::Committed, Refusal>;

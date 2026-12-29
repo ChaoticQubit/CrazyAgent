@@ -954,6 +954,17 @@ interface git-publish-types {
     older-count: u32,
   }
 
+  record approved {
+    head: option<string>,
+    older-count: u32,
+    digest: option<string>,
+  }
+
+  record prepared {
+    written: list<string>,
+    digest: option<string>,
+  }
+
   record committed {
     branch: string,
     commit: string,
@@ -963,7 +974,7 @@ interface git-publish-types {
 
 interface git-publish {
   use sdk-types.{refusal};
-  use git-publish-types.{committed, local, scan as git-publish-scan};
+  use git-publish-types.{approved, committed, local, prepared, scan as git-publish-scan};
 
   inspect: func(project: string, docs: bool) -> result<local, refusal>;
 
@@ -979,14 +990,14 @@ interface git-publish {
     docs: bool,
     dependabot: bool,
     security: bool,
-  ) -> result<list<string>, refusal>;
+    approved: option<string>,
+  ) -> result<prepared, refusal>;
 
   commit: func(
     project: string,
     written: list<string>,
     docs: bool,
-    head: option<string>,
-    older-count: u32,
+    approved: approved,
     login: string,
     user-id: u64,
   ) -> result<committed, refusal>;

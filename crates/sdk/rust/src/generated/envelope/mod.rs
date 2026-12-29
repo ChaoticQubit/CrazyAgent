@@ -770,18 +770,18 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             )
         }
         "git_publish.prepare" => {
-            let (p0, p1, p2, p3, p4) =
+            let (p0, p1, p2, p3, p4, p5) =
                 crate::wire::call_input::<git_publish::PrepareInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_publish_prepare(p0, p1, p2, p3, p4)
+                host.git_publish_prepare(p0, p1, p2, p3, p4, p5)
                     .map(git_publish::PrepareOutput::from),
             )
         }
         "git_publish.commit" => {
-            let (p0, p1, p2, p3, p4, p5, p6) =
+            let (p0, p1, p2, p3, p4, p5) =
                 crate::wire::call_input::<git_publish::CommitInput>(input)?.into_parts();
             crate::wire::call_output(
-                host.git_publish_commit(p0, p1, p2, p3, p4, p5, p6)
+                host.git_publish_commit(p0, p1, p2, p3, p4, p5)
                     .map(git_publish::CommitOutput::from),
             )
         }

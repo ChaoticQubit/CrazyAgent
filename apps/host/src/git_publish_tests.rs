@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Committed, Local, Provide as _, Scan};
+use sdk::generated::git_publish::{Approved, Committed, Local, Prepared, Provide as _, Scan};
 
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::Places;
@@ -171,13 +171,17 @@ impl Case {
         publish: &GitPublish<'_>,
         written: &[&str],
     ) -> Result<Committed, Refusal> {
+        let looked = publish.inspect(CALLER, PROJECT.into(), false);
         publish.commit(
             CALLER,
             PROJECT.into(),
             owned(written),
             false,
-            self.head(),
-            0,
+            Approved {
+                head: self.head(),
+                older_count: 0,
+                digest: looked.ok().and_then(|local| local.digest),
+            },
             "octo".into(),
             7,
         )
@@ -201,6 +205,13 @@ impl Case {
             .expect("inspected")
     }
 
+    /// The digest of a look, none when the project cannot be looked at.
+    fn seen(&self, docs: bool) -> Option<String> {
+        self.with(|publish| publish.inspect(CALLER, PROJECT.into(), docs))
+            .ok()?
+            .digest
+    }
+
     fn head(&self) -> Option<String> {
         let out = Command::new("/usr/bin/git")
             .args(["rev-parse", "--verify", "-q", "HEAD"])
@@ -218,14 +229,28 @@ impl Case {
         head: Option<String>,
         older: u32,
     ) -> Result<String, String> {
+        self.commit_seen(written, docs, head, older, self.seen(docs))
+    }
+
+    fn commit_seen(
+        &self,
+        written: &[&str],
+        docs: bool,
+        head: Option<String>,
+        older: u32,
+        digest: Option<String>,
+    ) -> Result<String, String> {
         self.with(|publish| {
             publish.commit(
                 CALLER,
                 PROJECT.into(),
                 owned(written),
                 docs,
-                head,
-                older,
+                Approved {
+                    head,
+                    older_count: older,
+                    digest,
+                },
                 "octo".into(),
                 7,
             )
@@ -238,8 +263,21 @@ impl Case {
     }
 
     fn prepare(&self, lines: &str, docs: bool) -> Result<Vec<String>, String> {
-        self.with(|publish| publish.prepare(CALLER, PROJECT.into(), lines.into(), docs, true, true))
-            .map_err(code)
+        let prepared = self.prepare_seen(lines, docs, self.seen(docs));
+        prepared.map(|prepared| prepared.written)
+    }
+
+    fn prepare_seen(
+        &self,
+        lines: &str,
+        docs: bool,
+        seen: Option<String>,
+    ) -> Result<Prepared, String> {
+        self.with(|publish| {
+            let (project, lines) = (PROJECT.into(), lines.into());
+            publish.prepare(CALLER, project, lines, docs, true, true, seen)
+        })
+        .map_err(code)
     }
 
     fn state_of(&self) -> [Option<Vec<u8>>; 3] {
@@ -550,13 +588,17 @@ fn the_hosts_own_provider_scans_and_commits() {
     publish.owner = None;
     let scan = publish.scan(CALLER, PROJECT.into(), Vec::new(), false);
     assert!(scan.expect("scanned").findings.is_empty());
+    let local = publish.inspect(CALLER, PROJECT.into(), false);
     let done = publish.commit(
         CALLER,
         PROJECT.into(),
         Vec::new(),
         false,
-        case.head(),
-        0,
+        Approved {
+            head: case.head(),
+            older_count: 0,
+            digest: local.expect("inspected").digest,
+        },
         "octo".into(),
         7,
     );

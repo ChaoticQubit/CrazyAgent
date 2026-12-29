@@ -80,6 +80,7 @@ fn each_none_provider_answers_provider_absent() {
             false,
             false,
             false,
+            None,
         )
         .map(drop),
     );
@@ -90,8 +91,11 @@ fn each_none_provider_answers_provider_absent() {
             String::new(),
             Vec::new(),
             false,
-            None,
-            0,
+            sdk::generated::git_publish::Approved {
+                head: None,
+                older_count: 0,
+                digest: None,
+            },
             String::new(),
             1,
         )

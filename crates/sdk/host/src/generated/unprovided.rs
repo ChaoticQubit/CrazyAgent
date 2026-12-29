@@ -498,7 +498,8 @@ impl git_publish::Provide for Unprovided {
         _docs: bool,
         _dependabot: bool,
         _security: bool,
-    ) -> Result<alloc::vec::Vec<alloc::string::String>, Refusal> {
+        _approved: core::option::Option<alloc::string::String>,
+    ) -> Result<sdk::generated::git_publish::Prepared, Refusal> {
         Err(unprovided())
     }
 
@@ -508,8 +509,7 @@ impl git_publish::Provide for Unprovided {
         _project: alloc::string::String,
         _written: alloc::vec::Vec<alloc::string::String>,
         _docs: bool,
-        _head: core::option::Option<alloc::string::String>,
-        _older_count: u32,
+        _approved: sdk::generated::git_publish::Approved,
         _login: alloc::string::String,
         _user_id: u64,
     ) -> Result<sdk::generated::git_publish::Committed, Refusal> {

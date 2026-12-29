@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Committed, Local, Scan};
+use sdk::generated::git_publish::{Approved, Committed, Local, Prepared, Scan};
 use sdk::json::{self, Json};
 use sdk::net::{self, Method};
 use sdk::secrets::Secret;
@@ -56,6 +56,11 @@ pub(crate) struct Fake {
     pub(crate) commit_refusals: Vec<&'static str>,
     pub(crate) push_refusals: Vec<&'static str>,
     pub(crate) prepared: Vec<(String, bool, Files)>,
+    /// The digest each of those came with.
+    pub(crate) seen: Vec<Option<String>>,
+    pub(crate) prepare_refusals: Vec<&'static str>,
+    /// The paths the next one writes.
+    pub(crate) writes: Vec<&'static str>,
     pub(crate) committed: Vec<(Vec<String>, Option<String>, u32)>,
     pub(crate) workflows: bool,
     pub(crate) attached: Vec<String>,
@@ -273,6 +278,9 @@ impl Fake {
             commit_refusals: Vec::new(),
             push_refusals: Vec::new(),
             prepared: Vec::new(),
+            seen: Vec::new(),
+            prepare_refusals: Vec::new(),
+            writes: vec![".gitignore"],
             committed: Vec::new(),
             workflows: false,
             attached: Vec::new(),
@@ -523,9 +531,15 @@ impl Publisher for Fake {
         lines: &str,
         docs: bool,
         files: Files,
-    ) -> Result<Vec<String>, Refusal> {
+        seen: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         self.prepared.push((lines.into(), docs, files));
-        Ok(vec![".gitignore".into()])
+        self.seen.push(seen.clone());
+        refusal(&mut self.prepare_refusals)?;
+        Ok(Prepared {
+            written: self.writes.iter().map(|path| (*path).into()).collect(),
+            digest: seen.map(|seen| format!("{seen}+")),
+        })
     }
 
     fn commit(
@@ -533,12 +547,20 @@ impl Publisher for Fake {
         _: &str,
         written: &[String],
         _: bool,
-        (head, older): (Option<String>, u32),
+        approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal> {
         assert_eq!((account.login.as_str(), account.user_id), ("octo", 7));
         refusal(&mut self.commit_refusals)?;
-        self.committed.push((written.to_vec(), head, older));
+        if approved.digest.is_none() {
+            return Err(Refusal::Failed {
+                code: "github_publish_files_not_seen".into(),
+            });
+        }
+        let Approved {
+            head, older_count, ..
+        } = approved;
+        self.committed.push((written.to_vec(), head, older_count));
         Ok(Committed {
             branch: "main".into(),
             commit: COMMIT.into(),
