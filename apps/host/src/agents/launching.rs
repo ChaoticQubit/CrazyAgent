@@ -19,6 +19,7 @@ use super::account_home::{self, Credential, Handoff, sign_in_home};
 use super::began::Began;
 use super::briefed::Given;
 use super::channel::{self, Channel};
+use super::kept::{self, Restored};
 use super::records::Record;
 use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
 use super::{codex, reach, relay, sign_in, terminal, usage};
@@ -45,6 +46,8 @@ struct Spawned {
     given: Option<Given>,
     /// The harness's way to ask the owner.
     channel: Option<Channel>,
+    /// Whose conversation a terminal run keeps, and why it did not get the kept one.
+    memory: Option<(kept::Kind, Option<&'static str>)>,
 }
 
 impl AgentCaps {
@@ -95,7 +98,11 @@ impl AgentCaps {
                 relay,
                 given,
                 channel,
+                memory,
             }) => {
+                if let Some((_, Some(lost))) = memory {
+                    held.records.note_conversation(&record.id, Some(lost));
+                }
                 let records = match (record.harness == "codex", screen) {
                     (true, _) => usage::Records::Rollouts(leaves.home.clone()),
                     (false, Some(_)) => usage::Records::Transcripts(leaves.home.clone()),
@@ -138,6 +145,7 @@ impl AgentCaps {
                         read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
+                        memory: memory.map(|(kind, _)| kind),
                     },
                 );
                 Ok(())
@@ -261,10 +269,20 @@ impl AgentCaps {
             failed("agents_sandbox_refused")
         })?;
         let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
+        let memory = screen.map(|_| {
+            let kind = kept::Kind::of(codex, &account);
+            let state = self.layout.state_root();
+            (kind, kept::restore(state, &record.id, kind, &leaves.home))
+        });
+        let resume = matches!(memory, Some((_, Restored::Resume)));
+        let memory = memory.map(|(kind, restored)| match restored {
+            Restored::Lost(code) => (kind, Some(code)),
+            Restored::Resume | Restored::Fresh => (kind, None),
+        });
         let mut command = match screen {
             Some(_) => {
                 let mut command = terminal::shimmed(program);
-                command.args(terminal::interactive(codex, words));
+                command.args(terminal::interactive(codex, words, resume));
                 command
             }
             None => {
@@ -317,6 +335,7 @@ impl AgentCaps {
                 credential,
                 installed,
                 proxy,
+                memory,
             });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
@@ -331,6 +350,7 @@ impl AgentCaps {
                 credential,
                 installed,
                 proxy: reach.proxy,
+                memory,
             }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);

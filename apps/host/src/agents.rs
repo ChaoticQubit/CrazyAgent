@@ -43,6 +43,7 @@ mod diff;
 mod finished;
 mod git;
 pub(crate) mod host;
+mod kept;
 mod land;
 mod landing_choice;
 #[cfg(all(test, unix))]
@@ -170,6 +171,8 @@ struct Live {
     channel: Option<Channel>,
     leaves: Leaves,
     _installed: InstalledSandbox,
+    /// Whose conversation the home holds, until it is kept; none without a terminal.
+    memory: Option<kept::Kind>,
     /// The access level the run started with.
     began: Began,
     /// When its terminal was last read, or when it started.
@@ -213,6 +216,7 @@ impl AgentCaps {
         accounts: Box<dyn Accounts>,
     ) -> io::Result<Self> {
         let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
+        kept::sweep(layout.state_root(), &records);
         Ok(Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
@@ -390,6 +394,13 @@ impl AgentCaps {
             .filter_map(|(id, live)| Some((id.clone(), self.ended(live)?)))
             .collect();
         for (id, state) in ended {
+            let memory = held.live.get_mut(&id).and_then(|live| {
+                let kind = live.memory.take()?;
+                Some((kind, live.leaves.home.clone()))
+            });
+            if let Some((kind, home)) = memory {
+                self.keep_conversation(held, &id, kind, &home);
+            }
             if let Some(live) = held.live.get_mut(&id) {
                 live.credential = None;
                 live.channel = None;
@@ -493,6 +504,9 @@ impl AgentCaps {
             let _ = self.runs.stop(live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();
+            }
+            if let Some(kind) = live.memory {
+                self.keep_conversation(held, id, kind, &live.leaves.home);
             }
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);
@@ -749,6 +763,7 @@ impl agents::Provide for AgentCaps {
             return Err(rejected("agents_still_open"));
         }
         self.remove_copy(&record).map_err(failed)?;
+        kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
         Ok(())
     }
@@ -1018,7 +1033,8 @@ impl Drop for AgentCaps {
         for shell in std::mem::take(&mut held.shells).into_values() {
             let _ = self.runs.stop(shell.run.0, shell.run.1);
         }
-        for (_, live) in held.live.drain() {
+        let live: Vec<(String, Live)> = held.live.drain().collect();
+        for (id, live) in live {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
@@ -1027,6 +1043,9 @@ impl Drop for AgentCaps {
             if let Some(usage) = live.usage {
                 usage.collect();
                 usage.finish();
+            }
+            if let Some(kind) = live.memory {
+                self.keep_conversation(&mut held, &id, kind, &live.leaves.home);
             }
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);

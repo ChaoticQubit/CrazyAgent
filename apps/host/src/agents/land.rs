@@ -331,6 +331,7 @@ impl AgentCaps {
         Self::put(held, record.clone())?;
         if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
             self.remove_copy(&record).map_err(failed)?;
+            super::kept::forget(self.layout.state_root(), &record.id);
         }
         Ok(Accepted { commit: new })
     }

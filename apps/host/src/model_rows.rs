@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS model_usage_seen (
     input INTEGER NOT NULL, output INTEGER NOT NULL,
     cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL, cost_nanos INTEGER NOT NULL,
     PRIMARY KEY(account, session, item)
-);";
+);
+CREATE INDEX IF NOT EXISTS model_usage_seen_item ON model_usage_seen(session, item);";
 
 /// Makes the model access tables in the host store when it has none. Input: the store's
 /// writer.

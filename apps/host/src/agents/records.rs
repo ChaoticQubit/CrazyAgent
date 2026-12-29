@@ -19,6 +19,11 @@ fn marker(id: &str) -> String {
     format!("{id}.untouched")
 }
 
+/// The name of the file that says why an agent's conversation is not all there.
+fn conversation(id: &str) -> String {
+    format!("{id}.conversation")
+}
+
 /// Where an agent is in its life.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -161,6 +166,25 @@ impl Records {
         Ok(())
     }
 
+    /// Has an agent's record say why its conversation is not all there, or say nothing.
+    /// Inputs: the id of an agent held and a fixed code. A failed write is only logged.
+    pub(crate) fn note_conversation(&mut self, id: &str, code: Option<&str>) {
+        if !self.held.contains_key(id) {
+            return;
+        }
+        let file = self.folder.join(conversation(id));
+        let written = match code {
+            Some(code) => fs::write(&file, code),
+            None => match fs::remove_file(&file) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                removed => removed,
+            },
+        };
+        if written.is_err() {
+            eprintln!("agent_record_unwritten id={id}");
+        }
+    }
+
     /// One agent's record. Input: the id, used as a key and never as a path. Output: it.
     pub(crate) fn get(&self, id: &str) -> Option<&Record> {
         self.held.get(id)
@@ -170,6 +194,7 @@ impl Records {
     pub(crate) fn remove(&mut self, id: &str) -> io::Result<()> {
         if self.held.contains_key(id) {
             self.set_untouched(id, false)?;
+            self.note_conversation(id, None);
             fs::remove_file(self.folder.join(format!("{id}.json")))?;
             self.held.remove(id);
         }
