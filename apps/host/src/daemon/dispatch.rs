@@ -3,7 +3,7 @@ use owner_pick::Moving;
 pub use owner_pick::Picking;
 use paste::{Asking, Turn};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
@@ -445,11 +445,11 @@ impl Dispatch {
             storage: &storage,
             state: log.tx(),
             state_root: &self.state_root,
-            copying: self
-                .copying
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+            copying: match self.copying.try_lock() {
+                Ok(held) => held.clone(),
+                Err(TryLockError::Poisoned(held)) => held.into_inner().clone(),
+                Err(TryLockError::WouldBlock) => None,
+            },
         };
         let programs = installed_layout().map(HostPrograms::new);
         #[cfg(unix)]
