@@ -555,6 +555,7 @@ pub struct PublishApproveInput {
 impl PublishApproveInput {
     /// Converts the envelope to the SDK inputs, each handle rebuilt from its kernel
     /// id for the bus to check against the caller. Output: the inputs in `.cap` order.
+    #[allow(clippy::type_complexity)]
     pub fn into_parts(
         self,
     ) -> (
