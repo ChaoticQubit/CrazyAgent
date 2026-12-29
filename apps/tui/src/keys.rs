@@ -28,29 +28,12 @@ pub enum Key {
 }
 
 impl std::fmt::Debug for Key {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str(self.kind_name())?;
         match self {
-            Self::Char(_) => formatter.write_str("Char"),
-            Self::Paste(text) => write!(formatter, "Paste({} chars)", text.chars().count()),
-            Self::Ctrl(letter) => write!(formatter, "Ctrl({letter})"),
-            other => formatter.write_str(match other {
-                Self::Enter => "Enter",
-                Self::Esc => "Esc",
-                Self::Tab => "Tab",
-                Self::BackTab => "BackTab",
-                Self::Backspace => "Backspace",
-                Self::Delete => "Delete",
-                Self::Left => "Left",
-                Self::Right => "Right",
-                Self::Up => "Up",
-                Self::Down => "Down",
-                Self::Home => "Home",
-                Self::End => "End",
-                Self::PageUp => "PageUp",
-                Self::PageDown => "PageDown",
-                Self::ShiftLeft => "ShiftLeft",
-                _ => "ShiftRight",
-            }),
+            Self::Ctrl(letter) => write!(out, "({letter})"),
+            Self::Paste(text) => write!(out, "({} chars)", text.chars().count()),
+            _ => Ok(()),
         }
     }
 }
@@ -137,55 +120,79 @@ impl Key {
     /// key the same chord gives from a legacy terminal, so the shell and an agent see the
     /// same key and bytes.
     pub fn from_event(event: KeyEvent) -> Option<Self> {
-        if event.kind == KeyEventKind::Release {
+        let unused = KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::META;
+        if event.kind == KeyEventKind::Release || event.modifiers.intersects(unused) {
             return None;
         }
-        let modifiers = event.modifiers;
-        if modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::META) {
-            return None;
+        if event.modifiers.contains(KeyModifiers::CONTROL) {
+            Self::with_control(event.code)
+        } else {
+            Self::without_control(event.code, event.modifiers.contains(KeyModifiers::SHIFT))
         }
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return match event.code {
-                KeyCode::Char(letter) if letter.is_ascii_alphabetic() => {
-                    match letter.to_ascii_lowercase() {
-                        'i' => Some(Self::Tab),
-                        'm' => Some(Self::Enter),
-                        letter => Some(Self::Ctrl(letter)),
-                    }
-                }
-                KeyCode::Char(']' | '5') => Some(Self::Ctrl(']')),
-                KeyCode::Char('[' | '3') | KeyCode::Esc => Some(Self::Esc),
-                KeyCode::Char('8') => Some(Self::Backspace),
-                KeyCode::Backspace => Some(Self::Ctrl('h')),
-                KeyCode::Enter => Some(Self::Enter),
-                KeyCode::Tab => Some(Self::Tab),
-                KeyCode::BackTab => Some(Self::BackTab),
-                _ => None,
-            };
-        }
-        let shift = modifiers.contains(KeyModifiers::SHIFT);
-        Some(match event.code {
-            KeyCode::Char(character) if !character.is_control() => Self::Char(character),
-            KeyCode::Enter if shift => Self::Ctrl('j'),
-            KeyCode::Enter => Self::Enter,
-            KeyCode::Esc => Self::Esc,
-            KeyCode::Tab if shift => Self::BackTab,
-            KeyCode::Tab => Self::Tab,
+    }
+
+    fn with_control(code: KeyCode) -> Option<Self> {
+        Some(match code {
+            KeyCode::Char('i' | 'I') | KeyCode::Tab => Self::Tab,
+            KeyCode::Char('m' | 'M') | KeyCode::Enter => Self::Enter,
+            KeyCode::Char('[' | '3') | KeyCode::Esc => Self::Esc,
+            KeyCode::Char(']' | '5') => Self::Ctrl(']'),
+            KeyCode::Char('8') => Self::Backspace,
+            KeyCode::Char(letter) if letter.is_ascii_alphabetic() => {
+                Self::Ctrl(letter.to_ascii_lowercase())
+            }
+            KeyCode::Backspace => Self::Ctrl('h'),
             KeyCode::BackTab => Self::BackTab,
-            KeyCode::Backspace => Self::Backspace,
-            KeyCode::Delete => Self::Delete,
-            KeyCode::Left if shift => Self::ShiftLeft,
-            KeyCode::Right if shift => Self::ShiftRight,
-            KeyCode::Left => Self::Left,
-            KeyCode::Right => Self::Right,
-            KeyCode::Up => Self::Up,
-            KeyCode::Down => Self::Down,
-            KeyCode::Home => Self::Home,
-            KeyCode::End => Self::End,
-            KeyCode::PageUp => Self::PageUp,
-            KeyCode::PageDown => Self::PageDown,
             _ => return None,
         })
+    }
+
+    fn without_control(code: KeyCode, shift: bool) -> Option<Self> {
+        Some(match (code, shift) {
+            (KeyCode::Char(typed), _) if !typed.is_control() => Self::Char(typed),
+            (KeyCode::Enter, true) => Self::Ctrl('j'),
+            (KeyCode::Enter, false) => Self::Enter,
+            (KeyCode::Tab, false) => Self::Tab,
+            (KeyCode::Tab, true) | (KeyCode::BackTab, _) => Self::BackTab,
+            (KeyCode::Left, true) => Self::ShiftLeft,
+            (KeyCode::Left, false) => Self::Left,
+            (KeyCode::Right, true) => Self::ShiftRight,
+            (KeyCode::Right, false) => Self::Right,
+            (KeyCode::Up, _) => Self::Up,
+            (KeyCode::Down, _) => Self::Down,
+            (KeyCode::Home, _) => Self::Home,
+            (KeyCode::End, _) => Self::End,
+            (KeyCode::PageUp, _) => Self::PageUp,
+            (KeyCode::PageDown, _) => Self::PageDown,
+            (KeyCode::Backspace, _) => Self::Backspace,
+            (KeyCode::Delete, _) => Self::Delete,
+            (KeyCode::Esc, _) => Self::Esc,
+            _ => return None,
+        })
+    }
+
+    fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Char(_) => "Char",
+            Self::Ctrl(_) => "Ctrl",
+            Self::Paste(_) => "Paste",
+            Self::Enter => "Enter",
+            Self::Esc => "Esc",
+            Self::Tab => "Tab",
+            Self::BackTab => "BackTab",
+            Self::Backspace => "Backspace",
+            Self::Delete => "Delete",
+            Self::Left => "Left",
+            Self::Right => "Right",
+            Self::Up => "Up",
+            Self::Down => "Down",
+            Self::Home => "Home",
+            Self::End => "End",
+            Self::PageUp => "PageUp",
+            Self::PageDown => "PageDown",
+            Self::ShiftLeft => "ShiftLeft",
+            Self::ShiftRight => "ShiftRight",
+        }
     }
 }
 
@@ -193,14 +200,21 @@ impl Key {
 /// Inputs: the key and whether a text field has focus. Output: the global
 /// action; `?`, `[` and `]` type into a focused field instead.
 pub fn global(key: &Key, typing: bool) -> Option<Global> {
-    match key {
-        Key::Ctrl('q' | 'c') => Some(Global::Quit),
-        Key::Ctrl('k') => Some(Global::GoTo),
-        Key::ShiftLeft => Some(Global::PreviousSection),
-        Key::ShiftRight => Some(Global::NextSection),
-        Key::Char('?') if !typing => Some(Global::Help),
-        Key::Char('[') if !typing => Some(Global::PreviousSection),
-        Key::Char(']') if !typing => Some(Global::NextSection),
+    Some(match *key {
+        Key::Char(printed) if !typing => return printed_global(printed),
+        Key::ShiftLeft => Global::PreviousSection,
+        Key::ShiftRight => Global::NextSection,
+        Key::Ctrl('k') => Global::GoTo,
+        Key::Ctrl('c' | 'q') => Global::Quit,
+        _ => return None,
+    })
+}
+
+fn printed_global(printed: char) -> Option<Global> {
+    match printed {
+        '?' => Some(Global::Help),
+        '[' => Some(Global::PreviousSection),
+        ']' => Some(Global::NextSection),
         _ => None,
     }
 }
