@@ -194,6 +194,486 @@ return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, 
 
 const __m2 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeStatus(value        )       {
+  return {
+    state: value.state,
+    login: value.login,
+    method: value.method,
+    user_code: value.user_code,
+    url: value.url,
+    expires_ms: value.expires_ms === null ? null : encodeU64(value.expires_ms),
+    problem: value.problem,
+  };
+}
+
+function decodeStatus(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_status");
+  }
+  const record = value                                    ;
+  return {
+    state: record.state               ,
+    login: record.login                 ,
+    method: record.method                       ,
+    user_code: record.user_code                 ,
+    url: record.url                 ,
+    expires_ms: record.expires_ms === null ? null : decodeU64(record.expires_ms),
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRepoPage(value          )       {
+  return {
+    items: value.items,
+    more: value.more,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeRepoPage(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_repo_page");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                   ,
+    more: record.more           ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeOwnerList(value           )       {
+  return {
+    logins: value.logins,
+    more: value.more,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeOwnerList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_owner_list");
+  }
+  const record = value                                    ;
+  return {
+    logins: record.logins                     ,
+    more: record.more           ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRuleReport(value            )       {
+  return {
+    full_name: value.full_name,
+    is_private: value.is_private,
+    rules: value.rules,
+    checks: value.checks,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeRuleReport(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_rule_report");
+  }
+  const record = value                                    ;
+  return {
+    full_name: record.full_name                 ,
+    is_private: record.is_private           ,
+    rules: record.rules                        ,
+    checks: record.checks                     ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeEnded(value       )       {
+  return {
+    job: value.job,
+    project: value.project,
+    code: value.code,
+    output: encodeBytes(value.output),
+    ended_ms: encodeU64(value.ended_ms),
+  };
+}
+
+function decodeEnded(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_ended");
+  }
+  const record = value                                    ;
+  return {
+    job: record.job          ,
+    project: record.project                 ,
+    code: record.code                 ,
+    output: decodeBytes(record.output),
+    ended_ms: decodeU64(record.ended_ms),
+  };
+}
+
+const STATUS             = {
+  name: "github.status",
+  tier: "t2",
+  needs: "github.read",
+};
+
+function status(host      )                          {
+  return call(host, STATUS, {}, decodeStatus);
+}
+
+const SIGN_IN             = {
+  name: "github.sign_in",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function signIn(host      )                        {
+  return call(host, SIGN_IN, {}, () => null);
+}
+
+const CANCEL_SIGN_IN             = {
+  name: "github.cancel_sign_in",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function cancelSignIn(host      )                        {
+  return call(host, CANCEL_SIGN_IN, {}, () => null);
+}
+
+const USE_CLI             = {
+  name: "github.use_cli",
+  tier: "t2",
+  needs: "github.write",
+};
+
+function useCli(host      )                        {
+  return call(host, USE_CLI, {}, () => null);
+}
+
+const SAVE_TOKEN             = {
+  name: "github.save_token",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function saveToken(host      )                        {
+  return call(host, SAVE_TOKEN, {}, () => null);
+}
+
+const SIGN_OUT             = {
+  name: "github.sign_out",
+  tier: "t2",
+  needs: "github.account",
+};
+
+function signOut(host      )                        {
+  return call(host, SIGN_OUT, {}, () => null);
+}
+
+const REPOS             = {
+  name: "github.repos",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function repos(host      , page        )                            {
+  return call(host, REPOS, { page }, decodeRepoPage);
+}
+
+const REPOS_LOAD             = {
+  name: "github.repos_load",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function reposLoad(host      , page        )                        {
+  return call(host, REPOS_LOAD, { page }, () => null);
+}
+
+const CLONE             = {
+  name: "github.clone",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function clone(host      , full_name        )                        {
+  return call(host, CLONE, { full_name }, () => null);
+}
+
+const CLONE_STATUS             = {
+  name: "github.clone_status",
+  tier: "t2",
+  needs: "github.clone",
+};
+
+function cloneStatus(host      )                               {
+  return call(host, CLONE_STATUS, {}, (value) => value               );
+}
+
+const OWNERS             = {
+  name: "github.owners",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function owners(host      )                             {
+  return call(host, OWNERS, {}, decodeOwnerList);
+}
+
+const OWNERS_LOAD             = {
+  name: "github.owners_load",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function ownersLoad(host      )                        {
+  return call(host, OWNERS_LOAD, {}, () => null);
+}
+
+const PUBLISH_START             = {
+  name: "github.publish_start",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publishStart(host      , project        , plan      )                        {
+  return call(host, PUBLISH_START, { project, plan }, () => null);
+}
+
+const PUBLISH             = {
+  name: "github.publish",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publish(host      , project        )                           {
+  return call(host, PUBLISH, { project }, (value) => value           );
+}
+
+const PUBLISH_APPROVE             = {
+  name: "github.publish_approve",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publishApprove(
+  host      ,
+  project        ,
+  account        ,
+  full_name        ,
+  is_private         ,
+  description        ,
+  docs         ,
+  sends        ,
+  older                   ,
+  older_count        ,
+  lines        ,
+)                        {
+  return call(
+    host,
+    PUBLISH_APPROVE,
+    {
+      project,
+      account,
+      full_name,
+      is_private,
+      description,
+      docs,
+      sends,
+      older,
+      older_count,
+      lines,
+    },
+    () => null,
+  );
+}
+
+const PUBLISH_EXCLUDE             = {
+  name: "github.publish_exclude",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publishExclude(host      , project        , path        )                        {
+  return call(host, PUBLISH_EXCLUDE, { project, path }, () => null);
+}
+
+const PUBLISH_RECHECK             = {
+  name: "github.publish_recheck",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publishRecheck(host      , project        )                        {
+  return call(host, PUBLISH_RECHECK, { project }, () => null);
+}
+
+const PUBLISH_CONTINUE             = {
+  name: "github.publish_continue",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publishContinue(host      , project        )                        {
+  return call(host, PUBLISH_CONTINUE, { project }, () => null);
+}
+
+const PUBLISH_DISCARD             = {
+  name: "github.publish_discard",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function publishDiscard(host      , project        )                        {
+  return call(host, PUBLISH_DISCARD, { project }, () => null);
+}
+
+const PROMPT             = {
+  name: "github.prompt",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function prompt(host      , project        )                           {
+  return call(host, PROMPT, { project }, (value) => value           );
+}
+
+const PROMPT_LOAD             = {
+  name: "github.prompt_load",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function promptLoad(host      , project        )                        {
+  return call(host, PROMPT_LOAD, { project }, () => null);
+}
+
+const ANSWER_PROMPT             = {
+  name: "github.answer_prompt",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function answerPrompt(
+  host      ,
+  project        ,
+  answer              ,
+)                        {
+  return call(host, ANSWER_PROMPT, { project, answer }, () => null);
+}
+
+const DEFAULTS             = {
+  name: "github.defaults",
+  tier: "t2",
+  needs: "github.read",
+};
+
+function defaults(host      )                                         {
+  return call(host, DEFAULTS, {}, (value) => value                         );
+}
+
+const SAVE_DEFAULTS             = {
+  name: "github.save_defaults",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function saveDefaults(host      , rules                       )                        {
+  return call(host, SAVE_DEFAULTS, { rules }, () => null);
+}
+
+const RULES             = {
+  name: "github.rules",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function rules(host      , project        )                              {
+  return call(host, RULES, { project }, decodeRuleReport);
+}
+
+const RULES_LOAD             = {
+  name: "github.rules_load",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function rulesLoad(host      , project        )                        {
+  return call(host, RULES_LOAD, { project }, () => null);
+}
+
+const SET_RULE             = {
+  name: "github.set_rule",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function setRule(
+  host      ,
+  project        ,
+  rule        ,
+  on         ,
+)                        {
+  return call(host, SET_RULE, { project, rule, on }, () => null);
+}
+
+const TAKE             = {
+  name: "github.take",
+  tier: "t2",
+  needs: "github.drain",
+};
+
+function take(host      , now_ms        )                               {
+  return call(host, TAKE, { now_ms: encodeU64(now_ms) }, (value) => value               );
+}
+
+const RUN             = {
+  name: "github.run",
+  tier: "t2",
+  needs: "github.drain",
+};
+
+function run(host      , work      )                         {
+  return call(host, RUN, { work }, decodeEnded);
+}
+
+const FINISH             = {
+  name: "github.finish",
+  tier: "t2",
+  needs: "github.drain",
+};
+
+function finish(host      , ended       )                        {
+  return call(host, FINISH, { ended: encodeEnded(ended) }, () => null);
+}
+
+const GITHUB_EVENT_KINDS = ["GithubChanged"]         ;
+
+function decodeGithubEvent(kind        , body      )                     {
+  switch (kind) {
+    case "GithubChanged":
+      return { kind: "GithubChanged", body: body                  };
+    default:
+      return null;
+  }
+}
+return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeOwnerList, decodeOwnerList, encodeRuleReport, decodeRuleReport, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, OWNERS_LOAD, ownersLoad, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, PROMPT_LOAD, promptLoad, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, RULES_LOAD, rulesLoad, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
+})();
+
+const __m3 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeOverviewTab(value             )       {
   return {
     tab: value.tab,
@@ -613,8 +1093,9 @@ function decodeProjectsEvent(kind        , body      )                       {
 return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
-const __m3 = (() => {
-const { adopt, found, home, list: projects } = __m2;
+const __m4 = (() => {
+const { promptLoad } = __m2;
+const { adopt, found, home, list: projects } = __m3;
 const { button, clean, heading, list, listRow, row, stack, text } = __m0;
 const NAMES_PAGE = 32;
 const NAME_PAGES_MAX = 8;
@@ -670,6 +1151,7 @@ async function addFolder(host      , at        )                {
   const folder = folders.shown[at];
   if (folder === undefined) return;
   const added = await adopt(host, folder);
+  if (added.ok) await promptLoad(host, added.value.id);
   folders.note = added.ok ? clean(`${added.value.name} was added.`) : refusal(added.refusal);
 }
 
@@ -680,7 +1162,7 @@ function refusal(value         )         {
 return { folders, readNames, foundSection, addFolder };
 })();
 
-const __m4 = (() => {
+const __m5 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeNewQuestion(value             )       {
   return {
@@ -984,8 +1466,8 @@ function decodeQuestionsEvent(kind        , body      )                        {
 return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
 })();
 
-const __m5 = (() => {
-const { counts } = __m4;
+const __m6 = (() => {
+const { counts } = __m5;
 const { actionable, button, clean, heading, list, listRow, row, stack, text } = __m0;
 const NEEDS_SHOWN = 3;
 const NEEDS_MAX = 60;
@@ -1041,8 +1523,8 @@ function needsList(waiting                                , names               
 return { readCounts, needsList };
 })();
 
-const __m6 = (() => {
-const { list: projects, overview, roadmap } = __m2;
+const __m7 = (() => {
+const { list: projects, overview, roadmap } = __m3;
 const { actionable, button, clean, heading, list, listRow, row, stack, text } = __m0;
 const PAGE = 32;
 const PAGES = 2;
@@ -1089,7 +1571,7 @@ async function proposalsSection(host      )                  {
 return { proposalsSection };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { call, encodeU64 } = __m1;
 const LIST             = {
   name: "harness.list",
@@ -1229,7 +1711,7 @@ function decodeHarnessEvent(kind        , body      )                      {
 return { LIST, list, VERSIONS, versions, FIND, find, CHOOSE_PATH, choosePath, SIGN_IN, signIn, SIGN_IN_STATUS, signInStatus, SIGN_IN_CODE, signInCode, SIGN_IN_CANCEL, signInCancel, SIGN_OUT, signOut, HARNESS_EVENT_KINDS, decodeHarnessEvent };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { call, decodeU64, encodeU64 } = __m1;
 function encodeWindowUse(value           )       {
   return {
@@ -1930,7 +2412,7 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, encodeLimitRead, decodeLimitRead, encodeLimitReads, decodeLimitReads, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, LIMIT_READS, limitReads, CHECK_LIMITS, checkLimits, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { call } = __m1;
 const STATUS             = {
   name: "setup.status",
@@ -1987,8 +2469,8 @@ function decodeSetupEvent(kind        , body      )                    {
 return { STATUS, status, RUN, run, SKIPPED, skipped, SKIP, skip, SETUP_EVENT_KINDS, decodeSetupEvent };
 })();
 
-const __m10 = (() => {
-const { accounts } = __m8;
+const __m11 = (() => {
+const { accounts } = __m9;
 const ACCOUNTS_PAGE = 32;
 const ACCOUNT_PAGES = 2;
 
@@ -2029,13 +2511,13 @@ function firstRun(
 return { firstAccounts, firstRun };
 })();
 
-const __m11 = (() => {
-const { list: harnesses } = __m7;
-const { accounts, pools } = __m8;
-const { home } = __m2;
-const { skipped, status } = __m9;
+const __m12 = (() => {
+const { list: harnesses } = __m8;
+const { accounts, pools } = __m9;
+const { home } = __m3;
+const { skipped, status } = __m10;
 const { button, clean, el, heading, list, listRow, row, stack, text } = __m0;
-const { firstAccounts, firstRun } = __m10;
+const { firstAccounts, firstRun } = __m11;
 async function readSetup(host      )                 {
   const owned = await firstAccounts(host);
   const grouped = await pools(host);
@@ -2104,11 +2586,11 @@ return { readSetup, setupPanel };
 })();
 
 const { reply, stack } = __m0;
-const { addFolder, folders, foundSection, readNames } = __m3;
-const { needsList, readCounts } = __m5;
-const { proposalsSection } = __m6;
-const { readSetup, setupPanel } = __m11;
-const { firstAccounts } = __m10;
+const { addFolder, folders, foundSection, readNames } = __m4;
+const { needsList, readCounts } = __m6;
+const { proposalsSection } = __m7;
+const { readSetup, setupPanel } = __m12;
+const { firstAccounts } = __m11;
 
 const NEEDS_KINDS = ["questions.QuestionAsked", "questions.QuestionSettled", "projects.ProjectsChanged", "model.ModelChanged"];
 const FOUND_KINDS = ["projects.ProjectsChanged", "setup.SetupQueued", "setup.SetupSkipped", "window.Focused"];

@@ -14,6 +14,8 @@ mod prompt;
 mod publish;
 mod repos;
 mod rules;
+#[cfg(test)]
+mod unapproved_tests;
 
 use alloc::string::String;
 use alloc::vec::Vec;

@@ -1,4 +1,5 @@
 import type { Host, Wire } from "../../../../crates/sdk/ts/src/core.ts";
+import { promptLoad } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import { adopt } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -63,7 +64,10 @@ export function existingPage(): Tree {
 
 async function add(host: Host, folder: string, copying: boolean): Promise<Flow> {
   const added = await adopt(host, folder);
-  if (added.ok) return { step: "added", id: added.value.id, name: added.value.name };
+  if (added.ok) {
+    await promptLoad(host, added.value.id);
+    return { step: "added", id: added.value.id, name: added.value.name };
+  }
   const refusal = added.refusal;
   const note = said("code" in refusal ? refusal.code : refusal.kind);
   return copying ? { step: "copying", folder, note } : { step: "open", note };

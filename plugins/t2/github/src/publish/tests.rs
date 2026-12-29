@@ -6,6 +6,7 @@ use sdk::net::Method;
 use super::*;
 use crate::create;
 use crate::fake::{COMMIT, Fake, Fault, HEAD, NOW_MS, PROJECT, Repo};
+use crate::rules::Rule;
 
 impl Fake {
     pub(crate) fn start_publish(&mut self) {
@@ -607,4 +608,22 @@ fn only_so_many_projects_wait_at_once() {
     }
     let code = refused(start(&mut fake, PROJECT, plan()));
     assert_eq!(code, "github_publish_busy");
+}
+
+#[test]
+fn a_publish_shows_the_rules_it_will_set_whatever_the_defaults_say_later() {
+    let mut fake = Fake::new().started();
+    let shown = fake.shown().rules;
+    assert_eq!(shown.len(), Rule::defaults().len());
+    let off = sdk::generated::github::RuleChoice {
+        rule: shown[0].clone(),
+        on: false,
+    };
+    crate::defaults::save(&mut fake, &[off]).unwrap();
+    assert_eq!(fake.shown().rules, shown);
+    assert!(
+        fake.shown()
+            .sends
+            .contains(&format!("Then {} of", shown.len()))
+    );
 }

@@ -1140,6 +1140,7 @@ interface github-types {
     more: bool,
     stopped: option<string>,
     left: option<string>,
+    rules: list<string>,
   }
 
   record rule-choice {

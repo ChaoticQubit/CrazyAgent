@@ -16,7 +16,7 @@ const clone = (state = "idle", over = {}) => ok({ state, full_name: null, folder
 
 const open = async (fixtures = {}) => {
   const plugin = await loadPlugin("github-ui", {
-    "github.status": status(), "github.repos": pages(page([repo("octo/site")])), "github.clone_status": clone(),
+    "github.status": status(), "github.repos": pages(page([repo("octo/site")])), "github.clone_status": clone(), "github.defaults": ok([]),
     "github.repos_load": ok(null), "github.clone": ok(null), ...fixtures,
   });
   const drawn = () => plugin.render({ page: "clone" });
