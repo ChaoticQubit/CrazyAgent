@@ -15,6 +15,7 @@ pub mod embedding;
 #[cfg(feature = "store")]
 pub mod grants;
 /// Tables capgen writes from the `.cap` files and the bundled plugins' manifests.
+#[allow(clippy::large_const_arrays)]
 pub mod generated {
     pub mod permissions;
 }
