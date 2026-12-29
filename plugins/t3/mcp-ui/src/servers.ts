@@ -40,7 +40,9 @@ function toggle(server: Server, here: string | null): readonly Tree[] {
  * can do with it. */
 function keys(server: Server, owned: boolean): readonly Tree[] {
   if (server.keys.length === 0) return [];
+  const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
   return [
+    ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The command changed, and a saved key is only given to the command it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
       el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),

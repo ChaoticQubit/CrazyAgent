@@ -223,7 +223,7 @@ test("Settings names the project a server is for", async () => {
 });
 
 test("a key shows whether its value is saved, and is saved and forgotten from the card", async () => {
-  const keys = [{ name: "API_KEY", saved: false }, { name: "other-key", saved: true }];
+  const keys = [{ name: "API_KEY", saved: false, cleared: false }, { name: "other-key", saved: true, cleared: false }];
   const plugin = await served([command({ keys })], { "mcp.save_secret": ok(null), "mcp.forget_secret": ok(null) });
   const { desktop, tui } = await plugin.renderBoth(settings);
   for (const reply of [desktop, tui]) {
@@ -288,6 +288,13 @@ test("each tool has a switch, app-wide or for the project looked at, and a way b
       ["mcp.restore_tools", { server: "docs", project: scope }],
     ]);
   }
+});
+
+test("a key dropped by a changed command is asked for again, with why", async () => {
+  const keys = [{ name: "API_KEY", saved: false, cleared: true }, { name: "other", saved: false, cleared: false }];
+  const plugin = await served([command({ state: "approved", keys })]);
+  const words = texts((await plugin.render(settings)).page);
+  assert.ok(words.includes("Type API_KEY again. The command changed, and a saved key is only given to the command it was typed for."));
 });
 
 test("switches that can't be read say so and offer the defaults back", async () => {

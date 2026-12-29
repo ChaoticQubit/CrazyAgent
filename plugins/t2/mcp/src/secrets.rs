@@ -59,7 +59,10 @@ pub(crate) fn begin(
 pub(crate) fn stored(store: &mut dyn Store, id: &str, kept: &str) -> Result<(), Refusal> {
     let mut found = record(store, id)?;
     let held = found.held.iter_mut().find(|held| held.kept() == kept);
-    held.ok_or_else(|| refused("mcp_server_changed"))?.saved = true;
+    let held = held.ok_or_else(|| refused("mcp_server_changed"))?;
+    held.saved = true;
+    let name = held.name.clone();
+    found.cleared.retain(|cleared| *cleared != name);
     save(store, id, &found)
 }
 

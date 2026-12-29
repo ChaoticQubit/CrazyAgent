@@ -136,3 +136,21 @@ fn a_server_stored_before_keys_still_reads_as_approved() {
     store.put("server.docs", old.to_vec()).expect("stored");
     assert_eq!(shown(&store), (ServerState::Approved, Vec::new()));
 }
+
+#[test]
+fn a_saved_key_does_not_follow_a_changed_command() {
+    let mut store = Kept::default();
+    docs(&mut store);
+    let slot = begin(&mut store, "docs", "API_KEY", "/bin/docs serve").expect("readied");
+    stored(&mut store, "docs", &slot).expect("stored");
+    let same = keyed(&["/bin/docs", "serve"], &["API_KEY", "other-key"]);
+    change(&mut store, "docs", same, 1).expect("unchanged");
+    assert!(shown(&store).1[0].1, "nothing that runs differs");
+    let other = keyed(&["/bin/other", "serve"], &["API_KEY", "other-key"]);
+    change(&mut store, "docs", other, 1).expect("changed");
+    approve_with(&mut store, &["API_KEY", "other-key"]).expect("approved");
+    assert!(!shown(&store).1[0].1, "the new command has no value");
+    assert_eq!(kept(&store, "docs"), []);
+    let given = launched(&store);
+    assert!(given.iter().flatten().all(|key| key.kept.is_none()));
+}

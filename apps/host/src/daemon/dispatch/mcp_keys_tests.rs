@@ -148,6 +148,26 @@ fn forgetting_a_key_dropping_its_name_or_removing_its_server_deletes_the_value()
 }
 
 #[test]
+fn a_changed_command_deletes_the_saved_value_from_the_credential_store() {
+    let rig = Rig::new();
+    rig.paste("/bin/docs serve");
+    assert_eq!(rig.items().len(), 1);
+    let draft = json!({ "runs": ["/bin/other", "serve"], "url": null, "keys": ["API_KEY"] });
+    rig.done(
+        "mcp.change",
+        &json!({ "id": "docs", "draft": draft, "version": "1" }),
+    );
+    assert!(rig.items().is_empty(), "{:?}", rig.items().len());
+    assert_eq!(rig.saved(), false);
+    let shown = rig.call("mcp.servers", &json!({ "project": null }));
+    assert_eq!(shown["output"][0]["keys"][0]["cleared"], true);
+    rig.paste("/bin/other serve");
+    assert_eq!(rig.saved(), true);
+    let shown = rig.call("mcp.servers", &json!({ "project": null }));
+    assert_eq!(shown["output"][0]["keys"][0]["cleared"], false);
+}
+
+#[test]
 fn a_check_answers_at_once_and_records_why_the_server_could_not_start() {
     let rig = Rig::new();
     let input = json!({ "id": "docs", "runs": ["/bin/docs", "serve"], "url": null, "keys": ["API_KEY"], "project": null, "version": "1" });

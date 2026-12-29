@@ -73,6 +73,8 @@ pub(crate) struct Record {
     approved: Option<Form>,
     pub(crate) version: u64,
     pub(crate) held: Vec<Held>,
+    /// The keys whose saved value was dropped because what runs changed.
+    pub(crate) cleared: Vec<String>,
     /// The last check of the server as it is now.
     pub(crate) check: Option<Checked>,
 }
@@ -155,6 +157,10 @@ fn written(record: &Record) -> Vec<u8> {
             record.check.as_ref().map_or_else(Json::null, check_json),
         ),
         (
+            "cleared",
+            Json::list(record.cleared.iter().map(|name| Json::text(name))),
+        ),
+        (
             "held",
             Json::list(record.held.iter().map(|held| {
                 Json::object([
@@ -226,6 +232,7 @@ fn read(bytes: &[u8]) -> Option<Record> {
         held: value.field("held").map_or(Some(Vec::new()), |held| {
             held.items()?.map(held_of).collect()
         })?,
+        cleared: value.field("cleared").map_or(Some(Vec::new()), texts)?,
         check: value.field("check").and_then(check_of),
     })
 }
@@ -296,12 +303,16 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
                 .form
                 .keys
                 .into_iter()
-                .map(|name| ServerKey {
-                    saved: record
+                .map(|name| {
+                    let saved = record
                         .held
                         .iter()
-                        .any(|held| held.saved && held.name == name),
-                    name,
+                        .any(|held| held.saved && held.name == name);
+                    ServerKey {
+                        cleared: !saved && record.cleared.contains(&name),
+                        saved,
+                        name,
+                    }
                 })
                 .collect(),
         })
@@ -336,6 +347,7 @@ pub(crate) fn add(
             keys: draft.keys,
         },
         held: Vec::new(),
+        cleared: Vec::new(),
         check: None,
         on: true,
         off_in: Vec::new(),
@@ -345,7 +357,8 @@ pub(crate) fn add(
     save(store, id, &record)
 }
 
-/// Changes what a server runs; a different form drops the approval.
+/// Changes what a server runs; a different form drops the approval, and a different command
+/// or address also drops every saved key value.
 pub(crate) fn change(
     store: &mut dyn Store,
     id: &str,
@@ -366,7 +379,12 @@ pub(crate) fn change(
     if form == record.form {
         return Ok(());
     }
+    if form.runs != record.form.runs || form.url != record.form.url {
+        let saved = record.held.drain(..).filter(|held| held.saved);
+        record.cleared.extend(saved.map(|held| held.name));
+    }
     record.held.retain(|held| form.keys.contains(&held.name));
+    record.cleared.retain(|name| form.keys.contains(name));
     record.form = form;
     record.approved = None;
     record.check = None;
