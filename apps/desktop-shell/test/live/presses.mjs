@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { setTimeout as pause } from "node:timers/promises";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { dispose, home, settled, start } from "./harness.mjs";
+import { dispose, home, settled, start, until } from "./harness.mjs";
 
 /** Counts presses in the real app on a throwaway home: 40 on the Pools page while a setting above
  * the button changes every 3 s, which draws the page again and moves the button. Each keeps the
@@ -78,17 +77,16 @@ try {
   let missed = 0;
   const began = Date.now();
   for (let at = 0; at < PRESSES; at += 1) {
-    await pause(400 + (at * 137) % 900);
+    const next = Date.now() + 400 + (at * 137) % 900;
+    await until("the time between two presses", () => Date.now() >= next);
     const label = (await buttons()).includes("Cancel") ? "Cancel" : "New pool";
     const wanted = label === "Cancel" ? "New pool" : "Cancel";
     await app.page(`trace.log.length = 0; return null`);
     await app.tap(label, ".frame-main", HELD_MS);
     const deadline = Date.now() + TURN_MS;
-    let turned = false;
-    while (!turned && Date.now() < deadline) {
-      turned = (await buttons()).includes(wanted);
-      if (!turned) await pause(50);
-    }
+    const ended = await until("the press to show, or its time to pass", async () =>
+      (await buttons()).includes(wanted) ? "turned" : Date.now() >= deadline && "late");
+    const turned = ended === "turned";
     const log = await app.page(`return trace.log`);
     if (log.find(({ kind }) => kind === "pointerdown")?.detail.on !== label) {
       missed += 1;
