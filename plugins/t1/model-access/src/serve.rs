@@ -4,12 +4,12 @@ use sdk::Refusal;
 use sdk::generated::model::{
     self, Account, AccountDraft, AccountPage, AccountPlan, AccountProfile, Catalog, CheckResult,
     LimitRead, LimitReads, ModelChanged, ModelNames, MoneySettings, Pick, Pool, PoolList, Rankings,
-    ScheduleView, Serve, Usage, UsageTable, WindowUse,
+    ResetList, ScheduleView, Serve, Usage, UsageTable, WindowUse,
 };
 use sdk::generated::model_rows::{self, CandidateRow};
 use sdk::generated::model_store;
 
-use crate::{accounts, catalog, money, order, schedule};
+use crate::{accounts, catalog, money, order, resets, schedule};
 
 /// The page sizes `model.accounts` takes, the bound of the engine's projects page.
 pub const LIMITS: core::ops::RangeInclusive<u16> = 1..=32;
@@ -477,6 +477,19 @@ impl Serve for Model {
 
     fn check_limits(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
         told(host, model_store::ask_limits(host))
+    }
+
+    fn resets(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<ResetList, Refusal> {
+        resets::resets(host)
+    }
+
+    fn spend_reset_now(
+        &self,
+        host: &dyn sdk::Host,
+        caller: &'static str,
+        account: u64,
+    ) -> Result<(), Refusal> {
+        told(host, resets::spend_now(host, caller, account))
     }
 }
 

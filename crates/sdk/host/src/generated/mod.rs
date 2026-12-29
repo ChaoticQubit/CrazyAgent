@@ -1582,6 +1582,27 @@ impl model::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn resets(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::model::ResetList, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn spend_reset_now(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _account: u64,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl projects::Serve for Unserved {
@@ -6896,6 +6917,46 @@ impl sdk::Host for Bound<'_, '_> {
                 self.served.model.check_limits(&host, self.caller.plugin())
             },
             model::check_check_limits_output,
+        )
+    }
+
+    /// Calls model.resets (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_resets(&self) -> Result<sdk::generated::model::ResetList, Refusal> {
+        self.caller.serve(
+            &model::RESETS,
+            (),
+            |_| model::check_resets_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.model.resets(&host, self.caller.plugin())
+            },
+            model::check_resets_output,
+        )
+    }
+
+    /// Calls model.spend_reset_now (model.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn model_spend_reset_now(&self, account: u64) -> Result<(), Refusal> {
+        self.caller.serve(
+            &model::SPEND_RESET_NOW,
+            account,
+            model::check_spend_reset_now_input,
+            |provider, account| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .model
+                    .spend_reset_now(&host, self.caller.plugin(), account)
+            },
+            model::check_spend_reset_now_output,
         )
     }
 
