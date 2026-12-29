@@ -333,6 +333,7 @@ mod tests {
             ("line", json!("a".repeat(513))),
             ("folder", json!("")),
             ("access", json!("root")),
+            ("access", json!("own_branch")),
             ("network", json!("lan")),
             ("mode", json!("off")),
             ("digest", json!("ab")),

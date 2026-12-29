@@ -259,6 +259,21 @@ fn a_full_access_terminal_starts_with_nothing_a_sandboxed_one_left() {
 }
 
 #[test]
+fn a_plan_names_the_access_its_terminal_runs_with() {
+    let fixture = Fixture::new();
+    let version = fixture.saved(&block("echo ran"), 0);
+    for (saved, shown) in [
+        (AgentAccess::Sandboxed, "sandboxed"),
+        (AgentAccess::OwnBranch, "sandboxed"),
+        (AgentAccess::Full, "full"),
+    ] {
+        *fixture.access.lock().expect("the access") = saved;
+        let plan = fixture.plan(version, 0);
+        assert_eq!(plan["plan"]["access"], shown, "{saved:?}");
+    }
+}
+
+#[test]
 fn a_tab_edited_after_the_plan_answers_terminal_command_changed_and_opens_no_shell() {
     let fixture = Fixture::new();
     let version = fixture.saved(&block("echo shown"), 0);

@@ -161,7 +161,7 @@ impl Dispatch {
             .ok_or_else(|| rejected("terminal_command_unknown"))?
             .to_string_lossy()
             .into_owned();
-        let access = paths.policy().access.id();
+        let access = crate::layout::shell_access(paths.policy().access).id();
         let network = paths.policy().network.id();
         let mut hash = Sha256::new();
         for field in [
