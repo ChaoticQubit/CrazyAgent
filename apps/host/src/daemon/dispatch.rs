@@ -48,13 +48,17 @@ use crate::workflow_graphs::Graphs;
 use super::requests::refused;
 use security::Security;
 
+mod model_keys;
 mod owner_pick;
 mod owner_trash;
 mod paste;
 mod running;
 mod security;
+pub(crate) use model_keys::LeftKeys;
 pub(crate) use security::SavedKeys;
 
+#[cfg(test)]
+mod model_keys_tests;
 #[cfg(test)]
 mod paste_tests;
 #[cfg(test)]
@@ -101,6 +105,12 @@ static TICKETS: Tickets = Tickets::new();
 pub enum Phase {
     Render,
     Act,
+}
+
+/// The `secrets` provider over the host's parts. Inputs: the parts and the owner's paste when
+/// a call carried one. Output: the provider.
+fn secrets_of(security: &Security, paste: Option<OwnerEntry>) -> SecretsCaps<'_> {
+    SecretsCaps(security.secrets(paste))
 }
 
 /// The host's calls of a session's plugin through the gateway: the state root every read
@@ -234,6 +244,9 @@ impl Dispatch {
             .any(|known| known.name == capability && known.access == Access::Write);
         let reply = match (writes, phase) {
             (true, Phase::Render) => return refused(CALL_IN_RENDER),
+            (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
+                self.keyed(plugin, capability, input, confirmed, turn)
+            }
             (true, Phase::Act)
                 if !OUTSIDE_THE_STORE
                     .iter()
@@ -328,7 +341,7 @@ impl Dispatch {
         let storage = StorageCaps::new(log, at_ms);
         let watch = self.live_watch(log.tx(), capability);
         let fs = FsCaps::new(log.tx(), watch.as_deref(), &TICKETS);
-        let secrets = SecretsCaps(self.security.secrets(turn.take_paste()));
+        let secrets = secrets_of(&self.security, turn.take_paste());
         let asking = Asking {
             inner: &secrets,
             turn,

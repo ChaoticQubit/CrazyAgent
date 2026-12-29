@@ -1,3 +1,4 @@
+use super::model_keys::Deferred;
 use crate::security_caps::SecretsCaps;
 use crazyagent_plugin_model_access::catalog;
 use kernel_security::net::capture::host_key;
@@ -15,6 +16,7 @@ const KEY_MISSING: &str = "secret_owner_entry_missing";
 pub(super) struct Turn {
     paste: Cell<Option<OwnerEntry>>,
     asked: Cell<Option<&'static str>>,
+    pub(super) keys: Deferred,
 }
 
 impl Turn {
@@ -22,7 +24,7 @@ impl Turn {
     pub(super) fn pasting(entry: OwnerEntry) -> Self {
         Self {
             paste: Cell::new(Some(entry)),
-            asked: Cell::new(None),
+            ..Self::default()
         }
     }
 
@@ -46,7 +48,11 @@ pub(super) struct Asking<'a, 'r> {
 
 impl secrets::Provide for Asking<'_, '_> {
     fn put_from_owner(&self, caller: &'static str, name: String) -> Result<Secret, Refusal> {
-        let put = self.inner.put_from_owner(caller, name);
+        let put = self
+            .turn
+            .keys
+            .put(caller, &name)
+            .unwrap_or_else(|| self.inner.put_from_owner(caller, name));
         if matches!(&put, Err(Refusal::Rejected { code } | Refusal::Failed { code }) if code == KEY_MISSING)
         {
             self.turn.asked.set(Some(caller));
@@ -55,11 +61,17 @@ impl secrets::Provide for Asking<'_, '_> {
     }
 
     fn find(&self, caller: &'static str, name: String) -> Result<Option<Secret>, Refusal> {
-        self.inner.find(caller, name)
+        self.turn
+            .keys
+            .find(caller, &name)
+            .unwrap_or_else(|| self.inner.find(caller, name))
     }
 
     fn forget(&self, caller: &'static str, secret: Secret) -> Result<(), Refusal> {
-        self.inner.forget(caller, secret)
+        self.turn
+            .keys
+            .forget()
+            .unwrap_or_else(|| self.inner.forget(caller, secret))
     }
 }
 

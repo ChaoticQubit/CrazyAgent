@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS model_limit_polls (
     account INTEGER PRIMARY KEY, five_used REAL, five_resets INTEGER,
     week_used REAL, week_resets INTEGER, code TEXT
 );
+CREATE TABLE IF NOT EXISTS model_key_steps (
+    account INTEGER PRIMARY KEY, step TEXT NOT NULL CHECK(step IN ('save','forget'))
+);
 CREATE TABLE IF NOT EXISTS model_usage_seen (
     account INTEGER NOT NULL, session TEXT NOT NULL, item TEXT NOT NULL,
     input INTEGER NOT NULL, output INTEGER NOT NULL,
@@ -188,6 +191,10 @@ const COLUMNS: &str = "a.seq, a.provider, a.method, a.reserve_percent, a.pin,
     (SELECT week_used FROM model_limit_polls p WHERE p.account=a.seq),
     (SELECT week_resets FROM model_limit_polls p WHERE p.account=a.seq)";
 
+/// Leaves out of a read of `model_accounts a` every account whose key is still being saved
+/// or removed.
+const SETTLED: &str = "a.seq NOT IN (SELECT account FROM model_key_steps)";
+
 /// Records whether a subscription account's sign-in holds; any other account is left as it
 /// is. Inputs: a writing connection, the account and whether it does.
 ///
@@ -254,7 +261,8 @@ impl model_rows::Provide for ModelRows<'_> {
         }
         let after = signed(after.unwrap_or(0))?;
         let sql = format!(
-            "SELECT {COLUMNS} FROM model_accounts a WHERE a.seq > ?1 ORDER BY a.seq LIMIT ?2"
+            "SELECT {COLUMNS} FROM model_accounts a WHERE a.seq > ?1 AND {SETTLED}
+             ORDER BY a.seq LIMIT ?2"
         );
         let mut statement = self.db.prepare(&sql).map_err(failed)?;
         let mut rows = statement
@@ -314,7 +322,7 @@ impl model_rows::Provide for ModelRows<'_> {
             "SELECT {COLUMNS} FROM model_pool_projects j
              JOIN model_pool_members m ON m.pool=j.pool
              JOIN model_accounts a ON a.seq=m.account
-             WHERE j.project=?1 ORDER BY j.pool, m.position"
+             WHERE j.project=?1 AND {SETTLED} ORDER BY j.pool, m.position"
         );
         let mut statement = self.db.prepare(&sql).map_err(failed)?;
         let mut found = statement.query([&project]).map_err(failed)?;
