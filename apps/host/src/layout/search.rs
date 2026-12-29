@@ -50,8 +50,8 @@ fn under(home: &Path, relative: &str) -> PathBuf {
 /// The folders under HOME to look in: the usual user bin folders, then the `bin` of nvm's
 /// installed Node versions. No shell runs. Input: HOME. Output: the folders, bounded.
 pub(super) fn home_places(home: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = HOME_FOLDERS.iter().map(|one| under(home, one)).collect();
-    folders.extend(nvm_folders(home));
+    let usual = HOME_FOLDERS.iter().map(|one| under(home, one));
+    let folders: Vec<PathBuf> = usual.chain(nvm_folders(home)).collect();
     assert!(folders.len() <= HOME_FOLDERS.len() + NVM_VERSIONS_MAX);
     folders
 }
@@ -60,29 +60,21 @@ pub(super) fn home_places(home: &Path) -> Vec<PathBuf> {
 /// Input: HOME. Output: at most [`NVM_VERSIONS_MAX`].
 fn nvm_folders(home: &Path) -> Vec<PathBuf> {
     let versions = under(home, ".nvm/versions/node");
-    let Ok(entries) = fs::read_dir(&versions) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(Vec<u64>, String)> = entries
+    let alias = nvm_default(home).unwrap_or_default();
+    let preferred = |release: &[u64]| !alias.is_empty() && release.starts_with(&alias);
+    let installed = fs::read_dir(&versions).into_iter().flatten();
+    let mut ranked: Vec<_> = installed
         .take(NVM_ENTRIES_MAX)
-        .filter_map(Result::ok)
         .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let numbers = numbers(name.strip_prefix('v')?)?;
-            (numbers.len() == 3).then_some((numbers, name))
+            let name = entry.ok()?.file_name().into_string().ok()?;
+            let release = name.strip_prefix('v').and_then(numbers)?;
+            (release.len() == 3).then(|| ((preferred(&release), release), name))
         })
         .collect();
-    let alias = nvm_default(home).unwrap_or_default();
-    found.sort_by(|one, other| {
-        let preferred = |numbers: &[u64]| !alias.is_empty() && numbers.starts_with(&alias);
-        let order = preferred(&other.0).cmp(&preferred(&one.0));
-        order.then_with(|| other.0.cmp(&one.0))
-    });
-    found
-        .into_iter()
-        .take(NVM_VERSIONS_MAX)
-        .map(|(_, name)| versions.join(name).join("bin"))
-        .collect()
+    ranked.sort_by(|(one, _), (other, _)| other.cmp(one));
+    ranked.truncate(NVM_VERSIONS_MAX);
+    let bin = |(_, name)| versions.join::<String>(name).join("bin");
+    ranked.into_iter().map(bin).collect()
 }
 
 fn numbers(version: &str) -> Option<Vec<u64>> {
@@ -92,33 +84,36 @@ fn numbers(version: &str) -> Option<Vec<u64>> {
 /// The version nvm's default alias names, such as `22`; a named alias is not followed. Only a
 /// regular file is read. Input: HOME. Output: the numbers, or none.
 fn nvm_default(home: &Path) -> Option<Vec<u64>> {
-    let file = under(home, ".nvm/alias/default");
-    if !fs::symlink_metadata(&file).ok()?.is_file() {
+    let alias = under(home, ".nvm/alias/default");
+    let regular = fs::symlink_metadata(&alias).is_ok_and(|found| found.is_file());
+    if !regular {
         return None;
     }
-    let mut text = String::new();
-    let opened = fs::File::open(&file).ok()?;
-    opened
-        .take(NVM_ALIAS_BYTES_MAX)
-        .read_to_string(&mut text)
-        .ok()?;
-    numbers(text.trim().trim_start_matches('v'))
+    let mut held = String::new();
+    let start = &mut fs::File::open(alias).ok()?.take(NVM_ALIAS_BYTES_MAX);
+    start.read_to_string(&mut held).ok()?;
+    numbers(held.trim().trim_start_matches('v'))
 }
 
 /// Whether a file is a version manager's shim: in a shim folder below HOME as written or for
 /// real, or really a shim program. Inputs: HOME and the file. Output: the answer.
 pub(super) fn is_shim(home: Option<&Path>, path: &Path) -> bool {
-    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let runs_a_shim = real
-        .file_name()
-        .is_some_and(|name| SHIM_PROGRAMS.iter().any(|shim| name == *shim));
-    let in_shims = |home: &Path| {
-        SHIM_FOLDERS.iter().any(|relative| {
-            let folder = under(home, relative);
-            path.starts_with(&folder) || real.starts_with(&folder)
-        })
+    let resolved = fs::canonicalize(path).ok();
+    let real = resolved.as_deref().unwrap_or(path);
+    let program = real.file_name();
+    if SHIM_PROGRAMS
+        .iter()
+        .any(|shim| program == Some(shim.as_ref()))
+    {
+        return true;
+    }
+    let Some(home) = home else {
+        return false;
     };
-    runs_a_shim || home.is_some_and(in_shims)
+    let shims = SHIM_FOLDERS.map(|relative| under(home, relative));
+    shims
+        .iter()
+        .any(|folder| [path, real].into_iter().any(|one| one.starts_with(folder)))
 }
 
 /// The npm prefix a package's script sits in, whose own `node` runs it: the folder above

@@ -264,29 +264,21 @@ impl HostLayout {
     /// Makes the state root and the host folders private, refusing any existing one that is a
     /// link, not a folder, or shared. Output: done, or `layout_folder_unsafe`.
     pub(crate) fn prepare(&self) -> Result<(), &'static str> {
-        let unsafe_folder = |_| "layout_folder_unsafe";
+        const UNSAFE: &str = "layout_folder_unsafe";
         let folders = self.host_folders();
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .recursive(true)
-            .create(&self.state_root)
-            .map_err(unsafe_folder)?;
+        let mut builder = private_dirs();
+        let created = builder.recursive(true).create(&self.state_root);
+        created.map_err(|_| UNSAFE)?;
         builder.recursive(false);
-        for folder in &folders[1..] {
-            match builder.create(folder) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(unsafe_folder(error)),
+        for folder in folders.iter().skip(1) {
+            if let Err(error) = builder.create(folder)
+                && error.kind() != io::ErrorKind::AlreadyExists
+            {
+                return Err(UNSAFE);
             }
         }
-        for folder in &folders {
-            if !private_folder(folder).map_err(unsafe_folder)? {
-                return Err("layout_folder_unsafe");
-            }
-        }
-        Ok(())
+        let trusted = |folder: &PathBuf| private_folder(folder).unwrap_or(false);
+        folders.iter().all(trusted).then_some(()).ok_or(UNSAFE)
     }
 
     /// Takes this state root's single-instance lock, before [`HostLayout::prepare`] runs: it
@@ -296,42 +288,15 @@ impl HostLayout {
     /// `host_already_running` while another host holds the lock, or `host_lock_failed` for a
     /// lock file that cannot be made, read or held.
     pub(crate) fn lock_instance(&self) -> Result<InstanceLock, &'static str> {
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder
-            .recursive(true)
-            .create(&self.state_root)
-            .map_err(|_| "layout_folder_unsafe")?;
-        if !private_folder(&self.state_root).map_err(|_| "layout_folder_unsafe")? {
+        let made = private_dirs().recursive(true).create(&self.state_root);
+        let own = made.and_then(|()| private_folder(&self.state_root));
+        if !matches!(own, Ok(true)) {
             return Err("layout_folder_unsafe");
         }
         let path = self.state_root.join(INSTANCE_LOCK);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-            let file = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .custom_flags(NOFOLLOW)
-                .open(&path)
-                .map_err(|_| "host_lock_failed")?;
-            let found = file.metadata().map_err(|_| "host_lock_failed")?;
-            if !found.is_file()
-                || found.uid() != rustix::process::geteuid().as_raw()
-                || found.mode() & 0o077 != 0
-                || found.nlink() != 1
-            {
-                return Err("host_lock_failed");
-            }
-            match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
-                Ok(()) => Ok(InstanceLock { file }),
-                Err(rustix::io::Errno::WOULDBLOCK) => Err("host_already_running"),
-                Err(_) => Err("host_lock_failed"),
-            }
+            hold(&path)
         }
         #[cfg(windows)]
         {
@@ -352,6 +317,42 @@ impl HostLayout {
             }
         }
     }
+}
+
+/// A builder of folders only this user can open.
+fn private_dirs() -> fs::DirBuilder {
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+}
+
+/// Holds the lock file at a path for this process. Output: the hold,
+/// `host_already_running` or `host_lock_failed`.
+#[cfg(unix)]
+fn hold(path: &Path) -> Result<InstanceLock, &'static str> {
+    use rustix::fs::{FlockOperation, flock};
+    let file = lock_file(path).ok_or("host_lock_failed")?;
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(InstanceLock { file }),
+        Err(rustix::io::Errno::WOULDBLOCK) => Err("host_already_running"),
+        Err(_) => Err("host_lock_failed"),
+    }
+}
+
+/// The lock file, made when missing and never emptied: a plain file of this user's alone,
+/// under one name, and never reached through a link.
+#[cfg(unix)]
+fn lock_file(path: &Path) -> Option<fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::MetadataExt as _;
+    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = rustix::fs::open(path, flags, Mode::RUSR | Mode::WUSR).ok()?;
+    let file = fs::File::from(opened);
+    let found = file.metadata().ok()?;
+    let ours = found.uid() == rustix::process::geteuid().as_raw() && found.mode() & 0o077 == 0;
+    (ours && found.is_file() && found.nlink() == 1).then_some(file)
 }
 
 /// Where the host's installs keep their folders and files, each inside the state root.
@@ -420,9 +421,11 @@ impl Drop for InstanceLock {
     /// Releases the lock, then lets the file close.
     fn drop(&mut self) {
         #[cfg(unix)]
-        while rustix::fs::flock(&self.file, rustix::fs::FlockOperation::Unlock)
-            == Err(rustix::io::Errno::INTR)
-        {}
+        {
+            use rustix::fs::{FlockOperation, flock};
+            let release = || flock(&self.file, FlockOperation::Unlock);
+            while release() == Err(rustix::io::Errno::INTR) {}
+        }
         #[cfg(windows)]
         let _ = crazyagent_win_sandbox::private::unlock(&self.file);
     }
@@ -458,13 +461,16 @@ fn holds(root: &Path, path: &Path) -> bool {
 pub(crate) fn private_folder(folder: &Path) -> io::Result<bool> {
     let metadata = fs::symlink_metadata(folder)?;
     let kind = metadata.file_type();
-    if kind.is_symlink() || !kind.is_dir() {
+    let real = kind.is_dir() && !kind.is_symlink();
+    if !real {
         return Ok(false);
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::MetadataExt;
-        Ok(metadata.uid() == rustix::process::geteuid().as_raw() && metadata.mode() & 0o077 == 0)
+        use std::os::unix::fs::MetadataExt as _;
+        let user = rustix::process::geteuid();
+        let closed = metadata.mode() & 0o077 == 0;
+        Ok(closed && user.as_raw() == metadata.uid())
     }
     #[cfg(windows)]
     {
@@ -966,9 +972,9 @@ fn remove_agent_tree(folder: &Path) -> io::Result<()> {
 fn handle_path(folder: std::os::fd::BorrowedFd<'_>) -> io::Result<PathBuf> {
     #[cfg(target_os = "macos")]
     {
-        use std::os::unix::ffi::OsStrExt;
-        let named = rustix::fs::getpath(folder)?;
-        Ok(PathBuf::from(std::ffi::OsStr::from_bytes(named.to_bytes())))
+        use std::os::unix::ffi::OsStringExt as _;
+        let bytes = rustix::fs::getpath(folder)?.into_bytes();
+        Ok(OsString::from_vec(bytes).into())
     }
     #[cfg(target_os = "linux")]
     {
@@ -994,46 +1000,63 @@ fn remove_below(
     depth: usize,
     left: &mut usize,
 ) -> Result<(), Option<&'static str>> {
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-    use rustix::io::Errno;
-    use std::os::fd::AsFd;
+    use rustix::fs::{AtFlags, FileType, statat};
+    let plain = name.to_bytes();
     assert!(
-        !name.to_bytes().is_empty() && !name.to_bytes().contains(&b'/'),
+        !plain.is_empty() && !plain.contains(&b'/'),
         "one plain entry name"
     );
     if depth > HOME_DEPTH_MAX {
         return Err(Some(HOME_WALK_TOO_DEEP));
     }
-    let found = match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => return Ok(()),
+    let kind = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(found) => FileType::from_raw_mode(found.st_mode),
+        Err(rustix::io::Errno::NOENT) => return Ok(()),
         Err(_) => return Err(None),
-        Ok(found) => found,
     };
-    if FileType::from_raw_mode(found.st_mode) != FileType::Directory {
-        return match rustix::fs::unlinkat(parent, name, AtFlags::empty()) {
-            Ok(()) | Err(Errno::NOENT) => Ok(()),
-            Err(_) => Err(None),
-        };
+    if kind != FileType::Directory {
+        return unlink(parent, name, AtFlags::empty());
     }
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let folder = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(|_| None)?;
-    let mut names = Vec::new();
-    for entry in rustix::fs::Dir::read_from(&folder).map_err(|_| None)? {
-        let entry = entry.map_err(|_| None)?;
-        let entry_name = entry.file_name();
-        if entry_name == c"." || entry_name == c".." {
-            continue;
+    empty_folder(parent, name, depth, left)?;
+    unlink(parent, name, AtFlags::REMOVEDIR)
+}
+
+/// Removes one name of an open folder; a name already gone is removed.
+#[cfg(unix)]
+fn unlink(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::CStr,
+    how: rustix::fs::AtFlags,
+) -> Result<(), Option<&'static str>> {
+    match rustix::fs::unlinkat(parent, name, how) {
+        Err(error) if error != rustix::io::Errno::NOENT => Err(None),
+        _ => Ok(()),
+    }
+}
+
+/// Removes all a folder holds: the folder is opened as itself, never through a link, and
+/// listed whole, each name counted against `left`, before anything in it is removed.
+#[cfg(unix)]
+fn empty_folder(
+    parent: std::os::fd::BorrowedFd<'_>,
+    name: &std::ffi::CStr,
+    depth: usize,
+    left: &mut usize,
+) -> Result<(), Option<&'static str>> {
+    use rustix::fs::{Dir, Mode, OFlags, openat};
+    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
+    let folder = openat(parent, name, flags, Mode::empty()).map_err(|_| None)?;
+    let mut held = Vec::new();
+    for listed in Dir::read_from(&folder).map_err(|_| None)? {
+        let inner = listed.map_err(|_| None)?.file_name().to_owned();
+        if ![c".", c".."].contains(&inner.as_c_str()) {
+            *left = left.checked_sub(1).ok_or(Some(HOME_WALK_TOO_LONG))?;
+            held.push(inner);
         }
-        *left = left.checked_sub(1).ok_or(Some(HOME_WALK_TOO_LONG))?;
-        names.push(entry_name.to_owned());
     }
-    for entry_name in &names {
-        remove_below(folder.as_fd(), entry_name, depth + 1, left)?;
-    }
-    match rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR) {
-        Ok(()) | Err(Errno::NOENT) => Ok(()),
-        Err(_) => Err(None),
-    }
+    let below = std::os::fd::AsFd::as_fd(&folder);
+    held.iter()
+        .try_for_each(|inner| remove_below(below, inner, depth + 1, left))
 }
 
 /// Removes one entry of an agent home inside the layout's agents folder, never following a
