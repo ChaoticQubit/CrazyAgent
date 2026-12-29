@@ -2879,6 +2879,7 @@ let timeline = false;
 let skip = 0;
 let goals           = [];
 let whole = new Set        ();
+let newest                      ;
 
 const nameOf = (item          )         => clean(item.goal) || UNNAMED;
 
@@ -2894,7 +2895,7 @@ function grouped(items                     )         {
 
 function line(item          , id        , now        , goal               )       {
   const when = ago(Number(item.at_ms), now);
-  const leads = item.kind === "accepted" && actionable(id)
+  const leads = item === newest && actionable(id)
     ? [button("Open Changes", `go:project:changes:${id}`)]
     : [];
   return listRow(ICONS[item.kind] ?? "clock", row(
@@ -2918,6 +2919,7 @@ function folded(group      , at        , id        , now        , part         )
 
 function rows(read              , id        , now        )         {
   if (read.items.length === 0) return [text("Nothing has happened here yet.", "muted")];
+  newest = read.items.find((item) => item.kind === "accepted");
   if (timeline) return [list(...read.items.map((item) => line(item, id, now, nameOf(item))))];
   const found = grouped(read.items);
   goals = found.map((each) => each.goal);

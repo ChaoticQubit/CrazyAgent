@@ -23,6 +23,7 @@ let timeline = false;
 let skip = 0;
 let goals: string[] = [];
 let whole = new Set<string>();
+let newest: Activity | undefined;
 
 const nameOf = (item: Activity): string => clean(item.goal) || UNNAMED;
 
@@ -38,9 +39,11 @@ function grouped(items: readonly Activity[]): Goal[] {
   return [...found].map(([goal, rows]) => ({ goal, rows }));
 }
 
+/** One row, with the way to Changes on the newest accept alone. Inputs: the row, the project,
+ * the time now and the goal when the row must name it. Output: the row. */
 function line(item: Activity, id: string, now: number, goal: string | null): Tree {
   const when = ago(Number(item.at_ms), now);
-  const leads = item.kind === "accepted" && actionable(id)
+  const leads = item === newest && actionable(id)
     ? [button("Open Changes", `go:project:changes:${id}`)]
     : [];
   return listRow(ICONS[item.kind] ?? "clock", row(
@@ -64,6 +67,7 @@ function folded(group: Goal, at: number, id: string, now: number, part: boolean)
 
 function rows(read: ActivityList, id: string, now: number): Tree[] {
   if (read.items.length === 0) return [text("Nothing has happened here yet.", "muted")];
+  newest = read.items.find((item) => item.kind === "accepted");
   if (timeline) return [list(...read.items.map((item) => line(item, id, now, nameOf(item))))];
   const found = grouped(read.items);
   goals = found.map((each) => each.goal);

@@ -51,6 +51,22 @@ test("the choice of views is named once and a row's button follows its words", a
   assert.equal(page.nodes[at - 1].component.kind, "text");
 });
 
+test("several accepts, and every way a change can end, draw as one page with one button", async () => {
+  const kinds = ["landing_finished", "landing_undone", "files_kept", "files_left"];
+  const plugin = await open(listed([
+    row("Fix login", "accepted", 1), row("Add search", "accepted", 2, "a2"), row("Fix login", "accepted", 3),
+    ...kinds.map((kind) => row("Fix login", kind, 4)),
+  ]));
+  for (const view of ["goal", "timeline"]) {
+    await plugin.act("activity:view", { activity: view });
+    const { desktop, tui } = await plugin.renderBoth(AT);
+    for (const { page } of [desktop, tui]) {
+      assert.equal(actions(page).filter((id) => id.startsWith("go:project:changes")).length, 1);
+      for (const kind of kinds) assert.ok(drawn(page).includes(`${kind} Fix login`), kind);
+    }
+  }
+});
+
 test("a project with nothing yet says so, and a failed read offers another try", async () => {
   const empty = await open(listed([]));
   assert.ok(drawn((await empty.renderBoth(AT)).desktop.page).includes("Nothing has happened here yet."));
