@@ -58,6 +58,9 @@ test("a list being read says so and offers no load, and a read one says when wit
   const again = await open({ "github.repos": pages(page([repo("octo/site")], { loading: true })) });
   assert.ok(words(again.desktop).includes("Loading your repositories from GitHub..."));
   assert.ok(words(again.desktop).includes("octo/site"), "the list as last read stays up");
+
+  const reloading = await open({ "github.repos": pages(page([repo("octo/site")], { more: true, loading: true })) });
+  assert.ok(!actions(reloading.desktop.page).some((id) => id.startsWith("load:")), "another page would replace the reload");
 });
 
 test("an address opened before anything was read offers one press to load", async () => {

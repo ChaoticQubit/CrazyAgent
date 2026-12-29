@@ -165,7 +165,7 @@ function listing(list: List, busy: boolean): readonly Tree[] {
     : [button(list.readMs === null ? "Load your repositories" : "Load again", "reload", [],
       { look: list.readMs === null ? "primary" : "quiet" })];
   const more = list.loadingNext ? [text("Loading more...")]
-    : list.more ? [row(button("Show more", `load:${list.pages + 1}`))] : [];
+    : list.more && !list.loadingFirst ? [row(button("Show more", `load:${list.pages + 1}`))] : [];
   return [...loading, ...problem, row(...read, ...reload), ...matches(list, busy), ...more];
 }
 
