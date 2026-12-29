@@ -86,7 +86,8 @@ fn a_file_swapped_for_a_repository_runs_nothing_of_it() {
 
 #[test]
 fn a_folder_or_file_swapped_for_a_link_brings_nothing_from_outside() {
-    for swapped in ["src", "src/a.txt"] {
+    let moved = "github_publish_head_moved";
+    for (swapped, refused) in [("src", CHANGED), ("src/a.txt", moved)] {
         let case = Case::repository();
         let outside = case.folder.path().join("outside");
         fs::create_dir(&outside).expect("outside");
@@ -102,16 +103,7 @@ fn a_folder_or_file_swapped_for_a_link_brings_nothing_from_outside() {
             fs::rename(&place, case.folder.path().join("aside")).expect("moved away");
             symlink(&target, &place).expect("a link");
         });
-        match done {
-            Err(code) => assert_eq!(code, CHANGED, "{swapped}"),
-            Ok(_) => {
-                let entry = case.git(&["ls-tree", "-r", "HEAD"]);
-                assert!(
-                    entry.starts_with("120000 "),
-                    "only the link itself: {entry}"
-                );
-            }
-        }
+        assert_eq!(done, Err(refused.into()), "{swapped}");
         let id = git_in(&outside, &["hash-object", "a.txt"]);
         assert!(!case.holds_object(&id), "{swapped}");
     }

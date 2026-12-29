@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Committed, Local, Scan};
+use sdk::generated::git_publish::{Approved, Committed, Local, Prepared, Scan};
 use sdk::json::{self, Json};
 use sdk::net::{self, Method};
 use sdk::secrets::Secret;
@@ -18,6 +18,7 @@ use crate::publish::{Files, Publisher, flag};
 pub(crate) const PROJECT: &str = "shop";
 pub(crate) const HEAD: &str = "1111111111111111111111111111111111111111";
 pub(crate) const COMMIT: &str = "2222222222222222222222222222222222222222";
+pub(crate) const SEEN: &str = "5ee05ee05ee05ee05ee05ee0";
 pub(crate) const NOW_MS: u64 = 1_798_761_599_000;
 const NOW: &str = "2026-12-31T23:59:59Z";
 
@@ -56,9 +57,16 @@ pub(crate) struct Fake {
     pub(crate) push_refusals: Vec<&'static str>,
     pub(crate) attach_refusals: Vec<&'static str>,
     pub(crate) prepared: Vec<(String, bool, Files)>,
+    /// The digest each of those came with.
+    pub(crate) seen: Vec<Option<String>>,
+    pub(crate) prepare_refusals: Vec<&'static str>,
+    /// The paths the next one writes.
+    pub(crate) writes: Vec<&'static str>,
     pub(crate) committed: Vec<(Vec<String>, Option<String>, u32)>,
     pub(crate) workflows: bool,
     pub(crate) attached: Vec<String>,
+    /// The commits whose copies were removed.
+    pub(crate) dropped: Vec<String>,
     pub(crate) origin: bool,
     /// The memberships GitHub lists, page by page.
     pub(crate) orgs: Vec<Vec<Json>>,
@@ -261,6 +269,7 @@ impl Fake {
                 files: vec!["app.txt".into()],
                 file_count: Some(1),
                 ecosystems: vec!["cargo".into()],
+                digest: Some(SEEN.into()),
             },
             scan: Scan {
                 findings: Vec::new(),
@@ -273,9 +282,13 @@ impl Fake {
             push_refusals: Vec::new(),
             attach_refusals: Vec::new(),
             prepared: Vec::new(),
+            seen: Vec::new(),
+            prepare_refusals: Vec::new(),
+            writes: vec![".gitignore"],
             committed: Vec::new(),
             workflows: false,
             attached: Vec::new(),
+            dropped: Vec::new(),
             origin: true,
             orgs: Vec::new(),
             settings: Settings::new(),
@@ -523,9 +536,15 @@ impl Publisher for Fake {
         lines: &str,
         docs: bool,
         files: Files,
-    ) -> Result<Vec<String>, Refusal> {
+        seen: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         self.prepared.push((lines.into(), docs, files));
-        Ok(vec![".gitignore".into()])
+        self.seen.push(seen.clone());
+        refusal(&mut self.prepare_refusals)?;
+        Ok(Prepared {
+            written: self.writes.iter().map(|path| (*path).into()).collect(),
+            digest: seen.map(|seen| format!("{seen}+")),
+        })
     }
 
     fn commit(
@@ -533,12 +552,20 @@ impl Publisher for Fake {
         _: &str,
         written: &[String],
         _: bool,
-        (head, older): (Option<String>, u32),
+        approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal> {
-        assert_eq!((account.login.as_str(), account.user_id), ("octo", 7));
+        assert_eq!(account.user_id, 7);
         refusal(&mut self.commit_refusals)?;
-        self.committed.push((written.to_vec(), head, older));
+        if approved.digest.is_none() {
+            return Err(Refusal::Failed {
+                code: "github_publish_files_not_seen".into(),
+            });
+        }
+        let Approved {
+            head, older_count, ..
+        } = approved;
+        self.committed.push((written.to_vec(), head, older_count));
         Ok(Committed {
             branch: "main".into(),
             commit: COMMIT.into(),
@@ -575,5 +602,10 @@ impl Publisher for Fake {
         self.attached
             .push(format!("{project} {owner}/{name} {branch} {commit}"));
         Ok(self.origin)
+    }
+
+    fn drop_kept(&mut self, commit: &str) -> Result<(), Refusal> {
+        self.dropped.push(commit.into());
+        Ok(())
     }
 }

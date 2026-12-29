@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{self, Committed, Local, Scan};
+use sdk::generated::git_publish::{self, Approved, Committed, Local, Prepared, Scan};
 
 use kernel_processes::finding::Places;
 
@@ -31,6 +31,8 @@ mod kept;
 mod scan;
 #[cfg(unix)]
 mod secrets;
+#[cfg(unix)]
+mod seen;
 #[cfg(unix)]
 mod take;
 #[cfg(all(test, unix))]
@@ -157,15 +159,14 @@ impl git_publish::Provide for GitPublish<'_> {
         docs: bool,
         dependabot: bool,
         security: bool,
-    ) -> Result<Vec<String>, Refusal> {
+        approved: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         let choices = files::Choices {
             docs,
             dependabot,
             security,
         };
-        commit::folder_of(self, &project)
-            .and_then(|root| files::prepare(&root, &lines, &choices))
-            .map_err(refused)
+        seen::prepare(self, &project, &lines, &choices, approved.as_deref()).map_err(refused)
     }
 
     fn commit(
@@ -174,15 +175,10 @@ impl git_publish::Provide for GitPublish<'_> {
         project: String,
         written: Vec<String>,
         docs: bool,
-        head: Option<String>,
-        older_count: u32,
+        approved: Approved,
         login: String,
         user_id: u64,
     ) -> Result<Committed, Refusal> {
-        let approved = commit::Approved {
-            head: head.as_deref(),
-            older: older_count,
-        };
         commit::commit(self, &project, &written, docs, &approved, (&login, user_id))
             .map_err(refused)
     }
@@ -197,6 +193,10 @@ impl git_publish::Provide for GitPublish<'_> {
         commit: String,
     ) -> Result<bool, Refusal> {
         kept::attach(self, &project, (&owner, &name), (&branch, &commit)).map_err(refused)
+    }
+
+    fn drop(&self, _: &'static str, commit: String) -> Result<(), Refusal> {
+        kept::drop(self, &commit).map_err(refused)
     }
 }
 
@@ -218,7 +218,8 @@ impl git_publish::Provide for GitPublish<'_> {
         _: bool,
         _: bool,
         _: bool,
-    ) -> Result<Vec<String>, Refusal> {
+        _: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 
@@ -228,8 +229,7 @@ impl git_publish::Provide for GitPublish<'_> {
         _: String,
         _: Vec<String>,
         _: bool,
-        _: Option<String>,
-        _: u32,
+        _: Approved,
         _: String,
         _: u64,
     ) -> Result<Committed, Refusal> {
@@ -245,6 +245,10 @@ impl git_publish::Provide for GitPublish<'_> {
         _: String,
         _: String,
     ) -> Result<bool, Refusal> {
+        Err(refused("github_publish_unsupported"))
+    }
+
+    fn drop(&self, _: &'static str, _: String) -> Result<(), Refusal> {
         Err(refused("github_publish_unsupported"))
     }
 }

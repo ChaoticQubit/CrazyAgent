@@ -8,8 +8,9 @@ use std::os::fd::AsFd as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::PathBuf;
 
-use super::commit::{Lock, Project};
+use super::commit::{Lock, Project, STOPPED};
 use super::confined::{Call, STORE, Work};
+use super::held::{Held, Locked};
 use super::{FAILED, GitPublish, files, ignores};
 use crate::git_remote::plain;
 use crate::git_remote::push::{CONFIG, Making, PUSHES, branch_plain, commit_plain, store_of};
@@ -80,12 +81,26 @@ pub(super) fn keep(work: &Work<'_>, commit: &str) -> Result<(), &'static str> {
     std::fs::rename(&store, &place).map_err(|_| FAILED)
 }
 
+/// Removes the copy of a commit kept for a push that will not come. Inputs: the provider and the
+/// commit. Output: done, also when there is none, or the refusal.
+pub(super) fn drop(publish: &GitPublish<'_>, commit: &str) -> Result<(), &'static str> {
+    if !commit_plain(commit) {
+        return Err(FAILED);
+    }
+    let (layout, _) = (publish.sandbox)().ok_or(FAILED)?;
+    match std::fs::remove_dir_all(store_of(&layout.state_root().join(PUSHES), commit)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(FAILED),
+        _ => Ok(()),
+    }
+}
+
 /// Points a pushed project at its repository: `origin`, the branch's upstream and what is
 /// known of the remote branch. An origin that names another place is left as it is, and so is
-/// an upstream the branch has. git changes a private copy of the config; the host puts it in
-/// place under git's own lock. Then the commit kept for the push goes. Inputs: the provider,
-/// the project, the owner and name, the branch and the commit. Output: whether origin names
-/// the repository.
+/// an upstream the branch has. git changes a private copy of the config; the host takes git's
+/// own lock only to see that the config is still what was copied and to put the copy in its
+/// place. Then the commit kept for the push goes. Inputs: the provider, the project, the owner
+/// and name, the branch and the commit. Output: whether origin names the repository, or the
+/// refusal, with the config as it was when another git changed it meanwhile.
 pub(super) fn attach(
     publish: &GitPublish<'_>,
     project: &str,
@@ -97,12 +112,12 @@ pub(super) fn attach(
     }
     let address = format!("{WEB}{owner}/{name}.git");
     let project = Project::open(publish, project)?;
+    let _running = publish.installs.begin().ok_or(STOPPED)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
     let git = repository.git.as_fd();
     let work = Work::new(publish, &project.path)?;
-    let mut lock = Lock::take(git, "config", LOCKED)?;
-    let config = files::read(git, "config", files::CONFIG_BYTES_MAX, files::NOT_PLAIN)?;
-    let config = config.unwrap_or_default();
+    let read = || files::read(git, "config", files::CONFIG_BYTES_MAX, files::NOT_PLAIN);
+    let config = read()?.unwrap_or_default();
     let settings = ignores::settings_of(&work, &config)?;
     let value = |settings: &[(String, Option<String>)], name: &str| {
         let found = settings.iter().rfind(|(key, _)| key == name);
@@ -144,9 +159,28 @@ pub(super) fn attach(
     {
         return Err(FAILED);
     }
+    publish.reached("computed");
     if changed != config {
+        let held;
+        let mut lock = Lock::take(git, Locked::Config.leaf(), LOCKED)?;
+        held = Held::new(
+            work.beside(),
+            &project.path,
+            branch,
+            Locked::Config,
+            &lock.file,
+        )?;
+        if read()?.unwrap_or_default() != config {
+            return Err(LOCKED);
+        }
+        if let Some(own) = files::open_plain(git, Locked::Config.leaf())? {
+            let mode = own.metadata().map_err(|_| FAILED)?.permissions();
+            lock.file.set_permissions(mode).map_err(|_| FAILED)?;
+        }
         lock.fill(&changed)?;
-        lock.put("config")?;
+        publish.reached("attaching");
+        lock.put(Locked::Config.leaf())?;
+        std::mem::drop(held);
     }
     let at = ["refs", "remotes", "origin"];
     if let Some((folder, leaf)) = files::ref_below(git, &at, branch, true)?

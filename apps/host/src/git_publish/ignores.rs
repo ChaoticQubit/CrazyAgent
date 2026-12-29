@@ -94,19 +94,18 @@ fn last<'s>(settings: &'s [(String, Option<String>)], name: &str) -> Option<&'s 
 }
 
 /// The settings a listing runs with, so it ignores what the owner's git ignores. Inputs: the
-/// work, the repository and where the owner's git keeps its settings. Output: them, or the
-/// refusal when an ignore file is named that cannot be read alone.
+/// work, the repository, if there is one, and where the owner's git keeps its settings. Output:
+/// them, or the refusal when an ignore file is named that cannot be read alone.
 pub(super) fn settings(
     work: &Work<'_>,
-    repository: &Repository,
+    repository: Option<&Repository>,
     owner: Option<&OwnerGit>,
 ) -> Result<Vec<String>, &'static str> {
-    let config = files::read(
-        repository.git.as_fd(),
-        "config",
-        files::CONFIG_BYTES_MAX,
-        files::NOT_PLAIN,
-    )?;
+    let config = |repository: &Repository| {
+        let (git, max) = (repository.git.as_fd(), files::CONFIG_BYTES_MAX);
+        files::read(git, "config", max, files::NOT_PLAIN)
+    };
+    let config = repository.map(config).transpose()?.flatten();
     let project = settings_of(work, &config.unwrap_or_default())?;
     if last(&project, "core.excludesfile").is_some() {
         return Err(IGNORE_INVALID);

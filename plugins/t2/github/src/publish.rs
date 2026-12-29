@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::git_publish::{Committed, Local, Scan};
+use sdk::generated::git_publish::{Approved, Committed, Local, Prepared, Scan};
 use sdk::generated::github::{Ended, Finding, Plan, Publish, Step, Work};
 use sdk::json::{self, Json};
 use sdk::secrets::Secret;
@@ -28,6 +28,10 @@ pub(crate) use self::run::run;
 
 /// The projects with a publish waiting or running.
 const QUEUE_KEY: &str = "publishing";
+/// The commits of publishes that were given up, whose copies the host still keeps.
+const DROPS_KEY: &str = "publish.drops";
+/// The job that has those copies removed.
+const DROP_JOB: &str = "publish.drop";
 const QUEUED_MAX: usize = 32;
 const PROJECT_ID_BYTES_MAX: usize = 128;
 /// The bytes each stored list of paths may take, so the three fit one storage value.
@@ -39,28 +43,32 @@ const STOPPED: &str = "github_publish_stopped";
 const SECRET_FOUND: &str = "github_publish_secret_found";
 const HEAD_MOVED: &str = "github_publish_head_moved";
 const OLDER_FILES: &str = "github_publish_older_private_files";
+const NOT_SEEN: &str = "github_publish_files_not_seen";
 const NOT_KEPT: &str = "github_push_commit_not_kept";
 
 /// The kernel calls publishing adds to the sign-in's.
 pub(crate) trait Publisher: Kernel {
     fn inspect(&mut self, project: &str, docs: bool) -> Result<Local, Refusal>;
     fn scan(&mut self, project: &str, written: &[String], docs: bool) -> Result<Scan, Refusal>;
-    /// Writes the approved lines and the chosen files. Output: the paths written.
+    /// Writes the approved lines and the chosen files, unless the project changed since the
+    /// look whose digest is `seen`. Output: the paths written and the digest of what a commit
+    /// would now take.
     fn prepare(
         &mut self,
         project: &str,
         lines: &str,
         docs: bool,
         files: Files,
-    ) -> Result<Vec<String>, Refusal>;
+        seen: Option<String>,
+    ) -> Result<Prepared, Refusal>;
     /// Commits what was approved. Inputs: the project, the paths written, whether the docs go,
-    /// the commit and the number of older files approved, and the account.
+    /// what the owner approved and the account.
     fn commit(
         &mut self,
         project: &str,
         written: &[String],
         docs: bool,
-        approved: (Option<String>, u32),
+        approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal>;
     fn push(
@@ -77,6 +85,8 @@ pub(crate) trait Publisher: Kernel {
         branch: &str,
         commit: &str,
     ) -> Result<bool, Refusal>;
+    /// Removes the copy of a commit kept for its push.
+    fn drop_kept(&mut self, commit: &str) -> Result<(), Refusal>;
 }
 
 /// The files a publish adds when the project has none of its own.
@@ -102,13 +112,15 @@ impl Publisher for Live<'_> {
         lines: &str,
         docs: bool,
         files: Files,
-    ) -> Result<Vec<String>, Refusal> {
+        seen: Option<String>,
+    ) -> Result<Prepared, Refusal> {
         self.0.git_publish_prepare(
             project.into(),
             lines.into(),
             docs,
             files.dependabot,
             files.security,
+            seen,
         )
     }
 
@@ -117,15 +129,14 @@ impl Publisher for Live<'_> {
         project: &str,
         written: &[String],
         docs: bool,
-        (head, older): (Option<String>, u32),
+        approved: Approved,
         account: &Account,
     ) -> Result<Committed, Refusal> {
         self.0.git_publish_commit(
             project.into(),
             written.to_vec(),
             docs,
-            head,
-            older,
+            approved,
             account.login.clone(),
             account.user_id,
         )
@@ -161,6 +172,10 @@ impl Publisher for Live<'_> {
             branch.into(),
             commit.into(),
         )
+    }
+
+    fn drop_kept(&mut self, commit: &str) -> Result<(), Refusal> {
+        self.0.git_publish_drop(commit.into())
     }
 }
 
@@ -200,7 +215,9 @@ struct Row {
     file_count: Option<u32>,
     older_count: u32,
     more: bool,
-    written: Vec<String>,
+    /// The digest of what the latest look saw, or of what that became once the approved files
+    /// were written. Empty while some of it could not be read.
+    digest: String,
     /// The rules on for a new repository when the publish started.
     rules: Chosen,
     commit: String,
@@ -211,10 +228,15 @@ struct Row {
     tried: bool,
     made: String,
     made_id: u64,
+    /// The pushes into the repository that may have reached it.
+    pushes: u64,
     /// Whether the project names the repository as its origin, once that was tried.
     origin: Option<bool>,
     stopped: String,
     left: String,
+    /// The repository an earlier publish left the project with. It is the project's until this
+    /// publish has pushed into its own.
+    earlier: Option<Published>,
 }
 
 fn row_key(project: &str) -> String {
@@ -281,7 +303,7 @@ impl Row {
                 file_count: count(&value),
                 older_count: small(&value, "older_count"),
                 more: flag(&value, "more"),
-                written: texts(&value, "written"),
+                digest: text_of(&value, "digest"),
                 rules: rules::chosen(&texts(&value, "rules")),
                 commit: text_of(&value, "commit"),
                 workflows: flag(&value, "workflows"),
@@ -289,9 +311,11 @@ impl Row {
                 tried: flag(&value, "tried"),
                 made: text_of(&value, "made"),
                 made_id: number_of(&value, "made_id"),
+                pushes: number_of(&value, "pushes"),
                 origin: value.field("origin").and_then(Json::as_bool),
                 stopped: text_of(&value, "stopped"),
                 left: text_of(&value, "left"),
+                earlier: value.field("earlier").and_then(Published::of),
             }
         }))
     }
@@ -320,10 +344,7 @@ impl Row {
             ),
             ("older_count", number(self.older_count.into())),
             ("more", Json::bool(self.more)),
-            (
-                "written",
-                Json::list(self.written.iter().map(|path| Json::text(path))),
-            ),
+            ("digest", Json::text(&self.digest)),
             ("rules", rules::words(&self.rules)),
             ("commit", Json::text(&self.commit)),
             ("workflows", Json::bool(self.workflows)),
@@ -331,9 +352,16 @@ impl Row {
             ("tried", Json::bool(self.tried)),
             ("made", Json::text(&self.made)),
             ("made_id", number(self.made_id)),
+            ("pushes", number(self.pushes)),
             ("origin", self.origin.map_or_else(Json::null, Json::bool)),
             ("stopped", Json::text(&self.stopped)),
             ("left", Json::text(&self.left)),
+            (
+                "earlier",
+                self.earlier
+                    .as_ref()
+                    .map_or_else(Json::null, Published::json),
+            ),
         ]);
         kernel.put(&row_key(project), value.write())
     }
@@ -355,7 +383,7 @@ impl Row {
             file_count: None,
             older_count: 0,
             more: false,
-            written: Vec::new(),
+            digest: String::new(),
             rules: Chosen::new(),
             commit: String::new(),
             workflows: false,
@@ -363,9 +391,11 @@ impl Row {
             tried: false,
             made: String::new(),
             made_id: 0,
+            pushes: 0,
             origin: None,
             stopped: String::new(),
             left: String::new(),
+            earlier: None,
         }
     }
 
@@ -389,8 +419,27 @@ impl Row {
         }
     }
 
+    /// The repository the project has: this publish's once its commit is there, else the one an
+    /// earlier publish left.
+    fn repository(&self) -> Option<Published> {
+        match self.step {
+            Step::Pushed | Step::Done => Some(self.published()),
+            _ => self.earlier.clone(),
+        }
+    }
+
+    /// As [`Row::repository`], for the record of what comes after this publish.
+    fn handed_on(&self) -> Option<Published> {
+        let idle = |repository| Published {
+            busy: false,
+            ..repository
+        };
+        self.repository().map(idle)
+    }
+
+    /// Whether an account is the one the publish was started with, under any name.
     fn is_of(&self, account: &Account) -> bool {
-        self.user_id == account.user_id && self.account == account.login
+        self.user_id == account.user_id
     }
 
     /// Goes back to the owner's approval, with a fresh look at the project first. What was
@@ -398,6 +447,7 @@ impl Row {
     fn look_again(&mut self) {
         self.step = Step::Lines;
         self.ready = false;
+        self.digest.clear();
         self.commit.clear();
     }
 }
@@ -447,6 +497,7 @@ fn due(kernel: &mut dyn Kernel, project: &str, mut row: Row) -> Result<(), Refus
 }
 
 /// The repository a publish made and pushed to.
+#[derive(Clone)]
 pub(crate) struct Published {
     pub(crate) full_name: String,
     pub(crate) id: u64,
@@ -459,17 +510,43 @@ pub(crate) struct Published {
     pub(crate) busy: bool,
 }
 
-/// The repository of a project, once its commit is there. Inputs: the kernel and the project.
-pub(crate) fn published(kernel: &dyn Kernel, project: &str) -> Result<Option<Published>, Refusal> {
-    let row = Row::load(kernel, project)?;
-    Ok(row
-        .filter(|row| matches!(row.step, Step::Pushed | Step::Done))
-        .map(|row| row.published()))
+impl Published {
+    /// The repository as [`Published::json`] wrote it, of which no publish works any more.
+    fn of(value: &Json) -> Option<Published> {
+        let full_name = text_of(value, "full_name");
+        (!full_name.is_empty()).then(|| Published {
+            full_name,
+            id: number_of(value, "id"),
+            is_private: flag(value, "private"),
+            user_id: number_of(value, "user_id"),
+            rules: rules::chosen(&texts(value, "rules")),
+            busy: false,
+        })
+    }
+
+    fn json(&self) -> Json {
+        assert!(!self.busy);
+        Json::object([
+            ("full_name", Json::text(&self.full_name)),
+            ("id", number(self.id)),
+            ("private", Json::bool(self.is_private)),
+            ("user_id", number(self.user_id)),
+            ("rules", rules::words(&self.rules)),
+        ])
+    }
 }
 
-/// Whether a project has a publish that was not discarded. Inputs: the kernel and the project.
+/// The repository of a project, once its commit is there. A later publish takes its place only
+/// once its own commit is in its own repository. Inputs: the kernel and the project.
+pub(crate) fn published(kernel: &dyn Kernel, project: &str) -> Result<Option<Published>, Refusal> {
+    Ok(Row::load(kernel, project)?.and_then(|row| row.repository()))
+}
+
+/// Whether a project has a repository or a publish that was not discarded. Inputs: the kernel
+/// and the project.
 pub(crate) fn recorded(kernel: &dyn Kernel, project: &str) -> Result<bool, Refusal> {
-    Ok(Row::load(kernel, project)?.is_some_and(|row| row.step != Step::NotStarted))
+    Ok(Row::load(kernel, project)?
+        .is_some_and(|row| row.step != Step::NotStarted || row.earlier.is_some()))
 }
 
 /// Holds a project's id to what a storage key takes. Input: the id. Output: nothing, or
@@ -529,11 +606,14 @@ pub(crate) fn start(kernel: &mut dyn Kernel, project: &str, plan: Plan) -> Resul
     }
     kernel.remove(&lines_key(project))?;
     kernel.remove(&paths_key(project))?;
-    let attempt = last.as_ref().map_or(0, |last| last.attempt);
     let row = Row {
-        written: last.map(|last| last.written).unwrap_or_default(),
+        earlier: last.as_ref().and_then(Row::handed_on),
         rules: defaults::wanted(kernel)?,
-        ..Row::new(attempt, plan, (&account.login, account.user_id))
+        ..Row::new(
+            last.map_or(0, |last| last.attempt),
+            plan,
+            (&account.login, account.user_id),
+        )
     };
     due(kernel, project, row)
 }
@@ -572,6 +652,7 @@ pub(crate) fn publish(kernel: &dyn Kernel, project: &str) -> Result<Publish, Ref
     shown.stopped = some(row.stopped);
     shown.left = some(row.left);
     if row.step == Step::NotStarted {
+        shown.full_name = row.earlier.map(|earlier| earlier.full_name);
         return Ok(shown);
     }
     let paths = stored(kernel, &paths_key(project))?.unwrap_or_else(Json::null);
@@ -728,31 +809,36 @@ pub(crate) fn go_on(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refusa
     due(kernel, project, row)
 }
 
-/// Forgets a publish that has not been pushed. Nothing on GitHub or in the project changes; a
-/// repository it made, or may have made, is named. Inputs: the kernel and the project. Output:
-/// nothing.
+/// Forgets a publish that is not done and queues the removal of the copy of its commit. Nothing
+/// on GitHub or in the project changes; a repository it made, or may have made, is named, with
+/// whether it is empty. Inputs: the kernel
+/// and the project. Output: nothing.
 ///
 /// # Errors
 ///
-/// `github_publish_running`, `github_publish_step_invalid` once pushed, or the kernel's
-/// refusal.
+/// `github_publish_running`, `github_publish_step_invalid` once done, or the kernel's refusal.
 pub(crate) fn discard(kernel: &mut dyn Kernel, project: &str) -> Result<(), Refusal> {
     let row = still(kernel, project)?;
-    if matches!(row.step, Step::Pushed | Step::Done) {
-        return Err(rejected(INVALID));
-    }
-    let (left, stopped) = match (row.made.is_empty(), row.step == Step::Creating) {
-        (false, _) => (row.made.clone(), "github_publish_left_empty"),
-        (true, true) => (row.full_name(), "github_publish_left_maybe"),
-        (true, false) => (String::new(), ""),
+    let (left, stopped) = match row.step {
+        Step::Done => return Err(rejected(INVALID)),
+        Step::Pushed => (row.made.clone(), "github_publish_left_pushed"),
+        _ if !row.made.is_empty() => match row.pushes {
+            0 => (row.made.clone(), "github_publish_left_empty"),
+            _ => (row.made.clone(), "github_publish_left_maybe_pushed"),
+        },
+        Step::Creating => (row.full_name(), "github_publish_left_maybe"),
+        _ => (String::new(), ""),
     };
+    if !row.commit.is_empty() && queue(kernel, DROPS_KEY)?.len() < QUEUED_MAX {
+        queued(kernel, DROPS_KEY, &row.commit)?;
+    }
     kernel.remove(&lines_key(project))?;
     kernel.remove(&paths_key(project))?;
     Row {
         step: Step::NotStarted,
-        written: row.written,
         stopped: stopped.into(),
         left,
+        earlier: row.handed_on(),
         ..Row::new(row.attempt, row.plan, ("", 0))
     }
     .save(kernel, project)?;
@@ -766,9 +852,16 @@ pub(crate) fn owns(id: &str) -> bool {
 
 /// Starts the publish step that is due, recording first that its request goes out. One thread
 /// takes and runs, so a step still marked running here has no run behind it: its host stopped,
-/// and the publish waits as stopped, to be gone on with. Inputs: the kernel and the clock.
+/// and the publish waits as stopped, to be gone on with. The copies of commits given up go
+/// first, before a new publish can keep the same commit again. Inputs: the kernel and the clock.
 /// Output: the job, none while nothing waits.
 pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>, Refusal> {
+    if !queue(kernel, DROPS_KEY)?.is_empty() {
+        return Ok(Some(Work {
+            job: DROP_JOB.into(),
+            project: None,
+        }));
+    }
     for project in queue(kernel, QUEUE_KEY)? {
         let mut row = match Row::load(kernel, &project)? {
             Some(row) if row.phase == Phase::Queued => row,
@@ -790,6 +883,9 @@ pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>,
             if !row.tried {
                 row.sent_ms = now_ms.max(1);
             }
+        }
+        if row.step == Step::Created {
+            row.pushes = row.pushes.saturating_add(1);
         }
         if row.step == Step::Pushed && row.origin.is_some() {
             rules::starting(kernel, &project, &row.published(), now_ms)?;
@@ -821,6 +917,15 @@ fn current(
 /// Records how a step ended and queues the next. A job that was replaced changes nothing.
 /// Inputs: the kernel and the ended job. Output: nothing, or the refusal.
 pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusal> {
+    if ended.job == DROP_JOB {
+        if ended.output.is_empty() {
+            return kernel.remove(DROPS_KEY);
+        }
+        for commit in texts(&json::read(&ended.output)?, "dropped") {
+            unqueued(kernel, DROPS_KEY, &commit)?;
+        }
+        return Ok(());
+    }
     let Some((project, mut row)) = current(kernel, &ended.job, ended.project.as_deref())? else {
         return Ok(());
     };
@@ -838,7 +943,7 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
         Step::Lines => looked(kernel, &project, &mut row, &output, &code)?,
         Step::Checking => checked(&mut row, &output, &code),
         Step::Creating => created(&mut row, &output, &code),
-        Step::Created => pushed(&mut row, &code),
+        Step::Created => pushed(&mut row, &output, &code),
         Step::Pushed if row.origin.is_none() => settled(&mut row, &output, &code),
         Step::Pushed => {
             let learned = (&output, code.as_str());
@@ -894,6 +999,7 @@ fn looked(
     row.head = text_of(output, "head");
     row.branch = text_of(output, "branch");
     row.history = flag(output, "history");
+    row.digest = text_of(output, "digest");
     row.sends = text_of(output, "sends");
     row.file_count = count(output);
     row.older_count = small(output, "older_count");
@@ -912,13 +1018,11 @@ fn looked(
     Ok(false)
 }
 
-/// Records the check and the commit. A project that changed since the owner approved is looked
-/// at again for a new approval.
+/// Records the check and the commit. A project that changed since the owner approved, or one
+/// with files the owner was not shown, is looked at again for a new approval.
 fn checked(row: &mut Row, output: &Json, code: &str) -> bool {
-    for path in texts(output, "written") {
-        if !row.written.contains(&path) {
-            row.written.push(path);
-        }
+    if output.field("digest").is_some() {
+        row.digest = text_of(output, "digest");
     }
     row.stopped = code.into();
     match code {
@@ -936,7 +1040,7 @@ fn checked(row: &mut Row, output: &Json, code: &str) -> bool {
             row.step = Step::Blocked;
             false
         }
-        HEAD_MOVED | OLDER_FILES => {
+        HEAD_MOVED | OLDER_FILES | NOT_SEEN => {
             row.look_again();
             true
         }
@@ -962,9 +1066,14 @@ fn created(row: &mut Row, output: &Json, code: &str) -> bool {
     false
 }
 
-/// Records the push. A commit no longer kept is checked again; the repository stays its own.
-fn pushed(row: &mut Row, code: &str) -> bool {
+/// Records the push, and takes it back from the count only when the job says that nothing was
+/// sent: a job the host ended itself says nothing. A commit no longer kept is checked again; the
+/// repository stays its own.
+fn pushed(row: &mut Row, output: &Json, code: &str) -> bool {
     row.stopped = code.into();
+    if flag(output, "unsent") {
+        row.pushes = row.pushes.saturating_sub(1);
+    }
     match code {
         "" => {
             row.step = Step::Pushed;

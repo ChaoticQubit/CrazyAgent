@@ -622,3 +622,45 @@ fn a_read_between_a_lost_answer_and_the_next_try_still_knows_the_ruleset() {
     assert_eq!(fake.one("pull_request").0, Some(true));
     assert_eq!(fake.settings.rulesets.len(), 5);
 }
+
+#[test]
+fn going_on_keeps_a_rule_the_owner_changed_while_the_publish_was_stopped() {
+    let mut fake = Fake::new().started();
+    fake.fault(Method::Put, "vulnerability-alerts", Fault::Lost);
+    let stopped = (Step::Pushed, Some("github_unreachable".into()));
+    assert_eq!(fake.approved(), stopped);
+    fake.change("wiki_off", false);
+    assert_eq!(fake.one("wiki_off").0, Some(false));
+    assert!(fake.settings.fields["has_wiki"]);
+    assert_eq!(fake.continued(), (Step::Done, None));
+    assert_eq!(fake.one("wiki_off").0, Some(false));
+    assert!(fake.settings.fields["has_wiki"]);
+    assert_eq!(fake.one("dependabot_alerts").0, Some(true));
+    assert_eq!(fake.one("pull_request").0, Some(true));
+}
+
+#[test]
+fn a_new_publish_takes_the_place_of_the_first_repository_only_once_it_has_its_own() {
+    let mut fake = published();
+    fake.start_publish();
+    let name = |fake: &Fake| fake.report().full_name;
+    let first = Some("octo/shop".to_string());
+    assert_eq!(name(&fake), first);
+    fake.change("wiki_off", false);
+    fake.drain();
+    assert_eq!(fake.one("wiki_off").0, Some(false));
+    publish::discard(&mut fake, PROJECT).unwrap();
+    assert_eq!(name(&fake), first);
+    assert_eq!(fake.shown().full_name, first);
+    assert!(publish::recorded(&fake, PROJECT).unwrap());
+    fake.change("wiki_off", true);
+    assert_eq!(fake.one("wiki_off").0, Some(true));
+
+    fake.start_named("shop-2");
+    fake.drain();
+    fake.push_refusals.push("github_push_failed");
+    assert_eq!(fake.approved().0, Step::Created);
+    assert_eq!(name(&fake), first);
+    assert_eq!(fake.continued(), (Step::Done, None));
+    assert_eq!(name(&fake), Some("octo/shop-2".into()));
+}
