@@ -1,6 +1,8 @@
 import type { Host, Refusal } from "../../../../crates/sdk/ts/src/core.ts";
 import { list } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import type { ProjectPlatform } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { button, clean, el } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
@@ -41,6 +43,12 @@ export function prose(value: string): string {
  * word. */
 export function codeOf(refusal: Refusal): string {
   return refusal.kind === "rejected" || refusal.kind === "failed" ? refusal.code : refusal.kind;
+}
+
+/** What stands for a part whose read was refused, with another try. Inputs: what was read and
+ * the refusal. Output: the trees. */
+export function unread(what: string, refusal: Refusal): Tree[] {
+  return [el({ kind: "load_error", text: `Couldn't load ${what}. (${clean(codeOf(refusal))})` }), button("Try again", "retry")];
 }
 
 /** UTF-8 bytes of a text, without a TextEncoder, which a plugin host need not have. Input:
