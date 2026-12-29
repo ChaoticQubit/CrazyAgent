@@ -101,20 +101,20 @@ export function addCodexAccount(state, url) {
     + "INSERT INTO model_pool_members(pool,position,account) SELECT id,9,last_insert_rowid() FROM model_pools");
 }
 
-/** Sets the project's network to None on its settings screen, and fails unless a fresh read of
+/** Sets the project's network to None on its Agent access screen, and fails unless a fresh read of
  * that screen shows it was saved. Without this an agent's sandbox has a proxy to every public
  * address. Inputs: the app, its navigation and the project id. */
 export async function closeNetwork({ app, go, settled, until }, project) {
   await until("the project's network saved as None", async () => {
     await go(`#/project/${project}/overview`);
-    await go(`#/project/${project}/settings`);
-    const title = await until("the network choice", () => app.page(`return [...document.querySelectorAll(".frame-main [role=radiogroup]")]
-      .map((each) => each.getAttribute("aria-labelledby")).find((id) => id !== null && document.getElementById(id)?.innerText.trim() === "Network") ?? null`));
-    const group = `.frame-main [role=radiogroup][aria-labelledby="${title}"]`;
-    if (await app.page(`return document.querySelector(${JSON.stringify(`${group} [aria-checked="true"]`)})?.innerText.trim()`) === "None") return true;
-    await app.tap("None", group);
+    await go(`#/project/${project}/settings-access`);
+    const chosen = await until("the network choice", () => app.page(`
+      const card = [...document.querySelectorAll(".frame-main button.ui-card")].find((each) => each.innerText.trim().split("\\n")[0] === "None");
+      return card === undefined ? null : card.innerText.includes("Selected") ? "None" : "another"`));
+    if (chosen === "None" && !(await app.text()).includes("Not saved yet.")) return true;
+    await app.card("None");
     await settled(app);
-    await app.tap("Save access", ".frame-main");
+    await app.tap("Save agent access", ".frame-main");
     await settled(app);
     if (await app.page(`return document.querySelector(".ask-panel") !== null`)) await app.tap("Confirm", ".ask-panel");
     await settled(app);
