@@ -2725,6 +2725,7 @@ const __m10 = (() => {
 const { clean } = __m0;
 const PICK_COMMENT_BYTES_MAX = 2048;
 const LONE_ANSWER_BYTES_MAX = 4096;
+const ONE_LINE = "Turn on one option only. This question takes one.";
 const STALE_LINE = "This question changed. Review it again.";
 const EMPTY_LINE = `Pick an option or add a comment. A comment can be up to ${PICK_COMMENT_BYTES_MAX} bytes with a pick, ${LONE_ANSWER_BYTES_MAX} on its own.`;
 
@@ -2821,7 +2822,7 @@ function bulkDismissedLine(settled        , stale        , refused              
   if (refused.length > 0) parts.push(`${refused.length} could not be dismissed: ${refusalLine(refused[0] .code)}`);
   return parts.join(" ");
 }
-return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
+return { PICK_COMMENT_BYTES_MAX, LONE_ANSWER_BYTES_MAX, ONE_LINE, STALE_LINE, EMPTY_LINE, prose, askerLabel, askerTitle, statusChip, ago, settledNote, refusalLine, codeOf, bulkDismissedLine };
 })();
 
 const __m11 = (() => {
