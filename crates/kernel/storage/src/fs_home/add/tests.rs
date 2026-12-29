@@ -1,4 +1,4 @@
-use super::{check, copy_in, keep, place, places};
+use super::{check, copy_in, drop_place, keep, place, places};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -173,4 +173,18 @@ fn a_folder_kept_where_it_is_stands_only_while_it_is_that_folder() {
             "home_source_not_folder"
         );
     }
+}
+
+#[test]
+fn a_dropped_place_is_no_longer_kept_and_the_folder_stays() {
+    let case = case();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    crate::fs_home::home::initialize(&db).unwrap();
+    let source = case.folder("elsewhere/Ledger");
+    let checked = check(&case.home, &case.data, source.to_str().unwrap()).unwrap();
+    keep(&db, &checked).unwrap();
+    drop_place(&db, &source).unwrap();
+    drop_place(&db, &source).unwrap();
+    assert!(places(&db).unwrap().is_empty());
+    assert!(source.is_dir());
 }
