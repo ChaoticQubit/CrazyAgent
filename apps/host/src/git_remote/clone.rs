@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use sdk::generated::git_remote::Cloned;
 
 use super::{GitRemote, command};
+use crate::sdk_install::Task;
 
 /// The hidden folder a clone is made in, before its sixteen random hex digits.
 const PREFIX: &str = ".crazyagent-cloning-";
@@ -87,7 +88,7 @@ pub(super) fn clone(
     }
     let (address, host) = remote.address(owner, name).ok_or(NAME_INVALID)?;
     let git = (setup.git)().ok_or(NO_GIT)?;
-    let _running = remote.installs.begin().ok_or(STOPPED)?;
+    let _running = remote.installs.begin(Task::Clones).ok_or(STOPPED)?;
     if (remote.stopping)() {
         return Err(STOPPED);
     }

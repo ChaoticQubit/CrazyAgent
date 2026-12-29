@@ -23,6 +23,7 @@ const HELP: &str = "usage: crazyagent <word>\n\
 crazyagent\n\
 crazyagent tui [SOCKET]\n\
 crazyagent service install|uninstall|start|stop|status|link-cli\n\
+crazyagent service install|link-cli --replace\n\
 crazyagent update [--check] [--channel stable|dev]\n\
 crazyagent --help\n\
 crazyagent --version\n\

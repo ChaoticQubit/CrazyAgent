@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use crazyagent_tui::app::confirm::CONFIRM_DWELL_MS;
-use crazyagent_tui::app::owner_entry::ASK_WAIT_MAX;
+use crazyagent_tui::app::owner_entry::{ASK_HELD_MAX, ASK_WAIT_MAX};
 use crazyagent_tui::app::places::Places;
 use crazyagent_tui::app::route::Route;
 use crazyagent_tui::app::{ACT_DWELL_MS, App, Effect, Item, screen};
@@ -489,4 +489,58 @@ fn a_change_to_what_a_shown_page_reads_makes_the_client_busy_again() {
     assert!(!watched.is_empty(), "the questions page watches something");
     app.feed(&json!({ "link": { "state": "connected" }, "kinds": watched }));
     assert!(app.busy());
+}
+
+#[test]
+fn an_ask_waits_for_as_long_as_the_owner_types_and_no_longer_than_the_host_does() {
+    let (mut app, page, call) = waiting();
+    let raised = Instant::now();
+    assert!(app.ask(page, call, &sheet("secret", false), raised));
+    text(&mut app, 90);
+    let typed = raised + ASK_WAIT_MAX - Duration::from_secs(1);
+    app.key(&Key::Char('s'), typed);
+    app.pump(raised + ASK_WAIT_MAX);
+    assert!(settled(&mut app).is_empty(), "the owner was typing");
+    app.key(
+        &Key::Char('k'),
+        raised + ASK_HELD_MAX - Duration::from_secs(1),
+    );
+    app.pump(raised + ASK_HELD_MAX);
+    assert_eq!(settled(&mut app), [(false, None)]);
+}
+
+#[test]
+fn what_is_typed_after_an_ask_lapsed_reaches_no_page() {
+    let (mut app, page, call) = waiting();
+    assert!(app.ask(page, call, &sheet("secret", false), Instant::now()));
+    text(&mut app, 90);
+    app.key(&Key::Char('s'), Instant::now());
+    let late = Instant::now() + ASK_WAIT_MAX;
+    app.pump(late);
+    assert_eq!(settled(&mut app), [(false, None)]);
+    assert!(app.asking());
+    let shown = text(&mut app, 90);
+    assert!(
+        shown.contains("Nothing was added") && shown.contains("Esc"),
+        "{shown}"
+    );
+    app.key(&Key::paste("k-CANARY".to_owned()), late);
+    app.key(&Key::Enter, late);
+    assert!(app.asking());
+    assert!(!text(&mut app, 90).contains("CANARY"));
+    app.key(&Key::Esc, late);
+    assert!(!app.asking());
+    assert!(!text(&mut app, 90).contains("CANARY"));
+    assert!(app.effects().is_empty());
+}
+
+#[test]
+fn a_folder_path_that_is_too_long_is_not_called_a_key() {
+    let (mut app, page, call) = waiting();
+    assert!(app.ask(page, call, &sheet("folder", false), Instant::now()));
+    text(&mut app, 90);
+    app.key(&Key::paste(format!("/{}", "x".repeat(5_000))), seen());
+    let shown = text(&mut app, 90);
+    assert!(shown.contains("longer than a folder path"), "{shown}");
+    assert!(!shown.contains("a key can be"), "{shown}");
 }

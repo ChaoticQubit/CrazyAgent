@@ -407,7 +407,10 @@ fn version_answers_the_hosts_version_without_a_session() {
         json!({
             "version": kernel_processes::version::VERSION,
             "build": kernel_processes::version::commit(),
+            "pid": std::process::id(),
             "agents": 0,
+            "work": {},
+            "uncounted": false,
         })
     );
 }

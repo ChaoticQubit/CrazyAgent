@@ -2,8 +2,9 @@ use std::path::Path;
 
 const PLUGINS_DIR: &str = "../../plugins/t3";
 const BUNDLES_OUT: &str = "frontend/plugins";
-const COMMANDS: [&str; 22] = [
+const COMMANDS: [&str; 23] = [
     "shell_status",
+    "engine_start",
     "host_call",
     "session_close",
     "session_feed",

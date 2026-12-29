@@ -12,6 +12,7 @@ use sdk::settings::{self, LeftRunning, NotifySettings, OnQuit, QuitSettings};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+pub(crate) mod demo;
 mod guide;
 #[cfg(test)]
 mod guide_tests;

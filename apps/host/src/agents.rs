@@ -27,6 +27,7 @@ use sdk::launch::Role;
 use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
+use crate::sdk_install::lock_within;
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 mod account_home;
@@ -92,6 +93,9 @@ pub const RUNNING_MAX: usize = 8;
 
 /// The folder of the agent records under the host's state folder.
 const RECORDS_FOLDER: &str = "agent-records";
+
+/// How long a count of the running agents waits for a call that holds them.
+const COUNT_WAIT: Duration = Duration::from_secs(1);
 
 /// The object id of the empty tree in a SHA-1 and a SHA-256 repository.
 const EMPTY_TREES: [&str; 2] = [
@@ -490,17 +494,24 @@ impl AgentCaps {
             .count()
     }
 
-    /// How much work runs now: agents, project shells and open sign-ins.
-    ///
-    /// # Errors
-    ///
-    /// When the record of an ended agent cannot be written.
-    pub(crate) fn running(&self) -> Result<usize, Refusal> {
-        let mut held = self.held();
-        let unended = self.unended(&mut held)?;
-        let work = unended.iter().filter(|id| !held.records.untouched(id));
-        let agents = work.count();
-        Ok(agents + self.open_shells(&held) + held.sign_ins.open())
+    /// How much work runs now, by kind: agents, project shells and open sign-ins. Output:
+    /// none when it cannot be told, as while a landing or a folder move holds the agents.
+    pub(crate) fn working(&self) -> Option<[(&'static str, usize); 3]> {
+        let mut held = lock_within(&self.held, COUNT_WAIT)?;
+        let unended = self.unended(&mut held).ok()?;
+        let agents = unended.iter().filter(|id| !held.records.untouched(id));
+        Some([
+            ("agents", agents.count()),
+            ("terminals", self.open_shells(&held)),
+            ("sign_ins", held.sign_ins.open()),
+        ])
+    }
+
+    /// [`Self::working`] in one number.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> Option<usize> {
+        self.working()
+            .map(|kinds| kinds.iter().map(|(_, count)| count).sum())
     }
 
     /// Readies the provider for the host to stop: no agent, shell or sign-in starts

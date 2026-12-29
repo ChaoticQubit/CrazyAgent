@@ -51,7 +51,7 @@ fn told(error: UpdateError) -> Failed {
     Failed::Said(error.message)
 }
 
-/// Runs the command. Inputs: the arguments after `update`, the app's state folder, the
+/// Runs the command. A picked channel is saved once its feed was read. Inputs: the arguments after `update`, the app's state folder, the
 /// running version and the source of a channel's release feed. Output: what to say.
 ///
 /// # Errors
@@ -66,10 +66,7 @@ pub fn update(
 ) -> Result<String, Failed> {
     let asked = asked(args).ok_or(Failed::Usage)?;
     let channel = match asked.channel {
-        Some(channel) => {
-            write_channel(state_root, channel).map_err(told)?;
-            channel
-        }
+        Some(channel) => channel,
         None => read_channel(state_root).map_err(told)?,
     };
     let bytes = feed(channel).map_err(|error| match error.code {
@@ -79,6 +76,9 @@ pub fn update(
     let unreadable = || Failed::Said("The release feed could not be read.".to_owned());
     let named: Feed = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
     let newer = is_newer(&named.version, current).map_err(|_| unreadable())?;
+    if asked.channel.is_some() {
+        write_channel(state_root, channel).map_err(told)?;
+    }
     let followed = channel.as_str();
     if !newer {
         return Ok(format!(
@@ -146,6 +146,20 @@ mod tests {
         assert!(said.unwrap().contains("dev channel"));
         assert_eq!(asked, [Channel::Dev]);
         assert_eq!(read_channel(root.path()).unwrap(), Channel::Dev);
+    }
+
+    #[test]
+    fn a_picked_channel_is_kept_only_when_its_feed_was_read() {
+        let root = state();
+        let picked = words(&["--channel", "dev"]);
+        let lost = update(&picked, root.path(), "2.5.0", |_| {
+            Err(fail("update_download_missing", "404"))
+        });
+        assert!(lost.is_err());
+        assert_eq!(read_channel(root.path()).unwrap(), Channel::Stable);
+        let (said, _) = run(&["--channel", "dev"], root.path(), "newest");
+        assert!(said.is_err());
+        assert_eq!(read_channel(root.path()).unwrap(), Channel::Stable);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use sdk::generated::secrets::Secret;
 use super::clone::sweep;
 use super::{Cli, GitRemote, Limits, Setup, drain, host_git};
 use crate::layout::{HostLayout, LayoutScope};
-use crate::sdk_install::Installs;
+use crate::sdk_install::{Installs, Task};
 
 #[path = "git_remote_tests/push_tests.rs"]
 mod push;
@@ -309,7 +309,7 @@ fn the_git_the_host_finds_starts() {
 #[test]
 fn a_stop_waits_for_the_counted_work_to_end() {
     let installs = Installs::default();
-    let running = installs.begin().expect("counted");
+    let running = installs.begin(Task::Clones).expect("counted");
     let (done, drained) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         scope.spawn(|| {

@@ -63,7 +63,7 @@ impl Installed {
 }
 
 #[test]
-fn every_call_2_4_4_makes_succeeds_and_leaves_its_data_alone() {
+fn every_call_2_4_4_makes_reaches_the_host_beside_it_and_leaves_its_data_alone() {
     let installed = Installed::new();
     let before = installed.old_data();
     for action in ["stop", "start", "link-cli"] {

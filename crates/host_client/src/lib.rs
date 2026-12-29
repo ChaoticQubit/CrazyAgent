@@ -6,8 +6,10 @@
 pub mod feed;
 pub mod host_version;
 pub mod picker;
+pub mod restart;
 pub mod session;
 pub mod sidecar;
+mod work;
 
 /// Runs one future to its end on a runtime of its own, so not from inside one. Input: the
 /// future. Output: its value.

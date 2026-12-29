@@ -154,7 +154,7 @@ impl Waiting {
 /// The shell's sessions with its host. The owner capability, every token and every session id
 /// stay inside; nothing here returns one.
 pub struct Session {
-    host: Result<PathBuf, String>,
+    host: Mutex<Result<PathBuf, String>>,
     exited: Box<dyn Fn() -> bool + Send + Sync>,
     state: Mutex<State>,
     slots: Mutex<HashMap<String, Arc<Slot>>>,
@@ -271,7 +271,7 @@ impl Session {
         timing: Timing,
     ) -> Self {
         Self {
-            host,
+            host: Mutex::new(host),
             exited,
             state: Mutex::new(State::Starting),
             slots: Mutex::new(HashMap::new()),
@@ -296,6 +296,17 @@ impl Session {
         Self { picker, ..self }
     }
 
+    /// Reaches the host that serves at `endpoint` from now on, such as one started after the
+    /// first did not.
+    pub fn serve(&self, endpoint: PathBuf) {
+        *lock(&self.host) = Ok(endpoint);
+    }
+
+    /// Where the host serves, or none when none started.
+    fn endpoint(&self) -> Option<PathBuf> {
+        lock(&self.host).as_ref().ok().cloned()
+    }
+
     /// What the last exchanges showed.
     pub fn state(&self) -> State {
         *lock(&self.state)
@@ -308,7 +319,8 @@ impl Session {
     /// The link as the page draws it, with no probe: `state`, `connected` and `failure`, the
     /// reason a host never started.
     pub fn link(&self) -> Value {
-        let (state, failure) = match &self.host {
+        let host = lock(&self.host);
+        let (state, failure) = match &*host {
             Err(reason) => ("host_failed", Some(reason.as_str())),
             Ok(_) if (self.exited)() => ("host_stopped", None),
             Ok(_) => (self.state().name(), None),
@@ -318,7 +330,7 @@ impl Session {
 
     /// Runs the connect probe, then answers as [`Session::link`] does.
     pub async fn status(&self) -> Value {
-        if self.host.is_ok() && !(self.exited)() {
+        if self.endpoint().is_some() && !(self.exited)() {
             self.probe().await;
         }
         self.link()
@@ -347,7 +359,7 @@ impl Session {
     /// is held, so one that waited past its release or the host's silence is never sent. A
     /// frame marks the host connected.
     async fn send(&self, body: &[u8], call: Option<&Waiting>) -> Result<Zeroizing<Vec<u8>>, Lost> {
-        let Ok(endpoint) = &self.host else {
+        let Some(endpoint) = self.endpoint() else {
             return Err(Lost::NotSent("host_connect_failed"));
         };
         if body.len() > listener::FRAME_BYTES_MAX {
@@ -357,7 +369,7 @@ impl Session {
         if let Some(call) = call {
             call.check(self.state())?;
         }
-        match listener::exchange(endpoint, body, self.timing.exchange).await {
+        match listener::exchange(&endpoint, body, self.timing.exchange).await {
             Ok(reply) => {
                 self.set(State::Connected);
                 Ok(Zeroizing::new(reply))
@@ -385,7 +397,7 @@ impl Session {
     /// since a restarted host makes new capability files.
     fn hello(&self, plugin: &str) -> Result<Zeroizing<String>, Lost> {
         const UNREADABLE: Lost = Lost::NotSent("host_capability_unreadable");
-        let endpoint = self.host.as_ref().map_err(|_| UNREADABLE)?;
+        let endpoint = self.endpoint().ok_or(UNREADABLE)?;
         let folder = endpoint.parent().ok_or(UNREADABLE)?;
         let root = open_root(folder).map_err(|_| UNREADABLE)?;
         let token = read_capability(&root, usize::from(self.owner)).map_err(|_| UNREADABLE)?;

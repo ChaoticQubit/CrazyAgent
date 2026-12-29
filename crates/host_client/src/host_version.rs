@@ -14,15 +14,14 @@ use zeroize::Zeroizing;
 
 use crate::block_on;
 use crate::sidecar::{Link, Sidecar};
+use crate::work;
 
 #[cfg(all(test, unix))]
 #[path = "host_version_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
-const STUCK: &str = "host_not_stopped: the CrazyAgent background service did not stop. \
-                     Quit the app and open it again.";
-const LOOK: &[u8] = br#"{"op":"version"}"#;
-const WAIT: Duration = Duration::from_secs(5);
+pub(crate) const LOOK: &[u8] = br#"{"op":"version"}"#;
+pub(crate) const WAIT: Duration = Duration::from_secs(5);
 const REPLACE_WAIT: Duration = Duration::from_secs(20);
 const REPLACE_STEP: Duration = Duration::from_millis(100);
 const FIELD_BYTES_MAX: usize = 64;
@@ -64,23 +63,24 @@ fn judge(reply: &[u8], version: &str, build: &str) -> Found {
     }
 }
 
+/// Whether an exchange failed because no host is behind the endpoint.
+pub(crate) fn is_gone(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
+    )
+}
+
 async fn look(endpoint: &Path) -> Found {
     match listener::exchange(endpoint, LOOK, WAIT).await {
         Ok(reply) => judge(&reply, VERSION, commit()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::PermissionDenied
-            ) =>
-        {
-            Found::Gone
-        }
+        Err(error) if is_gone(&error) => Found::Gone,
         Err(_) => Found::Mute,
     }
 }
 
 /// The `stop` request, its owner packet read fresh from the state root beside the endpoint.
-fn stop_body(endpoint: &Path, slot: u8, stop_agents: bool) -> Option<Zeroizing<String>> {
+pub(crate) fn stop_body(endpoint: &Path, slot: u8, stop_agents: bool) -> Option<Zeroizing<String>> {
     let root = open_root(endpoint.parent()?).ok()?;
     let token = read_capability(&root, usize::from(slot)).ok()?;
     let packet = owner_packet(b"CAO1", slot, &token);
@@ -106,53 +106,13 @@ async fn stop(endpoint: &Path, slot: u8, stop_agents: bool) {
     }
 }
 
-/// How many pieces of work the host at `endpoint` runs, or none when it does not say.
-pub(crate) async fn running_work(endpoint: &Path) -> Option<u64> {
-    let reply = listener::exchange(endpoint, LOOK, WAIT).await.ok()?;
-    serde_json::from_slice::<Value>(&reply).ok()?["agents"].as_u64()
-}
-
-/// Stops the client's host, its running work with it, and starts this client's own once the
-/// old one no longer answers, again until the started host serves.
-///
-/// Inputs: the sidecar, the endpoint it serves, the client's owner slot and how to start
-/// this client's host. Output: the sidecar and link now in use; a failed link when the old
-/// host did not go.
-///
-/// # Panics
-///
-/// When called from inside a runtime.
-pub fn restart(
-    sidecar: Option<Sidecar>,
-    endpoint: &Path,
-    slot: u8,
-    start: impl Fn() -> (Option<Sidecar>, Link),
-) -> (Option<Sidecar>, Link) {
-    block_on(stop(endpoint, slot, true));
-    drop(sidecar);
-    let deadline = Instant::now() + REPLACE_WAIT;
-    while block_on(look(endpoint)) != Found::Gone {
-        if Instant::now() >= deadline {
-            return (None, Link::Failed(STUCK.to_owned()));
-        }
-        std::thread::sleep(REPLACE_STEP);
-    }
-    loop {
-        let (sidecar, link) = start();
-        if let Link::Serving(started) = &link
-            && block_on(look(started)) == Found::Same
-        {
-            return (sidecar, link);
-        }
-        if Instant::now() >= deadline {
-            let link = match link {
-                Link::Serving(_) => Link::Failed(STUCK.to_owned()),
-                failed => failed,
-            };
-            return (None, link);
-        }
-        std::thread::sleep(REPLACE_STEP);
-    }
+/// The work the host at `endpoint` runs, in words for the owner.
+pub(crate) async fn running_work(endpoint: &Path) -> String {
+    let reply = listener::exchange(endpoint, LOOK, WAIT).await;
+    let reply = reply
+        .ok()
+        .and_then(|reply| serde_json::from_slice(&reply).ok());
+    work::words(&reply.unwrap_or_default())
 }
 
 /// The link a client starts with, once the host behind it is one it may use.

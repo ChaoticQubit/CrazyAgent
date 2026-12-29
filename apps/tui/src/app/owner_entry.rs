@@ -17,9 +17,11 @@ use crate::keys::Key;
 use crate::text::{styled, wrap};
 use crate::theme::{Role, Theme};
 
-/// How long an ask waits for the owner before it is declined, sooner than the host drops an
-/// idle session.
+/// How long an ask waits for the owner's next key before it is declined.
 pub const ASK_WAIT_MAX: Duration = Duration::from_secs(300);
+
+/// How long an ask waits in all, sooner than the host drops an idle session.
+pub const ASK_HELD_MAX: Duration = Duration::from_secs(540);
 
 const PATH_BYTES_MAX: usize = 4_096;
 const MASK_MAX: usize = 32;
@@ -27,6 +29,7 @@ const PAGE_LINES: usize = 10;
 
 const KEY_TOO_LONG: &str = "That is longer than a key can be. Nothing was added.";
 const KEY_NOT_ONE_LINE: &str = "A key is one line of text. Nothing was added.";
+const PATH_TOO_LONG: &str = "That is longer than a folder path can be. Nothing was added.";
 const PATH_NOT_FULL: &str = "Type the full path, or one that starts with ~/.";
 
 /// What the owner types or answers for one ask.
@@ -48,6 +51,7 @@ struct Held {
     rows: Vec<(String, String)>,
     drawn: Option<Instant>,
     raised: Instant,
+    typed: Instant,
 }
 
 /// The asks waiting on the owner, oldest first, and what is typed for the oldest.
@@ -57,6 +61,8 @@ pub(crate) struct Owner {
     approved: Option<(u64, Zeroizing<String>)>,
     reviewing: Option<String>,
     note: Option<&'static str>,
+    /// What lapsed while something could still be typed for it, until the owner has seen it.
+    lapsed: Option<String>,
     scroll: usize,
 }
 
@@ -73,6 +79,7 @@ impl Default for Owner {
             approved: None,
             reviewing: None,
             note: None,
+            lapsed: None,
             scroll: 0,
         }
     }
@@ -115,6 +122,7 @@ fn held(page: u64, call: u64, ask: &Value, now: Instant) -> Option<Held> {
         rows,
         drawn: None,
         raised: now,
+        typed: now,
     })
 }
 
@@ -165,7 +173,10 @@ impl Owner {
                 _ => PATH_NOT_FULL,
             });
         } else if self.typed.len() + text.len() > max {
-            self.note = Some(KEY_TOO_LONG);
+            self.note = Some(match wants {
+                Wants::Key => KEY_TOO_LONG,
+                _ => PATH_TOO_LONG,
+            });
         } else {
             self.typed.push_str(text);
             self.note = None;
@@ -190,7 +201,7 @@ impl App {
 
     /// Whether the owner's prompt is up. Output: the answer.
     pub fn asking(&self) -> bool {
-        !self.owner.waiting.is_empty()
+        !self.owner.waiting.is_empty() || self.owner.lapsed.is_some()
     }
 
     /// The key typed for an approved ask, handed out once. Input: the ticket.
@@ -218,11 +229,16 @@ impl App {
         });
     }
 
-    /// Declines the asks that waited too long. Input: the time.
+    /// Declines the asks that waited too long. One the owner types into leaves a word in its
+    /// place, so what is typed next reaches no page. Input: the time.
     pub(super) fn expire_asks(&mut self, now: Instant) {
-        let late = |held: &Held| now >= held.raised + ASK_WAIT_MAX;
-        while self.owner.waiting.front().is_some_and(late) {
+        while let Some(held) = self.owner.waiting.front() {
+            if now < held.typed + ASK_WAIT_MAX && now < held.raised + ASK_HELD_MAX {
+                break;
+            }
+            let lapsed = (held.wants != Wants::Yes).then(|| held.action.clone());
             self.decide(false, None);
+            self.owner.lapsed = lapsed.or(self.owner.lapsed.take());
         }
     }
 
@@ -240,9 +256,16 @@ impl App {
 
     /// Takes one key while the prompt is up. Inputs: the key and when it was typed.
     pub(super) fn owner_key(&mut self, key: &Key, typed: Instant) {
-        let Some(held) = self.owner.waiting.front() else {
+        if self.owner.lapsed.is_some() {
+            if *key == Key::Esc {
+                self.owner.lapsed = None;
+            }
+            return;
+        }
+        let Some(held) = self.owner.waiting.front_mut() else {
             return;
         };
+        held.typed = typed;
         let dwell = Duration::from_millis(CONFIRM_DWELL_MS);
         let seen = held.drawn.is_some_and(|drawn| typed >= drawn + dwell);
         let wants = held.wants;
@@ -296,6 +319,16 @@ impl App {
         ascii: bool,
         now: Instant,
     ) -> Option<Vec<Line<'static>>> {
+        if let Some(action) = &self.owner.lapsed {
+            let wide = usize::from(width.max(1));
+            let words = "This waited too long for an answer. Nothing was added. Esc goes on.";
+            let parts = [(action.as_str(), Role::Heading), (words, Role::Warning)];
+            let lines = parts.iter().flat_map(|(text, role)| {
+                let parts = wrap(text, wide).into_iter();
+                parts.map(|part| styled(part, *role, theme))
+            });
+            return Some(lines.collect());
+        }
         let held = self.owner.waiting.front_mut()?;
         held.drawn.get_or_insert(now);
         let wide = usize::from(width.max(1));

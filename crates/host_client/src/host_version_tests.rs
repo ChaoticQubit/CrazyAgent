@@ -6,7 +6,7 @@ use crate::session::{DESKTOP_SLOT, TERMINAL_SLOT};
 use crate::sidecar::tests::{fixture_env, host_binary};
 
 /// Starts `program` as a background host of a throwaway home. Output: its sidecar and link.
-fn start_in(program: &Path, base: &Path) -> (Option<Sidecar>, Link) {
+pub(crate) fn start_in(program: &Path, base: &Path) -> (Option<Sidecar>, Link) {
     let mut command = Command::new(program);
     command.arg("--background").envs(fixture_env(base));
     let sidecar = Sidecar::launch(command).unwrap();
@@ -46,54 +46,6 @@ fn a_real_idle_host_of_another_build_is_replaced_by_this_builds() {
     );
     assert_eq!(block_on(look(&now)), Found::Same);
     let new = new.expect("this build's host was started");
-    block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
-}
-
-#[test]
-fn a_restart_stops_a_real_host_of_this_build_before_starting_another() {
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
-    let (old, link) = start_in(host_binary(), &home);
-    let Link::Serving(endpoint) = &link else {
-        panic!("the host serves");
-    };
-    let endpoint = endpoint.clone();
-    assert_eq!(block_on(running_work(&endpoint)), Some(0));
-    let (new, link) = restart(old, &endpoint, DESKTOP_SLOT, || {
-        assert_eq!(block_on(look(&endpoint)), Found::Gone);
-        start_in(host_binary(), &home)
-    });
-    let Link::Serving(now) = link else {
-        panic!("the new host serves");
-    };
-    assert_eq!(block_on(look(&now)), Found::Same);
-    let new = new.expect("a host was started");
-    block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
-}
-
-#[test]
-fn a_restart_starts_again_when_the_first_start_finds_no_host_serving() {
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path().canonicalize().unwrap();
-    let (old, link) = start_in(host_binary(), &home);
-    let Link::Serving(endpoint) = &link else {
-        panic!("the host serves");
-    };
-    let endpoint = endpoint.clone();
-    let starts = std::cell::Cell::new(0);
-    let (new, link) = restart(old, &endpoint, DESKTOP_SLOT, || {
-        starts.set(starts.get() + 1);
-        if starts.get() == 1 {
-            return (None, Link::Serving(endpoint.clone()));
-        }
-        start_in(host_binary(), &home)
-    });
-    let Link::Serving(now) = link else {
-        panic!("the new host serves");
-    };
-    assert_eq!(block_on(look(&now)), Found::Same);
-    assert_eq!(starts.get(), 2);
-    let new = new.expect("a host was started");
     block_on(stop(new.endpoint(), DESKTOP_SLOT, false));
 }
 

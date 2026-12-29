@@ -1,26 +1,58 @@
 :root {
-  --bg: #fffaf2;
-  --text: #2b2118;
-  --accent: #9a4f12;
+  --paper: #eef5f0;
+  --card: #ffffff;
+  --ink: #17352a;
+  --leaf: #2f7d57;
+  --water: #0b62a4;
 }
 
 body {
   margin: 0;
-  font: 16px/1.5 system-ui, sans-serif;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--paper);
+  color: var(--ink);
+  font: 1rem/1.5 system-ui, sans-serif;
 }
 
-header {
-  padding: 32px 24px;
-  border-bottom: 2px solid var(--accent);
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.75rem 1.5rem;
+  background: var(--leaf);
+  color: var(--card);
 }
 
-h1 {
+.bar h1 {
   margin: 0;
-  color: var(--accent);
+  font-size: 1.25rem;
 }
 
 main {
-  padding: 24px;
+  padding: 1.5rem;
+}
+
+table {
+  width: min(100%, 44rem);
+  margin: 0 auto;
+  border-collapse: collapse;
+  background: var(--card);
+}
+
+caption {
+  padding-bottom: 0.75rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+th,
+td {
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--paper);
+  text-align: left;
+}
+
+.thirsty td:last-child {
+  color: var(--water);
+  font-weight: 600;
 }

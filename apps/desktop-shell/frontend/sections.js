@@ -27,6 +27,9 @@ const SERVICE = Object.freeze({
   host_failed: UNSTARTED,
   host_stopped: UNSTARTED,
   host_silent: ["wifi-off", "Background service not answering"],
+  host_restarting: ["loader-circle", "Background service restarting"],
+  host_leaving: ["loader-circle", "Background service restarting"],
+  host_starting: ["loader-circle", "Background service starting"],
   refused: ["wifi-off", "Background service refused this window"],
   wire_mismatch: ["wifi-off", "Background service is from another build"],
 });

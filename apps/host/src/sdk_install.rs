@@ -268,6 +268,7 @@ mod running;
 mod uv_tool;
 
 pub use running::{Counted, Installs};
+pub(crate) use running::{HOST_STOPPING, Task, lock_within};
 
 #[cfg(test)]
 mod tests;

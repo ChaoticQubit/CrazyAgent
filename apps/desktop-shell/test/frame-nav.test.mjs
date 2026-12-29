@@ -189,7 +189,7 @@ test("a project's name is its hover text, so a cut one can be read", () => {
 });
 
 test("the footer says how the background service is", async () => {
-  const states = ["connected", "host_stopped"];
+  const states = ["connected", "host_restarting", "host_leaving", "host_starting", "host_stopped"];
   const armed = [];
   const timers = { set: (run, ms) => armed.push({ run, ms }), clear() {} };
   const session = {
@@ -204,8 +204,10 @@ test("the footer says how the background service is", async () => {
   assert.equal(said(), "Connecting to the background service");
   await armed.shift().run();
   assert.equal(said(), "Background service running");
-  await armed.shift().run();
-  assert.equal(said(), "Background service not running");
+  for (const words of ["restarting", "restarting", "starting", "not running"]) {
+    await armed.shift().run();
+    assert.equal(said(), `Background service ${words}`);
+  }
 });
 
 test("only the project list scrolls, a working project shows a dot, and a name is cut", () => {

@@ -1,6 +1,9 @@
+use super::demo::{self, Made};
 use super::tests::{call, call_seeing, store};
+use crate::serving::Serving;
 use rusqlite::Connection;
 use sdk::generated::settings::{self, Guide};
+use std::sync::Arc;
 
 fn guided_store() -> (tempfile::TempDir, Connection) {
     let (temp, db) = store();
@@ -23,6 +26,7 @@ const NOTHING: Guide = Guide {
     agent: false,
     question: false,
     accepted: false,
+    demo: None,
 };
 
 #[test]
@@ -63,4 +67,36 @@ fn accepted_is_false_until_an_agent_was_accepted() {
     assert!(started.agent && !started.accepted);
     let landed = call_seeing(&mut db, (true, true), |host| settings::guide(host)).unwrap();
     assert!(landed.agent && landed.accepted);
+}
+
+#[test]
+fn the_demo_is_the_project_in_the_folder_the_app_made_and_never_one_of_its_name() {
+    let (temp, mut db) = guided_store();
+    let home = temp.path().canonicalize().unwrap().join("home");
+    let folder = home.join("CrazyAgent demo");
+    std::fs::create_dir_all(&folder).unwrap();
+    kernel_storage::fs_home::home::initialize(&db).unwrap();
+    let mut record = vec![1, 4];
+    record.extend_from_slice(b"mine\x0f\x00CrazyAgent demo\x00\x00");
+    db.execute(
+        "INSERT INTO plugin_records(plugin,key,value,put_seq) VALUES('projects','p/mine',?1,1)",
+        [record],
+    )
+    .unwrap();
+    let tx = db.transaction().unwrap();
+    kernel_storage::fs_home::home::set_home(&tx, &home).unwrap();
+    tx.commit().unwrap();
+    let mut named = |id: Option<String>| {
+        let folder = folder.to_str().unwrap().to_owned();
+        let made = Made {
+            folder,
+            id,
+            whole: true,
+        };
+        demo::save(&mut db, &Arc::new(Serving::new()), &made, 1).unwrap();
+        call(&mut db, |host| settings::guide(host)).unwrap().demo
+    };
+    assert_eq!(named(None), None);
+    assert_eq!(named(Some("0:0".to_owned())), None);
+    assert_eq!(named(demo::identity_at(&folder)), Some("mine".to_owned()));
 }

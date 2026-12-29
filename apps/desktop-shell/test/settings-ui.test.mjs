@@ -104,6 +104,7 @@ const release = ok({ version: "2.6.0", current_version: "2.5.0", notes: null });
 const app = (name, more = {}, fixtures = {}) =>
   loadPlugin("settings-ui", { ...followed, "update.progress": stage(name, more), "app_settings.check_update": release, ...fixtures });
 const drawn = async (plugin) => (await plugin.render({ page: "updates" })).page;
+const words = (page) => [texts(page)].flat().join(" ");
 
 test("a found version installs after a check, and only the version the check named", async () => {
   const plugin = await app("idle", {}, { "update.install": ok(null) });
@@ -123,6 +124,11 @@ test("the app's Updates page restarts the engine, and a client with no engine of
   assert.deepEqual(plugin.calls.at(-1), ["update.restart_engine", {}]);
   const busy = await app("installed", { version: "2.6.0" });
   assert.ok(!actions(await drawn(busy)).includes("updates:restart_engine"));
+  assert.ok(!words(await drawn(plugin)).includes("restarting"), "the window's own line tells how a restart goes");
+  const kept = async (failure) => words(await drawn(await app("idle", { failure })));
+  assert.match(await kept("agents_stop_unconfirmed"), /couldn't confirm that everything it runs has ended/u);
+  assert.match(await kept("engine_not_answering"), /The engine didn't answer/u);
+  assert.match(await kept("engine_stop_refused"), /engine_stop_refused/u);
 });
 
 test("the Updates page redraws on progress and no other page asks to", async () => {

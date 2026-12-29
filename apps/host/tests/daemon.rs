@@ -13,6 +13,10 @@ use std::time::{Duration, SystemTime};
 
 use bus_gateway::listener;
 use host::daemon::ENDPOINT_NAME;
+#[cfg(unix)]
+use host::sdk_service::{OsManager, host_service};
+#[cfg(unix)]
+use host::service_words::Control;
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::{host_root, spawn_gate};
 #[cfg(unix)]
@@ -667,17 +671,22 @@ fn terminate(host: &Host) {
     rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
 }
 
-/// Asserts that the host ends within `bound`, with the exit a supervisor restarts, and that
-/// nothing of the install's group outlives it.
+/// Asserts that the host ends within `bound` on the exit `code`, and that nothing of the
+/// install's group outlives it.
 #[cfg(unix)]
-fn left_within(host: &mut Host, group: rustix::process::Pid, bound: std::time::Duration) {
+fn left_within(
+    host: &mut Host,
+    group: rustix::process::Pid,
+    bound: std::time::Duration,
+    code: i32,
+) {
     let mut status = None;
     let ended = poll_support::poll_until(std::time::Instant::now() + bound, || {
         status = host.child.try_wait().unwrap();
         status.is_some()
     });
     assert!(ended, "the host was still running after {bound:?}");
-    assert_eq!(status.unwrap().code(), Some(1));
+    assert_eq!(status.unwrap().code(), Some(code));
     let gone = poll_support::poll_until(std::time::Instant::now() + WAIT, || {
         rustix::process::test_kill_process_group(group) == Err(rustix::io::Errno::SRCH)
     });
@@ -693,7 +702,7 @@ fn a_terminated_host_ends_a_running_install_within_thirty_seconds() {
     let (_folder, base, mut host, group) = installing_host();
     terminate(&host);
 
-    left_within(&mut host, group, std::time::Duration::from_secs(29));
+    left_within(&mut host, group, std::time::Duration::from_secs(29), 1);
 
     let last = as_installers(&state_root(&base), &installer::LAST, |host| {
         INSTALLER.last(host, "host", "codex".to_owned())
@@ -711,7 +720,21 @@ fn a_second_sigterm_leaves_at_once() {
     assert!(heard.is_some(), "the host did not say it is stopping");
     terminate(&host);
 
-    left_within(&mut host, group, std::time::Duration::from_secs(5));
+    left_within(&mut host, group, std::time::Duration::from_secs(5), 1);
+}
+
+/// The owner agreed to end the install, so the host may not wait for it.
+#[cfg(unix)]
+#[test]
+fn a_host_the_owner_stops_ends_a_running_install_within_thirty_seconds() {
+    let (_folder, base, mut host, group) = installing_host();
+    let root = state_root(&base);
+    let stop = json!({"op":"stop","packet":desktop_packet(&root),"agents":true});
+    let endpoint = root.join(ENDPOINT_NAME);
+
+    assert_eq!(call(&endpoint, &stop), json!({"stopping": true}));
+
+    left_within(&mut host, group, std::time::Duration::from_secs(29), 0);
 }
 
 /// An install queued while no host runs is taken by the next host's tick and run through
@@ -801,4 +824,20 @@ fn a_start_makes_the_pool_of_the_one_account_an_earlier_build_left() {
     let mut third = Host::start(&base);
     third.serving();
     assert_eq!(held(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_engine_the_app_started_is_found_and_ended_without_the_service_manager() {
+    let (_temp, base) = fixture_base();
+    let root = state_root(&base);
+    let mut app = Host::start(&base);
+    app.serving();
+    let service =
+        host_service(PathBuf::from(env!("CARGO_BIN_EXE_crazyagent-host")), &root).unwrap();
+    let engine = OsManager.engine(&service).unwrap();
+    assert_eq!(engine.pid, Some(app.pid()));
+    assert_eq!(engine.work, Some(0));
+    OsManager.end(&service, &engine).unwrap();
+    assert_eq!(OsManager.engine(&service), None);
 }

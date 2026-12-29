@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use kernel_processes::host_root::host_data_root_from;
 use kernel_processes::update::read_channel;
 use serde_json::{Value, json};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{AppHandle, Runtime};
 
 pub mod dialog;
+mod engine;
 pub mod host_version;
 pub mod release;
 
@@ -21,12 +22,14 @@ const RESTART_ENGINE: &str = "update.restart_engine";
 const KIND_STEM: &str = "update.";
 const HELD_MAX: usize = 8;
 
-/// What an owner-confirmed `update.*` call asks the app to do.
+/// What the app is asked to do: by an owner-confirmed `update.*` call, or by a press on the
+/// line that says no engine runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
     Install(String),
     Restart,
     RestartEngine,
+    StartEngine,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,7 +60,8 @@ struct State {
     version: Option<String>,
     downloaded: u64,
     total: Option<u64>,
-    failure: Option<&'static str>,
+    failure: Option<String>,
+    engine: engine::Engine,
     changes: u64,
     seen: u64,
     held: BTreeMap<u64, Order>,
@@ -78,7 +82,11 @@ impl Tracker {
     /// nothing, `busy`, `update_restart_pending` or `update_not_installed`.
     fn begin(&self, order: &Order) -> Result<(), &'static str> {
         let mut state = self.lock();
+        if state.engine_moves() {
+            return state.begin_engine(engine::Engine::Restarting);
+        }
         match (order, state.stage) {
+            (Order::StartEngine, _) => state.begin_engine(engine::Engine::Starting),
             (_, Stage::Downloading | Stage::Installing) => Err("busy"),
             (Order::Install(_) | Order::RestartEngine, Stage::Installed) => {
                 Err("update_restart_pending")
@@ -94,7 +102,7 @@ impl Tracker {
             }
             (Order::Restart, Stage::Installed) => Ok(()),
             (Order::Restart, _) => Err("update_not_installed"),
-            (Order::RestartEngine, _) => Ok(()),
+            (Order::RestartEngine, _) => state.begin_engine(engine::Engine::Restarting),
         }
     }
 
@@ -120,7 +128,7 @@ impl Tracker {
             Ok(()) => Stage::Installed,
             Err(_) => Stage::Failed,
         };
-        state.failure = outcome.err();
+        state.failure = outcome.err().map(str::to_owned);
         state.changes += 1;
     }
 
@@ -216,31 +224,6 @@ fn order_of(capability: &str, input: &Value) -> Option<Order> {
     }
 }
 
-/// Stops the app's background service, its running work with it, and starts it again. A
-/// second order while one runs finds no service to take and does nothing. It blocks, so it
-/// runs on a thread of its own. Input: the running app. Output: none.
-fn restart_engine<R: Runtime>(app: &AppHandle<R>) {
-    let Some(host) = app.try_state::<crate::Host>() else {
-        return;
-    };
-    let taken = host.0.lock().unwrap_or_else(PoisonError::into_inner).take();
-    let Some(sidecar) = taken else {
-        return;
-    };
-    let endpoint = sidecar.endpoint().to_path_buf();
-    let start = || crate::link::open(std::env::current_exe());
-    let (sidecar, link) = host_client::host_version::restart(
-        Some(sidecar),
-        &endpoint,
-        host_client::session::DESKTOP_SLOT,
-        start,
-    );
-    if let crate::link::Link::Failed(reason) = link {
-        eprintln!("{reason}");
-    }
-    *host.0.lock().unwrap_or_else(PoisonError::into_inner) = sidecar;
-}
-
 type Run = Box<dyn Fn(Order, Tracker) + Send + Sync>;
 
 /// The app's side of `update.*`: the host checks who may call and asks the owner, and this
@@ -266,7 +249,11 @@ impl Updates {
             Order::Restart => app.request_restart(),
             Order::RestartEngine => {
                 let app = app.clone();
-                std::thread::spawn(move || restart_engine(&app));
+                std::thread::spawn(move || engine::restarted(&app, &tracker));
+            }
+            Order::StartEngine => {
+                let app = app.clone();
+                std::thread::spawn(move || engine::started(&app, &tracker));
             }
             Order::Install(version) => {
                 let app = app.clone();
@@ -281,14 +268,29 @@ impl Updates {
         }))
     }
 
+    fn take(&self, order: Order) -> Result<(), &'static str> {
+        self.tracker.begin(&order)?;
+        (self.run)(order, self.tracker.clone());
+        Ok(())
+    }
+
     fn accept(&self, order: Order, mut answer: Value) -> Value {
-        match self.tracker.begin(&order) {
-            Ok(()) => (self.run)(order, self.tracker.clone()),
-            Err(code) => {
-                answer["reply"] = json!({ "refused": { "kind": "failed", "code": code } });
-            }
+        if let Err(code) = self.take(order) {
+            answer["reply"] = json!({ "refused": { "kind": "failed", "code": code } });
         }
         answer
+    }
+
+    /// Starts the engine when none runs. Output: nothing, or the code of an order that still
+    /// runs.
+    pub fn start_engine(&self) -> Result<(), &'static str> {
+        self.take(Order::StartEngine)
+    }
+
+    /// The link as the page draws it, with a restart or a failed start of the engine told over
+    /// it. Input: the session's link. Output: the link.
+    pub fn link(&self, link: Value) -> Value {
+        self.tracker.link(link)
     }
 
     /// Acts on the host's answer to a plugin's call. An accepted `update.progress` answers

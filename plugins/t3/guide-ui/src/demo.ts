@@ -3,8 +3,9 @@ import { finished, list as agentList, open, repository, start } from "../../../.
 import { list as harnessList } from "../../../../crates/sdk/ts/src/generated/harness.ts";
 import { pools } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { Pool } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { adopt, list, saveSetup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
+import { adopt, saveSetup } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { list as questionList } from "../../../../crates/sdk/ts/src/generated/questions.ts";
+import { guide } from "../../../../crates/sdk/ts/src/generated/settings.ts";
 import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, clean, el, heading, list as rows, listRow, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -15,10 +16,10 @@ import { assignPool } from "../../project-ui/src/pool.ts";
 export const NAME = "CrazyAgent demo";
 
 /** The goal the demo's one agent is started with. */
-export const GOAL = "This is the CrazyAgent demo: a small web page for a bakery (index.html, style.css, app.js, test/app.test.js). Add a dark mode switch to the page: a button in the header that switches between light and dark colors and remembers the choice. Add a test for it beside test/app.test.js and keep every test passing with node --test. Use plain HTML, CSS and JavaScript only: add no dependencies, no package files and no downloads. Ask me which theme the page starts in; until I answer, it starts light.";
+export const GOAL = "You are in the project CrazyAgent made for its demo, a web page that says which plant on a windowsill needs water next. It has index.html, style.css, app.js and test/app.test.js. Give the page a second, dark set of colors and a button in its header that changes between the two. The page keeps the choice for the next visit. Write a test for it in the test folder and make sure node --test still passes. Stay with plain HTML, CSS and JavaScript, and install or download nothing. Ask me whether the page should open light or dark the first time, and build it to open light while you wait for my answer.";
 
 const SETUP = {
-  about: "A small web page for a bakery, made by the CrazyAgent demo.",
+  about: "A web page that says which plant on a windowsill needs water next, made for the CrazyAgent demo.",
   tech_stack: ["HTML", "CSS", "JavaScript"],
   platforms: ["website" as const],
   research: [],
@@ -27,8 +28,6 @@ const SETUP = {
 const PROVIDER_HARNESS: Readonly<Record<string, string>> = { claude: "claude-code", chatgpt: "codex" };
 const HARNESSES = ["claude-code", "codex"];
 const NONE = "none";
-const PAGE = 32;
-const PAGES = 8;
 
 const SENTENCES: Readonly<Record<string, string>> = {
   home_folder_exists: "Your projects folder already holds a project or folder named CrazyAgent demo. Rename or move it, then try again.",
@@ -46,20 +45,12 @@ const CLOSED: Flow = { step: "closed", made: false, project: null, note: "" };
 
 let flow: Flow = CLOSED;
 
-/** The demo project's id, or null when there is none or the projects can't be read. Input:
- * the bound host. Output: the id. */
+/** The project in the folder the app made for the demo, whatever other project carries its
+ * name, or null when there is none or it can't be read. Input: the bound host. Output: the id. */
 export async function demoProject(host: Host): Promise<string | null> {
-  let after: string | null = null;
-  for (let page = 0; page < PAGES; page += 1) {
-    const read = await list(host, after, PAGE);
-    if (!read.ok) return null;
-    const found = read.value.items.find((project) => project.name === NAME);
-    if (found !== undefined) return actionable(found.id) ? found.id : null;
-    const last: string | undefined = read.value.items.at(-1)?.id;
-    if (!read.value.more || last === undefined) return null;
-    after = last;
-  }
-  return null;
+  const read = await guide(host);
+  const found = read.ok ? read.value.demo : null;
+  return found !== null && actionable(found) ? found : null;
 }
 
 const note = (): Tree[] => (flow.note === "" ? [] : [text(clean(flow.note), "warning")]);
@@ -87,11 +78,14 @@ function form(offered: readonly Pool[] | null): Tree {
 
 const card = (...kids: readonly Tree[]): Tree => el({ kind: "card", action: null }, stack(...kids));
 
-/** Whether the project has had an agent. A list that can't be read counts as one, so no
- * second agent is offered blind. */
-async function hasAgent(host: Host, project: string): Promise<boolean> {
+/** Whether an agent runs in the project, and whether it has had one. A list that can't be read
+ * counts as one that has, so no second agent is offered blind. */
+async function agentsOf(host: Host, project: string): Promise<{ readonly running: boolean; readonly any: boolean }> {
   const [live, ended] = [await agentList(host, project, 0), await finished(host, project, 0)];
-  return !live.ok || !ended.ok || live.value.items.length + ended.value.items.length > 0;
+  return {
+    running: live.ok && live.value.items.some((agent) => agent.state === "running"),
+    any: !live.ok || !ended.ok || live.value.items.length + ended.value.items.length > 0,
+  };
 }
 
 /** The demo's card on Home: the offer, the form that makes the demo, or the way into it.
@@ -102,8 +96,9 @@ export async function offer(host: Host): Promise<Tree> {
     return card(form(read.ok ? read.value.pools.filter((pool) => actionable(pool.id)) : null));
   }
   const project = await demoProject(host);
-  if (project !== null && (flow.step === "started" || await hasAgent(host, project))) {
-    const words = flow.step === "started" ? "The demo's agent is running." : "Your demo project is ready.";
+  const agents = project === null ? null : await agentsOf(host, project);
+  if (project !== null && agents !== null && (flow.step === "started" || agents.any)) {
+    const words = agents.running ? "The demo's agent is running." : "Your demo project is ready.";
     return card(heading("Try the demo"), text(`${words} Open it to follow the guide.`, "muted"),
       row(button("Open the demo", `go:project:agents:${project}`)));
   }
@@ -149,6 +144,7 @@ async function create(host: Host, pool: string, desktop: boolean): Promise<Flow>
   const added = await adopt(host, NAME);
   if (!added.ok) return stop(refused(added.refusal, "Couldn't add the demo project."));
   const project = added.value.id;
+  if (await demoProject(host) !== project) return stop(SENTENCES["home_folder_exists"]!);
   at = { ...at, project };
   const pooled = await assignPool(host, project, pool);
   if (!pooled.ok) return stop(refused(pooled.refusal, "Couldn't give the demo its pool."));

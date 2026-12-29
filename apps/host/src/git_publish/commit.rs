@@ -20,6 +20,7 @@ use super::secrets;
 use super::seen::{self, Seen};
 use super::take::{CHANGED, Folders, Stream, UNREADABLE};
 use super::{FAILED, GitPublish};
+use crate::sdk_install::Task;
 
 const NO_PROJECT: &str = "github_publish_project_missing";
 pub(super) const NESTED: &str = "github_publish_nested_repository";
@@ -582,7 +583,7 @@ pub(super) fn commit(
     }
     let email = format!("{id}+{login}@users.noreply.github.com");
     let project = Project::open(publish, project)?;
-    let _running = publish.installs.begin().ok_or(STOPPED)?;
+    let _running = publish.installs.begin(Task::Pushes).ok_or(STOPPED)?;
     let repository = project.repository()?.ok_or(files::NOT_PLAIN)?;
     if repository.head != approved.head {
         return Err(MOVED);
