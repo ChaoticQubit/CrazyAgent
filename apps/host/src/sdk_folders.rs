@@ -1,0 +1,601 @@
+//! The app's own copies of picked folders, under the state folder, which no sandboxed agent
+//! can open. A copy is named by the SHA-256 of its content, written whole or not at all, and
+//! read only while it still has that content.
+
+use std::fs;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use sdk::Refusal;
+use sdk::generated::folders::{FilePart, FolderFile, FoundFolder, KeptFolder, Provide};
+use sha2::{Digest as _, Sha256};
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests;
+
+/// The folder under the state folder that holds the copies.
+pub(crate) const STORE: &str = "plugin-folders";
+
+/// The bounds of one kept folder.
+const FILES_MAX: usize = 200;
+const BYTES_MAX: usize = 8 * 1024 * 1024;
+const DEPTH_MAX: usize = 8;
+const ENTRIES_MAX: usize = 2 * FILES_MAX;
+
+/// The most bytes of a file one read answers.
+const PART_BYTES: usize = 32 * 1024;
+
+/// The start of the name of a copy that is not yet, or no longer, a kept folder.
+const PARTIAL: &str = ".partial-";
+
+/// One writer of the store at a time.
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// A point of a copy, where a test makes the disk or the picked folder change.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) enum Step<'a> {
+    Listed(&'a str),
+    Opened(&'a str),
+    Writing(&'a str),
+    Recording,
+}
+
+type Watch<'a> = &'a dyn Fn(Step<'_>) -> io::Result<()>;
+
+/// A folder or a file of a copy, by its path below the root with `/` between names.
+pub(crate) struct Entry {
+    pub(crate) path: String,
+    pub(crate) file: Option<File>,
+}
+
+/// A file's bytes and whether its owner may run it.
+pub(crate) struct File {
+    pub(crate) runs: bool,
+    pub(crate) data: Vec<u8>,
+}
+
+/// A whole folder in memory, its entries in path order.
+pub(crate) struct Tree(Vec<Entry>);
+
+/// What a walk may still take.
+struct Left {
+    files: usize,
+    bytes: usize,
+    entries: usize,
+}
+
+impl Left {
+    fn new() -> Self {
+        Self {
+            files: FILES_MAX,
+            bytes: BYTES_MAX,
+            entries: ENTRIES_MAX,
+        }
+    }
+}
+
+impl Tree {
+    /// Reads a folder whole. Input: its real path. Output: its content.
+    ///
+    /// # Errors
+    ///
+    /// A `folders_*` code for a link, a second name of a file, a device or a pipe, an entry
+    /// swapped or changed while it was read, a name that hides characters, a folder over the
+    /// bounds or one that cannot be read.
+    pub(crate) fn read(root: &Path) -> Result<Self, &'static str> {
+        Self::read_watched(root, &|_| Ok(()))
+    }
+
+    fn read_watched(root: &Path, watch: Watch<'_>) -> Result<Self, &'static str> {
+        let mut entries = Vec::new();
+        walk::read(root, &mut Left::new(), &mut entries, watch)?;
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Self(entries))
+    }
+
+    /// The digest that names this content: each entry's kind, path and bytes, each length
+    /// written before its bytes. Output: 64 lowercase hex digits.
+    pub(crate) fn id(&self) -> String {
+        let mut hash = Sha256::new();
+        hash.update(b"crazyagent-folder-1\0");
+        for entry in &self.0 {
+            let kind = match &entry.file {
+                None => b"d",
+                Some(file) if file.runs => b"x",
+                Some(_) => b"f",
+            };
+            hash.update(kind);
+            hash.update((entry.path.len() as u64).to_le_bytes());
+            hash.update(entry.path.as_bytes());
+            if let Some(file) = &entry.file {
+                hash.update((file.data.len() as u64).to_le_bytes());
+                hash.update(&file.data);
+            }
+        }
+        hash.finalize().iter().fold(String::new(), |mut id, byte| {
+            id.push_str(&format!("{byte:02x}"));
+            id
+        })
+    }
+
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.0
+    }
+
+    /// Writes the content into a new folder, owner-only, and flushes it to the disk. Inputs:
+    /// the folder to make and the modes of a file that runs and of one that does not.
+    fn write(&self, into: &Path, watch: Watch<'_>) -> io::Result<()> {
+        make_folder(into)?;
+        let mut folders = vec![into.to_path_buf()];
+        for entry in &self.0 {
+            let target = into.join(&entry.path);
+            let Some(file) = &entry.file else {
+                make_folder(&target)?;
+                folders.push(target);
+                continue;
+            };
+            watch(Step::Writing(&entry.path))?;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(
+                &mut options,
+                if file.runs { 0o500 } else { 0o400 },
+            );
+            let mut made = options.open(&target)?;
+            made.write_all(&file.data)?;
+            made.sync_all()?;
+        }
+        folders.iter().rev().try_for_each(|folder| flush(folder))
+    }
+}
+
+fn make_folder(folder: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(folder)
+}
+
+/// Puts a folder's list of names on the disk, which only Unix lets a program ask for.
+fn flush(folder: &Path) -> io::Result<()> {
+    match cfg!(unix) {
+        true => fs::File::open(folder)?.sync_all(),
+        false => Ok(()),
+    }
+}
+
+/// Whether a text is a copy's id, never a path.
+fn is_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether a name is one the owner can read as it is.
+fn shown(name: &str) -> bool {
+    !name.chars().any(|mark| {
+        mark.is_control()
+            || matches!(mark, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    })
+}
+
+/// The kept copy an id names, read whole and checked against the id.
+///
+/// # Errors
+///
+/// `folders_unknown` for a text that is no id or names no copy, `folders_changed` for a copy
+/// whose content no longer has that digest, else what [`Tree::read`] refuses.
+pub(crate) fn stored(state_root: &Path, id: &str) -> Result<Tree, &'static str> {
+    if !is_id(id) {
+        return Err("folders_unknown");
+    }
+    let root = state_root
+        .canonicalize()
+        .map_err(|_| "folders_unknown")?
+        .join(STORE)
+        .join(id);
+    if !fs::symlink_metadata(&root).is_ok_and(|found| found.is_dir()) {
+        return Err("folders_unknown");
+    }
+    let tree = Tree::read(&root)?;
+    match tree.id() == id {
+        true => Ok(tree),
+        false => Err("folders_changed"),
+    }
+}
+
+/// Keeps the app's own copy of a folder. Inputs: the state folder and the picked folder by
+/// its real path. Output: the copy's id, the same for the same content.
+///
+/// # Errors
+///
+/// What [`Tree::read`] refuses, `folders_empty` for a folder with no file,
+/// `folders_unsupported` where no link-free copy can be made and `folders_failed` for a copy
+/// that cannot be written, which leaves nothing behind.
+pub(crate) fn keep(state_root: &Path, picked: &Path) -> Result<String, &'static str> {
+    keep_watched(state_root, picked, &|_| Ok(()))
+}
+
+fn keep_watched(
+    state_root: &Path,
+    picked: &Path,
+    watch: Watch<'_>,
+) -> Result<String, &'static str> {
+    if !cfg!(unix) {
+        return Err("folders_unsupported");
+    }
+    let tree = Tree::read_watched(picked, watch)?;
+    if tree.0.iter().all(|entry| entry.file.is_none()) {
+        return Err("folders_empty");
+    }
+    let id = tree.id();
+    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let store = state_root.join(STORE);
+    let failed = |_| "folders_failed";
+    match make_folder(&store) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err("folders_failed"),
+        _ => {}
+    }
+    if !fs::symlink_metadata(&store).map_err(failed)?.is_dir() {
+        return Err("folders_failed");
+    }
+    sweep(&store).map_err(failed)?;
+    if stored(state_root, &id).is_ok() {
+        return Ok(id);
+    }
+    let part = store.join(format!("{PARTIAL}{id}"));
+    record(&tree, &store, &part, &id, watch).map_err(|_| {
+        let _ = fs::remove_dir_all(&part);
+        "folders_failed"
+    })?;
+    Ok(id)
+}
+
+/// Writes the copy aside, reads it back and only then gives it its id's name, in place of a
+/// copy of that name that no longer matches.
+fn record(tree: &Tree, store: &Path, part: &Path, id: &str, watch: Watch<'_>) -> io::Result<()> {
+    tree.write(part, watch)?;
+    let written = Tree::read(&part.canonicalize()?);
+    if !written.is_ok_and(|written| written.id() == id) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    watch(Step::Recording)?;
+    let target = store.join(id);
+    if fs::symlink_metadata(&target).is_ok() {
+        remove(store, id)?;
+    }
+    fs::rename(part, &target)?;
+    flush(store)
+}
+
+/// Takes a copy out of the store, renamed aside first so it is never seen in part.
+fn remove(store: &Path, id: &str) -> io::Result<()> {
+    let aside = store.join(format!("{PARTIAL}old-{id}"));
+    fs::rename(store.join(id), &aside)?;
+    flush(store)?;
+    match fs::symlink_metadata(&aside)?.is_dir() {
+        true => fs::remove_dir_all(&aside),
+        false => fs::remove_file(&aside),
+    }
+}
+
+/// Removes what a copy or a removal that did not end left behind.
+fn sweep(store: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(store)? {
+        let entry = entry?;
+        if !entry.file_name().to_string_lossy().starts_with(PARTIAL) {
+            continue;
+        }
+        match entry.file_type()?.is_dir() {
+            true => fs::remove_dir_all(entry.path())?,
+            false => fs::remove_file(entry.path())?,
+        }
+    }
+    Ok(())
+}
+
+fn refused(code: &'static str) -> Refusal {
+    Refusal::Failed {
+        code: code.to_owned(),
+    }
+}
+
+/// The `folders` calls over one state folder. No agent's launch depends on what they remove:
+/// each agent has copies of its own.
+pub(crate) struct FolderCaps<'a> {
+    pub(crate) state_root: &'a Path,
+}
+
+impl Provide for FolderCaps<'_> {
+    fn files(&self, _: &'static str, id: String) -> Result<Vec<FolderFile>, Refusal> {
+        let tree = stored(self.state_root, &id).map_err(refused)?;
+        Ok(tree
+            .entries()
+            .iter()
+            .filter_map(|entry| {
+                entry.file.as_ref().map(|file| FolderFile {
+                    path: entry.path.clone(),
+                    bytes: file.data.len() as u64,
+                    runs: file.runs,
+                })
+            })
+            .collect())
+    }
+
+    fn read(
+        &self,
+        _: &'static str,
+        id: String,
+        path: String,
+        from: u64,
+    ) -> Result<FilePart, Refusal> {
+        let tree = stored(self.state_root, &id).map_err(refused)?;
+        let file = tree
+            .entries()
+            .iter()
+            .find(|entry| entry.path == path)
+            .and_then(|entry| entry.file.as_ref())
+            .ok_or_else(|| refused("folders_unknown"))?;
+        let from = usize::try_from(from)
+            .unwrap_or(usize::MAX)
+            .min(file.data.len());
+        let end = file.data.len().min(from + PART_BYTES);
+        Ok(FilePart {
+            data: file.data[from..end].to_vec(),
+            more: end < file.data.len(),
+        })
+    }
+
+    fn found(&self, _: &'static str) -> Result<Vec<FoundFolder>, Refusal> {
+        Err(crate::security_caps::absent())
+    }
+
+    fn drop(&self, _: &'static str, id: String) -> Result<bool, Refusal> {
+        if !is_id(&id) {
+            return Err(refused("folders_unknown"));
+        }
+        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let store: PathBuf = self.state_root.join(STORE);
+        match remove(&store, &id) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(refused("folders_failed")),
+        }
+    }
+
+    fn shipped(&self, _: &'static str, _: String) -> Result<String, Refusal> {
+        Err(crate::security_caps::absent())
+    }
+
+    fn keep_found(&self, _: &'static str, _: Vec<String>) -> Result<Vec<KeptFolder>, Refusal> {
+        Err(crate::security_caps::absent())
+    }
+}
+
+#[cfg(unix)]
+mod walk {
+    use std::io::{self, Read as _};
+    use std::os::fd::OwnedFd;
+    use std::path::{Component, Path};
+
+    use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
+    use rustix::io::Errno;
+
+    use super::{DEPTH_MAX, Entry, File, Left, Step, Watch, shown};
+
+    /// Open without following a link and without waiting for the far end of a pipe.
+    const HELD: OFlags = OFlags::RDONLY
+        .union(OFlags::NOFOLLOW)
+        .union(OFlags::NONBLOCK)
+        .union(OFlags::CLOEXEC);
+
+    fn refusal(error: Errno) -> &'static str {
+        match error {
+            Errno::LOOP | Errno::NOTDIR => "folders_link",
+            _ => "folders_failed",
+        }
+    }
+
+    pub(super) fn read(
+        root: &Path,
+        left: &mut Left,
+        into: &mut Vec<Entry>,
+        watch: Watch<'_>,
+    ) -> Result<(), &'static str> {
+        let folder = held(root)?;
+        walk(&folder, "", DEPTH_MAX, left, into, watch)
+    }
+
+    /// Opens a real path one name at a time, so no part of it can be a link.
+    fn held(root: &Path) -> Result<OwnedFd, &'static str> {
+        let flags = HELD | OFlags::DIRECTORY;
+        let mut folder = open("/", flags, Mode::empty()).map_err(refusal)?;
+        for part in root.components() {
+            match part {
+                Component::RootDir => {}
+                Component::Normal(name) => {
+                    folder = openat(&folder, name, flags, Mode::empty()).map_err(refusal)?;
+                }
+                _ => return Err("folders_link"),
+            }
+        }
+        Ok(folder)
+    }
+
+    /// The names in a held folder, in order, within what is left of the entries.
+    fn names(folder: &OwnedFd, left: &mut Left) -> Result<Vec<String>, &'static str> {
+        let mut names = Vec::new();
+        for entry in Dir::read_from(folder).map_err(refusal)? {
+            let entry = entry.map_err(refusal)?;
+            let name = entry.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            left.entries = left.entries.checked_sub(1).ok_or("folders_too_large")?;
+            let name = std::str::from_utf8(name).map_err(|_| "folders_name")?;
+            if !shown(name) {
+                return Err("folders_name");
+            }
+            names.push(name.to_owned());
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    fn kind(stat: &Stat) -> FileType {
+        FileType::from_raw_mode(stat.st_mode)
+    }
+
+    fn walk(
+        folder: &OwnedFd,
+        below: &str,
+        depth: usize,
+        left: &mut Left,
+        into: &mut Vec<Entry>,
+        watch: Watch<'_>,
+    ) -> Result<(), &'static str> {
+        let failed = |_: io::Error| "folders_failed";
+        for name in names(folder, left)? {
+            let path = format!("{below}{name}");
+            let listed =
+                statat(folder, name.as_str(), AtFlags::SYMLINK_NOFOLLOW).map_err(refusal)?;
+            match kind(&listed) {
+                FileType::Directory | FileType::RegularFile => {}
+                FileType::Symlink => return Err("folders_link"),
+                _ => return Err("folders_special"),
+            }
+            watch(Step::Listed(&path)).map_err(failed)?;
+            let opened = openat(folder, name.as_str(), HELD, Mode::empty()).map_err(refusal)?;
+            let before = fstat(&opened).map_err(refusal)?;
+            if (before.st_dev, before.st_ino, kind(&before))
+                != (listed.st_dev, listed.st_ino, kind(&listed))
+            {
+                return Err("folders_changed");
+            }
+            if kind(&before) == FileType::Directory {
+                let deeper = depth.checked_sub(1).ok_or("folders_too_large")?;
+                into.push(Entry {
+                    path: path.clone(),
+                    file: None,
+                });
+                walk(&opened, &format!("{path}/"), deeper, left, into, watch)?;
+                continue;
+            }
+            let data = whole(opened, &path, &before, left, watch)?;
+            let runs = Mode::from_raw_mode(before.st_mode).contains(Mode::XUSR);
+            into.push(Entry {
+                path,
+                file: Some(File { runs, data }),
+            });
+        }
+        Ok(())
+    }
+
+    /// Reads an opened plain file with one name, refusing it when it changed while read.
+    fn whole(
+        opened: OwnedFd,
+        path: &str,
+        before: &Stat,
+        left: &mut Left,
+        watch: Watch<'_>,
+    ) -> Result<Vec<u8>, &'static str> {
+        if before.st_nlink != 1 {
+            return Err("folders_link");
+        }
+        left.files = left.files.checked_sub(1).ok_or("folders_too_large")?;
+        watch(Step::Opened(path)).map_err(|_| "folders_failed")?;
+        let mut file = std::fs::File::from(opened);
+        let mut data = Vec::new();
+        (&mut file)
+            .take(left.bytes as u64 + 1)
+            .read_to_end(&mut data)
+            .map_err(|_| "folders_failed")?;
+        let after = fstat(&file).map_err(refusal)?;
+        let same = (after.st_size, after.st_mtime, after.st_mtime_nsec)
+            == (before.st_size, before.st_mtime, before.st_mtime_nsec)
+            && (after.st_ctime, after.st_ctime_nsec) == (before.st_ctime, before.st_ctime_nsec);
+        if !same {
+            return Err("folders_changed");
+        }
+        left.bytes = left
+            .bytes
+            .checked_sub(data.len())
+            .ok_or("folders_too_large")?;
+        match u64::try_from(after.st_size) == Ok(data.len() as u64) {
+            true => Ok(data),
+            false => Err("folders_changed"),
+        }
+    }
+}
+
+/// The read of a stored copy where no folder can be held open; the digest is what proves it,
+/// and [`keep`] makes no copy here.
+#[cfg(not(unix))]
+mod walk {
+    use std::fs;
+    use std::io::Read as _;
+    use std::path::Path;
+
+    use super::{DEPTH_MAX, Entry, File, Left, Watch, shown};
+
+    pub(super) fn read(
+        root: &Path,
+        left: &mut Left,
+        into: &mut Vec<Entry>,
+        _: Watch<'_>,
+    ) -> Result<(), &'static str> {
+        walk(root, "", DEPTH_MAX, left, into)
+    }
+
+    fn walk(
+        folder: &Path,
+        below: &str,
+        depth: usize,
+        left: &mut Left,
+        into: &mut Vec<Entry>,
+    ) -> Result<(), &'static str> {
+        for entry in fs::read_dir(folder).map_err(|_| "folders_failed")? {
+            let entry = entry.map_err(|_| "folders_failed")?;
+            left.entries = left.entries.checked_sub(1).ok_or("folders_too_large")?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| "folders_name")?;
+            if !shown(&name) {
+                return Err("folders_name");
+            }
+            let path = format!("{below}{name}");
+            let kind = entry.file_type().map_err(|_| "folders_failed")?;
+            if kind.is_dir() {
+                let deeper = depth.checked_sub(1).ok_or("folders_too_large")?;
+                into.push(Entry {
+                    path: path.clone(),
+                    file: None,
+                });
+                walk(&entry.path(), &format!("{path}/"), deeper, left, into)?;
+                continue;
+            }
+            if !kind.is_file() {
+                return Err("folders_link");
+            }
+            left.files = left.files.checked_sub(1).ok_or("folders_too_large")?;
+            let mut data = Vec::new();
+            fs::File::open(entry.path())
+                .and_then(|file| file.take(left.bytes as u64 + 1).read_to_end(&mut data))
+                .map_err(|_| "folders_failed")?;
+            left.bytes = left
+                .bytes
+                .checked_sub(data.len())
+                .ok_or("folders_too_large")?;
+            into.push(Entry {
+                path,
+                file: Some(File { runs: false, data }),
+            });
+        }
+        Ok(())
+    }
+}

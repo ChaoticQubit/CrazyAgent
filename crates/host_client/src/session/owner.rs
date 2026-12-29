@@ -52,6 +52,7 @@ pub(super) enum Folder {
     CopyIn,
     KeepPlace,
     Trash,
+    KeepCopy,
 }
 
 /// The move capability, whose target only the owner's dialog fills in.
@@ -66,6 +67,7 @@ impl Folder {
             "owner.copy_folder_in" => Some(Self::CopyIn),
             "owner.add_folder_in_place" => Some(Self::KeepPlace),
             "owner.trash_project" => Some(Self::Trash),
+            "owner.keep_folder" => Some(Self::KeepCopy),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -77,6 +79,7 @@ impl Folder {
             Self::MoveHome => Some(Title::MoveHome),
             Self::CopyIn => Some(Title::CopyIn),
             Self::KeepPlace => Some(Title::KeepPlace),
+            Self::KeepCopy => Some(Title::KeepCopy),
             Self::New | Self::Trash => None,
         }
     }
@@ -259,9 +262,11 @@ impl Session {
                 Some(name) => name.to_owned(),
                 None => return answered(failed("sdk_input_invalid")),
             },
-            Folder::SetHome | Folder::MoveHome | Folder::CopyIn | Folder::KeepPlace => {
-                String::new()
-            }
+            Folder::SetHome
+            | Folder::MoveHome
+            | Folder::CopyIn
+            | Folder::KeepPlace
+            | Folder::KeepCopy => String::new(),
             Folder::Trash => return answered(failed("sdk_input_invalid")),
         };
         let mut asks = lock(&self.asks);
@@ -456,6 +461,7 @@ impl Session {
                     | Folder::MoveHome
                     | Folder::CopyIn
                     | Folder::KeepPlace
+                    | Folder::KeepCopy
                     | Folder::Trash => chosen,
                 };
                 match value {
@@ -486,6 +492,7 @@ impl Session {
             Folder::CopyIn => "copy_in",
             Folder::KeepPlace => "keep_place",
             Folder::Trash => "trash",
+            Folder::KeepCopy => "keep_folder",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));

@@ -250,6 +250,26 @@ fn a_folder_call_without_a_pick_sends_nothing() {
 }
 
 #[test]
+fn a_kept_folder_is_the_dialogs_pick_and_never_a_path_a_page_names() {
+    block_on(async {
+        let stub = Stub::start(folders).await;
+        let session = picking(&stub);
+        let named = json!({ "path": "/etc", "folder": "/etc" });
+        let answer = ask_of(&session, "owner.keep_folder", named).await;
+        assert_eq!(answer["ask"]["kind"], "folder");
+        assert!(stub.seen.lock().unwrap().is_empty());
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        assert_eq!(session.choose(ticket).await, json!({ "path": "/picked" }));
+        session.settle(ticket, true, None).await;
+        let seen = stub.seen.lock().unwrap().clone();
+        let pick = seen.iter().find(|request| request["op"] == "pick").unwrap();
+        assert_eq!(pick["picking"], "keep_folder");
+        assert_eq!(pick["value"], "/picked");
+        assert!(seen.iter().all(|request| request["op"] != "call"));
+    });
+}
+
+#[test]
 fn a_release_that_arrives_late_leaves_the_new_pages_session_alone() {
     block_on(async {
         let stub = Stub::start(|_| Reply::Usual).await;
@@ -305,6 +325,7 @@ fn askable() -> BTreeSet<&'static str> {
         Folder::CopyIn,
         Folder::KeepPlace,
         Folder::Trash,
+        Folder::KeepCopy,
     ]
     .map(|folder| {
         let name = match folder {
@@ -314,6 +335,7 @@ fn askable() -> BTreeSet<&'static str> {
             Folder::CopyIn => "owner.copy_folder_in",
             Folder::KeepPlace => "owner.add_folder_in_place",
             Folder::Trash => "owner.trash_project",
+            Folder::KeepCopy => "owner.keep_folder",
         };
         assert_eq!(Folder::of(name), Some(folder));
         name

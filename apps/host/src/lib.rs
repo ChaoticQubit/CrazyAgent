@@ -57,6 +57,8 @@ pub mod sdk_emit;
 /// The `exec.*` provider: confined pipe and git runs for a plugin's bound run, each launch in
 /// its own sandbox, profile file and agent folders, with its output read back by position.
 pub mod sdk_exec;
+/// The `folders.*` provider: the app's own copies of the folders the owner picks.
+mod sdk_folders;
 /// The `fs.watch_home` provider over the 2.5 state: the saved projects home read at call
 /// time, paged from the host's live watch of it or from a scan.
 pub mod sdk_fs;

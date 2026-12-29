@@ -29,6 +29,7 @@ use crate::model_rows::{ModelRows, first_pool};
 use crate::project_policy::{self, PolicyCaps};
 use crate::sdk_emit::HostEmits;
 use crate::sdk_exec::ExecCaps;
+use crate::sdk_folders::FolderCaps;
 use crate::sdk_fs::FsCaps;
 use crate::sdk_install::programs::HostPrograms;
 use crate::sdk_install::{Counted, InstallCaps, Installs};
@@ -409,8 +410,12 @@ impl Dispatch {
             .map_or(Providers::NONE.agents, |agents| agents.as_ref());
         #[cfg(not(unix))]
         let agents = Providers::NONE.agents;
+        let folders = FolderCaps {
+            state_root: &self.state_root,
+        };
         let providers = Providers {
             agents,
+            folders: &folders,
             questions: &questions,
             model_rows: &models,
             model_store: &models,
