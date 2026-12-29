@@ -27,7 +27,7 @@ impl bus_gateway::Refusals for Silent {
     fn refused(&self, _: &'static str, _: &sdk::Capability, _: &Refusal) {}
 }
 
-fn store() -> (tempfile::TempDir, Connection) {
+pub(super) fn store() -> (tempfile::TempDir, Connection) {
     let temp = tempfile::tempdir().unwrap();
     let db = Connection::open(temp.path().join(ENGINE_DATABASE)).unwrap();
     db.execute_batch(
@@ -55,7 +55,7 @@ fn known(name: &str) -> Option<AggregateName> {
     (name == PLUGINS.name()).then_some(PLUGINS)
 }
 
-fn call<T>(
+pub(super) fn call<T>(
     db: &mut Connection,
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
@@ -70,9 +70,27 @@ fn owner_save<T>(
     call_with(db, Some(owner_confirmed("sandbox.save_settings")), act)
 }
 
+/// [`call`] by a host that has seen the given agents: any, and any accepted.
+pub(super) fn call_seeing<T>(
+    db: &mut Connection,
+    seen: (bool, bool),
+    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    call_as(db, None, seen, act)
+}
+
 fn call_with<T>(
     db: &mut Connection,
     proof: Option<Confirmed>,
+    act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
+) -> Result<T, Refusal> {
+    call_as(db, proof, (false, false), act)
+}
+
+fn call_as<T>(
+    db: &mut Connection,
+    proof: Option<Confirmed>,
+    seen: (bool, bool),
     act: impl FnOnce(&Bound<'_, '_>) -> Result<T, Refusal>,
 ) -> Result<T, Refusal> {
     let grants = Grants::new(&[(
@@ -88,7 +106,8 @@ fn call_with<T>(
     .unwrap();
     let tx = db.transaction().unwrap();
     let log = HostLog::writing(&tx, passing(), body);
-    let caps = SettingsCaps::new(&log, AT_MS);
+    let agents = move || seen;
+    let caps = SettingsCaps::new(&log, AT_MS).seeing(&agents);
     let emits = HostEmits::bundled(&log, AT_MS);
     let gateway = Gateway::new(&grants, &Silent, &AllOn).with_emits(&emits);
     let gateway = match proof {
@@ -110,7 +129,7 @@ fn call_with<T>(
     result
 }
 
-fn seed(db: &mut Connection, key: &str, value: &[u8]) {
+pub(super) fn seed(db: &mut Connection, key: &str, value: &[u8]) {
     let tx = db.transaction().unwrap();
     let mut log =
         Appender::own(&tx, passing(), known, |revision| Ok(format!("r{revision}"))).unwrap();
@@ -275,17 +294,9 @@ fn both_notifications_are_on_until_saved_and_a_saved_choice_reads_back() {
 }
 
 /// Every verb declared ahead of its leaf: the plugin that calls it, its name and an input.
-const UNBUILT: [(&str, &str, &str); 13] = [
-    ("screen", "settings.profile", "{}"),
-    ("screen", "settings.guide", "{}"),
+const UNBUILT: [(&str, &str, &str); 9] = [
     ("screen", "settings.plugins", r#"{"after":null}"#),
     ("screen", "settings.plugin_review", "{}"),
-    (
-        "screen",
-        "app_settings.save_profile",
-        r#"{"profile":{"name":"Ada","role":"","bio":"","preferred_stack":[],"detail":"terse","initiative":"ask_first"}}"#,
-    ),
-    ("screen", "app_settings.hide_guide", r#"{"hide":true}"#),
     (
         "screen",
         "app_settings.switch_plugin",

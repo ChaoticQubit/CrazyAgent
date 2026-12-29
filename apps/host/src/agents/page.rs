@@ -24,6 +24,14 @@ pub(super) fn paged<T>(items: Vec<T>, after: u32) -> (Vec<T>, bool) {
 }
 
 impl AgentCaps {
+    /// Whether the owner's agents show any at all, and any whose work was accepted.
+    pub(crate) fn made(&self) -> (bool, bool) {
+        let held = self.held();
+        let mut all = held.records.all().peekable();
+        let any = all.peek().is_some();
+        (any, all.any(|record| record.state == State::Accepted))
+    }
+
     /// The task one of a project's agents was started with. Inputs: the project's id and
     /// the agent's. Output: it, none when the project has no record of that agent.
     pub(crate) fn task_of(&self, project: &str, agent: &str) -> Option<String> {

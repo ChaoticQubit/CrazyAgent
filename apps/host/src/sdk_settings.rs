@@ -12,6 +12,12 @@ use sdk::settings::{self, LeftRunning, NotifySettings, OnQuit, QuitSettings};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+mod guide;
+#[cfg(test)]
+mod guide_tests;
+mod profile;
+#[cfg(test)]
+mod profile_tests;
 #[cfg(test)]
 mod tests;
 
@@ -50,13 +56,24 @@ const QUIT_UNREADABLE: QuitSettings = QuitSettings {
 pub struct SettingsCaps<'l, 'a, 'c> {
     log: &'l HostLog<'a, 'c>,
     at_ms: u64,
+    agents: &'l dyn Fn() -> (bool, bool),
 }
 
 impl<'l, 'a, 'c> SettingsCaps<'l, 'a, 'c> {
     /// The providers over the request's log. Inputs: the log and the time a save carries.
     /// Output: the providers.
     pub fn new(log: &'l HostLog<'a, 'c>, at_ms: u64) -> Self {
-        Self { log, at_ms }
+        Self {
+            log,
+            at_ms,
+            agents: &|| (false, false),
+        }
+    }
+
+    /// The providers told what the host's agents show: whether any was started, and whether
+    /// any was accepted. Input: that look. Output: the providers.
+    pub fn seeing(self, agents: &'l dyn Fn() -> (bool, bool)) -> Self {
+        Self { agents, ..self }
     }
 
     fn save(&self, key: &str, value: &impl serde::Serialize) -> Result<(), Refusal> {
@@ -155,19 +172,20 @@ impl settings::Provide for SettingsCaps<'_, '_, '_> {
     }
 
     fn profile(&self, _: &'static str) -> Result<settings::Profile, Refusal> {
-        Err(absent())
+        profile::read(self.log.tx())
     }
 
-    fn save_profile(&self, _: &'static str, _: settings::Profile) -> Result<(), Refusal> {
-        Err(absent())
+    fn save_profile(&self, _: &'static str, typed: settings::Profile) -> Result<(), Refusal> {
+        profile::check(&typed).map_err(rejected)?;
+        self.save(profile::KEY, &typed)
     }
 
     fn guide(&self, _: &'static str) -> Result<settings::Guide, Refusal> {
-        Err(absent())
+        guide::read(self.log.tx(), (self.agents)())
     }
 
-    fn hide_guide(&self, _: &'static str, _: bool) -> Result<(), Refusal> {
-        Err(absent())
+    fn hide_guide(&self, _: &'static str, hide: bool) -> Result<(), Refusal> {
+        self.save(guide::KEY, &hide)
     }
 
     fn plugins(&self, _: &'static str, _: Option<String>) -> Result<settings::PluginPage, Refusal> {

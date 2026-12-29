@@ -381,7 +381,11 @@ impl Dispatch {
             self.security.egress(),
             self.security.rules(),
         ));
-        let settings = SettingsCaps::new(log, at_ms);
+        #[cfg(unix)]
+        let made = || self.agents.as_deref().map_or((false, false), |a| a.made());
+        #[cfg(not(unix))]
+        let made = || (false, false);
+        let settings = SettingsCaps::new(log, at_ms).seeing(&made);
         let describe = || {
             std::env::current_exe()
                 .ok()
