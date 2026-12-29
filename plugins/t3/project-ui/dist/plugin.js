@@ -3283,7 +3283,7 @@ const same = (a                   , b                   )          =>
 function folders(held              , each                        )       {
   const draft = drafts[each.kind];
   const list = draft?.list ?? stored(held, each.kind);
-  const field = `${each.kind}-path-${typed}`;
+  const field = `${each.kind}-path.turn${typed}`;
   return stack(
     heading(each.title),
     text(each.means, "muted"),
@@ -3360,7 +3360,7 @@ async function foldersAct(host      , project        , id        , inputs       
   saved = false;
   const list = drafts[kind]?.list ?? stored(shown, kind);
   if (id === `${kind}-add`) {
-    const path = (inputs[`${kind}-path-${typed}`] ?? "").trim();
+    const path = (inputs[`${kind}-path.turn${typed}`] ?? "").trim();
     if (path === "") note = "Type the full path of a folder.";
     else if (list.includes(path)) note = "That folder is already in the list.";
     else {

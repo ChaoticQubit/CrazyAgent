@@ -1070,7 +1070,7 @@ const MOVED = "The agent's files changed since you read them, so nothing was acc
 
 const none = (turn = 0)        => ({ id: "", open: false, turn, seed: "", typed: "", altered: false, problem: "" });
 
-const fieldId = (draft       )         => `message.${draft.turn}`;
+const fieldId = (draft       )         => `message.turn${draft.turn}`;
 
 const bytes = (value        )         => new TextEncoder().encode(value).length;
 
@@ -1180,7 +1180,7 @@ function pick(id        )       {
 }
 
 function commitForm(id        )         {
-  const field = `commit.${page.turn}`;
+  const field = `commit.turn${page.turn}`;
   return [
     text("Your uncommitted files are in the way of these changes. This commits every uncommitted file in your project folder that Git does not ignore, then accepts. Move a file Git ignores out of the folder yourself.", "muted"),
     el(
@@ -1354,7 +1354,7 @@ async function act(
   else if (verb === "update") await wrote(await update(host, id), id, "Your branch is merged into the agent's copy.");
   else if (verb === "commit" && page.blocked.id === id) {
     const kept = page.blocked.message;
-    const message = action.inputs?.[`commit.${page.turn}`] ?? "";
+    const message = action.inputs?.[`commit.turn${page.turn}`] ?? "";
     if (message.trim() === "") {
       page.problem = "Write a commit message for your files.";
       return;

@@ -114,9 +114,9 @@ test("files in the way offer a commit, which commits then accepts", async () => 
   await draw(plugin);
   await acceptNow(plugin, "ag-1");
   assert.deepEqual(forms(await draw(plugin)), ["commit:ag-1"]);
-  await plugin.act("commit:ag-1", { "commit.0": " " });
+  await plugin.act("commit:ag-1", { "commit.turn0": " " });
   assert.ok(!plugin.calls.some(([name]) => name === "agent_desk.commit_owner_files"));
-  await plugin.act("commit:ag-1", { "commit.0": "wip" });
+  await plugin.act("commit:ag-1", { "commit.turn0": "wip" });
   assert.deepEqual(plugin.calls.slice(-2), [
     ["agent_desk.commit_owner_files", { project: "p1", message: "wip" }],
     ["agent_desk.accept", { id: "ag-1", tree: "a".repeat(40), message: "agent: Task of ag-1" }],

@@ -89,7 +89,7 @@ export async function context(host: Host, project: string): Promise<Tree> {
   const tree: Tree[] = [heading("Context")];
   if (held.failed !== "") tree.push(el({ kind: "notice", text: held.failed, tone: "danger" }));
   if (held.note !== "") tree.push(el({ kind: "notice", text: held.note, tone: "success" }));
-  const ids = [`name-${held.turn}`, `body-${held.turn}`];
+  const ids = [`name.turn${held.turn}`, `body.turn${held.turn}`];
   const add = el(
     { kind: "form", id: "add", label: "Add item", submit: { id: "add", inputs: ids } },
     el({ kind: "field", id: ids[0], label: "Name", value: clean(held.name), multiline: false }),
@@ -126,8 +126,8 @@ async function taken(host: Host, id: string): Promise<boolean> {
 }
 
 async function add(host: Host, inputs: Readonly<Record<string, string>>): Promise<void> {
-  const name = (inputs[`name-${held.turn}`] ?? "").trim();
-  const body = inputs[`body-${held.turn}`] ?? "";
+  const name = (inputs[`name.turn${held.turn}`] ?? "").trim();
+  const body = inputs[`body.turn${held.turn}`] ?? "";
   held.name = name;
   held.body = body;
   if (name === "" || body.trim() === "") {

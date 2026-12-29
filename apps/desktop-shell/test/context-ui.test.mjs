@@ -106,20 +106,20 @@ test("text typed in Add item survives picking another row", async () => {
 test("Add saves a new item and refuses a name this screen already used", async () => {
   const plugin = await loadPlugin("context-ui", { ...contextFixtures([head("notes")]), "context.add_item": ok(null) });
   await plugin.render(project);
-  await plugin.act("add", { "name-0": "notes", "body-0": "text" });
+  await plugin.act("add", { "name.turn0": "notes", "body.turn0": "text" });
   assert.ok(!plugin.calls.some(([name]) => name === "context.add_item"));
   assert.ok(texts((await plugin.render(project)).page).includes("You already added an item with this name."));
-  await plugin.act("add", { "name-0": "style", "body-0": "a\tb" });
+  await plugin.act("add", { "name.turn0": "style", "body.turn0": "a\tb" });
   assert.deepEqual(plugin.calls.at(-1), ["context.add_item", { project: "p1", id: "style", text: "a\tb" }]);
-  assert.deepEqual(values((await plugin.render(project)).page), { "name-1": "", "body-1": "" });
+  assert.deepEqual(values((await plugin.render(project)).page), { "name.turn1": "", "body.turn1": "" });
 });
 
 test("Save on the project's Process tab saves the typed text at the version drawn", async () => {
   const plugin = await loadPlugin("context-ui", { "context.process_text": saved("old"), "context.save_process_text": ok("4") });
   await plugin.render(process);
-  await plugin.act("save", { "text-0-0": "old" });
+  await plugin.act("save", { "text-0.turn0": "old" });
   assert.ok(!plugin.calls.some(([name]) => name === "context.save_process_text"));
-  await plugin.act("save", { "text-0-0": "new" });
+  await plugin.act("save", { "text-0.turn0": "new" });
   assert.deepEqual(plugin.calls.at(-1), ["context.save_process_text", { project: "p1", agent: null, chunks: ["new"], version: "3" }]);
 });
 
@@ -130,7 +130,7 @@ test("a long text is drawn in parts and saved whole in bounded chunks", async ()
   const { desktop } = await plugin.renderBoth(process);
   assert.ok(fields(desktop.page).length > 1);
   assert.equal(Object.values(values(desktop.page)).join(""), long);
-  await plugin.act("save", { ...values(desktop.page), "text-0-0": `x${fields(desktop.page)[0].value}` });
+  await plugin.act("save", { ...values(desktop.page), "text-0.turn0": `x${fields(desktop.page)[0].value}` });
   const sent = plugin.calls.at(-1)[1].chunks;
   assert.equal(sent.join(""), `x${long}`);
   assert.ok(sent.every((chunk) => new TextEncoder().encode(chunk).length <= 8_192));
@@ -139,7 +139,7 @@ test("a long text is drawn in parts and saved whole in bounded chunks", async ()
 test("tabs and CRLF draw on both clients and an untouched Save changes nothing", async () => {
   const plugin = await loadPlugin("context-ui", { "context.process_text": saved("a\tb\r\nc\u202e"), "context.save_process_text": ok("4") });
   const { desktop } = await plugin.renderBoth(process);
-  assert.deepEqual(values(desktop.page), { "text-0-0": "a    b\nc " });
+  assert.deepEqual(values(desktop.page), { "text-0.turn0": "a    b\nc " });
   assert.ok(texts(desktop.page).includes("This text holds tabs or control characters. Saving replaces them with spaces."));
   await plugin.act("save", values(desktop.page));
   assert.ok(!plugin.calls.some(([name]) => name === "context.save_process_text"));
@@ -153,10 +153,10 @@ test("a stale save shows what landed, keeps the draft, and Keep mine saves it", 
   });
   await plugin.render(process);
   version = "9";
-  await plugin.act("save", { "text-0-0": "mine" });
+  await plugin.act("save", { "text-0.turn0": "mine" });
   const page = (await plugin.render(process)).page;
   assert.ok(texts(page).includes("theirs"));
-  assert.deepEqual(values(page), { "text-0-1": "mine" });
+  assert.deepEqual(values(page), { "text-0.turn1": "mine" });
   assert.ok(actions(page).includes("reload"));
   await plugin.act("save", values(page));
   assert.deepEqual(plugin.calls.at(-1)[1], { project: "p1", agent: null, chunks: ["mine"], version: "9" });
@@ -166,7 +166,7 @@ test("Settings > Process reads the app text and seeds the default only after a p
   const plugin = await loadPlugin("context-ui", { "context.process_text": saved(""), "context.default_process": ok(["The ", "process"]), "context.save_process_text": ok("1") });
   const input = { page: "settings" };
   assert.ok(texts((await plugin.render(input)).page).includes("Process"));
-  await plugin.act("default", { "text-0-0": "" });
+  await plugin.act("default", { "text-0.turn0": "" });
   const both = await plugin.renderBoth(input);
   const asked = both.desktop.page;
   assert.deepEqual(nodes(both.tui.page, "markdown").map((node) => node.text), ["The process"]);
@@ -175,8 +175,8 @@ test("Settings > Process reads the app text and seeds the default only after a p
   assert.deepEqual(nodes(asked, "markdown").map((node) => node.text), ["The process"]);
   assert.ok(nodes(asked, "text").every((node) => node.text !== "The process"), "the default process is drawn once, as a document");
   await plugin.act("use", {});
-  assert.deepEqual(values((await plugin.render(input)).page), { "text-0-1": "The process" });
-  await plugin.act("save", { "text-0-1": "The process" });
+  assert.deepEqual(values((await plugin.render(input)).page), { "text-0.turn1": "The process" });
+  await plugin.act("save", { "text-0.turn1": "The process" });
   assert.deepEqual(plugin.calls.at(-1), ["context.save_process_text", { project: null, agent: null, chunks: ["The process"], version: "3" }]);
 });
 
@@ -197,7 +197,7 @@ test("Import previews the project's files and adds them after the typed text", a
     "project_policy.instruction_file": ({ name }) => ok(found[name] ?? { found: false, chunks: [], refused: null }),
   });
   await plugin.render(process);
-  await plugin.act("from-files", { "text-0-0": "typed" });
+  await plugin.act("from-files", { "text-0.turn0": "typed" });
   const asked = (await plugin.render(process)).page;
   assert.equal(nodes(asked, "dialog")[0].title, "Instructions from your project's files");
   assert.equal(nodes(asked, "dialog")[0].close, "cancel");
@@ -212,7 +212,7 @@ test("Import says when the project has no instruction file", async () => {
     "project_policy.instruction_file": ok({ found: false, chunks: [], refused: null }),
   });
   await plugin.render(process);
-  await plugin.act("from-files", { "text-0-0": "" });
+  await plugin.act("from-files", { "text-0.turn0": "" });
   assert.ok(texts((await plugin.render(process)).page).includes("No instruction files found in this project."));
 });
 
@@ -224,7 +224,7 @@ test("a held draft keeps the version it was read at, so a save made elsewhere is
     "context.save_process_text": ok("10"),
   });
   await plugin.render(process);
-  await plugin.act("default", { "text-0-0": "mine" });
+  await plugin.act("default", { "text-0.turn0": "mine" });
   await plugin.render(process);
   version = "9";
   await plugin.act("cancel", {});
