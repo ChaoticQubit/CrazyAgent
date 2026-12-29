@@ -1102,6 +1102,8 @@ async function find(host      , project        , query        )                {
 const pathOf = (turn        , at        )                     =>
   turn === String(found.turn) ? found.paths[Number(at)] : undefined;
 
+const isPath = (path        )          => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s]{1,512}$/u.test(path);
+
 const tagged = (typed        , path        )         =>
   `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}@${path} `;
 
@@ -1131,7 +1133,7 @@ function finder(task               , message                )         {
     ...(found.cut ? [text("More files match. Type more of the name.", "muted")] : []),
   ];
 }
-return { forgetFiles, find, pathOf, tagged, finder };
+return { forgetFiles, find, pathOf, isPath, tagged, finder };
 })();
 
 const __m9 = (() => {
@@ -3490,7 +3492,7 @@ const { TICK } = __m2;
 const { gitStep, makeCommit } = __m4;
 const { actionable, button, el, heading, reply, row, stack, text } = __m3;
 const { save, settingsPage } = __m6;
-const { find, finder, forgetFiles, pathOf, tagged } = __m8;
+const { find, finder, forgetFiles, isPath, pathOf, tagged } = __m8;
 const { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } = __m9;
 const { instructions } = __m11;
 const { messageTo, placeOf, untyped } = __m12;
@@ -3700,6 +3702,13 @@ async function startAgent(host      , inputs                                   )
 
 function tag(parts                   , inputs                                   )       {
   const [to = "", turn = "", at = "", ...rest] = parts;
+  if (to === "given") {
+    const given = inputs["path"] ?? "";
+    if (!isPath(given)) return;
+    page.task = tagged(inputs["typed"] ?? "", given);
+    page.turn += 1;
+    return;
+  }
   const path = pathOf(turn, at);
   if (path === undefined) return;
   if (to === "task") {

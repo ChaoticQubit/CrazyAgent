@@ -704,6 +704,10 @@ return { el, stack, row, list, listRow, icon, heading, text, button, clean, acti
 const __m4 = (() => {
 const { button, el, stack, text } = __m3;
 const WORDS                                      = {
+  project_files_no_git: "Files can be found once the project has a first commit.",
+  project_files_unavailable: "Files can't be listed in this project.",
+  project_files_query_invalid: "Type a shorter search on one line.",
+  project_files_unreadable: "The project's files couldn't be read. Try again.",
   agents_project_not_a_repo: "This project isn't a git repository yet, so agents have nothing to work on.",
   agents_project_no_commit: "This project has no commit yet, so agents have nothing to work on.",
   agent_access_lowered: "This agent has its own branch, and the project is now Sandboxed. Raise the access level or start a new agent.",

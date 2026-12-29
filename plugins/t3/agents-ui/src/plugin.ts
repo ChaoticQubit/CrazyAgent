@@ -9,7 +9,7 @@ import { gitStep, makeCommit } from "../../../../crates/sdk/ts/src/git_step.ts";
 import { actionable, button, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
-import { find, finder, forgetFiles, pathOf, tagged } from "./files.ts";
+import { find, finder, forgetFiles, isPath, pathOf, tagged } from "./files.ts";
 import { agentRow, copyRow, listOf, sessionOf, sessionRow, sorted } from "./list.ts";
 import type { Drawn } from "./list.ts";
 import { instructions } from "./output.ts";
@@ -239,6 +239,13 @@ async function startAgent(host: Host, inputs: { readonly [id: string]: string })
  * as the field's next turn. Inputs: the parts of the action id and the fields' values. */
 function tag(parts: readonly string[], inputs: { readonly [id: string]: string }): void {
   const [to = "", turn = "", at = "", ...rest] = parts;
+  if (to === "given") {
+    const given = inputs["path"] ?? "";
+    if (!isPath(given)) return;
+    page.task = tagged(inputs["typed"] ?? "", given);
+    page.turn += 1;
+    return;
+  }
   const path = pathOf(turn, at);
   if (path === undefined) return;
   if (to === "task") {

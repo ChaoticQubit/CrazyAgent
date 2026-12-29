@@ -3430,6 +3430,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 29] = [
             "model.pick",
             "model.read",
             "model.write",
+            "project_policy.read",
             "projects.events",
             "projects.read",
             "projects.write",

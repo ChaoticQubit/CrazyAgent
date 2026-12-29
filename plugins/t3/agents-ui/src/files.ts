@@ -44,6 +44,10 @@ export async function find(host: Host, project: string, query: string): Promise<
 export const pathOf = (turn: string, at: string): string | undefined =>
   turn === String(found.turn) ? found.paths[Number(at)] : undefined;
 
+/** Whether a path can be tagged: no space, control or unseen character, so it adds no line
+ * and no second word. */
+export const isPath = (path: string): boolean => /^[^\p{Cc}\p{Cf}\p{Cs}\p{Z}\s]{1,512}$/u.test(path);
+
 /** Text with a file's tag after it. Inputs: what was typed and the path. */
 export const tagged = (typed: string, path: string): string =>
   `${typed}${typed === "" || /\s$/u.test(typed) ? "" : " "}@${path} `;

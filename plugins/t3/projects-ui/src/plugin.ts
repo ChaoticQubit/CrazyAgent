@@ -7,6 +7,7 @@ import { actionable, button, clean, el, heading, icon, reply, row, stack, text }
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { createAct, createPage, creating } from "./create.ts";
 import { adding, existingAct, existingPage } from "./existing.ts";
+import { gotoPage, search } from "./goto.ts";
 import { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } from "./nav.ts";
 import type { Card, Counts } from "./nav.ts";
 import { sentence } from "./reasons.ts";
@@ -117,6 +118,10 @@ async function grid(host: Host): Promise<Tree> {
  * bound host and the render input. Output: the reply. */
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
+  if (input.page === "goto") {
+    const project = input.target.kind === "project" ? input.target.id : null;
+    return reply(await gotoPage(host, project), ["agent_desk.AgentsChanged"]);
+  }
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
   if (creating()) {
     const { tree, go } = await createPage(host);
@@ -129,6 +134,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 /** Opens the clone page with its list being read, runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
  * reads again. Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
+  if (action.id === "find") return search(action.inputs?.["find.query"] ?? "");
   cloning = action.id === "clone:open";
   if (cloning) await reposLoad(host, 1);
   else if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
