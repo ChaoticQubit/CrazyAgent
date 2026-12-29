@@ -403,6 +403,8 @@ pub enum Feature {
 /// A grid sets its children in rows of `columns` equal cells, 1 to
 /// [`GRID_COLUMNS_MAX`]. A message leaf is one message: its author in its tone, its plain
 /// text and an optional time label, each a checked text the library never reads as a clock.
+/// A meter leaf is one share of a whole: its label, `percent` from 0 to 100 as a bar in its
+/// tone, and the words that say the same, which the TUI shows alone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Component {
@@ -565,6 +567,12 @@ pub enum Component {
         title: String,
         series: Vec<String>,
         bars: Vec<ChartBar>,
+    },
+    Meter {
+        label: String,
+        percent: u8,
+        text: String,
+        tone: Tone,
     },
     Menu {
         label: String,

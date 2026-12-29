@@ -187,6 +187,9 @@ fn leaf_lines(
             series,
             bars,
         } => chart(title, series, bars, budget, theme, glyphs),
+        Component::Meter {
+            label, text, tone, ..
+        } => text_lines(&format!("{label}: {text}"), tone_role(*tone), theme),
         Component::Markdown { text } => markdown_lines(text, budget, theme, glyphs),
         Component::Diff { path, lines } => diff_lines(path, lines, budget, theme, glyphs),
         Component::Message {

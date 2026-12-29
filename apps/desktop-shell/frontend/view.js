@@ -11,7 +11,7 @@ export const DRAWN_KINDS = Object.freeze([
   "fold", "heading", "text",
   "status_chip", "notice", "empty", "loading", "load_error", "key_list", "table", "kv",
   "desktop_only", "button", "field", "select", "segmented", "switch", "tabs", "form", "markdown",
-  "diff", "message", "icon", "chart",
+  "diff", "message", "icon", "chart", "meter",
 ]);
 
 const NOTICE_ICONS = Object.freeze({ warn: "triangle-alert", info: "info", ok: "circle-check", danger: "circle-alert" });
@@ -120,6 +120,22 @@ function columnClasses({ columns, rows }) {
   return columns.map((_, at) => {
     const cells = rows.map((row) => row.cells[at]);
     return cells.some((cell) => /\d/u.test(cell)) && cells.every((cell) => NUMBER.test(cell)) ? "num" : "";
+  });
+}
+
+/** One share of a whole: its label and the words that say it over a bar that long, which a
+ * screen reader skips since the words hold the same. Inputs: the key and the component. */
+function meter(key, { label, percent, text, tone }) {
+  invariant(percent >= 0 && percent <= 100, "a meter shows a share of at most a hundred");
+  return h("div", key, "ui-meter", {
+    kids: [
+      h("span", "label", "ui-meter-label", { text: label }),
+      h("span", "text", "ui-meter-text", { text }),
+      h("span", "track", "ui-meter-track", {
+        attrs: { "aria-hidden": "true" },
+        kids: [h("i", "fill", `ui-meter-${badgeTone(tone)}`, { style: { width: `${percent}%` } })],
+      }),
+    ],
   });
 }
 
@@ -306,6 +322,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "table": return table(key, component);
     case "chart": return chart(key, component);
     case "kv": return kv(key, component);
+    case "meter": return meter(key, component);
     case "desktop_only":
       if (component.feature === "terminal") {
         return h("section", key, "terminal-box", {
