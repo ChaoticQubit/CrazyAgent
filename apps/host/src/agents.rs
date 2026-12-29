@@ -62,7 +62,10 @@ pub(crate) mod tests;
 mod usage;
 pub(crate) mod watch;
 
-use account_home::{Credential, sign_in_home};
+use account_home::Credential;
+pub(crate) use account_home::{
+    STORED_SIGN_IN, SignInRecord, UsageSignIn, sign_in_home, usage_sign_in,
+};
 use briefed::Given;
 use channel::Channel;
 use desk::Desk;

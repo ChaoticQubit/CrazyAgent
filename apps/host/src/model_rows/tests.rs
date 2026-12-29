@@ -25,6 +25,8 @@ fn seed(db: &rusqlite::Connection) {
            VALUES ('claude','subscription','Work','native-default',0,1);
          INSERT INTO model_accounts(provider,method,name,url,model,keyed)
            VALUES ('openrouter','api_key','Router','https://openrouter.ai/api/v1','a/b',1);
+         UPDATE model_accounts SET five_used=62.5, five_resets=99999999999999,
+           week_used=88, week_resets=1 WHERE seq=1;
          INSERT INTO model_pools(id,name) VALUES ('p','P');
          INSERT INTO model_pool_members VALUES ('p',0,1),('p',1,2);
          INSERT INTO model_pool_projects VALUES ('p','demo');
@@ -65,6 +67,22 @@ fn the_model_reads_answer_seeded_rows_through_the_host() {
     let page = call("model.accounts", r#"{"after":null,"limit":10}"#);
     assert_eq!(page["output"]["items"][0]["label"], "Work", "{page}");
     assert_eq!(page["output"]["items"][1]["signed_in"], json!(true));
+    let held = &page["output"]["items"][0];
+    assert_eq!(
+        held["five_hour"],
+        json!({"percent": 62, "resets_at_ms": "99999999999999"}),
+        "{page}"
+    );
+    assert_eq!(
+        held["weekly"],
+        json!({"percent": null, "resets_at_ms": "1"}),
+        "{page}"
+    );
+    let none = &page["output"]["items"][1];
+    assert!(
+        none["five_hour"].is_null() && none["weekly"].is_null(),
+        "{page}"
+    );
     let pick = call(
         "model.pick",
         r#"{"harness":"claude-code","role":null,"project":"demo","task":"t"}"#,
