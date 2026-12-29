@@ -59,6 +59,7 @@ mod reach;
 mod records;
 mod relay;
 mod repository;
+pub(crate) mod server_check;
 mod session;
 mod sign_in;
 pub(crate) use sign_in::{Browser, system_browser};
