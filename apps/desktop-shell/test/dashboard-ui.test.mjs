@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const HOME = { page: "home" };
+const FOUND = { page: "found" };
+const SETUP = { page: "setup" };
 const account = (id, label, signed_in) => ({ id: String(id), provider: "openai", label, limited: false, five_hour: null, weekly: null, signed_in });
 const reads = (extra = {}) => ({
   "model.accounts": ok({ items: [account(1, "Work", true)], more: false }),
@@ -18,7 +20,7 @@ const reads = (extra = {}) => ({
   "setup.skipped": ok(["tools", "harnesses", "accounts"]),
   ...extra,
 });
-const drawn = async (plugin) => (await plugin.render(HOME)).page;
+const drawn = async (plugin, input = HOME) => (await plugin.render(input)).page;
 
 test("waiting questions lead Needs you, by project name, and open that project's questions", async () => {
   const plugin = await loadPlugin("dashboard-ui", reads({
@@ -48,24 +50,25 @@ test("setup steps show until an account is ready and a pool exists", async () =>
     "model.accounts": ok({ items: [account(1, "Work", false), account(2, "Work", false)], more: false }),
     "model.pools": ok({ pools: [] }),
   }));
-  const shown = await drawn(plugin);
-  for (const words of ["Get set up", "1 of 4 done", "0 of 1 harnesses ready on this computer.", "Add an account", "Create a pool", "2 openai accounts named Work aren't signed in."]) {
+  const shown = await drawn(plugin, SETUP);
+  for (const words of ["Get set up", "1 of 4 done", "0 of 1 harnesses ready on this computer.", "Add an account", "Create a pool"]) {
     assert.ok(texts(shown).includes(words), words);
   }
   assert.ok(actions(shown).includes("go:settings:pools"));
+  assert.ok(texts(await drawn(plugin)).includes("2 openai accounts named Work aren't signed in."));
   const done = await loadPlugin("dashboard-ui", reads());
-  assert.ok(!texts(await drawn(done)).includes("Get set up"));
+  assert.ok(!texts(await drawn(done, SETUP)).includes("Get set up"));
 });
 
 test("a missing tool keeps the panel up and a refused tool read hides only that step", async () => {
   const missing = await loadPlugin("dashboard-ui", reads({
     "setup.status": ok([{ id: "node", path: null, version: null, installable: true }]),
   }));
-  const shown = await drawn(missing);
+  const shown = await drawn(missing, SETUP);
   assert.ok(texts(shown).includes("Missing: node."));
   assert.ok(actions(shown).includes("go:settings:harnesses"));
   const unread = await loadPlugin("dashboard-ui", reads({ "model.pools": ok({ pools: [] }), "setup.status": refused() }));
-  const seen = texts(await drawn(unread));
+  const seen = texts(await drawn(unread, SETUP));
   assert.ok(seen.includes("Create a pool") && seen.includes("1 of 3 done") && !seen.includes("Install tools"));
 });
 
@@ -75,46 +78,46 @@ test("found folders skip projects, keep their order and Add project adopts one",
     "projects.found": ok({ folders: ["alpha", "beta", "Gamma App"], more: false, readable: true }),
     "projects.adopt": ok({ id: "gamma-1", name: "Gamma App", repository_count: 0 }),
   }));
-  const shown = texts(await drawn(plugin));
+  const shown = texts(await drawn(plugin, FOUND));
   assert.ok(!shown.includes("beta"));
   assert.ok(shown.indexOf("alpha") < shown.indexOf("Gamma App"));
   await plugin.act("adopt:1");
   assert.deepEqual(plugin.calls.at(-1), ["projects.adopt", { folder: "Gamma App" }]);
-  assert.ok(texts(await drawn(plugin)).includes("Gamma App was added."));
+  assert.ok(texts(await drawn(plugin, FOUND)).includes("Gamma App was added."));
 });
 
 test("a long folder list pages from the last name read", async () => {
   const plugin = await loadPlugin("dashboard-ui", reads({ "projects.found": ok({ folders: ["a", "b"], more: true, readable: true }) }));
-  await drawn(plugin);
+  await drawn(plugin, FOUND);
   await plugin.act("found:more");
-  assert.ok(actions(await drawn(plugin)).includes("found:first"));
+  assert.ok(actions(await drawn(plugin, FOUND)).includes("found:first"));
   assert.deepEqual(plugin.calls.at(-1), ["projects.found", { after: "b", limit: 32 }]);
 });
 
 test("no saved folder, refused reads and a refused adopt each say so or hide", async () => {
   const unset = await loadPlugin("dashboard-ui", reads({ "projects.home": ok({ set: false, readable: false }) }));
-  assert.ok(!texts(await drawn(unset)).includes("In your projects folder"), "first-run asks for the folder");
+  assert.ok(!texts(await drawn(unset, FOUND)).includes("In your projects folder"), "first-run asks for the folder");
   const down = await loadPlugin("dashboard-ui", reads({
     "model.accounts": refused(), "model.pools": refused(), "questions.counts": refused(), "projects.home": refused(),
   }));
   const shown = await drawn(down);
   assert.ok(texts(shown).includes("Couldn't load your questions."));
-  assert.ok(!texts(shown).includes("Get set up"));
+  assert.ok(!texts(await drawn(down, SETUP)).includes("Get set up"));
   assert.deepEqual(actions(shown), ["retry"]);
   const gone = await loadPlugin("dashboard-ui", reads({
     "projects.found": ok({ folders: ["alpha"], more: false, readable: true }), "projects.adopt": refused("projects_folder_unknown"),
   }));
-  await drawn(gone);
+  await drawn(gone, FOUND);
   await gone.act("adopt:0");
-  assert.ok(texts(await drawn(gone)).includes("That folder is no longer in your projects folder."));
+  assert.ok(texts(await drawn(gone, FOUND)).includes("That folder is no longer in your projects folder."));
 });
 
 test("while the first-run steps show, Get set up does not", async () => {
   const fresh = { "model.accounts": ok({ items: [], more: false }), "model.pools": ok({ pools: [] }), "setup.skipped": ok([]) };
   const plugin = await loadPlugin("dashboard-ui", reads(fresh));
-  assert.ok(!texts(await drawn(plugin)).includes("Get set up"));
+  assert.ok(!texts(await drawn(plugin, SETUP)).includes("Get set up"));
   const skipped = await loadPlugin("dashboard-ui", reads({ ...fresh, "setup.skipped": ok(["harnesses", "accounts"]) }));
-  assert.ok(texts(await drawn(skipped)).includes("Get set up"));
+  assert.ok(texts(await drawn(skipped, SETUP)).includes("Get set up"));
 });
 
 test("setup counts 40 accounts by paging within the host's page limit", async () => {
@@ -126,13 +129,13 @@ test("setup counts 40 accounts by paging within the host's page limit", async ()
     },
     "model.pools": ok({ pools: [] }),
   }));
-  assert.ok(texts(await drawn(plugin)).includes("40 accounts are ready for agents."));
+  assert.ok(texts(await drawn(plugin, SETUP)).includes("40 accounts are ready for agents."));
 });
 
 test("Get set up waits while the first-run folder step shows", async () => {
   const fresh = { "model.pools": ok({ pools: [] }), "setup.skipped": ok(["harnesses", "accounts"]) };
   const unset = await loadPlugin("dashboard-ui", reads({ ...fresh, "projects.home": ok({ set: false, readable: true }) }));
-  assert.ok(!texts(await drawn(unset)).includes("Get set up"));
+  assert.ok(!texts(await drawn(unset, SETUP)).includes("Get set up"));
 });
 
 test("Home lists each project with a waiting overview or roadmap proposal", async () => {
@@ -146,4 +149,44 @@ test("Home lists each project with a waiting overview or roadmap proposal", asyn
   assert.ok(texts(page).includes("Atlas: a proposed overview and roadmap wait for you."));
   assert.ok(actions(page).includes("go:project:overview:p1"));
   assert.ok(!actions(page).includes("go:project:overview:p2"));
+});
+
+test("set-up that is done stays away, and a refused tool read does not count as done", async () => {
+  const done = await loadPlugin("dashboard-ui", reads());
+  assert.equal((await done.render(SETUP)).keep, "done");
+  const unread = await loadPlugin("dashboard-ui", reads({ "setup.status": refused() }));
+  assert.equal((await unread.render(SETUP)).keep, undefined);
+  const later = await loadPlugin("dashboard-ui", reads({ "model.pools": ok({ pools: [] }) }));
+  const shown = await later.render({ ...SETUP, keep: "done" });
+  assert.equal(shown.page.nodes.length, 1);
+  assert.deepEqual(later.calls, []);
+});
+
+test("each part of Home draws only itself, and only found folders are read again on focus", async () => {
+  const plugin = await loadPlugin("dashboard-ui", reads({
+    "model.pools": ok({ pools: [] }),
+    "projects.found": ok({ folders: ["atlas"], more: false, readable: true }),
+    "questions.counts": ok({ counts: [{ project: "p1", pending: 1 }], next: null }),
+  }));
+  const parts = [HOME, FOUND, SETUP];
+  const heads = ["Needs you", "In your projects folder", "Get set up"];
+  for (const [at, part] of parts.entries()) {
+    const shown = await plugin.render(part);
+    assert.deepEqual(heads.filter((words) => texts(shown.page).includes(words)), [heads[at]]);
+    assert.equal(shown.kinds.includes("window.Focused"), part === FOUND);
+    if (part !== HOME) assert.ok(shown.kinds.includes("setup.SetupSkipped"), "leaving the first run draws it again");
+  }
+});
+
+test("the window getting focus again and again feeds one read until a moment has passed", async () => {
+  const { FOCUSED, watchFocus } = await import(new URL("../frontend/shell.js", import.meta.url).href);
+  const fed = [];
+  let now = 10000;
+  let focus = null;
+  watchFocus({ addEventListener: (type, run) => { if (type === "focus") focus = run; } }, () => now, (kinds) => fed.push(kinds));
+  for (let at = 0; at < 20; at += 1) focus();
+  assert.deepEqual(fed, [[FOCUSED]]);
+  now += 5000;
+  focus();
+  assert.equal(fed.length, 2);
 });

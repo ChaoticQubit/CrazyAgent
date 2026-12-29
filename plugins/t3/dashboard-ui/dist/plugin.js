@@ -2005,10 +2005,11 @@ const { addFolder, folders, foundSection, readNames } = __m3;
 const { needsList, readCounts } = __m5;
 const { proposalsSection } = __m6;
 const { readSetup, setupPanel } = __m11;
+const { firstAccounts } = __m10;
 
-const KINDS = [
-  "questions.QuestionAsked",
-  "questions.QuestionSettled",
+const NEEDS_KINDS = ["questions.QuestionAsked", "questions.QuestionSettled", "projects.ProjectsChanged", "model.ModelChanged"];
+const FOUND_KINDS = ["projects.ProjectsChanged", "setup.SetupQueued", "setup.SetupSkipped", "window.Focused"];
+const SETUP_KINDS = [
   "projects.ProjectsChanged",
   "model.ModelChanged",
   "harness.HarnessPathChosen",
@@ -2017,16 +2018,31 @@ const KINDS = [
   "setup.SetupQueued",
   "setup.SetupSkipped",
 ];
+const DONE = "done";
 
 let expanded = false;
 
-async function render(host      , _input             )                       {
-  const setup = await readSetup(host);
+async function needsPage(host      )                       {
+  const owned = await firstAccounts(host);
   const waiting = await readCounts(host);
   const names = await readNames(host);
-  const needs = needsList(waiting, names ?? new Map(), setup.accounts ?? [], expanded);
+  const needs = needsList(waiting, names ?? new Map(), owned ?? [], expanded);
+  return reply(stack(...needs, ...await proposalsSection(host)), NEEDS_KINDS);
+}
+
+async function setupPage(host      , keep                    )                       {
+  if (keep === DONE) return reply(stack(), [], { keep: DONE });
+  const setup = await readSetup(host);
   const linked = setup.accounts?.some((account) => !account.signed_in) ?? false;
-  return reply(stack(...needs, ...await proposalsSection(host), ...await foundSection(host, names), ...setupPanel(setup, linked)), KINDS);
+  const finished = (setup.accounts?.some((account) => account.signed_in) ?? false) && (setup.pools ?? 0) > 0
+    && (setup.tools?.every((tool) => !tool.installable || tool.path !== null) ?? false);
+  return reply(stack(...setupPanel(setup, linked)), SETUP_KINDS, finished ? { keep: DONE } : {});
+}
+
+async function render(host      , input             )                       {
+  if (input.page === "found") return reply(stack(...await foundSection(host, await readNames(host))), FOUND_KINDS);
+  if (input.page === "setup") return setupPage(host, input.keep);
+  return needsPage(host);
 }
 
 async function act(host      , action                         )                {

@@ -1,45 +1,4 @@
 const __m0 = (() => {
-const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
-const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
-const TEXT_MAX = 256;
-
-function el(component           , ...kids                 )       {
-  return { component, kids };
-}
-
-const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
-const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
-const heading = (text        )       => el({ kind: "heading", text });
-const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (
-  label        , id        , inputs                    = [],
-  drawn                                                   = {},
-)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
-
-function clean(value        )         {
-  const drawn = value.replace(UNDRAWABLE, " ");
-  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
-}
-
-function actionable(value        )          {
-  return ACTION_PART.test(value);
-}
-
-function reply(root      , kinds                    = [], asks       = {})              {
-  const nodes         = [];
-  const place = (tree      )         => {
-    const at = nodes.length;
-    nodes.push({ component: tree.component });
-    const children = tree.kids.map(place);
-    if (children.length > 0) nodes[at] = { component: tree.component, children };
-    return at;
-  };
-  return { page: { root: place(root), nodes }, kinds, ...asks };
-}
-return { el, stack, row, heading, text, button, clean, actionable, reply };
-})();
-
-const __m1 = (() => {
 const TEXT_BYTES_MAX = 8_192;
 const BYTES_MAX = 4_194_304;
 const LIST_ITEMS_MAX = 64;
@@ -189,8 +148,440 @@ function decodeBytes(value      )             {
 return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
 })();
 
+const __m1 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeOverviewTab(value             )       {
+  return {
+    tab: value.tab,
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeOverviewTab(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview_tab");
+  }
+  const record = value                                    ;
+  return {
+    tab: record.tab                 ,
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeOverview(value          )       {
+  return {
+    tabs: value.tabs.map(encodeOverviewTab),
+    refresh: value.refresh,
+  };
+}
+
+function decodeOverview(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview");
+  }
+  const record = value                                    ;
+  return {
+    tabs: (record.tabs                   ).map(decodeOverviewTab),
+    refresh: record.refresh                   ,
+  };
+}
+
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+const LIST             = {
+  name: "projects.list",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function list(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(host, LIST, { after, limit }, (value) => value               );
+}
+
+const CARDS             = {
+  name: "projects.cards",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function cards(host      , after               , limit        )                            {
+  return call(host, CARDS, { after, limit }, (value) => value            );
+}
+
+const FOUND             = {
+  name: "projects.found",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function found(host      , after               , limit        )                             {
+  return call(host, FOUND, { after, limit }, (value) => value             );
+}
+
+const HOME             = {
+  name: "projects.home",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function home(host      )                              {
+  return call(host, HOME, {}, (value) => value              );
+}
+
+const SETUP             = {
+  name: "projects.setup",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function setup(host      , project        )                               {
+  return call(host, SETUP, { project }, (value) => value               );
+}
+
+const SAVE_SETUP             = {
+  name: "projects.save_setup",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveSetup(host      , project        , setup             )                        {
+  return call(host, SAVE_SETUP, { project, setup }, () => null);
+}
+
+const ADOPT             = {
+  name: "projects.adopt",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function adopt(host      , folder        )                               {
+  return call(host, ADOPT, { folder }, (value) => value               );
+}
+
+const REMOVE             = {
+  name: "projects.remove",
+  tier: "t1",
+  needs: "projects.remove",
+};
+
+function remove(host      , project        )                           {
+  return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const MOVE_PROJECT             = {
+  name: "projects.move_project",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveProject(
+  host      ,
+  project        ,
+  name        ,
+)                                {
+  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+}
+
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
+const MOVE_HOME             = {
+  name: "projects.move_home",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveHome(host      , target          )                                     {
+  return call(host, MOVE_HOME, { target }, (value) => value                     );
+}
+
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW             = {
+  name: "projects.overview",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function overview(host      , project        )                            {
+  return call(host, OVERVIEW, { project }, decodeOverview);
+}
+
+const OVERVIEW_SAVE             = {
+  name: "projects.overview_save",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewSave(
+  host      ,
+  project        ,
+  tab               ,
+  text            ,
+  version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_SAVE,
+    {
+      project,
+      tab,
+      text: encodeBytes(text),
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_ACCEPT             = {
+  name: "projects.overview_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewAccept(
+  host      ,
+  project        ,
+  tab               ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_ACCEPT,
+    {
+      project,
+      tab,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_REJECT             = {
+  name: "projects.overview_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewReject(
+  host      ,
+  project        ,
+  tab               ,
+)                        {
+  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
+}
+
+const SAVE_REFRESH             = {
+  name: "projects.save_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveRefresh(
+  host      ,
+  project        ,
+  settings                 ,
+)                        {
+  return call(host, SAVE_REFRESH, { project, settings }, () => null);
+}
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+})();
+
 const __m2 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                   = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [], asks       = {})              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m3 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeAgent(value       )       {
   return {
     id: value.id,
@@ -630,8 +1021,8 @@ function decodeAgentDeskEvent(kind        , body      )                        {
 return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
-const __m3 = (() => {
-const { call, decodeU64, encodeU64 } = __m1;
+const __m4 = (() => {
+const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
     percent: value.percent,
@@ -1269,399 +1660,8 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m4 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
-function encodeOverviewTab(value             )       {
-  return {
-    tab: value.tab,
-    text: encodeBytes(value.text),
-    version: encodeU64(value.version),
-    edited: value.edited,
-    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
-    proposal_version: encodeU64(value.proposal_version),
-  };
-}
-
-function decodeOverviewTab(value      )              {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_overview_tab");
-  }
-  const record = value                                    ;
-  return {
-    tab: record.tab                 ,
-    text: decodeBytes(record.text),
-    version: decodeU64(record.version),
-    edited: record.edited           ,
-    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
-    proposal_version: decodeU64(record.proposal_version),
-  };
-}
-
-function encodeOverview(value          )       {
-  return {
-    tabs: value.tabs.map(encodeOverviewTab),
-    refresh: value.refresh,
-  };
-}
-
-function decodeOverview(value      )           {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_overview");
-  }
-  const record = value                                    ;
-  return {
-    tabs: (record.tabs                   ).map(decodeOverviewTab),
-    refresh: record.refresh                   ,
-  };
-}
-
-function encodeRoadmapStatus(value               )       {
-  return {
-    pages: value.pages,
-    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
-    running: value.running,
-    stale: value.stale,
-    refresh: value.refresh,
-    problem: value.problem,
-  };
-}
-
-function decodeRoadmapStatus(value      )                {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_roadmap_status");
-  }
-  const record = value                                    ;
-  return {
-    pages: record.pages                              ,
-    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
-    running: record.running           ,
-    stale: record.stale           ,
-    refresh: record.refresh               ,
-    problem: record.problem                 ,
-  };
-}
-
-function encodeRoadmap(value         )       {
-  return {
-    text: encodeBytes(value.text),
-    version: encodeU64(value.version),
-    edited: value.edited,
-    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
-    proposal_version: encodeU64(value.proposal_version),
-  };
-}
-
-function decodeRoadmap(value      )          {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_roadmap");
-  }
-  const record = value                                    ;
-  return {
-    text: decodeBytes(record.text),
-    version: decodeU64(record.version),
-    edited: record.edited           ,
-    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
-    proposal_version: decodeU64(record.proposal_version),
-  };
-}
-
-const LIST             = {
-  name: "projects.list",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function list(
-  host      ,
-  after               ,
-  limit        ,
-)                               {
-  return call(host, LIST, { after, limit }, (value) => value               );
-}
-
-const CARDS             = {
-  name: "projects.cards",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function cards(host      , after               , limit        )                            {
-  return call(host, CARDS, { after, limit }, (value) => value            );
-}
-
-const FOUND             = {
-  name: "projects.found",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function found(host      , after               , limit        )                             {
-  return call(host, FOUND, { after, limit }, (value) => value             );
-}
-
-const HOME             = {
-  name: "projects.home",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function home(host      )                              {
-  return call(host, HOME, {}, (value) => value              );
-}
-
-const SETUP             = {
-  name: "projects.setup",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function setup(host      , project        )                               {
-  return call(host, SETUP, { project }, (value) => value               );
-}
-
-const SAVE_SETUP             = {
-  name: "projects.save_setup",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function saveSetup(host      , project        , setup             )                        {
-  return call(host, SAVE_SETUP, { project, setup }, () => null);
-}
-
-const ADOPT             = {
-  name: "projects.adopt",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function adopt(host      , folder        )                               {
-  return call(host, ADOPT, { folder }, (value) => value               );
-}
-
-const REMOVE             = {
-  name: "projects.remove",
-  tier: "t1",
-  needs: "projects.remove",
-};
-
-function remove(host      , project        )                           {
-  return call(host, REMOVE, { project }, (value) => value           );
-}
-
-const MOVE_PROJECT             = {
-  name: "projects.move_project",
-  tier: "t1",
-  needs: "projects.move",
-};
-
-function moveProject(
-  host      ,
-  project        ,
-  name        ,
-)                                {
-  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
-}
-
-const END_MOVE             = {
-  name: "projects.end_move",
-  tier: "t1",
-  needs: "projects.move",
-};
-
-function endMove(host      , finish         )                        {
-  return call(host, END_MOVE, { finish }, () => null);
-}
-
-const MOVE_HOME             = {
-  name: "projects.move_home",
-  tier: "t1",
-  needs: "projects.move",
-};
-
-function moveHome(host      , target          )                                     {
-  return call(host, MOVE_HOME, { target }, (value) => value                     );
-}
-
-const ROADMAP             = {
-  name: "projects.roadmap",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function roadmap(host      , project        )                           {
-  return call(host, ROADMAP, { project }, decodeRoadmap);
-}
-
-const ROADMAP_ACCEPT             = {
-  name: "projects.roadmap_accept",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapAccept(
-  host      ,
-  project        ,
-  version        ,
-  proposal_version        ,
-)                          {
-  return call(
-    host,
-    ROADMAP_ACCEPT,
-    {
-      project,
-      version: encodeU64(version),
-      proposal_version: encodeU64(proposal_version),
-    },
-    decodeU64,
-  );
-}
-
-const ROADMAP_REJECT             = {
-  name: "projects.roadmap_reject",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapReject(host      , project        )                        {
-  return call(host, ROADMAP_REJECT, { project }, () => null);
-}
-
-const ROADMAP_STATUS             = {
-  name: "projects.roadmap_status",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function roadmapStatus(host      , project        )                                 {
-  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
-}
-
-const ROADMAP_STATUS_REFRESH             = {
-  name: "projects.roadmap_status_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapStatusRefresh(host      , project        )                        {
-  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
-}
-
-const OVERVIEW_REFRESH             = {
-  name: "projects.overview_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewRefresh(host      , project        )                        {
-  return call(host, OVERVIEW_REFRESH, { project }, () => null);
-}
-
-const OVERVIEW             = {
-  name: "projects.overview",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function overview(host      , project        )                            {
-  return call(host, OVERVIEW, { project }, decodeOverview);
-}
-
-const OVERVIEW_SAVE             = {
-  name: "projects.overview_save",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewSave(
-  host      ,
-  project        ,
-  tab               ,
-  text            ,
-  version        ,
-)                          {
-  return call(
-    host,
-    OVERVIEW_SAVE,
-    {
-      project,
-      tab,
-      text: encodeBytes(text),
-      version: encodeU64(version),
-    },
-    decodeU64,
-  );
-}
-
-const OVERVIEW_ACCEPT             = {
-  name: "projects.overview_accept",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewAccept(
-  host      ,
-  project        ,
-  tab               ,
-  version        ,
-  proposal_version        ,
-)                          {
-  return call(
-    host,
-    OVERVIEW_ACCEPT,
-    {
-      project,
-      tab,
-      version: encodeU64(version),
-      proposal_version: encodeU64(proposal_version),
-    },
-    decodeU64,
-  );
-}
-
-const OVERVIEW_REJECT             = {
-  name: "projects.overview_reject",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewReject(
-  host      ,
-  project        ,
-  tab               ,
-)                        {
-  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
-}
-
-const SAVE_REFRESH             = {
-  name: "projects.save_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function saveRefresh(
-  host      ,
-  project        ,
-  settings                 ,
-)                        {
-  return call(host, SAVE_REFRESH, { project, settings }, () => null);
-}
-
-const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
-
-function decodeProjectsEvent(kind        , body      )                       {
-  switch (kind) {
-    case "ProjectsChanged":
-      return { kind: "ProjectsChanged", body: body                    };
-    default:
-      return null;
-  }
-}
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
-})();
-
 const __m5 = (() => {
-const { list } = __m4;
+const { list } = __m1;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -1718,8 +1718,8 @@ return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
 const __m6 = (() => {
-const { pools, savePool } = __m3;
-const { actionable, button, clean, el, heading, stack, text } = __m0;
+const { pools, savePool } = __m4;
+const { actionable, button, clean, el, heading, stack, text } = __m2;
 const { codeOf } = __m5;
 const NONE = ":none";
 
@@ -1769,7 +1769,7 @@ return { poolSection, assignPool, savePoolChoice };
 })();
 
 const __m7 = (() => {
-const { button, clean, el, heading, stack, text } = __m0;
+const { button, clean, el, heading, stack, text } = __m2;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
 }
@@ -1789,8 +1789,8 @@ return { codeOf, failed, top, noted, unread };
 })();
 
 const __m8 = (() => {
-const { home } = __m4;
-const { button, stack, text } = __m0;
+const { home } = __m1;
+const { button, stack, text } = __m2;
 const { codeOf, failed, noted, top, unread } = __m7;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -1872,7 +1872,7 @@ return { chooseFolder, draw, change, end, forget };
 })();
 
 const __m9 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeRunView(value         )       {
   return {
     run: encodeU64(value.run),
@@ -2183,8 +2183,8 @@ return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPa
 })();
 
 const __m10 = (() => {
-const { createRepository, repository } = __m2;
-const { button, clean, heading, row, text } = __m0;
+const { createRepository, repository } = __m3;
+const { button, clean, heading, row, text } = __m2;
 let drawn                                                                 = null;
 
 const listed = (title        , lines                   )         =>
@@ -2225,10 +2225,10 @@ return { gitStep, makeCommit };
 })();
 
 const __m11 = (() => {
-const { setup } = __m4;
+const { setup } = __m1;
 const { cancel, dismiss, recovery, retry, runs, start, status } = __m9;
 const { gitStep, makeCommit } = __m10;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, row, stack, text } = __m2;
 const { codeOf, utf8 } = __m5;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
@@ -2352,11 +2352,11 @@ return { startInput, runsSection, runAct };
 })();
 
 const __m12 = (() => {
-const { createRepository, repository } = __m2;
-const { pools } = __m3;
-const { adopt, home, saveSetup } = __m4;
+const { createRepository, repository } = __m3;
+const { pools } = __m4;
+const { adopt, home, saveSetup } = __m1;
 const { assignPool } = __m6;
-const { actionable, button, clean, el, heading, row, stack, text } = __m0;
+const { actionable, button, clean, el, heading, row, stack, text } = __m2;
 const { PLATFORMS, codeOf, prose } = __m5;
 const { chooseFolder } = __m8;
 const { startInput } = __m11;
@@ -2554,8 +2554,8 @@ return { creating, createPage, createAct };
 })();
 
 const __m13 = (() => {
-const { adopt } = __m4;
-const { button, clean, el, heading, row, stack, text } = __m0;
+const { adopt } = __m1;
+const { button, clean, el, heading, row, stack, text } = __m2;
 const SENTENCES                                   = {
   projects_home_unset: "Choose your projects folder first, on Home.",
   home_source_missing: "That folder isn't there anymore. Choose it again.",
@@ -2635,7 +2635,7 @@ return { adding, existingPage, existingAct };
 })();
 
 const __m14 = (() => {
-const { call, decodeU64, encodeU64 } = __m1;
+const { call, decodeU64, encodeU64 } = __m0;
 function encodeNewQuestion(value             )       {
   return {
     project: value.project,
@@ -2937,10 +2937,10 @@ return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, e
 })();
 
 const __m15 = (() => {
-const { counts: running } = __m2;
-const { list } = __m4;
+const { counts: running } = __m3;
+const { list } = __m1;
 const { counts: waiting } = __m14;
-const { actionable, clean, el, stack, text } = __m0;
+const { actionable, clean, el, stack, text } = __m2;
 const NAV_KINDS = [
   "projects.ProjectsChanged",
   "agent_desk.AgentsChanged",
@@ -2985,9 +2985,9 @@ async function listed(host      )                        {
   return { cards, more: true };
 }
 
-async function agentsRunning(host      )                  {
+async function agentsRunning(host      )                         {
   const found = await running(host);
-  return new Map(found.ok ? found.value.items.map((item) => [item.project, item.running]) : []);
+  return found.ok ? new Map(found.value.items.map((item) => [item.project, item.running])) : null;
 }
 
 async function questionsWaiting(host      )                  {
@@ -3003,6 +3003,13 @@ async function questionsWaiting(host      )                  {
   return found;
 }
 
+function liveParts(working        , asked        )         {
+  return [
+    ...counted(working, "success", working === 1 ? "agent working" : "agents working"),
+    ...counted(asked, "warning", asked === 1 ? "question" : "questions"),
+  ];
+}
+
 function counted(count        , tone                       , words        )         {
   return count > 0 ? [el({ kind: "status_chip", tone, text: `${count}` }), text(words, "muted")] : [];
 }
@@ -3013,13 +3020,10 @@ async function navPage(host      )                {
   const agents = await agentsRunning(host);
   const questions = await questionsWaiting(host);
   const rows = page.cards.map((project) => {
-    const working = agents.get(project.id) ?? 0;
-    const asked = questions.get(project.id) ?? 0;
     return el(
       { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null, icon: "folder" },
       text(clean(project.name)),
-      ...counted(working, "success", working === 1 ? "agent working" : "agents working"),
-      ...counted(asked, "warning", asked === 1 ? "question" : "questions"),
+      ...liveParts(agents?.get(project.id) ?? 0, questions.get(project.id) ?? 0),
     );
   });
   return stack(
@@ -3028,13 +3032,14 @@ async function navPage(host      )                {
     ...(page.more ? [text("More projects are on Home", "muted")] : []),
   );
 }
-return { NAV_KINDS, CARDS_PER_PAGE, read, opens, navPage };
+return { NAV_KINDS, CARDS_PER_PAGE, read, opens, agentsRunning, questionsWaiting, liveParts, navPage };
 })();
 
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m0;
+const { found, home } = __m1;
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
 const { createAct, createPage, creating } = __m12;
 const { adding, existingAct, existingPage } = __m13;
-const { CARDS_PER_PAGE, NAV_KINDS, navPage, opens, read } = __m15;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m15;
 const { runAct, runsSection } = __m11;
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -3045,14 +3050,48 @@ const RUN_KINDS = [
   "workflow.WorkflowRunEnded",
 ];
 
+const HOME_KINDS = [...NAV_KINDS, "window.Focused"];
+
 const COLUMNS = 3;
+const FOLDERS_PAGE = 64;
+const FOLDER_PAGES = 8;
+const FOLDERS_LISTED_MAX = 512;
 
 let after                = null;
 
-function card(project      )       {
-  const name = clean(project.name);
+async function folderless(host      , cards                 )                               {
+  const folders = new Set        ();
+  let from                = null;
+  let more = true;
+  for (let page = 0; more && page < FOLDER_PAGES; page += 1) {
+    const listed                                    = await found(host, from, FOLDERS_PAGE);
+    if (!listed.ok || !listed.value.readable) return new Set();
+    for (const folder of listed.value.folders) folders.add(folder);
+    from = listed.value.folders.at(-1) ?? null;
+    more = listed.value.more && from !== null;
+  }
+  if (more || folders.size >= FOLDERS_LISTED_MAX) return new Set();
+  const absent = cards.filter((card) => !folders.has(card.name)).map((card) => card.name);
+  if (absent.length === 0) return new Set();
+  const saved = await home(host);
+  return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
+}
+
+function card(project      , agents               , asked        , gone         )       {
   const action = actionable(project.id) ? { id: opens(project.id) } : null;
-  return el({ kind: "card", action }, heading(name), text("Open project", "muted"));
+  const working = agents?.get(project.id) ?? 0;
+  const lost = gone
+    ? [el({ kind: "status_chip", tone: "warning", text: "Folder missing" }), text("Its folder can't be found.", "warning")]
+    : [];
+  const live = liveParts(working, asked);
+  return el(
+    { kind: "card", action },
+    heading(clean(project.name)),
+    ...lost,
+    ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
+    ...(live.length > 0 ? [row(...live)] : []),
+    text("Open project", "muted"),
+  );
 }
 
 function failed()       {
@@ -3062,7 +3101,7 @@ function failed()       {
 async function grid(host      )                {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(button("New project", "new:open"), button("Add an existing folder", "existing:open"));
+  const create = row(button("New project", "new:open", [], { look: "primary" }), button("Add an existing folder", "existing:open"));
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
@@ -3074,7 +3113,11 @@ async function grid(host      )                {
   const pager         = [];
   if (after !== null) pager.push(button("First projects", "first"));
   if (page.more && last !== undefined && actionable(last)) pager.push(button("More projects", `more:${last}`));
-  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
+  const agents = await agentsRunning(host);
+  const questions = await questionsWaiting(host);
+  const gone = await folderless(host, page.cards);
+  const cards = page.cards.map((project) => card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name)));
+  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }
 
 async function render(host      , input             )                       {
@@ -3084,7 +3127,8 @@ async function render(host      , input             )                       {
     const { tree, go } = await createPage(host);
     return reply(tree, KINDS, go === null ? {} : { go });
   }
-  return reply(adding() ? existingPage() : await grid(host), KINDS);
+  if (adding()) return reply(existingPage(), KINDS);
+  return reply(await grid(host), HOME_KINDS);
 }
 
 async function act(host      , action                                                                             )                {
