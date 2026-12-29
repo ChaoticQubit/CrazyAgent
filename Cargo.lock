@@ -1150,6 +1150,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crazyagent-plugin-github"
+version = "2.5.0"
+dependencies = [
+ "crazyagent-plugin-check",
+ "crazyagent-sdk",
+]
+
+[[package]]
 name = "crazyagent-plugin-harnesses"
 version = "2.5.0"
 dependencies = [

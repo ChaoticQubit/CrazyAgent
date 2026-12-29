@@ -1,0 +1,5 @@
+plugin = "github"
+tier = "t2"
+kind = "connector"
+version = 1
+permissions = []
