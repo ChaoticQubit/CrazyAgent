@@ -36,6 +36,19 @@ test("an empty Context tab and refused reads say so", async () => {
   assert.ok(failed.includes("Couldn't load the context items. The app answered y."));
 });
 
+test("sizes are in words, and another plugin's item says a plugin added it", async () => {
+  const plugin = await loadPlugin("context-ui", {
+    ...contextFixtures([head("notes"), { ...head("map", "graph"), bytes: 4_096 }]), "context.process_text": saved("a".repeat(2_048)),
+  });
+  const { desktop, tui } = await plugin.renderBoth(project);
+  for (const page of [desktop.page, tui.page]) {
+    assert.ok(texts(page).includes("Added by you, 5 bytes") && texts(page).includes("Added by the plugin graph, 4 KB"));
+  }
+  assert.ok(texts((await plugin.render(process)).page).includes("2 KB of 64 KB used"));
+  const empty = await loadPlugin("context-ui", { "context.process_text": saved("") });
+  assert.ok(!texts((await empty.render(process)).page).some((words) => words.includes("KB")), "an empty text has no size");
+});
+
 test("Delete asks first, then deletes that item", async () => {
   const plugin = await loadPlugin("context-ui", { ...contextFixtures([head("notes"), head("a b", "graph")]), "context.delete_item": ok(true) });
   await plugin.render(project);
