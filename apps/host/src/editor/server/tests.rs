@@ -124,7 +124,7 @@ fn ask(info: &Info) -> String {
         kernel_processes::spawn_gate::connect_tcp_std((Ipv4Addr::LOCALHOST, info.port)).unwrap();
     write!(
         stream,
-        "GET /x HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nCookie: vscode-tkn={token}\r\n\r\n",
+        "GET /x?tkn={token} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
         info.port
     )
     .unwrap();
