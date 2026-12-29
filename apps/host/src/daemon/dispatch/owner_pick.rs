@@ -211,6 +211,8 @@ impl Dispatch {
         {
             eprintln!("home_folder_commit_failed {refusal:?}");
         }
+        #[cfg(not(unix))]
+        let _ = folder;
     }
 
     /// Copies a picked folder into the projects folder on a thread of its own, so a large

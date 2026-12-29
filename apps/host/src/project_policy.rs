@@ -383,6 +383,7 @@ pub(crate) fn forget(storage: &dyn storage::Provide, input: &[u8]) -> Result<Str
 /// # Errors
 ///
 /// The storage's refusal, or `RECORD_INVALID` for a record that does not read.
+#[cfg(unix)]
 pub(crate) fn repoint(
     storage: &dyn storage::Provide,
     project: &str,

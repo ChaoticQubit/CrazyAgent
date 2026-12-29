@@ -188,18 +188,11 @@ fn carry_out(
 
 /// Whether two folders are on one disk, so a move between them is a rename.
 fn same_disk(one: &Path, other: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        matches!(
-            (std::fs::metadata(one), std::fs::metadata(other)),
-            (Ok(one), Ok(other)) if one.dev() == other.dev()
-        )
-    }
-    #[cfg(not(unix))]
-    {
-        one.components().next() == other.components().next()
-    }
+    use std::os::unix::fs::MetadataExt;
+    matches!(
+        (std::fs::metadata(one), std::fs::metadata(other)),
+        (Ok(one), Ok(other)) if one.dev() == other.dev()
+    )
 }
 
 /// The worktrees the owner linked to a project that are outside its folder.

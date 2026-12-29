@@ -38,3 +38,12 @@ test("a refused name is said in the owner's words", async () => {
   await plugin.act("rename", { "project-name": "x" });
   assert.ok(texts(await page(plugin)).includes("A name is 1 to 100 characters on one line."));
 });
+
+test("a refused name stays with its own project", async () => {
+  const items = [{ id: "p1", name: "Alpha", repository_count: 1 }, { id: "p2", name: "Beta", repository_count: 1 }];
+  const plugin = await open({ "projects.list": ok({ items, more: false }), "projects.rename": refused("projects_name_invalid") });
+  await page(plugin);
+  await plugin.act("rename", { "project-name": "x" });
+  const other = (await plugin.renderBoth({ page: "settings", target: { kind: "project", id: "p2" } })).desktop.page;
+  assert.ok(!texts(other).includes("A name is 1 to 100 characters on one line."));
+});
