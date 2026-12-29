@@ -44,6 +44,7 @@ enum Action {
         project: String,
         policy: Option<String>,
     },
+    Seats {},
 }
 
 /// The editor of one host: its build and its servers.
@@ -142,6 +143,13 @@ impl EditorHost {
                 let running = self.held(&project, true)?;
                 Ok(json!({ "running": running, "unsaved": self.servers.unsaved(&project) }))
             }
+            Action::Seats {} => {
+                let open = self.servers.running().into_iter().map(|project| {
+                    let name = named(&self.state, &project).unwrap_or_else(|| project.clone());
+                    json!({ "project": project, "name": name })
+                });
+                Ok(json!({ "open": open.collect::<Vec<_>>() }))
+            }
             Action::Keeps { project, policy } => {
                 let keeps = saved(&self.state, &project)
                     .ok()
@@ -213,6 +221,14 @@ impl Drop for EditorHost {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// The name of a project's folder, none when the records do not say it.
+fn named(state: &Path, project: &str) -> Option<String> {
+    let mut db = store::reader(state).ok()?;
+    let tx = db.transaction().ok()?;
+    let log = HostLog::reading(&tx);
+    project_policy::project_name(&StorageCaps::new(&log, 0), project).ok()
 }
 
 /// A project's folder and editor policy as the host's records say them now.

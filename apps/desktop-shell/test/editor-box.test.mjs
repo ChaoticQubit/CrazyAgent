@@ -106,6 +106,7 @@ function rig(host) {
     text: () => (box === null ? "" : box.node.textContent),
     progress: () => all(box.node).find((node) => node.tagName === "PROGRESS" && !node.hidden),
     retry: () => app.button("editor-status"),
+    seats: () => all(box.node).find((node) => node.className === "editor-seats"),
     button(place) {
       const held = all(box.node).find((node) => node.className === place);
       return held === undefined || held.hidden ? undefined : all(held).find((node) => node.tagName === "BUTTON" && !node.hidden);
@@ -337,6 +338,39 @@ test("a refused start says why, without the code, with one way on", async () => 
   await app.frame();
   assert.equal(app.names().at(-1), "place");
   assert.equal(app.retry(), undefined);
+});
+
+test("a full house names the open editors and closes the one the owner picks", async () => {
+  let full = true;
+  let kept = true;
+  const app = rig(states([READY], {
+    editor_open: () => { if (full) throw "editor_servers_full"; return null; },
+    editor_ask: ({ project, action }) => {
+      if (action === "seats") return { open: [{ project: "p2", name: "Beta" }, { project: "p3", name: "Gamma" }] };
+      if (action !== "close") return READY;
+      full = kept;
+      return { running: kept && project !== "" };
+    },
+  }));
+  await app.show();
+  await app.frame();
+  assert.match(app.text(), /Close one of them to open this one\./u);
+  const seats = () => all(app.seats()).filter((node) => node.tagName === "BUTTON");
+  assert.deepEqual(seats().map((node) => node.textContent), ["Close Beta", "Close Gamma"]);
+  const closes = () => app.calls.filter(([, args]) => args?.action === "close").map(([, args]) => args.project);
+  seats()[0].press(false);
+  await settle();
+  assert.deepEqual(closes(), [], "a press made by a script does nothing");
+  seats()[0].press();
+  await settle();
+  assert.equal(seats().length, 2, "an editor the owner kept is still named");
+  kept = false;
+  seats()[1].press();
+  await settle();
+  await app.frame();
+  assert.deepEqual(closes(), ["p2", "p3"]);
+  assert.equal(app.names().at(-1), "place");
+  assert.equal(app.seats().hidden, true);
 });
 
 test("an unknown refusal gets a plain sentence, never the code", () => {

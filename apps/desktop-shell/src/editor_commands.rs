@@ -12,6 +12,9 @@ use zeroize::Zeroizing;
 const PLUGIN: &str = "ide-ui";
 /// The longest refusal or state word the page is given.
 const CODE_BYTES_MAX: usize = 64;
+/// The most open editors the page is told of, and the longest name of one.
+const SEATS_MAX: usize = 16;
+const NAME_CHARS_MAX: usize = 128;
 /// The longest project id.
 const PROJECT_BYTES_MAX: usize = 128;
 /// The fields of the host's state reply the page is given.
@@ -58,6 +61,26 @@ fn public(reply: Value) -> Result<Value, String> {
         shown.insert(name.to_owned(), value.clone());
     }
     Ok(Value::Object(shown))
+}
+
+/// The open editors as the page may have them.
+///
+/// # Errors
+///
+/// The host's refusal code, or `editor_reply_malformed` for a reply without a list.
+fn seats(reply: &Value) -> Result<Value, String> {
+    refusal(reply)?;
+    let open = reply["open"].as_array().ok_or("editor_reply_malformed")?;
+    let shown = |each: &Value| {
+        let project = named(each["project"].as_str()?).ok()?;
+        let name = each["name"].as_str()?.chars().filter(|one| {
+            !one.is_control() && !matches!(one, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        });
+        let name: String = name.take(NAME_CHARS_MAX).collect();
+        Some(json!({ "project": project, "name": name }))
+    };
+    let open: Vec<Value> = open.iter().filter_map(shown).take(SEATS_MAX).collect();
+    Ok(json!({ "open": open }))
 }
 
 /// Checks a project id the page names.
@@ -122,10 +145,13 @@ pub enum Action {
     Fetch,
     /// Closes the project's editor, after asking when files may be unsaved.
     Close,
+    /// Names the editors that are open.
+    Seats,
 }
 
-/// Where the build stands, a fetch of it, or the end of the project's editor. Output: the
-/// host's reply without any address or path; `running` stays true when the owner keeps it.
+/// Where the build stands, a fetch of it, the open editors or the end of the project's editor.
+/// Output: the host's reply without any address or path; `running` stays true when the owner
+/// keeps it.
 ///
 /// # Errors
 ///
@@ -143,6 +169,10 @@ pub async fn editor_ask(
     let (phase, body) = match action {
         Action::State => (Phase::Render, json!({ "do": "state", "project": project })),
         Action::Fetch => (Phase::Act, json!({ "do": "fetch" })),
+        Action::Seats => {
+            let reply = editor.ask(Phase::Render, json!({ "do": "seats" })).await;
+            return seats(&reply.map_err(|lost| lost.code().to_owned())?);
+        }
         #[cfg(target_os = "macos")]
         Action::Close => return public(editor.close(project).await?),
         #[cfg(not(target_os = "macos"))]

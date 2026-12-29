@@ -43,7 +43,9 @@ function chrome(document, box, retry, close) {
     return node;
   };
   const again = button("btn", RETRY, retry);
-  status.append(line, bar, again);
+  const seats = make("div", "editor-seats");
+  seats.hidden = true;
+  status.append(line, bar, seats, again);
   const top = make("div", "editor-bar");
   const notice = make("p", "editor-line");
   notice.setAttribute("role", "status");
@@ -54,7 +56,7 @@ function chrome(document, box, retry, close) {
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Editor");
   box.append(status, top, screen);
-  return { box, status, line, bar, again, top, notice, shut, screen };
+  return { box, status, line, bar, seats, again, top, notice, shut, screen, button };
 }
 
 /** Fills the status. Inputs: the parts and `line`, `busy` for a bar, `value` and `max` when
@@ -62,6 +64,8 @@ function chrome(document, box, retry, close) {
  * status and shows the bar over the editor. */
 function say(parts, told) {
   parts.status.hidden = told === null;
+  parts.seats.hidden = true;
+  parts.seats.textContent = "";
   parts.line.textContent = told?.line ?? "";
   parts.bar.hidden = told?.busy !== true;
   for (const name of ["value", "max"]) {
@@ -97,6 +101,32 @@ export function createEditorBox({ window, document, invoke }) {
     at.busy = false;
     const { line, retry } = failure(code);
     say(at.parts, { line, retry });
+    if (code === "editor_servers_full") offer(at);
+  }
+
+  /** Names the open editors, each with a button that closes it and then opens this one. */
+  async function offer(at) {
+    const held = await ask(at, "seats").catch(() => null);
+    if (held === null || !current(at) || at.open || at.busy) return;
+    at.parts.seats.textContent = "";
+    for (const { project, name } of held.open) {
+      at.parts.seats.append(at.parts.button("btn quiet", `Close ${name}`, () => makeRoom(at, project)));
+    }
+    at.parts.seats.hidden = false;
+  }
+
+  /** Closes another project's editor, unless the owner keeps it, and opens this one. */
+  async function makeRoom(at, project) {
+    if (at.busy) return;
+    at.busy = true;
+    try {
+      const { running } = await invoke("editor_ask", { project, action: "close" });
+      at.busy = false;
+      if (current(at) && running !== true) open(at);
+    } catch (code) {
+      at.busy = false;
+      fail(at, String(code));
+    }
   }
 
   /** Waits for the build, fetching it when it is absent, or when it failed and the owner

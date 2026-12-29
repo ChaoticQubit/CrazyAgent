@@ -496,3 +496,22 @@ fn a_saved_policy_is_told_apart_by_whether_the_running_editor_would_be_kept() {
     assert_eq!(keeps(Some("not json".into())), false);
     assert_eq!(rig.ask("stop"), json!({"running": false}));
 }
+
+#[test]
+fn the_open_editors_are_listed_with_their_projects_names() {
+    let rig = rig();
+    let seats = || {
+        let reply = rig.dispatch.editor(json!({"do": "seats"}));
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    assert_eq!(seats(), json!({"open": []}));
+    rig.install();
+    rig.save("sandboxed", "1");
+    rig.opened();
+    assert_eq!(
+        seats(),
+        json!({"open": [{"project": rig.project, "name": "alpha"}]})
+    );
+    assert_eq!(rig.ask("stop"), json!({"running": false}));
+    assert_eq!(seats(), json!({"open": []}));
+}

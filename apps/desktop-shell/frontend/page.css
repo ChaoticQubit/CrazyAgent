@@ -641,6 +641,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .terminal-box [hidden] { display: none; }
 .editor-box, .editor-status { display: flex; flex-direction: column; gap: var(--space-2); }
 .editor-status { align-items: flex-start; }
+.editor-seats { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .editor-line { margin: 0; }
 .editor-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .editor-bar > .btn { flex: none; margin-left: auto; height: 28px; }
