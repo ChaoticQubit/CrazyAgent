@@ -1,7 +1,7 @@
 use super::{ModelRows, SETTLED, failed};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crazyagent_plugin_model_access::{FIRST_POOL, FIRST_POOL_NAME, PROJECTS_MAX};
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use sdk::Refusal;
 use sdk::generated::model_store::PoolRow;
 use sdk::generated::storage::Provide as _;
@@ -11,7 +11,7 @@ const PROJECTS: &str = "projects";
 
 /// Every project the owner has. Input: the transaction. Output: their ids in order, or the
 /// store's refusal.
-fn projects(tx: &Transaction<'_>) -> Result<Vec<String>, Refusal> {
+pub(crate) fn projects(tx: &Transaction<'_>) -> Result<Vec<String>, Refusal> {
     let log = HostLog::reading(tx);
     let storage = StorageCaps::new(&log, 0);
     let mut ids = Vec::new();
@@ -99,4 +99,33 @@ pub(crate) fn start(db: &Connection) -> Result<(), Refusal> {
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate).map_err(failed)?;
     make(&tx)?;
     tx.commit().map_err(failed)
+}
+
+/// Puts a project just added in the pool the host made, while that pool holds the owner's
+/// only account and has room and the project is in no pool. Inputs: the transaction and the
+/// project. Output: nothing, or the store's refusal.
+pub(crate) fn join(tx: &Transaction<'_>, project: &str) -> Result<(), Refusal> {
+    let Some(account) = only_account(tx)? else {
+        return Ok(());
+    };
+    tx.execute(
+        "INSERT INTO model_pool_projects(pool,project)
+         SELECT pool, ?3 FROM model_pool_members WHERE pool=?1 AND account=?2
+         AND NOT EXISTS (SELECT 1 FROM model_pool_projects WHERE project=?3)
+         AND (SELECT COUNT(*) FROM model_pool_projects WHERE pool=?1) < ?4",
+        params![FIRST_POOL, account, project, PROJECTS_MAX as i64],
+    )
+    .map(drop)
+    .map_err(failed)
+}
+
+/// Takes a removed project out of every pool. Inputs: the transaction and the project.
+/// Output: nothing, or the store's refusal.
+pub(crate) fn leave(tx: &Transaction<'_>, project: &str) -> Result<(), Refusal> {
+    tx.execute(
+        "DELETE FROM model_pool_projects WHERE project=?1",
+        [project],
+    )
+    .map(drop)
+    .map_err(failed)
 }

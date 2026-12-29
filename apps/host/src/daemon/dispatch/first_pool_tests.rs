@@ -84,6 +84,10 @@ impl Rig {
         self.act(MODELS, "model.save_pool", &json!({"pool": pool}));
     }
 
+    fn remove(&self, capability: &str, input: &Value) {
+        self.act("project-ui", capability, input);
+    }
+
     fn start(&self) {
         first_pool::start(&self.db()).unwrap();
     }
@@ -113,9 +117,11 @@ fn the_one_account_gets_a_pool_the_moment_its_sign_in_is_done() {
     );
     rig.signed(account, true);
     assert_eq!(rig.pools(), [first(account, &[&project])]);
+    let later = rig.project("beta");
+    assert_eq!(rig.pools(), [first(account, &[&project, &later])]);
     rig.signed(account, true);
     rig.start();
-    assert_eq!(rig.pools(), [first(account, &[&project])], "once");
+    assert_eq!(rig.pools(), [first(account, &[&project, &later])], "once");
 }
 
 #[test]
@@ -185,6 +191,16 @@ fn with_two_accounts_and_no_pool_nothing_is_made_until_one_is_left() {
 }
 
 #[test]
+fn with_two_accounts_a_new_project_gets_no_pool() {
+    let rig = Rig::new();
+    let account = rig.account("Claude 1");
+    rig.signed(account, true);
+    rig.signed(rig.account("Claude 2"), true);
+    rig.project("alpha");
+    assert_eq!(rig.pools(), [first(account, &[])]);
+}
+
+#[test]
 fn a_project_set_to_no_pool_stays_without_one() {
     let rig = Rig::new();
     let project = rig.project("alpha");
@@ -235,6 +251,24 @@ fn a_project_with_a_pool_of_the_owners_is_left_in_it() {
     rig.start();
     rig.project("beta");
     assert_eq!(rig.pools(), [mine]);
+}
+
+#[test]
+fn a_removed_project_leaves_its_pool() {
+    let rig = Rig::new();
+    let account = rig.account("Claude 1");
+    rig.signed(account, true);
+    let project = rig.project("alpha");
+    assert_eq!(rig.pools(), [first(account, &[&project])]);
+    rig.remove("projects.remove", &json!({"project": project}));
+    assert_eq!(rig.pools(), [first(account, &[])]);
+    rig.signed(rig.account("Claude 2"), true);
+    rig.project("alpha");
+    assert_eq!(
+        rig.pools(),
+        [first(account, &[])],
+        "added again beside a second account"
+    );
 }
 
 #[test]
@@ -330,4 +364,34 @@ fn a_pool_changes_no_projects_access() {
     rig.signed(account, true);
     assert_eq!(rig.pools(), [first(account, &[&project])]);
     assert_eq!(read(), before);
+}
+
+/// Only the owner's screens hold a verb whose write the host follows with a pool, and a
+/// refused or drawing call sets off nothing.
+#[test]
+fn no_agent_and_no_drawing_page_sets_it_off() {
+    use kernel_plugin_host::generated::permissions::BUNDLED_GRANTS;
+    for grant in &BUNDLED_GRANTS {
+        let can = ["model.write", "projects.write", "harness.write"]
+            .iter()
+            .any(|word| grant.permissions.contains(word));
+        assert!(
+            !can || grant.tier == kernel_plugin_host::permission::Tier::T3,
+            "{}",
+            grant.plugin
+        );
+    }
+    let rig = Rig::new();
+    fs::create_dir(rig.folder.path().join("alpha")).unwrap();
+    let account = rig.account("Claude 1");
+    rig.signed(account, true);
+    for (plugin, phase) in [(PAGE, Phase::Render), ("agents-ui", Phase::Act)] {
+        let adopt = json!({"folder": "alpha"}).to_string();
+        let reply = rig
+            .dispatch
+            .call(plugin, phase, "projects.adopt", adopt.as_bytes(), None);
+        let reply: Value = serde_json::from_slice(&reply).unwrap();
+        assert!(reply.get("output").is_none(), "{reply}");
+    }
+    assert_eq!(rig.pools(), [first(account, &[])]);
 }
