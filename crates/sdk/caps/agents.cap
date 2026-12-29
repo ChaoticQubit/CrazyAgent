@@ -85,6 +85,11 @@ capability agents.accept(id: text, tree: text, message: text) -> Accepted
   needs: agents.manage
   access: write
   words: "Put an agent's changes on your branch"
+capability agents.accept_unshown(id: text, tree: text, message: text) -> Accepted
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Put an agent's changes on your branch"
 capability agents.discard(id: text, tree: text) -> unit
   tier: kernel
   needs: agents.manage

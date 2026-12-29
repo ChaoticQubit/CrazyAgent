@@ -171,6 +171,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(agent_desk::AcceptOutput::from),
             )
         }
+        "agent_desk.accept_unshown" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agent_desk::AcceptUnshownInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agent_desk_accept_unshown(p0, p1, p2)
+                    .map(agent_desk::AcceptUnshownOutput::from),
+            )
+        }
         "agent_desk.discard" => {
             let (p0, p1) = crate::wire::call_input::<agent_desk::DiscardInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -348,6 +356,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.agents_accept(p0, p1, p2)
                     .map(agents::AcceptOutput::from),
+            )
+        }
+        "agents.accept_unshown" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<agents::AcceptUnshownInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.agents_accept_unshown(p0, p1, p2)
+                    .map(agents::AcceptUnshownOutput::from),
             )
         }
         "agents.discard" => {
@@ -2164,6 +2180,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agent_desk.changes" => Some(&super::agent_desk::CHANGES),
         "agent_desk.diff" => Some(&super::agent_desk::DIFF),
         "agent_desk.accept" => Some(&super::agent_desk::ACCEPT),
+        "agent_desk.accept_unshown" => Some(&super::agent_desk::ACCEPT_UNSHOWN),
         "agent_desk.discard" => Some(&super::agent_desk::DISCARD),
         "agent_desk.restore" => Some(&super::agent_desk::RESTORE),
         "agent_desk.undo" => Some(&super::agent_desk::UNDO),
@@ -2194,6 +2211,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "agents.changes" => Some(&super::agents::CHANGES),
         "agents.diff" => Some(&super::agents::DIFF),
         "agents.accept" => Some(&super::agents::ACCEPT),
+        "agents.accept_unshown" => Some(&super::agents::ACCEPT_UNSHOWN),
         "agents.discard" => Some(&super::agents::DISCARD),
         "agents.restore" => Some(&super::agents::RESTORE),
         "agents.undo" => Some(&super::agents::UNDO),

@@ -441,6 +441,21 @@ function accept(
   return call(host, ACCEPT, { id, tree, message }, (value) => value            );
 }
 
+const ACCEPT_UNSHOWN             = {
+  name: "agent_desk.accept_unshown",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function acceptUnshown(
+  host      ,
+  id        ,
+  tree        ,
+  message        ,
+)                            {
+  return call(host, ACCEPT_UNSHOWN, { id, tree, message }, (value) => value            );
+}
+
 const DISCARD             = {
   name: "agent_desk.discard",
   tier: "t2",
@@ -649,7 +664,7 @@ function decodeAgentDeskEvent(kind        , body      )                        {
       return null;
   }
 }
-return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+return { encodeAgent, decodeAgent, encodeActivity, decodeActivity, encodeActivityList, decodeActivityList, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, ACCEPT_UNSHOWN, acceptUnshown, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, ACTIVITY, activity, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m2 = (() => {
@@ -765,9 +780,11 @@ const WORDS                                      = {
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
   agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
+  agents_project_left_changed: "Nothing was accepted, but some files in your project could not be put back. Their old copies are in a crazyagent-before folder inside your project's .git folder.",
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
+  agents_changes_shown_whole: "These changes can be shown in full. Read them, then accept them.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
   agents_changes_too_large: "These changes are too large to show in full, so they can't be accepted here.",
   agents_after_invalid: "That part of the diff is no longer there.",
@@ -849,6 +866,16 @@ function kind(mode                           )         {
   return mode === 0o120000 ? "Symbolic link" : mode === 0o160000 ? "Submodule" : "";
 }
 
+function named(file          )       {
+  const now = file.new_mode ?? file.old_mode;
+  const made = file.new_mode === 0o100755 && file.old_mode == null ? "Executable" : "";
+  const moved = file.old_mode != null && file.new_mode != null && file.old_mode !== file.new_mode
+    ? `Mode ${file.old_mode.toString(8)} to ${file.new_mode.toString(8)}` : "";
+  const notes = [kind(now), made, moved].filter((note) => note !== "");
+  const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
+  return text(`${STATUS[file.status] ?? visible(file.status)}: ${path(file.new_path ?? file.old_path)}${suffix}`);
+}
+
 function about(file          )         {
   const from = path(file.old_path);
   const to = path(file.new_path);
@@ -867,20 +894,27 @@ function about(file          )         {
 
 function body(read      , after        )         {
   const file = read.files[0];
-  if (read.cut) {
-    return [text("These changes are too large to show in full, so they can't be accepted here.", "warning")];
-  }
-  if (file === undefined) return [text("No changes to show.", "muted")];
+  const count = `${read.total} changed ${read.total === 1 ? "file" : "files"}`;
   const pager = [
     ...(after > 0 ? [button("Previous part", `part:${after - 1}`)] : []),
     ...(after + 1 < read.pages ? [button("Next part", `part:${after + 1}`)] : []),
   ];
+  const turns = pager.length > 0 ? [row(...pager)] : [];
+  if (read.cut) {
+    return [
+      text("These changes are too large to show in full. Only the file names are shown. Read the files in the agent's folder first.", "warning"),
+      text(count, "muted"),
+      ...read.files.map(named),
+      ...turns,
+    ];
+  }
+  if (file === undefined) return [text("No changes to show.", "muted")];
   return [
-    text(`Part ${after + 1} of ${read.pages}, ${read.total} changed ${read.total === 1 ? "file" : "files"}`, "muted"),
+    text(`Part ${after + 1} of ${read.pages}, ${count}`, "muted"),
     ...about(file),
     ...blocks(path(file.new_path ?? file.old_path), read.lines),
     ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
-    ...(pager.length > 0 ? [row(...pager)] : []),
+    ...turns,
   ];
 }
 
@@ -905,13 +939,14 @@ async function turn(host      , shown       , part        )                     
 async function review(host      , shown       )                   {
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
-    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false };
+    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
     shown.read = first.value;
     shown.newer = false;
   } else await unchanged(host, shown);
   return {
     tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
-    acceptable: !shown.newer && !shown.read.cut && shown.read.tree !== "",
+    acceptable: !shown.newer && shown.read.tree !== "",
+    unshown: shown.read.cut,
   };
 }
 return { unseen, unchanged, turn, review };
@@ -1005,7 +1040,7 @@ async function files(host      , id        , paging        )                    
   };
 }
 
-function choices(agent       , shown       , acceptable         )         {
+function choices(agent       , shown       , acceptable         , unshown         )         {
   const id = agent.id;
   const newer         = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -1014,7 +1049,7 @@ function choices(agent       , shown       , acceptable         )         {
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
-  const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
+  const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
   const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
@@ -1022,16 +1057,16 @@ function choices(agent       , shown       , acceptable         )         {
 async function detail(
   host      , agent       , paging        , shown       , commit                 ,
 )                {
-  const { tree } = await files(host, agent.id, paging);
   const diff = await review(host, shown);
+  const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
   return el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff.acceptable)),
+    row(...choices(agent, shown, diff.acceptable, diff.unshown)),
     ...commit,
-    tree,
+    ...table,
     diff.tree,
   );
 }
@@ -1146,7 +1181,7 @@ function dialog(draft       , newer         )       {
 return { INVALID, MOVED, none, fieldId, mayCommit, opened, dialog };
 })();
 
-const { accept, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
+const { accept, acceptUnshown, commitOwnerFiles, discard, list, restore, undo, update } = __m1;
 const { TICK } = __m2;
 const { button, el, heading, reply, row, stack, text } = __m3;
 const { failed, words } = __m4;
@@ -1286,7 +1321,8 @@ async function acceptChanges(host      , id        , message        )           
     unaccepted("Read the changes, then accept them.");
     return;
   }
-  const accepted = await accept(host, id, tree, message);
+  const land = page.shown.read?.cut === true ? acceptUnshown : accept;
+  const accepted = await land(host, id, tree, message);
   const code = !accepted.ok && "code" in accepted.refusal ? accepted.refusal.code : "";
   if (code === "agents_changes_moved") page.shown.newer = true;
   const inTheWay = code === "agents_your_files_in_the_way";

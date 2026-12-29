@@ -817,3 +817,61 @@ fn packing_and_adding_an_agents_commits_builds_exact_words() {
         assert!(words(&prefix(), &pack).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn the_whole_reads_write_to_a_named_file_and_take_no_option_as_a_value() {
+    let out = at("/w/home/out");
+    let file = format!("--output={}", native("/w/home/out"));
+    let patch = Verb::Patch {
+        from: OID.to_owned(),
+        to: OID.to_owned(),
+        file: out.clone(),
+    };
+    let changed = |renames| Verb::Changed {
+        from: OID.to_owned(),
+        to: OID.to_owned(),
+        renames,
+        file: out.clone(),
+    };
+    let ends = |verb: &Verb, tail: &[&str]| {
+        let built = words(&prefix(), verb).unwrap();
+        assert!(
+            built.ends_with(&tail.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>()),
+            "{built:?}"
+        );
+    };
+    ends(
+        &patch,
+        &["--no-color", &file, "--end-of-options", OID, OID, "--"],
+    );
+    ends(
+        &changed(true),
+        &["--no-abbrev", "-M", &file, "--end-of-options", OID, OID],
+    );
+    ends(
+        &changed(false),
+        &["--no-renames", &file, "--end-of-options", OID, OID],
+    );
+    let tree = format!("{OID}^{{tree}}");
+    ends(
+        &Verb::TreeOf {
+            commit: OID.to_owned(),
+        },
+        &["rev-parse", "--verify", "--end-of-options", &tree],
+    );
+    let relative = Verb::Patch {
+        from: OID.to_owned(),
+        to: OID.to_owned(),
+        file: PathBuf::from("out"),
+    };
+    assert_eq!(words(&prefix(), &relative), Err(PATH_INVALID));
+    for value in OPTION_SHAPED_VALUES {
+        let shaped = Verb::Changed {
+            from: value.to_owned(),
+            to: OID.to_owned(),
+            renames: true,
+            file: out.clone(),
+        };
+        assert_eq!(words(&prefix(), &shaped), Err(OPTION_SHAPED));
+    }
+}

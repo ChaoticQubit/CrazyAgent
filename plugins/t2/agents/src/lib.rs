@@ -263,6 +263,19 @@ impl Serve for AgentDesk {
         agents::accept(host, id, tree, message).map(accepted)
     }
 
+    fn accept_unshown(
+        &self,
+        host: &dyn sdk::Host,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        check::agent(&id)?;
+        check::tree(&tree)?;
+        agents::accept_unshown(host, id, tree, message).map(accepted)
+    }
+
     fn discard(
         &self,
         host: &dyn sdk::Host,

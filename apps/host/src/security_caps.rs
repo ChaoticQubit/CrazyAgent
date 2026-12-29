@@ -774,6 +774,16 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
+    fn accept_unshown(
+        &self,
+        _: &'static str,
+        _: String,
+        _: String,
+        _: String,
+    ) -> Result<agents::Accepted, Refusal> {
+        Err(absent())
+    }
+
     fn discard(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
         Err(absent())
     }

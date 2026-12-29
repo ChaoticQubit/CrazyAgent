@@ -1,13 +1,14 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use kernel_processes::exec::{Owner, RunId, Runs};
-use landing::{Identity, IdentityKey, Lease, Prefix, Verb};
+use landing::diff::DIFF_BYTES_MAX;
+use landing::{Identity, IdentityKey, LISTING_BYTES_MAX, Lease, Prefix, Verb};
 
 use crate::layout::{HostLayout, repo_sandbox};
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
@@ -69,6 +70,66 @@ impl Ran {
 }
 
 impl Git<'_> {
+    /// What a verb that writes to a file wrote there, read from the run's own home so that
+    /// no byte of it is lost. Inputs: what makes the verb from the file, and the bytes
+    /// wanted. Output: at most one byte more than `most`, or the failure.
+    fn filed(
+        &self,
+        verb: impl FnOnce(PathBuf) -> Verb,
+        most: usize,
+    ) -> Result<Vec<u8>, &'static str> {
+        const NAME: &str = "written";
+        self.run_in(
+            |home| Ok(verb(home.join(NAME))),
+            |home, ran| {
+                ran.ok()?;
+                let file = home.join(NAME);
+                if !fs::symlink_metadata(&file).is_ok_and(|found| found.is_file()) {
+                    return Err(FAILED);
+                }
+                let mut out = Vec::new();
+                fs::File::open(&file)
+                    .and_then(|file| file.take(most as u64 + 1).read_to_end(&mut out))
+                    .map_err(|_| FAILED)?;
+                Ok(out)
+            },
+        )
+    }
+
+    /// The patch between two commits, cut one byte past what a diff reads. Inputs: the two
+    /// commits. Output: the bytes, or the failure.
+    pub(crate) fn patch(&self, from: &str, to: &str) -> Result<Vec<u8>, &'static str> {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.filed(|file| Verb::Patch { from, to, file }, DIFF_BYTES_MAX)
+    }
+
+    /// Every path that differs between two commits, as `--raw -z` records. Inputs: the two
+    /// commits and whether renames are found. Output: the bytes, or the failure.
+    pub(crate) fn changed(
+        &self,
+        from: &str,
+        to: &str,
+        renames: bool,
+    ) -> Result<Vec<u8>, &'static str> {
+        let (from, to) = (from.to_owned(), to.to_owned());
+        self.filed(
+            |file| Verb::Changed {
+                from,
+                to,
+                renames,
+                file,
+            },
+            LISTING_BYTES_MAX,
+        )
+    }
+
+    /// The tree of a commit. Input: the commit. Output: the tree's id.
+    pub(crate) fn tree_of(&self, commit: &str) -> Result<String, &'static str> {
+        self.id(&Verb::TreeOf {
+            commit: commit.to_owned(),
+        })
+    }
+
     /// The output of a verb that must end with 0. Input: the verb. Output: the bytes.
     pub(crate) fn output(&self, verb: &Verb) -> Result<Vec<u8>, &'static str> {
         self.run(verb)?.ok()
@@ -95,7 +156,7 @@ impl Git<'_> {
     /// Runs one verb to its end. Input: the verb. Output: its code and output, or the
     /// failure code.
     pub(crate) fn run(&self, verb: &Verb) -> Result<Ran, &'static str> {
-        self.run_in(|_| Ok(verb.clone()))
+        self.run_in(|_| Ok(verb.clone()), |_, ran| Ok(ran))
     }
 
     /// The files git would add to the root, read with a throwaway repository in the run's
@@ -103,7 +164,7 @@ impl Git<'_> {
     /// when it has a repository. Output: the paths, each ended by NUL, or the failure code.
     pub(crate) fn untracked(&self) -> Result<Vec<u8>, &'static str> {
         let exclude = self.root.join(".git/info/exclude");
-        let ran = self.run_in(|home| {
+        let make = |home: &Path| {
             let gitdir = home.join("plan.git");
             for folder in ["objects", "refs", "info"] {
                 fs::create_dir_all(gitdir.join(folder)).map_err(|_| FAILED)?;
@@ -118,16 +179,18 @@ impl Git<'_> {
                     path: self.root.to_path_buf(),
                 },
             })
-        })?;
-        ran.ok()
+        };
+        self.run_in(make, |_, ran| ran.ok())
     }
 
-    /// [`Git::run`] for a verb that names a folder of the run's own home. Input: what
-    /// makes the verb from that home. Output: the run's code and output, or the failure.
-    fn run_in(
+    /// [`Git::run`] for a verb that names a folder of the run's own home. Inputs: what
+    /// makes the verb from that home, and what is read before the home is removed. Output:
+    /// what that reads, or the failure.
+    fn run_in<T>(
         &self,
         verb: impl FnOnce(&Path) -> Result<Verb, &'static str>,
-    ) -> Result<Ran, &'static str> {
+        then: impl FnOnce(&Path, Ran) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
         let prefix = Prefix {
             repo: self.root.to_path_buf(),
             none: "/dev/null".to_owned(),
@@ -146,7 +209,8 @@ impl Git<'_> {
         let leaves = self.exec.reserve(&key, owner)?;
         let ran = verb(&leaves.home)
             .and_then(|verb| landing::argv(&prefix, &verb))
-            .and_then(|words| self.confined(&leaves, program, words));
+            .and_then(|words| self.confined(&leaves, program, words))
+            .and_then(|ran| then(&leaves.home, ran));
         torn_down(&leaves.folder, &leaves.profile);
         ran
     }
@@ -372,13 +436,19 @@ impl OwnerIndex {
         }
     }
 
-    /// Puts the private index in place of the owner's. Output: done, or
-    /// `agents_index_write_failed`.
-    pub(crate) fn install(mut self) -> Result<(), &'static str> {
+    /// Writes the private index into the lock beside the owner's, which stays as it was.
+    /// Output: done, or `agents_index_write_failed`.
+    pub(crate) fn stage(&mut self) -> Result<(), &'static str> {
         const FAILED: &str = "agents_index_write_failed";
         let bytes = fs::read(self.folder.join("index")).map_err(|_| FAILED)?;
         self.lock.write_all(&bytes).map_err(|_| FAILED)?;
-        self.lock.sync_all().map_err(|_| FAILED)?;
+        self.lock.sync_all().map_err(|_| FAILED)
+    }
+
+    /// Puts the staged index in place of the owner's. Output: done, or
+    /// `agents_index_write_failed`.
+    pub(crate) fn install(mut self) -> Result<(), &'static str> {
+        const FAILED: &str = "agents_index_write_failed";
         let git = self.root.join(".git");
         fs::rename(git.join("index.lock"), git.join("index")).map_err(|_| FAILED)?;
         self.held = false;

@@ -197,11 +197,7 @@ impl AgentCaps {
                 return Err("agents_merge_needs_shared_history");
             }
         }
-        let left = git.output(&Verb::Patch {
-            from: head.clone(),
-            to: snapshot.to_owned(),
-        })?;
-        if left.is_empty() {
+        if git.tree_of(&head)? == git.tree_of(snapshot)? {
             return Ok(head);
         }
         git.id(&Verb::Commit {

@@ -11,7 +11,8 @@ const NAMING: Duration = Duration::from_secs(2);
 
 /// The input fields with no row: a revision or digest the host checks and writes nowhere, and
 /// the warning the sheet shows as its own words.
-const ROWLESS: [(&str, &str); 8] = [
+const ROWLESS: [(&str, &str); 9] = [
+    ("agent_desk.accept_unshown", "tree"),
     ("agent_desk.create_repository", "digest"),
     ("mcp.approve", "version"),
     ("project_policy.save", "version"),
@@ -56,6 +57,9 @@ macro_rules! actions {
 
 /// One row for every capability the shell can raise a sheet for.
 pub(super) const ACTIONS: &[Action] = actions![
+    "agent_desk.accept_unshown" "Accept changes that are too large to show in full"
+        "You have seen only the names of the changed files. Everything the agent changed lands on your branch."
+        ["id" "Agent", "message" "Commit message"];
     "agent_desk.discard" "Discard an agent's changes"
         "The agent is stopped and its copy removed. Its changes are set aside, so you can restore them."
         ["id" "Agent"];

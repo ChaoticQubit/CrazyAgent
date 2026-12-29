@@ -24,8 +24,9 @@ export type Shown = { id: string; part: number; read: Diff | null; newer: boolea
 
 export const unseen = (id: string): Shown => ({ id, part: 0, read: null, newer: false });
 
-/** A diff section and whether Accept may be offered beside it. */
-export type Section = { readonly tree: Tree; readonly acceptable: boolean };
+/** A diff section, whether Accept may be offered beside it, and whether it names files whose
+ * content it cannot show. */
+export type Section = { readonly tree: Tree; readonly acceptable: boolean; readonly unshown: boolean };
 
 const utf8 = (value: string): number => new TextEncoder().encode(value).length;
 
@@ -73,6 +74,18 @@ function kind(mode: number | null | undefined): string {
   return mode === 0o120000 ? "Symbolic link" : mode === 0o160000 ? "Submodule" : "";
 }
 
+/** One file of a diff that shows names only: its status, path, and what kind of file it is
+ * when that is not a plain one. */
+function named(file: DiffFile): Tree {
+  const now = file.new_mode ?? file.old_mode;
+  const made = file.new_mode === 0o100755 && file.old_mode == null ? "Executable" : "";
+  const moved = file.old_mode != null && file.new_mode != null && file.old_mode !== file.new_mode
+    ? `Mode ${file.old_mode.toString(8)} to ${file.new_mode.toString(8)}` : "";
+  const notes = [kind(now), made, moved].filter((note) => note !== "");
+  const suffix = notes.length > 0 ? ` (${notes.join(", ")})` : "";
+  return text(`${STATUS[file.status] ?? visible(file.status)}: ${path(file.new_path ?? file.old_path)}${suffix}`);
+}
+
 /** What a file is, beyond its lines: its status, paths, type, mode and whether it has text. */
 function about(file: DiffFile): Tree[] {
   const from = path(file.old_path);
@@ -92,20 +105,27 @@ function about(file: DiffFile): Tree[] {
 
 function body(read: Diff, after: number): Tree[] {
   const file = read.files[0];
-  if (read.cut) {
-    return [text("These changes are too large to show in full, so they can't be accepted here.", "warning")];
-  }
-  if (file === undefined) return [text("No changes to show.", "muted")];
+  const count = `${read.total} changed ${read.total === 1 ? "file" : "files"}`;
   const pager = [
     ...(after > 0 ? [button("Previous part", `part:${after - 1}`)] : []),
     ...(after + 1 < read.pages ? [button("Next part", `part:${after + 1}`)] : []),
   ];
+  const turns = pager.length > 0 ? [row(...pager)] : [];
+  if (read.cut) {
+    return [
+      text("These changes are too large to show in full. Only the file names are shown. Read the files in the agent's folder first.", "warning"),
+      text(count, "muted"),
+      ...read.files.map(named),
+      ...turns,
+    ];
+  }
+  if (file === undefined) return [text("No changes to show.", "muted")];
   return [
-    text(`Part ${after + 1} of ${read.pages}, ${read.total} changed ${read.total === 1 ? "file" : "files"}`, "muted"),
+    text(`Part ${after + 1} of ${read.pages}, ${count}`, "muted"),
     ...about(file),
     ...blocks(path(file.new_path ?? file.old_path), read.lines),
     ...(read.continued ? [text("This file continues in the next part.", "muted")] : []),
-    ...(pager.length > 0 ? [row(...pager)] : []),
+    ...turns,
   ];
 }
 
@@ -138,12 +158,13 @@ export async function turn(host: Host, shown: Shown, part: number): Promise<Refu
 export async function review(host: Host, shown: Shown): Promise<Section> {
   if (shown.read === null) {
     const first = await diff(host, shown.id, shown.part);
-    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false };
+    if (!first.ok) return { tree: failed("the diff", first.refusal), acceptable: false, unshown: false };
     shown.read = first.value;
     shown.newer = false;
   } else await unchanged(host, shown);
   return {
     tree: stack(heading("Diff"), ...body(shown.read, shown.part)),
-    acceptable: !shown.newer && !shown.read.cut && shown.read.tree !== "",
+    acceptable: !shown.newer && shown.read.tree !== "",
+    unshown: shown.read.cut,
   };
 }

@@ -79,6 +79,7 @@ use activity::{Event, Stop};
 use briefed::Given;
 use channel::Channel;
 use desk::Desk;
+use diff::Read;
 use git::Git;
 use page::{at_work, paged};
 use records::{Record, Records, State};
@@ -829,7 +830,18 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
-        self.accepted(&mut self.held(), &id, &tree, &message)
+        self.accepted(&mut self.held(), &id, &tree, &message, Read::Whole)
+    }
+
+    fn accept_unshown(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        land::may_commit(&message)?;
+        self.accepted(&mut self.held(), &id, &tree, &message, Read::Names)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {

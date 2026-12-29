@@ -246,9 +246,22 @@ pub enum Verb {
     WriteTree {
         lease: Lease,
     },
+    /// The patch between two commits, written to `file` so no byte of it is lost.
     Patch {
         from: String,
         to: String,
+        file: PathBuf,
+    },
+    /// Every path that differs between two commits, with its modes, written to `file`.
+    Changed {
+        from: String,
+        to: String,
+        renames: bool,
+        file: PathBuf,
+    },
+    /// The tree of a commit.
+    TreeOf {
+        commit: String,
     },
     DropBranch {
         branch: String,
@@ -512,7 +525,7 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             tail.push(object(tree)?.to_owned());
             tail
         }
-        Verb::Patch { from, to } => {
+        Verb::Patch { from, to, file } => {
             let mut tail = fixed(&[
                 "diff-tree",
                 "-r",
@@ -521,13 +534,35 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",
-                "--end-of-options",
             ]);
             tail.extend([
+                format!("--output={}", text_path(file)?),
+                "--end-of-options".into(),
                 object(from)?.to_owned(),
                 object(to)?.to_owned(),
                 "--".into(),
             ]);
+            tail
+        }
+        Verb::Changed {
+            from,
+            to,
+            renames,
+            file,
+        } => {
+            let mut tail = fixed(&["diff-tree", "-r", "-z", "--raw", "--no-abbrev"]);
+            tail.extend(fixed(&[if *renames { "-M" } else { "--no-renames" }]));
+            tail.extend([
+                format!("--output={}", text_path(file)?),
+                "--end-of-options".into(),
+                object(from)?.to_owned(),
+                object(to)?.to_owned(),
+            ]);
+            tail
+        }
+        Verb::TreeOf { commit } => {
+            let mut tail = fixed(&["rev-parse", "--verify", "--end-of-options"]);
+            tail.push(format!("{}^{{tree}}", object(commit)?));
             tail
         }
         Verb::DropBranch { branch, old } => {
@@ -583,7 +618,11 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
         | Verb::EffectiveConfig { lease: held } => {
             all.extend(lease(held));
         }
-        Verb::Patch { from, to } => all.extend([from.as_bytes(), to.as_bytes()]),
+        Verb::Patch { from, to, file: at }
+        | Verb::Changed {
+            from, to, file: at, ..
+        } => all.extend([from.as_bytes(), to.as_bytes(), path(at)]),
+        Verb::TreeOf { commit } => all.push(commit.as_bytes()),
         Verb::RootCommit {
             tree,
             identity,

@@ -46,7 +46,7 @@ async function files(host: Host, id: string, paging: Paging): Promise<{ tree: Tr
   };
 }
 
-function choices(agent: Agent, shown: Shown, acceptable: boolean): Tree[] {
+function choices(agent: Agent, shown: Shown, acceptable: boolean, unshown: boolean): Tree[] {
   const id = agent.id;
   const newer: Tree[] = shown.newer
     ? [el({ kind: "status_chip", text: "Newer changes are waiting", tone: "warning" }), button("Show new changes", "show")]
@@ -55,7 +55,7 @@ function choices(agent: Agent, shown: Shown, acceptable: boolean): Tree[] {
   if (agent.state === "accepted") return [...newer, button("Undo accept", `undo:${id}`)];
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
-  const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
+  const take = acceptable ? [button(unshown ? "Accept without the full diff" : "Accept", `accept:${id}`)] : [];
   const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
@@ -66,16 +66,16 @@ function choices(agent: Agent, shown: Shown, acceptable: boolean): Tree[] {
 export async function detail(
   host: Host, agent: Agent, paging: Paging, shown: Shown, commit: readonly Tree[],
 ): Promise<Tree> {
-  const { tree } = await files(host, agent.id, paging);
   const diff = await review(host, shown);
+  const table = diff.unshown ? [] : [(await files(host, agent.id, paging)).tree];
   return el(
     { kind: "card", action: null },
     heading(`Changes from ${clean(agent.task)}`),
     row(chip(agent.state), text(`${clean(agent.branch)} into ${clean(agent.target)}`, "muted")),
     ...(agent.state === "running" ? [text("Accepting or discarding stops the agent first.", "muted")] : []),
-    row(...choices(agent, shown, diff.acceptable)),
+    row(...choices(agent, shown, diff.acceptable, diff.unshown)),
     ...commit,
-    tree,
+    ...table,
     diff.tree,
   );
 }

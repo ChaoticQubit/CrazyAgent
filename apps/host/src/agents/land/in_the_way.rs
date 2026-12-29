@@ -47,16 +47,10 @@ pub(super) fn clear(
     to: &str,
     tracked: Tracked,
 ) -> Result<(), &'static str> {
-    let listing = |from: &str, to: &str| {
-        git.output(&Verb::ChangedTree {
-            from: from.to_owned(),
-            to: to.to_owned(),
-        })
-    };
-    let forward = listing(from, to)?;
-    let backward = listing(to, from)?;
-    let writes = raw(&forward)?;
-    let back = raw(&backward)?;
+    let listed = git.changed(from, to, false)?;
+    let (removes, writes): (Vec<_>, Vec<_>) = raw(&listed)?
+        .into_iter()
+        .partition(|change| change.status == Status::Deleted);
     let mut found = Vec::new();
     for change in &writes {
         on_disk(root, change.path, change.new_mode, &mut found)?;
@@ -65,9 +59,8 @@ pub(super) fn clear(
         return Ok(());
     }
     let text = |path: &[u8]| String::from_utf8(path.to_vec()).ok();
-    let removed: Vec<String> = back
+    let removed: Vec<String> = removes
         .iter()
-        .filter(|change| change.status == Status::Added)
         .filter_map(|change| text(change.path))
         .collect();
     let mut asked = BTreeSet::new();

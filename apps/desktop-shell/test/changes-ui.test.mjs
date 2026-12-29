@@ -352,13 +352,7 @@ test("a list that cannot be read for a moment keeps the diff open", async () => 
   assert.ok(texts(after).includes("Couldn't load changes."));
 });
 
-test("a diff too large or unread offers no Accept", async () => {
-  const large = await loadPlugin("changes-ui", fixtures({
-    "agent_desk.diff": ok(part({ cut: true, lines: rows() })),
-  }));
-  await draw(large);
-  assert.deepEqual(await offers(large, "ag-1"), ["update:ag-1", "discard:ag-1"]);
-  assert.ok(texts(await draw(large)).includes("These changes are too large to show in full, so they can't be accepted here."));
+test("an unread diff offers no Accept", async () => {
   const unread = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": refused() }));
   await draw(unread);
   assert.deepEqual(await offers(unread, "ag-1"), ["update:ag-1"]);
@@ -374,4 +368,55 @@ test("a long list of agents turns a page", async () => {
   await plugin.act("older");
   await draw(plugin);
   assert.ok(plugin.calls.some(([name, input]) => name === "agent_desk.list" && input.after === 64));
+});
+
+const huge = (over = {}) => part({
+  cut: true, pages: 2, total: 65, lines: "",
+  files: [
+    changed({ status: "added", old_path: null, new_path: "bin/run", old_mode: null, new_mode: 0o100755, hunks: 0 }),
+    changed({ status: "added", old_path: null, new_path: "link", old_mode: null, new_mode: 0o120000, hunks: 0 }),
+    changed({ status: "deleted", old_path: "gone.txt", new_path: null, new_mode: null, hunks: 0 }),
+  ],
+  ...over,
+});
+const WARNING = "These changes are too large to show in full. Only the file names are shown. Read the files in the agent's folder first.";
+
+test("a change too large to show names its files and offers Accept without the full diff", async () => {
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": ({ after }) => ok(huge(after === 0 ? {} : { files: [changed({ new_path: "last.txt", old_path: "last.txt" })] })),
+  }));
+  const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
+  for (const { page } of [desktop, tui]) {
+    for (const want of [WARNING, "65 changed files", "Added: bin/run (Executable)", "Added: link (Symbolic link)", "Deleted: gone.txt", "Accept without the full diff"]) {
+      assert.ok(texts(page).includes(want), want);
+    }
+    assert.ok(actions(page).includes("accept:ag-1"));
+    assert.deepEqual(diffs(page), []);
+  }
+  assert.deepEqual(sent(plugin, "changes").filter(({ id }) => id === "ag-1").length, 1);
+  await plugin.act("part:1");
+  assert.ok(texts(await draw(plugin)).includes("Modified: last.txt"));
+});
+
+test("accepting a change too large to show sends the confirmed verb with the tree read", async () => {
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": ok(huge()), "agent_desk.accept_unshown": ok({ commit: "0123456789abcdef" }),
+  }));
+  await draw(plugin);
+  await acceptNow(plugin, "ag-1");
+  assert.deepEqual(sent(plugin, "accept_unshown"), [{ id: "ag-1", tree: "a".repeat(40), message: "agent: Task of ag-1" }]);
+  assert.deepEqual(sent(plugin, "accept"), []);
+  assert.ok(texts(await draw(plugin)).includes("Accepted as commit 01234567."));
+});
+
+test("a change too large to show that moved is not accepted", async () => {
+  let tree = "a".repeat(40);
+  const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": () => ok(huge({ tree })) }));
+  await draw(plugin);
+  await plugin.act("accept:ag-1");
+  tree = "b".repeat(40);
+  const page = await draw(plugin);
+  const box = page.nodes.map((node) => node.component).find((found) => found.kind === "field" && found.id.startsWith("message."));
+  await plugin.act("send:ag-1", { [box.id]: box.value });
+  assert.deepEqual(sent(plugin, "accept_unshown"), []);
 });

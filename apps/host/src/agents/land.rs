@@ -2,16 +2,19 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use landing::diff::{FileStatus, patch};
+use landing::diff::{Status, raw};
 use landing::{Lease, RefKind, Verb, Why};
 use sdk::generated::agents::{Accepted, ChangeList, ChangedFile, CleanupMode, LandingMode};
 use sdk::{LIST_ITEMS_MAX, Refusal};
 
+use super::diff::{Read, may_land};
 use super::git::{Git, OwnerIndex};
 use super::records::{Record, State};
 use super::{AgentCaps, Held, SEQ, failed, now_ms, rejected};
+use before::Before;
 use in_the_way::Tracked;
 
+mod before;
 mod in_the_way;
 
 /// The most bytes of the first task line a commit message quotes.
@@ -116,37 +119,34 @@ impl AgentCaps {
             .as_ref()
             .map_or(&record.base, |(old, _)| old)
             .clone();
-        let out = git.output(&Verb::Patch { from, to: tip }).map_err(failed)?;
-        let parsed = patch(&out, false).map_err(failed)?;
-        let total = parsed.files.len();
+        let listed = git.changed(&from, &tip, true).map_err(failed)?;
+        let all = raw(&listed).map_err(failed)?;
+        let total = all.len();
         let start = usize::try_from(after).map_err(|_| rejected("agents_after_invalid"))?;
         if start > total {
             return Err(rejected("agents_after_invalid"));
         }
-        let files = parsed.files[start..]
+        let files = all[start..]
             .iter()
             .take(LIST_ITEMS_MAX)
-            .map(|file| {
-                let path = file.new_path.as_ref().or(file.old_path.as_ref());
-                ChangedFile {
-                    path: path.map_or_else(String::new, |path| {
-                        String::from_utf8_lossy(path).into_owned()
-                    }),
-                    status: match file.status {
-                        FileStatus::Added => "added",
-                        FileStatus::Deleted => "deleted",
-                        FileStatus::Modified => "modified",
-                        FileStatus::Renamed => "renamed",
-                        FileStatus::Copied => "copied",
+            .map(|change| ChangedFile {
+                path: String::from_utf8_lossy(change.path).into_owned(),
+                status: match change.status {
+                    Status::Added => "added",
+                    Status::Deleted => "deleted",
+                    Status::Renamed(_) => "renamed",
+                    Status::Copied(_) => "copied",
+                    Status::Modified | Status::TypeChanged | Status::Unmerged | Status::Unknown => {
+                        "modified"
                     }
-                    .to_owned(),
                 }
+                .to_owned(),
             })
             .collect();
         Ok(ChangeList {
             files,
             total: u32::try_from(total).map_err(|_| failed("agents_git_failed"))?,
-            cut: out.len() > landing::diff::DIFF_BYTES_MAX,
+            cut: false,
         })
     }
 
@@ -162,8 +162,8 @@ impl AgentCaps {
 
     /// Moves the project's files and then its branch from `old` to `new`, keeping the
     /// owner's uncommitted files and refusing, before any file is written, when the change
-    /// would overwrite one, ignored files included. A branch that will not move puts the
-    /// files back.
+    /// would overwrite one, ignored files included. A switch of files or a branch move that
+    /// fails leaves the files, the index and the branch as they were.
     fn land(
         git: &Git<'_>,
         branch: &str,
@@ -172,34 +172,41 @@ impl AgentCaps {
         why: Why,
         id: &str,
     ) -> Result<(), &'static str> {
-        let owner = Self::owner_index(git, branch)?;
+        let mut owner = Self::owner_index(git, branch)?;
         let lease = owner.lease();
         git.no_programs(&lease)?;
         git.run(&Verb::Refresh {
             lease: lease.clone(),
         })?;
         in_the_way::clear(git, git.root, old, new, Tracked::OwnersIndex)?;
-        let switch = |from: &str, to: &str| Verb::SwitchFiles {
-            lease: Some(lease.clone()),
-            from: from.to_owned(),
-            to: to.to_owned(),
-        };
-        if git.run(&switch(old, new))?.code != 0 {
-            return Err("agents_your_files_in_the_way");
+        let before = Before::take(git, git.root, old, new)?;
+        let landed = (|| {
+            let switched = git.run(&Verb::SwitchFiles {
+                lease: Some(lease.clone()),
+                from: old.to_owned(),
+                to: new.to_owned(),
+            })?;
+            if switched.code != 0 {
+                return Err("agents_your_files_in_the_way");
+            }
+            owner.stage()?;
+            let moved = git.run(&Verb::MoveBranch {
+                branch: branch.to_owned(),
+                new: new.to_owned(),
+                old: old.to_owned(),
+                why,
+                id: change_id(id),
+                identity: git.owner_identity()?,
+            })?;
+            if moved.code != 0 {
+                return Err("agents_branch_moved");
+            }
+            Ok(())
+        })();
+        match landed {
+            Ok(()) => owner.install(),
+            Err(why) => Err(before.put_back(why)),
         }
-        let moved = git.run(&Verb::MoveBranch {
-            branch: branch.to_owned(),
-            new: new.to_owned(),
-            old: old.to_owned(),
-            why,
-            id: change_id(id),
-            identity: git.owner_identity()?,
-        })?;
-        if moved.code != 0 {
-            git.output(&switch(new, old))?;
-            return Err("agents_branch_moved");
-        }
-        owner.install()
     }
 
     /// Moves a branch's files and ref from `old` to `new` when the project has it checked
@@ -281,28 +288,22 @@ impl AgentCaps {
 
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
     /// started from, as the chosen kind of commit with `message` as typed, refused unless
-    /// they are the tree `shown`, the one the owner's diff was read at.
+    /// they are the tree `shown`, the one the owner's diff was read at, read as `read` says.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
         id: &str,
         shown: &str,
         message: &str,
+        read: Read,
     ) -> Result<Accepted, Refusal> {
         open(&Self::record(held, id)?)?;
         self.halt_for(held, id, None)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
         let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
-        super::diff::shown_whole(&git, &record.base, &snapshot, &tree, shown).map_err(failed)?;
-        let unchanged = git
-            .output(&Verb::Patch {
-                from: record.base.clone(),
-                to: snapshot.clone(),
-            })
-            .map_err(failed)?
-            .is_empty();
-        if unchanged {
+        may_land(&git, &record.base, &snapshot, &tree, shown, read).map_err(failed)?;
+        if git.tree_of(&record.base).map_err(failed)? == tree {
             return Err(rejected("agents_nothing_to_accept"));
         }
         let landing = Self::landing_of(held, &record.project)?;
@@ -518,18 +519,13 @@ impl AgentCaps {
         git.worktrees_folder().map_err(failed)?;
         let branch = git.current_branch().map_err(failed)?;
         let head = git.id(&Verb::Head).map_err(failed)?;
-        let owner = Self::owner_index(&git, &branch).map_err(failed)?;
-        let (commit, _) = Self::snapshot(&git, &owner.lease(), &head, message).map_err(failed)?;
-        let unchanged = git
-            .output(&Verb::Patch {
-                from: head.clone(),
-                to: commit.clone(),
-            })
-            .map_err(failed)?
-            .is_empty();
-        if unchanged {
+        let mut owner = Self::owner_index(&git, &branch).map_err(failed)?;
+        let (commit, tree) =
+            Self::snapshot(&git, &owner.lease(), &head, message).map_err(failed)?;
+        if git.tree_of(&head).map_err(failed)? == tree {
             return Err(rejected("agents_nothing_to_commit"));
         }
+        owner.stage().map_err(failed)?;
         git.output(&Verb::MoveBranch {
             branch,
             new: commit.clone(),

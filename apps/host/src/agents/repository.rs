@@ -238,7 +238,7 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
     exclude(root, &plan.left_out).map_err(failed)?;
     git.worktrees_folder().map_err(failed)?;
     let name = format!("first-{}", std::process::id());
-    let index = OwnerIndex::take(root, &name, &branch).map_err(failed)?;
+    let mut index = OwnerIndex::take(root, &name, &branch).map_err(failed)?;
     index.emptied().map_err(failed)?;
     let lease: Lease = index.lease();
     git.no_programs(&lease).map_err(failed)?;
@@ -279,6 +279,7 @@ fn commit(git: &Git<'_>, root: &Path, plan: &Plan) -> Result<String, Refusal> {
         .and_then(|parent| fs::create_dir_all(parent).map_err(drop))
         .and_then(|()| fs::write(&head, format!("{commit}\n")).map_err(drop));
     written.map_err(|()| failed("agents_repository_failed"))?;
+    index.stage().map_err(failed)?;
     index.install().map_err(failed)?;
     Ok(commit)
 }
