@@ -789,7 +789,7 @@ fn settings_grants() -> &'static Grants {
                     Tier::T2,
                     &["settings.write", "update.write"],
                 ),
-                ("screen", Tier::T3, &["app_settings.write"]),
+                ("settings-ui", Tier::T3, &["app_settings.write"]),
             ],
             &[("app_settings", "app-settings")],
             &PERMISSIONS,
@@ -804,7 +804,7 @@ fn a_served_quit_save_reaches_the_kernel_setting() {
     let dispatch = over(root.path(), settings_grants(), &Arc::new(Serving::new()));
     let reply = call(
         &dispatch,
-        "screen",
+        "settings-ui",
         Phase::Act,
         "app_settings.save_quit",
         r#"{"settings":{"on_quit":"stop","left_running":"never","hours":8}}"#,
@@ -824,7 +824,7 @@ fn a_channel_change_needs_the_owner_and_then_changes_the_channel() {
     let input = r#"{"channel":"dev"}"#;
     let refused = call(
         &dispatch,
-        "screen",
+        "settings-ui",
         Phase::Act,
         "app_settings.set_channel",
         input,
@@ -854,7 +854,7 @@ fn a_channel_change_needs_the_owner_and_then_changes_the_channel() {
         )
         .unwrap();
     let reply: Value = serde_json::from_slice(&dispatch.call(
-        "screen",
+        "settings-ui",
         Phase::Act,
         "app_settings.set_channel",
         input.as_bytes(),
