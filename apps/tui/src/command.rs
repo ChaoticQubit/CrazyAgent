@@ -1,0 +1,78 @@
+//! The `crazyagent` command of a release: its words, and what each of them runs.
+
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use kernel_processes::version;
+
+/// The terminal client that ships beside this command.
+const TUI: &str = "crazyagent-tui";
+
+/// The host that ships beside this command and owns the login service.
+const HOST: &str = "crazyagent-host";
+
+const NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES.md");
+
+const HELP: &str = "usage: crazyagent <word>\n\
+\n\
+crazyagent\n\
+crazyagent tui [SOCKET]\n\
+crazyagent service install|uninstall|start|stop|status|link-cli\n\
+crazyagent --help\n\
+crazyagent --version\n\
+crazyagent --third-party-notices\n";
+
+const USAGE_CODE: u8 = 2;
+
+/// Runs the command. No word opens the terminal client. `engine`, the word of the 2.4.4
+/// login service, succeeds and starts nothing. Input: the arguments after the program name.
+/// Output: the exit code, 2 with the usage on stderr for words it does not know.
+pub fn run(args: &[OsString]) -> ExitCode {
+    let word = args.first().map(|word| word.to_str().unwrap_or_default());
+    let alone = args.len() == 1;
+    match word {
+        None | Some("tui") => beside(TUI, args),
+        Some("service") => beside(HOST, args),
+        Some("engine") => ExitCode::SUCCESS,
+        Some("--version") if alone => said(&format!("{}\n", version::line())),
+        Some("--help" | "-h" | "help") if alone => said(HELP),
+        Some("--third-party-notices") if alone => said(NOTICES),
+        Some(_) => {
+            eprint!("{HELP}");
+            ExitCode::from(USAGE_CODE)
+        }
+    }
+}
+
+fn said(text: &str) -> ExitCode {
+    print!("{text}");
+    ExitCode::SUCCESS
+}
+
+/// The program of that name in the folder of this executable, links followed.
+fn found(name: &str) -> Option<PathBuf> {
+    let this = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    let other = this.with_file_name(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    other.is_file().then_some(other)
+}
+
+/// Runs a program that ships beside this one with these words, and leaves with its code.
+fn beside(name: &str, args: &[impl AsRef<OsStr>]) -> ExitCode {
+    let Some(program) = found(name) else {
+        eprintln!("A part of CrazyAgent is missing: {name}. Install CrazyAgent again.");
+        return ExitCode::FAILURE;
+    };
+    match Command::new(program).args(args).status() {
+        Ok(status) => status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .map_or(ExitCode::FAILURE, ExitCode::from),
+        Err(error) => {
+            eprintln!("Couldn't run {name}: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
