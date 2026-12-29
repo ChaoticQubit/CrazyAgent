@@ -198,8 +198,13 @@ impl Typing {
     }
 }
 
+/// Leaves the note that a task stayed untyped, whole or not at all. Input: the note's path.
 fn unsent(note: &Path) {
-    if fs::write(note, UNSENT).is_err() {
+    let next = note.with_extension("unsent.new");
+    if fs::write(&next, UNSENT)
+        .and_then(|()| fs::rename(&next, note))
+        .is_err()
+    {
         eprintln!("agent_record_unwritten file={}", note.display());
     }
 }
@@ -236,6 +241,19 @@ mod tests {
         );
         assert!(inner.starts_with("a[201~b201~c"));
         assert_eq!(paste("\x07\x1b"), None);
+    }
+
+    #[test]
+    fn the_note_of_an_untyped_task_is_put_in_place_whole() {
+        let folder = tempfile::tempdir().unwrap();
+        let note = folder.path().join("a.unsent");
+        let before = folder.path().join("before");
+        fs::write(&note, "old").unwrap();
+        fs::hard_link(&note, &before).unwrap();
+        unsent(&note);
+        assert_eq!(fs::read_to_string(&note).unwrap(), UNSENT);
+        assert_eq!(fs::read_to_string(&before).unwrap(), "old");
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
     }
 
     #[test]
