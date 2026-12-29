@@ -36,10 +36,10 @@ pub fn port_kept(port: u16) -> bool {
     rules::port_kept(port)
 }
 
-/// Records that a key's value was stored, and tells the screens. Inputs: the host bound to
-/// this plugin, the server and the name the value is stored under.
+/// Records that a key's value was stored. Inputs: the host bound to this plugin, the server
+/// and the name the value is stored under. The caller tells the screens.
 pub fn key_stored(host: &dyn sdk::Host, id: &str, kept: &str) -> Result<(), Refusal> {
-    told(host, secrets::stored(&mut Live(host), id, kept))
+    secrets::stored(&mut Live(host), id, kept)
 }
 
 /// Every name a server's values may be stored under, each with whether it is saved.

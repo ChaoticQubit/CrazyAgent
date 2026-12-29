@@ -1,5 +1,3 @@
-use alloc::vec::Vec;
-
 use sdk::Refusal;
 use sdk::launch::{Asked, Bundle, Key, Runs, Server};
 

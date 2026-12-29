@@ -51,6 +51,9 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+mod mcp_keys;
+#[cfg(test)]
+mod mcp_keys_tests;
 mod model_keys;
 #[cfg(unix)]
 mod owner_command;
@@ -269,6 +272,12 @@ impl Dispatch {
             (true, Phase::Render) => return refused(CALL_IN_RENDER),
             (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
                 self.keyed(plugin, capability, input, confirmed, turn)
+            }
+            (true, Phase::Act) if capability == mcp_keys::SAVE => {
+                self.save_server_key(plugin, capability, input, confirmed, turn)
+            }
+            (true, Phase::Act) if mcp_keys::DROPS_KEYS.contains(&capability) => {
+                self.dropping_keys(plugin, capability, input, confirmed, turn)
             }
             (true, Phase::Act) if paste::STORED_AFTER_COMMIT.contains(&capability) => {
                 self.stored_after_commit(plugin, capability, input, confirmed, turn)

@@ -1,0 +1,148 @@
+use std::sync::PoisonError;
+
+use bus_gateway::{Confirmed, Emits, Gateway};
+use rusqlite::TransactionBehavior;
+use sdk::Refusal;
+use sdk::secrets;
+use sdk_host::{Bound, Providers};
+
+use super::model_keys::forgotten;
+use super::paste::Turn;
+use super::{Dispatch, now_ms, reply, secrets_of};
+use crate::gateway::host_refusals;
+use crate::sdk_emit::HostEmits;
+use crate::sdk_storage::StorageCaps;
+use crate::serving;
+use crate::session::STORE_FAILED;
+
+/// The call that stores a command server's key as the owner types it.
+pub(super) const SAVE: &str = "mcp.save_secret";
+
+/// The calls after which a server's stored keys may no longer be wanted.
+pub(super) const DROPS_KEYS: [&str; 3] = ["mcp.change", "mcp.forget_secret", "mcp.remove"];
+
+/// The plugin whose keys these are.
+const PLUGIN: &str = "mcp";
+
+const CHANGED: (&str, &[u8]) = ("McpChanged", br#"{"changed":true}"#);
+
+/// The server an input names. Input: the call's input. Output: its `id`, else empty.
+fn named(input: &[u8]) -> String {
+    let input = serde_json::from_slice::<serde_json::Value>(input).ok();
+    let id = input.and_then(|input| input["id"].as_str().map(str::to_owned));
+    id.unwrap_or_default()
+}
+
+impl Dispatch {
+    /// Runs one write of the host's own as the MCP plugin, holding the store's lock. Input:
+    /// the work. Output: its result, committed, or the refusal, after which nothing is kept.
+    fn as_mcp<T>(
+        &self,
+        work: impl FnOnce(&dyn sdk::Host, &HostEmits<'_, '_, '_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let unstored = |_: rusqlite::Error| Refusal::Failed {
+            code: STORE_FAILED.to_owned(),
+        };
+        let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unstored)?;
+        let done = {
+            let log = serving::writing(&tx, &self.serving);
+            let at_ms = now_ms();
+            let storage = StorageCaps::new(&log, at_ms);
+            let providers = Providers {
+                storage: &storage,
+                ..Providers::NONE
+            };
+            let emits = HostEmits::bundled(&log, at_ms);
+            let gateway = Gateway::new(self.grants, host_refusals(), &self.switches);
+            let done = work(&Bound::new(gateway.bind(PLUGIN), &providers), &emits)?;
+            log.healthy().map_err(|_| Refusal::Failed {
+                code: STORE_FAILED.to_owned(),
+            })?;
+            done
+        };
+        tx.commit().map_err(unstored)?;
+        Ok(done)
+    }
+
+    /// Every name a server's values may be stored under, each with whether it is saved.
+    fn kept_keys(&self, id: &str) -> Vec<(String, bool)> {
+        self.as_mcp(|host, _| Ok(crazyagent_plugin_mcp::kept(host, id)))
+            .unwrap_or_default()
+    }
+
+    /// Stores the owner's paste for one server's key: the write that readies it, the store of
+    /// the value with no lock held, then the write that records it as saved. A value whose
+    /// server changed meanwhile is deleted again. Inputs: as [`Self::call`]. Output: the
+    /// reply.
+    pub(super) fn save_server_key(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+        turn: &Turn,
+    ) -> Vec<u8> {
+        let entry = turn.take_paste();
+        turn.store_later(entry.is_some());
+        let store = secrets_of(&self.security, entry);
+        let (answer, committed) = self.write(plugin, capability, input, confirmed, turn);
+        let Some((caller, name)) = turn.wanted().filter(|_| committed) else {
+            return answer;
+        };
+        match secrets::Provide::put_from_owner(&store, caller, name.clone()) {
+            Ok(secret) => store.0.release(caller, secret.kernel_id()),
+            Err(refusal) => return reply(Err(refusal), true),
+        }
+        let id = named(input);
+        let kept = self.as_mcp(|host, emits| {
+            crazyagent_plugin_mcp::key_stored(host, &id, &name)?;
+            if emits.emitted(PLUGIN, &[CHANGED]).is_err() {
+                eprintln!("host_mcp_change_untold");
+            }
+            Ok(())
+        });
+        match kept {
+            Ok(()) => answer,
+            Err(refusal) => {
+                if matches!(refusal, Refusal::Rejected { .. }) && !forgotten(&store, caller, &name)
+                {
+                    eprintln!("host_server_key_left");
+                }
+                reply(Err(refusal), true)
+            }
+        }
+    }
+
+    /// Runs a call of [`DROPS_KEYS`], then deletes from the credential store, with no lock
+    /// held, the values of the keys it removed or forgot. Inputs: as [`Self::call`].
+    /// Output: the reply.
+    pub(super) fn dropping_keys(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+        turn: &Turn,
+    ) -> Vec<u8> {
+        let id = named(input);
+        let before = self.kept_keys(&id);
+        let (answer, committed) = self.write(plugin, capability, input, confirmed, turn);
+        if !committed {
+            return answer;
+        }
+        let after = self.kept_keys(&id);
+        let store = secrets_of(&self.security, None);
+        for (name, saved) in before {
+            let held = after
+                .iter()
+                .any(|(left, still)| *left == name && (*still || !saved));
+            if !held && !forgotten(&store, PLUGIN, &name) {
+                eprintln!("host_server_key_left");
+            }
+        }
+        answer
+    }
+}
