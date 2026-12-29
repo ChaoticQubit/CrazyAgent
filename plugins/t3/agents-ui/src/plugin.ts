@@ -10,6 +10,7 @@ import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { save, settingsPage } from "./cleanup.ts";
 import { follow, instructions, shown, transcript } from "./output.ts";
 import type { Transcript } from "./output.ts";
+import { blocker } from "./ready.ts";
 import { failed, words } from "./words.ts";
 
 const HARNESSES = [
@@ -36,20 +37,14 @@ const page = {
   harnesses: new Map<string, string>(),
   read: new Map<string, Transcript>(),
   desktop: false,
+  boxed: false,
+  blocked: false,
 };
 
 const harnessName = (id: string): string => HARNESSES.find((known) => known.value === id)?.label ?? clean(id);
 
-/** The buttons that open a harness's own terminal session on the project, on the desktop
- * only, where the frame draws terminals. */
-function sessions(project: string): Tree[] {
-  const offered = HARNESSES.filter((harness) => !page.unserved.has(harness.value));
-  if (!page.desktop || !actionable(project) || offered.length === 0) return [];
-  return [row(...offered.map((harness) => button(`Open ${harness.label} terminal`, `term:session:${harness.value}:${project}`)))];
-}
-
 function terminal(id: string): Tree[] {
-  return page.desktop ? [button("Open terminal", `term:agent:${id}`)] : [];
+  return page.boxed ? [button("Open terminal", `term:agent:${id}`)] : [];
 }
 
 function startForm(): Tree {
@@ -149,15 +144,19 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
   const git = await gitStep(host, project, "git");
+  const block = git.length > 0 ? null : await blocker(host, project, open);
+  page.boxed = page.desktop && git.length === 0 && block === null;
+  if (block === null && page.blocked && page.poolless) page.problem = "";
+  page.blocked = block !== null;
   return stack(
     heading("Agents"),
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
-    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
+    ...(page.problem === "" || !page.poolless || page.blocked ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
-    ...(git.length > 0 ? git : [startForm(), ...sessions(project)]),
-    ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
+    ...(git.length > 0 ? git : [block
+      ?? el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "session" }), startForm()]),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
     ...pager("open", all.value.more && open.length === LIST_PAGE),

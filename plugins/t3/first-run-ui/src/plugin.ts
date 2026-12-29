@@ -5,12 +5,12 @@ import { skip, skipped, status } from "../../../../crates/sdk/ts/src/generated/s
 import { button, clean, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
-import { installTool, toolSection } from "../../installers-ui/src/tools.ts";
+import { forgetInstalls, held, installing, installTool, recall, toolSection } from "../../installers-ui/src/tools.ts";
 import { chooseFolder } from "../../settings-ui/src/home.ts";
 import { addAct, adding, addPage } from "../../models-ui/src/add.ts";
 import { forgetWait, waitsOnSignIn } from "../../models-ui/src/sign_in.ts";
 import { TICK } from "../../../../crates/sdk/ts/src/tick.ts";
-import { harnessStep, installHarnesses } from "./harness_step.ts";
+import { harnessesDone, harnessStep, installHarnesses } from "./harness_step.ts";
 import { firstAccounts, firstRun } from "./steps.ts";
 import type { StepId } from "./steps.ts";
 
@@ -43,7 +43,9 @@ let note = "";
 /** The first-run steps, one at a time, until a harness is installed and an account is signed
  * in, or every step is done or skipped. A skip is kept by the host. Inputs: the bound host and
  * the render input. Output: the reply, empty when nothing is left. */
-export async function render(host: Host, _input: RenderInput): Promise<RenderReply> {
+export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
+  recall(input.keep);
+  forgetInstalls();
   const folder = await home(host);
   if (folder.ok && !folder.value.set) {
     return reply(stack(
@@ -58,21 +60,27 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
   const tools = await status(host);
   const left = await skipped(host);
   if (!listed.ok) return reply(stack(), KINDS);
+  const present = listed.value.filter((one) => one.path !== null).length;
   const { done, current: at } = firstRun(
     listed.value,
     owned,
     tools.ok ? tools.value : null,
     left.ok ? left.value : [],
+    present > 0 && present < listed.value.length && await harnessesDone(host, listed.value),
   );
   const shown = STEPS.filter((step) => done[step.id] !== null);
   const current = shown.find((step) => step.id === at);
-  if (current === undefined) return reply(stack(), KINDS);
+  if (current === undefined) return reply(stack(), KINDS, { keep: "" });
   forgetWait();
   const body: Tree[] = current.id === "tools"
-    ? [await toolSection(host)]
+    ? [await toolSection(host, ", and it carries on if you skip this step")]
     : current.id === "harnesses"
       ? await harnessStep(host, listed.value)
       : [adding() ? await addPage(host) : button("Add account", "add-open")];
+  if (current.id === "accounts" && adding() && !waitsOnSignIn()) {
+    const after = await firstAccounts(host);
+    if (after?.some((account) => account.signed_in) === true) return reply(stack(), KINDS, { keep: "" });
+  }
   return reply(stack(
     row(...shown.map((step) => text(
       `${step.label}${done[step.id] === true ? ": done" : ""}`,
@@ -82,14 +90,11 @@ export async function render(host: Host, _input: RenderInput): Promise<RenderRep
     text(current.intro, "muted"),
     ...(note === "" ? [] : [text(clean(note), "warning")]),
     ...body,
-    row(
-      ...(current.id === "accounts" ? [] : [button("Check again", "check")]),
-      button("Skip for now", `skip:${current.id}`),
-    ),
-  ), waitsOnSignIn() ? [...KINDS, TICK] : KINDS);
+    row(button("Skip for now", `skip:${current.id}`)),
+  ), waitsOnSignIn() || installing() ? [...KINDS, TICK] : KINDS, { keep: held() });
 }
 
-/** Skips a step or queues an install; "check" changes nothing and the redraw reads again.
+/** Skips a step or queues an install.
  * Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: { readonly [name: string]: string } }): Promise<void> {
   note = "";

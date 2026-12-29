@@ -86,25 +86,33 @@ pub fn project_usage(
     Ok(table(sums, priced))
 }
 
-/// The stored sums as the usage table. Inputs: the sums and whether prices are on. Output:
-/// the table, input tokens counting cache reads and writes.
+/// The stored sums as the usage table. A sum with tokens and no cost is a model with no
+/// price, and its tokens are counted as unpriced. Inputs: the sums and whether prices are on.
+/// Output: the table, input tokens counting cache reads and writes.
 fn table(sums: ModelSumRows, priced: bool) -> UsageTable {
     UsageTable {
         rows: sums
             .rows
             .into_iter()
-            .map(|row| ModelUsage {
-                account: row.account,
-                model: row.model,
-                input_tokens: row
+            .map(|row| {
+                let input_tokens = row
                     .input
                     .saturating_add(row.cache_read)
-                    .saturating_add(row.cache_write),
-                output_tokens: row.output,
-                cents: match priced {
-                    true => row.cost_nanos / NANOS_PER_CENT,
-                    false => 0,
-                },
+                    .saturating_add(row.cache_write);
+                ModelUsage {
+                    account: row.account,
+                    model: row.model,
+                    input_tokens,
+                    output_tokens: row.output,
+                    cents: match priced {
+                        true => row.cost_nanos / NANOS_PER_CENT,
+                        false => 0,
+                    },
+                    unpriced_tokens: match priced && row.cost_nanos == 0 {
+                        true => input_tokens.saturating_add(row.output),
+                        false => 0,
+                    },
+                }
             })
             .collect(),
         more: sums.more,
@@ -126,5 +134,41 @@ pub fn set_reset(
     match model_store::set_reset(host, account, window, at_ms)? {
         true => Ok(()),
         false => Err(rejected("account_not_found")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::table;
+    use alloc::borrow::ToOwned;
+    use alloc::vec;
+    use alloc::vec::Vec;
+    use sdk::generated::model_store::{ModelSumRows, ModelSums};
+
+    fn sums(cost_nanos: u64) -> ModelSumRows {
+        ModelSumRows {
+            rows: vec![ModelSums {
+                account: 1,
+                model: "m".to_owned(),
+                input: 1,
+                output: 2,
+                cache_read: 3,
+                cache_write: 4,
+                cost_nanos,
+            }],
+            more: false,
+        }
+    }
+
+    fn unpriced(cost_nanos: u64, priced: bool) -> Vec<u64> {
+        let rows = table(sums(cost_nanos), priced).rows;
+        rows.iter().map(|row| row.unpriced_tokens).collect()
+    }
+
+    #[test]
+    fn only_tokens_with_no_cost_count_as_unpriced_while_prices_are_on() {
+        assert_eq!(unpriced(0, true), [10]);
+        assert_eq!(unpriced(1, true), [0]);
+        assert_eq!(unpriced(0, false), [0]);
     }
 }

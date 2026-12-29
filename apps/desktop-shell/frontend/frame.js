@@ -1,6 +1,6 @@
 import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
-import { hashForAction } from "./go.js";
+import { copyForAction, hashForAction } from "./go.js";
 import { createGoTo, goToTargets, listedProjects } from "./goto.js";
 import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
@@ -290,6 +290,7 @@ export function createFrame(env) {
           goHash(hash);
           return true;
         }
+        copyForAction(id, doc, entry.note);
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
         if (started) entry.plugin.pressed = formatRoute(route);

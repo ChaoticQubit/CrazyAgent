@@ -480,6 +480,7 @@ function encodeModelUsage(value            )       {
     input_tokens: encodeU64(value.input_tokens),
     output_tokens: encodeU64(value.output_tokens),
     cents: encodeU64(value.cents),
+    unpriced_tokens: encodeU64(value.unpriced_tokens),
   };
 }
 
@@ -494,6 +495,7 @@ function decodeModelUsage(value      )             {
     input_tokens: decodeU64(record.input_tokens),
     output_tokens: decodeU64(record.output_tokens),
     cents: decodeU64(record.cents),
+    unpriced_tokens: decodeU64(record.unpriced_tokens),
   };
 }
 

@@ -625,6 +625,7 @@ function encodeModelUsage(value            )       {
     input_tokens: encodeU64(value.input_tokens),
     output_tokens: encodeU64(value.output_tokens),
     cents: encodeU64(value.cents),
+    unpriced_tokens: encodeU64(value.unpriced_tokens),
   };
 }
 
@@ -639,6 +640,7 @@ function decodeModelUsage(value      )             {
     input_tokens: decodeU64(record.input_tokens),
     output_tokens: decodeU64(record.output_tokens),
     cents: decodeU64(record.cents),
+    unpriced_tokens: decodeU64(record.unpriced_tokens),
   };
 }
 
@@ -989,6 +991,9 @@ const WORDS                                      = {
   account_check_unsupported: "This account can't be checked.",
   account_key_missing: "This account has no saved key.",
   account_not_found: "This account is gone.",
+  account_busy: "This account is already being saved.",
+  account_key_unsaved: "Couldn't save the key in the keychain, so no account was added.",
+  account_key_kept: "The keychain didn't remove its key, so the account is kept.",
   account_plan_invalid: "That rank or reserve isn't valid.",
   pool_members_invalid: "A pool can hold up to 15 accounts. Remove one to add another.",
   pool_not_found: "This pool is gone.",

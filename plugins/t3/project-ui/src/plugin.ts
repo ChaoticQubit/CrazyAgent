@@ -5,7 +5,7 @@ import { HEAD_KINDS, headAct, headPage } from "./head.ts";
 import { overviewAct, overviewPage } from "./overview.ts";
 import { settingsAct, settingsPage } from "./settings.ts";
 
-const KINDS = ["projects.ProjectsChanged"];
+const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
 let page = "overview";
 

@@ -9,6 +9,8 @@ const SCREEN_MIN_PX = 160;
 const SCREEN_SHARE = 0.6;
 const SCREEN_ENOUGH = 0.4;
 const SCREEN_GAP_PX = 16;
+const PROJECT_PAGE = /^#\/project\/([^/?]+)\/([^/?]+)/u;
+const FIELDS = Object.freeze(["INPUT", "TEXTAREA", "SELECT"]);
 
 /** Whether anything of the page is over the box: a modal sheet open anywhere, a dialog or
  * menu that overlaps it, or any other element at one of 25 points of it, which also covers a
@@ -37,6 +39,17 @@ export function screenHeight(inner, top) {
   return Math.max(SCREEN_MIN_PX, left >= inner * SCREEN_ENOUGH ? left : Math.floor(inner * SCREEN_SHARE));
 }
 
+/** The project and tab an address names, or null. Input: the address's hash. */
+function projectPage(hash) {
+  const found = PROJECT_PAGE.exec(hash);
+  if (found === null) return null;
+  try {
+    return { project: decodeURIComponent(found[1]), tab: found[2] };
+  } catch {
+    return null;
+  }
+}
+
 function chrome(document, box, terminals) {
   const make = (tag, className, text) => {
     const node = document.createElement(tag);
@@ -56,20 +69,23 @@ function chrome(document, box, terminals) {
   tabs.setAttribute("role", "group");
   tabs.setAttribute("aria-label", "Open terminals");
   const tools = make("div", "terminal-tools");
+  const jump = press("Jump to latest", () => terminals.ask("jump"));
+  jump.hidden = true;
   tools.append(
     press("Copy", () => terminals.ask("copy")),
     press("Copy output", () => terminals.ask("output")),
     press("Paste", () => terminals.ask("paste")),
-    press("Jump to latest", () => terminals.ask("jump")),
+    jump,
     press("Close terminal", () => terminals.close()),
   );
   const status = make("p", "terminal-status muted");
   status.setAttribute("role", "status");
+  const fix = make("div", "terminal-fix");
   const screen = make("div", "terminal-screen");
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Terminal");
-  box.append(tabs, tools, status, screen);
-  return { box, tabs, tools, status, screen, press };
+  box.append(tabs, tools, status, fix, screen);
+  return { box, tabs, tools, jump, status, fix, screen, press };
 }
 
 function fill(parts, state) {
@@ -80,8 +96,12 @@ function fill(parts, state) {
     parts.tabs.append(tab);
   }
   parts.tools.hidden = state.selected === null;
+  parts.jump.hidden = !state.behind;
   parts.screen.hidden = !state.used;
-  parts.status.textContent = state.message || (state.items.length === 0 ? "No terminal is open." : "");
+  const idle = state.opening ? "Opening the terminal." : "No terminal is open.";
+  parts.status.textContent = state.message || (state.items.length === 0 ? idle : "");
+  parts.fix.textContent = "";
+  if (state.fix !== null) parts.fix.append(parts.press(state.fix.label, () => parts.mend()));
 }
 
 /** Keeps a live terminal in the terminal box of the screen that shows one. It follows the page
@@ -91,7 +111,8 @@ function fill(parts, state) {
 export function createTerminalBox({ window, document, invoke, Channel }) {
   let parts = null;
   let queued = false;
-  let place = null;
+  let listed = false;
+  const pages = new WeakMap();
 
   function measure() {
     if (parts === null || !parts.box.isConnected) return null;
@@ -117,15 +138,12 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
       if (parts !== null) fill(parts, state);
     },
     reveal,
+    typing: () => {
+      const held = document.activeElement;
+      return Boolean(held) && (FIELDS.includes(held.tagName) || held.isContentEditable === true);
+    },
+    go: (hash) => { window.location.hash = hash; },
   });
-
-  /** A node that names a run shows that run's terminal, or a button that opens it. */
-  function named(box) {
-    const run = box.getAttribute("data-run");
-    if (!run || parts?.box !== box) return;
-    if (terminals.state().items.some((item) => item.terminal === run)) terminals.name(run);
-    else parts.tabs.append(parts.press("Open terminal", () => terminals.open(`term:agent:${run}`)));
-  }
 
   /** Sizes the box to the rest of the window, so the whole native view stays in sight; a
    * view cannot be cut to the part of its box that shows. */
@@ -143,13 +161,13 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
     if (box !== null && (parts === null || parts.box !== box)) {
       parts = chrome(document, box, terminals);
       parts.show = terminals.show;
+      parts.mend = terminals.mend;
       fill(parts, terminals.state());
-      const came = window.location.hash !== place;
-      place = window.location.hash;
-      terminals.list().then(() => {
-        named(box);
-        if (came && terminals.state().used) reveal();
-      }).catch(() => {});
+    }
+    if (box !== null && !pages.has(box)) pages.set(box, projectPage(window.location.hash));
+    if (listed) {
+      const page = box === null ? null : pages.get(box);
+      terminals.appear(page === null ? null : { ...page, handle: box.getAttribute("data-run") ?? "" });
     }
     fit();
     terminals.moved();
@@ -165,6 +183,10 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
   for (const name of ["resize", "hashchange", "transitionend", "toggle"]) window.addEventListener(name, soon, true);
   window.addEventListener("scroll", soon, true);
   window.setInterval(soon, POLL_MS);
+  terminals.list().catch(() => {}).then(() => {
+    listed = true;
+    soon();
+  });
   soon();
   return terminals;
 }

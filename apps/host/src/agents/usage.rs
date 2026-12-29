@@ -9,11 +9,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kernel_processes::exec::{Owner, RunId, Runs};
+use kernel_storage::StorageError;
 use rusqlite::{Connection, TransactionBehavior};
 
 use super::codex::Lines;
-use crate::model_rows::record::{RunSource, record_output};
+use crate::model_rows::record::{RunSource, record_output, record_transcript};
 use crate::store;
+use transcripts::Transcripts;
+
+mod transcripts;
 
 /// How often a run's output is looked at for usage.
 const EVERY: Duration = Duration::from_millis(500);
@@ -25,14 +29,21 @@ const ROLLOUT_BYTES_MAX: u64 = 32 * 1024 * 1024;
 const ROLLOUTS_MAX: usize = 16;
 const ROLLOUT_DEPTH_MAX: usize = 4;
 
+/// The most bytes of Claude Code's transcripts read in one look, the most looks taken when
+/// a run is over, and the most lines held while the store cannot be written.
+const LOOK_BYTES: usize = 8 << 20;
+const LAST_LOOKS: usize = 16;
+const UNWRITTEN_BYTES_MAX: usize = 32 << 20;
+
 /// The longest run name the usage store keeps.
 const RUN_NAME_BYTES_MAX: usize = 128;
 
 /// How often a last write is tried while another writer holds the store.
 const LAST_WRITES: usize = 20;
 
-/// The marks of the lines that report usage, per harness.
+/// The marks of the lines that report usage, per harness and place.
 const CLAUDE_MARKS: [&str; 2] = ["\"modelUsage\"", "\"rate_limit_event\""];
+const TRANSCRIPT_MARKS: [&str; 1] = ["\"usage\""];
 const CODEX_MARKS: [&str; 4] = [
     "session_meta",
     "turn_context",
@@ -50,9 +61,17 @@ pub(super) struct Source {
     pub project: String,
     pub agent: String,
     pub model: Option<String>,
-    /// The agent's home, where Codex keeps its rollout files; none for Claude Code, which
-    /// reports on its output.
-    pub rollouts: Option<PathBuf>,
+    pub records: Records,
+}
+
+/// Where a run reports its usage.
+pub(super) enum Records {
+    /// On its output, as headless Claude Code does.
+    Output,
+    /// In the rollout files under the agent's home, as Codex does.
+    Rollouts(PathBuf),
+    /// In the transcripts under the agent's home, as Claude Code on a terminal does.
+    Transcripts(PathBuf),
 }
 
 /// What has been read of a run and waits to be written.
@@ -62,6 +81,7 @@ struct Tail {
     lines: Lines,
     /// The size each rollout file had when it was last read.
     sizes: BTreeMap<PathBuf, u64>,
+    transcripts: Option<Transcripts>,
     /// The usage lines not yet written, by the name the store counts them under.
     pending: BTreeMap<String, Vec<u8>>,
 }
@@ -73,15 +93,48 @@ fn marked(line: &[u8], marks: &[&str]) -> bool {
 }
 
 impl Tail {
-    /// Reads what the run has said since the last look. Output: whether the run has ended.
-    fn collect(&mut self) -> bool {
-        match &self.source.rollouts {
-            Some(home) => {
+    /// Reads what the run has said since the last look, and everything left when `last`.
+    /// Output: whether the run has ended.
+    fn collect(&mut self, last: bool) -> bool {
+        match &self.source.records {
+            Records::Output => self.collect_output(),
+            Records::Rollouts(home) => {
                 let home = home.clone();
                 self.collect_rollouts(&home);
                 self.output().is_none_or(|(_, ended)| ended)
             }
-            None => self.collect_output(),
+            Records::Transcripts(_) => {
+                let ended = self.pass_output();
+                self.collect_transcripts(last || ended);
+                ended
+            }
+        }
+    }
+
+    /// Passes over the output of a run that reports elsewhere, so a quiet run costs no copy
+    /// of it. Output: whether the run has ended.
+    fn pass_output(&mut self) -> bool {
+        let Some((read, ended)) = self.output() else {
+            return true;
+        };
+        self.from = read.next;
+        ended
+    }
+
+    fn collect_transcripts(&mut self, all: bool) {
+        let Some(transcripts) = &mut self.transcripts else {
+            return;
+        };
+        for _ in 0..if all { LAST_LOOKS } else { 1 } {
+            let look = transcripts.look(LOOK_BYTES, |line| marked(line, &TRANSCRIPT_MARKS));
+            if !look.lines.is_empty() {
+                let pending = self.pending.entry(self.source.agent.clone()).or_default();
+                pending.extend(look.lines);
+            }
+            let held: usize = self.pending.values().map(Vec::len).sum();
+            if !look.more || held >= UNWRITTEN_BYTES_MAX {
+                return;
+            }
         }
     }
 
@@ -176,9 +229,12 @@ fn rollout(path: &Path) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+type Record = fn(&Connection, u64, &RunSource<'_>, &[u8]) -> Result<(), StorageError>;
+
 /// Writes the pending usage in one short transaction. Output: whether it was written.
 fn write(
     db: &mut Connection,
+    record: Record,
     source: (u64, &str, Option<&str>),
     pending: &BTreeMap<String, Vec<u8>>,
 ) -> bool {
@@ -198,7 +254,7 @@ fn write(
             run,
             model,
         };
-        if let Err(error) = record_output(&tx, now_ms, &run, output) {
+        if let Err(error) = record(&tx, now_ms, &run, output) {
             eprintln!("agents_{}", error.0);
             return false;
         }
@@ -224,7 +280,17 @@ impl Follower {
         let state_root = source.state_root.clone();
         let (account, project, model) =
             (source.account, source.project.clone(), source.model.clone());
+        let transcripts = match &source.records {
+            Records::Transcripts(home) => Some(Transcripts::new(home.clone())),
+            Records::Output | Records::Rollouts(_) => None,
+        };
+        let replaces = matches!(source.records, Records::Rollouts(_));
+        let record: Record = match source.records {
+            Records::Transcripts(_) => record_transcript,
+            Records::Output | Records::Rollouts(_) => record_output,
+        };
         let tail = Arc::new(Mutex::new(Tail {
+            transcripts,
             source,
             from: 0,
             lines: Lines::default(),
@@ -241,14 +307,14 @@ impl Follower {
                 let mut tries = 0;
                 loop {
                     let closing = stopped.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout);
-                    let (ended, fresh, rollouts) = {
+                    let unwritten: usize = outbox.values().map(Vec::len).sum();
+                    let (ended, fresh) = {
                         let mut tail = locked(&followed);
-                        let ended = tail.collect();
-                        let rollouts = tail.source.rollouts.is_some();
-                        (ended, std::mem::take(&mut tail.pending), rollouts)
+                        let ended = unwritten < UNWRITTEN_BYTES_MAX && tail.collect(closing);
+                        (ended, std::mem::take(&mut tail.pending))
                     };
                     for (run, lines) in fresh {
-                        if rollouts {
+                        if replaces {
                             outbox.insert(run, lines);
                         } else {
                             outbox.entry(run).or_default().extend(lines);
@@ -259,7 +325,10 @@ impl Follower {
                             db = store::open(&state_root).ok();
                         }
                         let source = (account, project.as_str(), model.as_deref());
-                        if db.as_mut().is_some_and(|db| write(db, source, &outbox)) {
+                        if db
+                            .as_mut()
+                            .is_some_and(|db| write(db, record, source, &outbox))
+                        {
                             outbox.clear();
                         }
                     }
@@ -278,7 +347,7 @@ impl Follower {
 
     /// Reads what the run has said, before its output and files are taken away.
     pub(super) fn collect(&self) {
-        locked(&self.tail).collect();
+        locked(&self.tail).collect(true);
     }
 
     /// Stops following and waits until what was read is written.

@@ -52,16 +52,21 @@ pub const TERMINALS_MAX: usize = 16;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Target {
-    /// A harness session in the worktree of an agent that is not running.
-    Agent { id: String },
+    /// A harness session in the worktree of an agent that is not running. The project is
+    /// kept with the listed terminal and not sent to the host.
+    Agent {
+        id: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
     /// The one session a project keeps, on the harness named when one is.
     Project {
         project: String,
         #[serde(default)]
         harness: Option<String>,
     },
-    /// The terminal of an agent that already runs on one.
-    Attach { id: String },
+    /// The terminal of an agent of a project that already runs on one.
+    Attach { id: String, project: String },
     /// A new agent of a harness in a project, as an interactive session.
     Session { project: String, harness: String },
     /// A login shell confined to a project.
@@ -95,12 +100,14 @@ impl Target {
                     Some(action),
                 )
             }
-            Self::Attach { id } => (
-                checked(id),
-                Some(json!({ "do": "attach", "id": id, "rows": rows, "cols": cols })),
+            Self::Attach { id, project } => (
+                checked(id) && checked(project),
+                Some(json!({
+                    "do": "attach", "id": id, "project": project, "rows": rows, "cols": cols,
+                })),
             ),
-            Self::Agent { id } => (
-                checked(id),
+            Self::Agent { id, project } => (
+                checked(id) && project.as_deref().is_none_or(checked),
                 Some(json!({ "do": "agent", "id": id, "rows": rows, "cols": cols })),
             ),
             Self::Session { project, harness } => (
@@ -120,6 +127,20 @@ impl Target {
             Ok(action)
         } else {
             Err("terminal_target_invalid")
+        }
+    }
+}
+
+impl Target {
+    /// The project a terminal opened for this target belongs to, when the target names one.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            Self::Project { project, .. }
+            | Self::Attach { project, .. }
+            | Self::Session { project, .. }
+            | Self::Shell { project } => Some(project),
+            Self::Agent { project, .. } => project.as_deref(),
+            Self::Open { .. } => None,
         }
     }
 }
@@ -145,6 +166,10 @@ pub struct Listed {
     pub terminal: String,
     pub title: String,
     pub view: Option<u64>,
+    /// The project it was opened for, when the opening named one.
+    pub project: Option<String>,
+    /// Whether it is a shell, which the Terminals tab shows again.
+    pub shell: bool,
 }
 
 /// The terminals the shell opened, in the order of their host ids. The host lists none, so
@@ -166,13 +191,15 @@ impl Terminals {
 
     /// Keeps a terminal the host opened. One already kept keeps the view that shows it,
     /// which [`Self::shown`] then hands back to be closed.
-    pub fn keep(&self, terminal: &str, title: String) {
+    pub fn keep(&self, terminal: &str, title: String, target: &Target) {
         let mut held = self.held();
         let view = held.get(terminal).and_then(|listed| listed.view);
         let listed = Listed {
             terminal: terminal.to_owned(),
             title,
             view,
+            project: target.project().map(str::to_owned),
+            shell: matches!(target, Target::Shell { .. }),
         };
         held.insert(terminal.to_owned(), listed);
     }

@@ -24,13 +24,13 @@ capability github.status() -> Status
   words: "See your GitHub sign-in"
 capability github.sign_in() -> unit
   tier: t2
-  needs: github.write
+  needs: github.account
   access: write
   words: "Start signing in to GitHub with a code"
   emits: GithubChanged { changed: bool }
 capability github.cancel_sign_in() -> unit
   tier: t2
-  needs: github.write
+  needs: github.account
   access: write
   words: "Stop the GitHub sign-in in progress"
   emits: GithubChanged { changed: bool }
@@ -42,13 +42,13 @@ capability github.use_cli() -> unit
   emits: GithubChanged { changed: bool }
 capability github.save_token() -> unit
   tier: t2
-  needs: github.write
+  needs: github.account
   access: write
   words: "Sign in with a GitHub token you paste"
   emits: GithubChanged { changed: bool }
 capability github.sign_out() -> unit
   tier: t2
-  needs: github.write
+  needs: github.account
   access: write
   words: "Sign out of GitHub in this app"
   emits: GithubChanged { changed: bool }

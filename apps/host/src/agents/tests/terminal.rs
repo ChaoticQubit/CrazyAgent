@@ -5,6 +5,7 @@ use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
 use sdk::Refusal;
 use sdk::generated::agents::Provide;
 
+use super::usage::{account, counted, counts};
 use super::{Case, PLUGIN};
 use crate::agents::Projects;
 use crate::agents::terminal::{Action, Answer, interactive, serve};
@@ -406,4 +407,65 @@ fn an_open_shell_is_running_work_a_stop_needs_the_owners_word_for() {
         "terminal_unknown",
     );
     refused(case.caps.terminal(shell()), "agents_host_stopping");
+}
+
+/// A fake Claude Code on a terminal that keeps transcripts: a message twice, a sub-agent's
+/// message and a line written in two parts. A later launch in the same worktree writes the
+/// first message again in another file, and one more.
+const TRANSCRIBING: &str = r#"#!/bin/sh
+dir="$CLAUDE_CONFIG_DIR/projects/-work"
+mkdir -p "$dir/s1/subagents"
+line() {
+  printf '{"type":"assistant","sessionId":"s1","message":{"id":"%s","model":"claude-opus-5","usage":{"input_tokens":%s,"output_tokens":10}}}\n' "$1" "$2"
+}
+if [ -e ran ]; then
+  { line m1 100; line m4 7; } > "$dir/s2.jsonl"
+  echo "ready"
+else
+  : > ran
+  { line m1 100; line m1 100; } > "$dir/s1.jsonl"
+  line m2 20 > "$dir/s1/subagents/agent-a.jsonl"
+  line m3 5 > part
+  head -c 40 part >> "$dir/s1.jsonl"
+  echo "ready"
+  read -r go
+  tail -c +41 part >> "$dir/s1.jsonl"
+fi
+while read -r line; do :; done
+"#;
+
+#[test]
+fn a_claude_terminal_counts_its_transcripts_once_also_when_opened_again() {
+    let mut case = Case::new();
+    case.fake("claude", TRANSCRIBING);
+    account(&case);
+    let id = opened(
+        &case,
+        Action::Session {
+            project: "p1".into(),
+            harness: "claude-code".into(),
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(&case, &id, "ready");
+    counts(&case, [120, 20]);
+    typed(&case, &id, "go\r");
+    counts(&case, [125, 30]);
+    let next = case.restarted();
+    drop(std::mem::replace(&mut case.caps, next));
+    assert_eq!(counted(&case)[..2], [125, 30], "stopping counted again");
+    let id = opened(
+        &case,
+        Action::Agent {
+            id,
+            rows: 24,
+            cols: 80,
+        },
+    );
+    shown(&case, &id, "ready");
+    let cost = counts(&case, [132, 40]);
+    assert!(cost > 0);
+    case.caps.stop(PLUGIN, id).expect("stopped");
+    assert_eq!(counts(&case, [132, 40]), cost);
 }
