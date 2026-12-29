@@ -2,6 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernel_sandbox::access::AccessHooks;
 use kernel_sandbox::error::{SandboxError, invalid};
@@ -11,8 +12,10 @@ use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
 use kernel_sandbox::shared_folders::SharedScope;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use kernel_sandbox::{extra_paths, hidden_paths, paths};
+use kernel_storage::StorageError;
 use kernel_storage::fs_home::add;
-use kernel_storage::fs_home::{home, watch};
+use kernel_storage::fs_home::home::MoveMode;
+use kernel_storage::fs_home::{home, landing, watch};
 use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::{project_policy, storage};
@@ -509,6 +512,35 @@ pub(crate) fn project_folder(
     }
 }
 
+/// How long a project's page says that its move is done.
+const MOVED_MS: u64 = 60 * 60 * 1000;
+
+/// How a move of a project into the projects folder stands, for its page. Inputs: the host's
+/// state and the project. Output: `projects_move_copying` while a copy runs,
+/// `projects_move_unfinished` for a folder that landed with steps left,
+/// `projects_move_finished` for an hour after a move that went on by itself, the code of why
+/// the last such move did not happen, or none.
+fn move_state(state: &Connection, project: &str) -> Result<Option<String>, StorageError> {
+    if let Some(pending) = home::project_pending(state)?.filter(|held| held.project == project) {
+        let code = match (landing::landed(state, &pending)?, pending.mode) {
+            (true, _) => "projects_move_unfinished",
+            (false, MoveMode::Copy) => "projects_move_copying",
+            (false, MoveMode::Move) => return Ok(None),
+        };
+        return Ok(Some(code.to_owned()));
+    }
+    let Some(end) = landing::end(state)?.filter(|end| end.project == project) else {
+        return Ok(None);
+    };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
+    let lately = now_ms.abs_diff(end.at_ms) <= MOVED_MS;
+    Ok(end
+        .code
+        .or_else(|| lately.then(|| "projects_move_finished".to_owned())))
+}
+
 /// Checks the folders to keep a project's agents out of: each an existing folder inside the
 /// project once every link is followed, holding no tracked file. Inputs: the typed paths and
 /// the project folder. Output: the canonical paths, or the refusal.
@@ -630,6 +662,11 @@ impl project_policy::Provide for PolicyCaps<'_> {
             .ok_or_else(|| rejected("fs_home_unset"))?;
         let home = paths::canonical(&home).map_err(|_| rejected("fs_home_unset"))?;
         Ok(!folder.starts_with(home))
+    }
+
+    fn move_state(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {
+        project_name(self.storage, &project)?;
+        move_state(self.state, &project).map_err(|_| failed("fs_home_unreadable"))
     }
 
     fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {

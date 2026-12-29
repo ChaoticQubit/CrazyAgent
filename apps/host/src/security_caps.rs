@@ -507,6 +507,10 @@ impl project_policy::Provide for Absent {
         Err(absent())
     }
 
+    fn move_state(&self, _: &'static str, _: String) -> Result<Option<String>, Refusal> {
+        Err(absent())
+    }
+
     fn shell(&self, _: &'static str, _: String) -> Result<Option<String>, Refusal> {
         Err(absent())
     }

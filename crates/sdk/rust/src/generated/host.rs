@@ -1430,6 +1430,12 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<bool, Refusal>;
 
+    /// Calls project_policy.move_state (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_move_state(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
+
     /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(
         &self,
