@@ -60,9 +60,11 @@ function checked(server: Server, switched: boolean): readonly Tree[] {
   if (check === null) return [];
   if (check.running) return [text("Checking: starting the server.", "muted")];
   if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
-  if (switched) return [];
-  if (check.tools.length === 0) return [text("It started and has no tools.", "muted")];
-  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted")];
+  const more = check.cut
+    ? [el({ kind: "notice", text: `It has more tools than the first ${check.tools.length}, which are the ones listed here. The others can't be switched off.`, tone: "accent" })] : [];
+  if (switched) return more;
+  if (check.tools.length === 0 && !check.cut) return [text("It started and has no tools.", "muted")];
+  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted"), ...more];
 }
 
 /** One server's card: what it runs or where it is, whether agents get it, and what the owner

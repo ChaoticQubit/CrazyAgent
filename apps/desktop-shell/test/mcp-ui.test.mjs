@@ -305,3 +305,13 @@ test("switches that can't be read say so and offer the defaults back", async () 
   assert.ok(actions(reply.page).includes("restore:docs"));
   assert.ok(!kinds(reply).some((part) => part.kind === "switch" && part.id.startsWith("tool.")));
 });
+
+test("a cut tool list says the others can't be switched off, with or without switches", async () => {
+  const check = { running: false, problem: null, tools: ["search"], cut: true };
+  const rows = [{ server: "docs", name: "search", on: true, here: null }];
+  for (const tools of [[], rows]) {
+    const plugin = await served([command({ state: "approved", check })], { "mcp.tools": () => ok(tools) });
+    const words = texts((await plugin.render(settings)).page);
+    assert.ok(words.includes("It has more tools than the first 1, which are the ones listed here. The others can't be switched off."));
+  }
+});
