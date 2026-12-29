@@ -27,7 +27,9 @@ export function copyPressed(plugin, id, button, doc, note) {
   written.then(() => {
     note.textContent = "";
     button.textContent = "Copied";
-    doc.defaultView.setTimeout?.(() => { button.textContent = "Copy"; }, SAID_MS);
+    doc.defaultView.setTimeout?.(() => {
+      if (button.textContent === "Copied") button.textContent = "Copy";
+    }, SAID_MS);
   }, failed);
   return true;
 }
