@@ -22,7 +22,7 @@ const TOKEN_CHARS: usize = 64;
 /// How long a start is waited for, over the host's own limit on one start.
 const START_WAIT: Duration = Duration::from_secs(120);
 /// The pause before asking again whether a start has ended.
-const START_PAUSE: Duration = Duration::from_secs(1);
+const START_PAUSE: Duration = Duration::from_millis(500);
 
 /// What the editor view is opened on.
 pub(super) struct Workbench {
@@ -77,19 +77,21 @@ fn inside(named: Option<&str>, root: &Path) -> Option<PathBuf> {
     (found.is_file() && found.starts_with(root)).then_some(found)
 }
 
-/// Starts a project's editor and waits for it. The host answers no request that runs longer
-/// than its limit on one, while a start may take longer: a lost answer to `open` is followed
-/// by `touch`, which waits for the start to end, and then by one more `open` of the running
-/// editor. Inputs: how to ask the host, the project, how long to wait and the pause between
-/// tries. Output: the reply to `open`.
+/// Opens a project's editor, however long its start takes: `open` answers at once, so a
+/// start under way is asked after with `progress` until it has ended, and the editor then
+/// opened. A host that no longer knows of the start is asked to open once more. Inputs: how
+/// to ask the host, the project, whether the owner still waits, how long to wait and the
+/// pause between questions. Output: the reply to `open` that names the running editor.
 ///
 /// # Errors
 ///
-/// The host's refusal code, `editor_server_start_failed` for a start that left no editor, or
-/// `editor_host_unanswered`.
+/// The host's refusal code, `editor_open_left` once the owner no longer waits,
+/// `editor_server_start_failed` for starts that leave no editor and no code,
+/// `editor_server_start_timeout` or `editor_host_unanswered` past `within`.
 pub(super) async fn started<F, Fut>(
     ask: F,
     project: &str,
+    wanted: impl Fn() -> bool,
     within: Duration,
     pause: Duration,
 ) -> Result<Value, String>
@@ -98,32 +100,51 @@ where
     Fut: Future<Output = Result<Value, Lost>>,
 {
     let deadline = Instant::now() + within;
-    let open = || ask(Phase::Act, json!({ "do": "open", "project": project }));
-    let mut reply = open().await;
+    let mut reopened = false;
+    let mut late = "editor_host_unanswered";
     loop {
-        match reply {
-            Ok(found) => return refusal(&found).map(|()| found),
+        match ask(Phase::Act, json!({ "do": "open", "project": project })).await {
+            Ok(found) => {
+                refusal(&found)?;
+                if found["starting"] != true {
+                    return Ok(found);
+                }
+                late = "editor_server_start_timeout";
+            }
             Err(Lost::NoFrame(_) | Lost::NotSent("host_unanswered")) => {}
             Err(lost) => return Err(lost.code().to_owned()),
         }
-        loop {
+        let running = loop {
+            if !wanted() {
+                return Err("editor_open_left".to_owned());
+            }
             if Instant::now() >= deadline {
-                return Err("editor_host_unanswered".to_owned());
+                return Err(late.to_owned());
             }
             tokio::time::sleep(pause).await;
-            match ask(Phase::Render, json!({ "do": "touch", "project": project })).await {
+            match ask(
+                Phase::Render,
+                json!({ "do": "progress", "project": project }),
+            )
+            .await
+            {
                 Ok(found) => {
                     refusal(&found)?;
-                    if found["running"] != true {
-                        return Err("editor_server_start_failed".to_owned());
+                    if found["starting"] != true {
+                        break found["running"] == true;
                     }
-                    break;
+                    late = "editor_server_start_timeout";
                 }
-                Err(Lost::NoFrame(_) | Lost::NotSent("host_unanswered")) => {}
-                Err(lost) => return Err(lost.code().to_owned()),
+                Err(Lost::Refused(code)) => return Err(code),
+                Err(_) => late = "editor_host_unanswered",
             }
+        };
+        if !running {
+            if reopened {
+                return Err("editor_server_start_failed".to_owned());
+            }
+            reopened = true;
         }
-        reply = open().await;
     }
 }
 
@@ -233,7 +254,8 @@ impl Editor {
             self.drop_view(app, project);
         }
         let ask = |phase, action| self.ask(phase, action);
-        let reply: Value = started(ask, project, START_WAIT, START_PAUSE).await?;
+        let wanted = || locked(&self.views).wanted.as_deref() == Some(project);
+        let reply: Value = started(ask, project, wanted, START_WAIT, START_PAUSE).await?;
         let root =
             host_data_root_from(|name| std::env::var_os(name)).ok_or("editor_state_unavailable")?;
         let found = workbench(&reply, &root)?;

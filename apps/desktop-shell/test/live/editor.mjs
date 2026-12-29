@@ -101,6 +101,7 @@ try {
   assert.ok(await sees("Starting the editor."), await text());
   await appears("the editor after a slow start", START_MS);
   console.log(`slow start: editor shown after ${Math.round((Date.now() - began) / 1000)} s`);
+  assert.equal(read("starts"), "slow\n", "leaving and returning made no second server");
 
   const matches = async () => {
     const [own, main] = [await shownEditor(), await web(false)];
@@ -154,8 +155,13 @@ try {
       return true;
     }
   });
+  const failing = Date.now();
   await go(tab);
   await waitUntil("the failure", () => sees("The editor stopped while it was starting."), Boolean, START_MS);
+  const waited = Math.round((Date.now() - failing) / 1000);
+  console.log(`late failure: its sentence shown after ${waited} s`);
+  assert.ok(waited >= 14, "the failure came after the limit of one request");
+  assert.equal(await link(), "connected", "a start that fails late leaves the app's link up");
   assert.equal(await shownEditor(), null, "no stale editor is shown");
   assert.ok((await titles()).includes("Close Window"));
   assert.doesNotMatch(await text(), /editor_/u);

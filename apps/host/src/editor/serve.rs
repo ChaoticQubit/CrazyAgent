@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::build::{self, Builds, Pin, State};
-use super::server::{Launch, Policy, Servers, Timing, said};
+use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
 use crate::agents::AgentCaps;
 use crate::layout::HOST_HOOKS;
@@ -28,6 +28,7 @@ enum Action {
     State { project: String },
     Fetch {},
     Open { project: String },
+    Progress { project: String },
     Touch { project: String },
     Stop { project: String },
 }
@@ -91,7 +92,7 @@ impl EditorHost {
             }
             Action::Open { project } => {
                 let pin = self.pin.clone()?;
-                let (policy, root) = self.saved(&project)?;
+                let (policy, root) = saved(&self.state, &project)?;
                 let build = self.builds.root(&pin).ok_or("editor_build_missing")?;
                 let launch = Launch {
                     agents: agents
@@ -101,15 +102,24 @@ impl EditorHost {
                     build,
                     policy,
                 };
-                let saved = || self.saved(&launch.project).ok();
-                let info = self.servers.open(&launch, &saved)?;
-                Ok(json!({
-                    "address": info.address,
-                    "webview_port": info.port,
-                    "token_file": info.token_file,
-                    "workspace": info.workspace,
-                }))
+                let (state, project) = (self.state.clone(), launch.project.clone());
+                let records = move || saved(&state, &project).ok();
+                Ok(match self.servers.begin(launch, records)? {
+                    Answer::Listening(info) => json!({
+                        "address": info.address,
+                        "webview_port": info.port,
+                        "token_file": info.token_file,
+                        "workspace": info.workspace,
+                    }),
+                    Answer::Starting => json!({ "starting": true }),
+                })
             }
+            Action::Progress { project } => match self.servers.progress(&project) {
+                Progress::Starting => Ok(json!({ "starting": true })),
+                Progress::Running => Ok(json!({ "running": true })),
+                Progress::Idle => Ok(json!({ "running": false })),
+                Progress::Refused(code) => Err(code.to_owned()),
+            },
             Action::Touch { project } => {
                 let running = self.held(&project, true)?;
                 Ok(json!({ "running": running }))
@@ -129,33 +139,11 @@ impl EditorHost {
     }
 
     fn held(&self, project: &str, used: bool) -> Result<bool, &'static str> {
-        let saved = self.saved(project).ok();
+        let saved = saved(&self.state, project).ok();
         let saved = saved
             .as_ref()
             .map(|(policy, root)| (*policy, root.as_path()));
         self.servers.touch(project, saved, used)
-    }
-
-    /// A project's folder and editor policy as the host's records say them now.
-    fn saved(&self, project: &str) -> Result<(Policy, PathBuf), String> {
-        let code = |refusal: Refusal| match refusal {
-            Refusal::Failed { code } | Refusal::Rejected { code } => code,
-            _ => "editor_project_unreadable".to_owned(),
-        };
-        let mut db = store::reader(&self.state).map_err(|_| "editor_project_unreadable")?;
-        let tx = db.transaction().map_err(|_| "editor_project_unreadable")?;
-        let log = HostLog::reading(&tx);
-        let storage = StorageCaps::new(&log, 0);
-        let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
-        let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
-        let saved = paths.policy();
-        let policy = Policy {
-            access: saved.access,
-            network: saved.network,
-            hooks: saved.ide_git_hooks,
-            agent_files: saved.ide_agent_files,
-        };
-        Ok((policy, root))
     }
 
     /// Stops every running editor whose saved policy or folder changed, or whose project is
@@ -198,6 +186,28 @@ impl Drop for EditorHost {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+/// A project's folder and editor policy as the host's records say them now.
+fn saved(state: &Path, project: &str) -> Result<(Policy, PathBuf), String> {
+    let code = |refusal: Refusal| match refusal {
+        Refusal::Failed { code } | Refusal::Rejected { code } => code,
+        _ => "editor_project_unreadable".to_owned(),
+    };
+    let mut db = store::reader(state).map_err(|_| "editor_project_unreadable")?;
+    let tx = db.transaction().map_err(|_| "editor_project_unreadable")?;
+    let log = HostLog::reading(&tx);
+    let storage = StorageCaps::new(&log, 0);
+    let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
+    let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
+    let saved = paths.policy();
+    let policy = Policy {
+        access: saved.access,
+        network: saved.network,
+        hooks: saved.ide_git_hooks,
+        agent_files: saved.ide_agent_files,
+    };
+    Ok((policy, root))
 }
 
 /// The build this app ships for this computer, or why there is none. Input: whether an editor

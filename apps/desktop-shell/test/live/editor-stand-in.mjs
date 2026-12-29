@@ -4,8 +4,9 @@ import { join } from "node:path";
 const LAUNCHER = `#!/bin/sh
 here="$(dirname "$0")/.."
 read -r mode < "$here/mode"
-[ "$mode" = fail ] && exit 3
-[ "$mode" = slow ] && /bin/sleep 24
+echo "$mode" >> starts
+[ "$mode" = slow ] && /bin/sleep 25
+[ "$mode" = fail ] && { /bin/sleep 15; exit 3; }
 exec /usr/bin/perl "$here/stand-in.pl" "$@"
 `;
 
@@ -64,8 +65,9 @@ const FILES = Object.freeze([["bin/codium-server", LAUNCHER], ["node", ""], ["ou
 
 /** Puts a stand-in editor where the host keeps its pinned build, so the host finds it
  * installed and downloads nothing: a launcher that starts a small page server as the `mode`
- * file says, `fast`, `slow` or `fail`. Inputs: the throwaway home and the repository. Output:
- * `build`, its folder, and `mode`, which sets how the next start goes. */
+ * file says, `fast`, `slow` (25 s) or `fail` (after 15 s). Inputs: the throwaway home and the
+ * repository. Output: `build`, its folder, and `mode`, which sets how the next start goes.
+ * Each start adds its mode to `starts` in the server's data folder. */
 export function installStandIn(home, repository) {
   const read = (path) => readFileSync(join(repository, path), "utf8");
   const { version } = JSON.parse(read("apps/host/src/editor/builds.json"));

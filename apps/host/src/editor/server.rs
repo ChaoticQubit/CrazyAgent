@@ -157,6 +157,28 @@ struct Running {
     grace: Duration,
 }
 
+/// What an open answers with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// The editor runs and is reached there.
+    Listening(Info),
+    /// A start, or the end of the editor before it, is under way.
+    Starting,
+}
+
+/// How a project's last start stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// A start, a check or a stop is under way.
+    Starting,
+    /// An editor runs.
+    Running,
+    /// Nothing runs and no start was refused.
+    Idle,
+    /// The last start ended with this code.
+    Refused(&'static str),
+}
+
 /// Where one project's editor stands.
 #[derive(Default)]
 enum Stage {
@@ -188,6 +210,8 @@ enum Asked {
 struct Slot {
     stage: Mutex<Stage>,
     moved: Condvar,
+    /// The code the last start was refused with, until another takes the editor.
+    refused: Mutex<Option<&'static str>>,
 }
 
 impl Slot {
@@ -252,25 +276,32 @@ pub struct Servers {
     bridge: Option<Arc<dyn bridge::Agents>>,
 }
 
-/// One open's hold on its project's editor, which leaves the slot idle and the seat free
-/// unless the open ends with a running editor.
-struct Opening<'a> {
-    servers: &'a Servers,
-    project: &'a str,
-    slot: &'a Slot,
+/// One open's hold on its project's editor. Dropping it ends the editor it still holds and
+/// leaves the slot idle and the seat free, unless the open finished with a running one.
+struct Opening {
+    servers: Arc<Servers>,
+    project: String,
+    slot: Arc<Slot>,
+    /// The editor that ran when the open took over.
+    held: Option<Box<Running>>,
     finished: Cell<bool>,
 }
 
-impl Drop for Opening<'_> {
+impl Drop for Opening {
     fn drop(&mut self) {
+        if let Some(running) = self.held.take()
+            && let Err(code) = self.servers.ended(&self.project, running.stop())
+        {
+            eprintln!("{code}");
+        }
         if !self.finished.get() {
             let mut stage = locked(&self.slot.stage);
-            self.servers.vacate(self.project, self.slot, &mut stage);
+            self.servers.vacate(&self.project, &self.slot, &mut stage);
         }
     }
 }
 
-impl Opening<'_> {
+impl Opening {
     /// What was asked since the last call; a stop stays asked.
     fn asked(&self) -> Asked {
         match &mut *locked(&self.slot.stage) {
@@ -312,6 +343,67 @@ impl Opening<'_> {
         *stage = Stage::Running(running);
         self.slot.moved.notify_all();
         Ok(info)
+    }
+
+    /// Carries the open to its end and keeps the code it was refused with. Inputs: the
+    /// launch, the project's editor folder and the records.
+    fn run(
+        mut self,
+        launch: Launch,
+        folder: &Path,
+        saved: Saved<'_>,
+    ) -> Result<Info, &'static str> {
+        let outcome = self.attempts(launch, folder, saved);
+        if let Err(code) = outcome {
+            *locked(&self.slot.refused) = Some(code);
+        }
+        outcome
+    }
+
+    /// Keeps or starts an editor that honours the policy and folder saved by the end.
+    fn attempts(
+        &mut self,
+        mut launch: Launch,
+        folder: &Path,
+        saved: Saved<'_>,
+    ) -> Result<Info, &'static str> {
+        for _ in 0..CHANGES_MAX {
+            let now = match self.asked() {
+                Asked::Stop => Err(self.servers.stop_code()),
+                Asked::Nothing | Asked::Reread => saved().ok_or("editor_project_unreadable"),
+            };
+            if let Ok((policy, root)) = &now {
+                (launch.policy, launch.root) = (*policy, root.clone());
+            }
+            let kept = self.held.take_if(|running| {
+                now.is_ok()
+                    && running.honours(launch.policy, &launch.root)
+                    && workspace::write(folder, &launch.root, &launch.agents).is_ok()
+            });
+            if let Some(running) = self.held.take() {
+                self.servers.ended(&launch.project, running.stop())?;
+            }
+            now?;
+            let running = match kept {
+                Some(running) => Ok(running),
+                None => self
+                    .servers
+                    .start(&launch, folder, &|| self.against(&launch, saved)),
+            };
+            match running.map(|running| self.finish(running)) {
+                Ok(Ok(info)) => {
+                    self.servers.watch();
+                    return Ok(info);
+                }
+                Ok(Err(running)) => self.held = Some(running),
+                Err(CHANGED) => {}
+                Err(code) => return Err(code),
+            }
+        }
+        if let Some(running) = self.held.take() {
+            self.servers.ended(&launch.project, running.stop())?;
+        }
+        Err(CHANGED)
     }
 }
 
@@ -369,32 +461,32 @@ impl Servers {
             .collect()
     }
 
-    /// Takes a project's editor for one open, once no other open or stop has it, and a seat
-    /// for it. Output: the hold, with the editor that runs.
-    fn take<'a>(
-        &'a self,
-        project: &'a str,
-        slot: &'a Slot,
-    ) -> Result<(Opening<'a>, Option<Box<Running>>), &'static str> {
-        let mut stage = slot.settled(false);
+    /// Takes a project's editor for one open, which no other open or stop may have, and a
+    /// seat for it. Inputs: the project, its slot and its held stage.
+    fn take(
+        self: &Arc<Self>,
+        project: &str,
+        slot: &Arc<Slot>,
+        mut stage: MutexGuard<'_, Stage>,
+    ) -> Result<Opening, &'static str> {
         let mut seats = locked(&self.seats);
         if !seats.contains(project) && seats.len() >= SERVERS_MAX {
             return Err("editor_servers_full");
         }
         seats.insert(project.to_owned());
         drop(seats);
-        let running = match std::mem::replace(&mut *stage, Stage::Opening(Asked::Nothing)) {
+        let held = match std::mem::replace(&mut *stage, Stage::Opening(Asked::Nothing)) {
             Stage::Running(running) => Some(running),
             _ => None,
         };
-        drop(stage);
-        let opening = Opening {
-            servers: self,
-            project,
-            slot,
+        *locked(&slot.refused) = None;
+        Ok(Opening {
+            servers: Arc::clone(self),
+            project: project.to_owned(),
+            slot: Arc::clone(slot),
+            held,
             finished: Cell::new(false),
-        };
-        Ok((opening, running))
+        })
     }
 
     /// Leaves a slot idle and its seat free. Inputs: the project, its slot and its held
@@ -403,6 +495,17 @@ impl Servers {
         *stage = Stage::Idle;
         locked(&self.seats).remove(project);
         slot.moved.notify_all();
+    }
+
+    /// The project's editor folder and slot, where editors can run at all.
+    fn place(&self, project: &str) -> Result<(PathBuf, Arc<Slot>), &'static str> {
+        let folder = self.folder(project)?;
+        if !editor::qualified() {
+            return Err("editor_platform_unqualified");
+        }
+        let mut slots = locked(&self.slots);
+        let slot = Arc::clone(slots.entry(project.to_owned()).or_default());
+        Ok((folder, slot))
     }
 
     /// Opens a project's editor: the running one while it honours the saved policy and
@@ -415,51 +518,62 @@ impl Servers {
     ///
     /// A fixed `editor_*` code, on which nothing is left running.
     pub fn open(self: &Arc<Self>, launch: &Launch, saved: Saved<'_>) -> Result<Info, &'static str> {
-        let folder = self.folder(&launch.project)?;
-        if !editor::qualified() {
-            return Err("editor_platform_unqualified");
+        let (folder, slot) = self.place(&launch.project)?;
+        let opening = self.take(&launch.project, &slot, slot.settled(false))?;
+        opening.run(launch.clone(), &folder, saved)
+    }
+
+    /// [`Self::open`] without the wait: the running editor when it honours the launch, else a
+    /// start on a thread of its own. A second call during a start joins it. Inputs: the
+    /// launch and the records, which the start reads again.
+    ///
+    /// # Errors
+    ///
+    /// A fixed `editor_*` code for what refuses before any start.
+    pub fn begin(
+        self: &Arc<Self>,
+        launch: Launch,
+        saved: impl Fn() -> Option<(Policy, PathBuf)> + Send + 'static,
+    ) -> Result<Answer, &'static str> {
+        let (folder, slot) = self.place(&launch.project)?;
+        if self.is_closed() {
+            return Err(CLOSED);
         }
-        let slot = {
-            let mut slots = locked(&self.slots);
-            Arc::clone(slots.entry(launch.project.clone()).or_default())
-        };
-        let (opening, mut held) = self.take(&launch.project, &slot)?;
-        let mut launch = launch.clone();
-        for _ in 0..CHANGES_MAX {
-            let now = match opening.asked() {
-                Asked::Stop => Err(self.stop_code()),
-                Asked::Nothing | Asked::Reread => saved().ok_or("editor_project_unreadable"),
-            };
-            if let Ok((policy, root)) = &now {
-                (launch.policy, launch.root) = (*policy, root.clone());
-            }
-            let kept = held.take_if(|running| {
-                now.is_ok()
-                    && running.honours(launch.policy, &launch.root)
+        let mut stage = locked(&slot.stage);
+        match &mut *stage {
+            Stage::Opening(_) | Stage::Ending => return Ok(Answer::Starting),
+            Stage::Running(running) => {
+                if running.honours(launch.policy, &launch.root)
                     && workspace::write(&folder, &launch.root, &launch.agents).is_ok()
-            });
-            if let Some(running) = held.take() {
-                self.ended(&launch.project, running.stop())?;
-            }
-            now?;
-            let running = match kept {
-                Some(running) => Ok(running),
-                None => self.start(&launch, &folder, &|| opening.against(&launch, saved)),
-            };
-            match running.map(|running| opening.finish(running)) {
-                Ok(Ok(info)) => {
-                    self.watch();
-                    return Ok(info);
+                {
+                    running.touched = Instant::now();
+                    return Ok(Answer::Listening(running.info.clone()));
                 }
-                Ok(Err(running)) => held = Some(running),
-                Err(CHANGED) => {}
-                Err(code) => return Err(code),
             }
+            Stage::Idle => {}
         }
-        if let Some(running) = held {
-            self.ended(&launch.project, running.stop())?;
+        let opening = self.take(&launch.project, &slot, stage)?;
+        std::thread::Builder::new()
+            .name("editor-open".to_owned())
+            .spawn(move || {
+                if let Err(code) = opening.run(launch, &folder, &saved) {
+                    eprintln!("{code}");
+                }
+            })
+            .map_err(|_| START)?;
+        Ok(Answer::Starting)
+    }
+
+    /// How the project's last start stands. It never waits for one and starts none.
+    pub fn progress(&self, project: &str) -> Progress {
+        let Some(slot) = self.known(project) else {
+            return Progress::Idle;
+        };
+        match &*locked(&slot.stage) {
+            Stage::Opening(_) | Stage::Ending => Progress::Starting,
+            Stage::Running(_) => Progress::Running,
+            Stage::Idle => locked(&slot.refused).map_or(Progress::Idle, Progress::Refused),
         }
-        Err(CHANGED)
     }
 
     /// Why an open that was told to end ends.

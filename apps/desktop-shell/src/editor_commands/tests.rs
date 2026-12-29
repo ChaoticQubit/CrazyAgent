@@ -154,13 +154,18 @@ impl Host {
     }
 
     fn open(&self, within: Duration) -> Result<Value, String> {
+        self.open_while(within, || true)
+    }
+
+    fn open_while(&self, within: Duration, wanted: impl Fn() -> bool) -> Result<Value, String> {
         let ask = |_: Phase, action: Value| {
             let asked = action["do"].as_str().unwrap().to_owned();
             self.asked.lock().unwrap().push(asked);
             let answer = self.answers.lock().unwrap().pop_front();
             async move { answer.unwrap_or(Err(Lost::NoFrame("exchange_timed_out"))) }
         };
-        tauri::async_runtime::block_on(started(ask, "p1", within, Duration::from_millis(1)))
+        let pause = Duration::from_millis(1);
+        tauri::async_runtime::block_on(started(ask, "p1", wanted, within, pause))
     }
 
     fn asked(&self) -> Vec<String> {
@@ -172,44 +177,97 @@ fn lost() -> Result<Value, Lost> {
     Err(Lost::NoFrame("exchange_timed_out"))
 }
 
+fn starting() -> Result<Value, Lost> {
+    Ok(json!({ "starting": true }))
+}
+
+const LONG: Duration = Duration::from_secs(5);
+
 #[test]
-fn a_start_that_outlasts_one_exchange_is_waited_for() {
+fn a_start_is_followed_until_it_listens_and_then_opened() {
+    let opened = json!({ "address": "a" });
+    let host = Host::new(vec![
+        starting(),
+        starting(),
+        Ok(json!({ "running": true })),
+        Ok(opened.clone()),
+    ]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(host.asked(), ["open", "progress", "progress", "open"]);
+}
+
+#[test]
+fn a_start_refused_however_late_keeps_the_hosts_code() {
+    let host = Host::new(vec![
+        starting(),
+        starting(),
+        Ok(json!({ "refused": "editor_server_exited" })),
+    ]);
+    assert_eq!(host.open(LONG), Err("editor_server_exited".to_owned()));
+    assert_eq!(host.asked(), ["open", "progress", "progress"]);
+}
+
+#[test]
+fn answers_lost_during_a_start_are_asked_for_again() {
     let opened = json!({ "address": "a" });
     let host = Host::new(vec![
         lost(),
-        lost(),
+        Err(Lost::NotSent("host_connect_failed")),
         Err(Lost::NotSent("host_unanswered")),
         Ok(json!({ "running": true })),
         Ok(opened.clone()),
     ]);
-    assert_eq!(host.open(Duration::from_secs(5)), Ok(opened));
-    assert_eq!(host.asked(), ["open", "touch", "touch", "touch", "open"]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(
+        host.asked(),
+        ["open", "progress", "progress", "progress", "open"]
+    );
 }
 
 #[test]
-fn a_start_that_ended_with_no_editor_is_a_failure_and_is_not_started_again() {
-    let host = Host::new(vec![lost(), Ok(json!({ "running": false }))]);
+fn a_restarted_host_that_knows_of_no_start_is_asked_to_open_once_more() {
+    let opened = json!({ "address": "a" });
+    let gone = || Ok(json!({ "running": false }));
+    let host = Host::new(vec![starting(), gone(), Ok(opened.clone())]);
+    assert_eq!(host.open(LONG), Ok(opened));
+    assert_eq!(host.asked(), ["open", "progress", "open"]);
+    let host = Host::new(vec![starting(), gone(), starting(), gone()]);
     assert_eq!(
-        host.open(Duration::from_secs(5)),
+        host.open(LONG),
         Err("editor_server_start_failed".to_owned())
     );
-    assert_eq!(host.asked(), ["open", "touch"]);
+    assert_eq!(host.asked(), ["open", "progress", "open", "progress"]);
 }
 
 #[test]
-fn a_host_that_never_answers_ends_the_wait() {
-    let host = Host::new(Vec::new());
+fn a_start_nobody_waits_for_is_followed_no_further() {
+    let host = Host::new(vec![starting()]);
     assert_eq!(
-        host.open(Duration::from_millis(20)),
+        host.open_while(LONG, || false),
+        Err("editor_open_left".to_owned())
+    );
+    assert_eq!(host.asked(), ["open"]);
+}
+
+#[test]
+fn a_host_that_never_answers_or_never_finishes_ends_the_wait() {
+    let within = Duration::from_millis(20);
+    assert_eq!(
+        Host::new(Vec::new()).open(within),
         Err("editor_host_unanswered".to_owned())
     );
+    let endless = Host::new((0..10_000).map(|_| starting()).collect());
+    assert_eq!(
+        endless.open(within),
+        Err("editor_server_start_timeout".to_owned())
+    );
 }
 
 #[test]
-fn a_refused_start_keeps_the_hosts_code() {
+fn a_refused_open_keeps_the_hosts_code_and_an_unreachable_host_is_not_waited_for() {
     let host = Host::new(vec![Ok(json!({ "refused": "editor_servers_full" }))]);
-    assert_eq!(
-        host.open(Duration::from_secs(5)),
-        Err("editor_servers_full".to_owned())
-    );
+    assert_eq!(host.open(LONG), Err("editor_servers_full".to_owned()));
+    let host = Host::new(vec![Err(Lost::NotSent("host_connect_failed"))]);
+    assert_eq!(host.open(LONG), Err("host_connect_failed".to_owned()));
+    assert_eq!(host.asked(), ["open"]);
 }

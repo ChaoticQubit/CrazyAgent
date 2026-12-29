@@ -371,29 +371,33 @@ fn a_removed_project_or_another_folder_stops_the_editor() {
 fn of_nine_projects_opened_at_once_eight_run() {
     let place = place(AgentAccess::Sandboxed);
     let servers = place.servers(Duration::from_secs(60));
-    let launches: Vec<Launch> = (1..=9)
-        .map(|number| Launch {
-            project: format!("p{number}"),
-            ..place.launch.clone()
-        })
-        .collect();
-    let opened: Vec<_> = std::thread::scope(|threads| {
-        let opening: Vec<_> = launches
+    let names: Vec<String> = (1..=9).map(|number| format!("p{number}")).collect();
+    let taken: Vec<_> = std::thread::scope(|threads| {
+        let taking: Vec<_> = names
             .iter()
-            .map(|launch| threads.spawn(|| open(&servers, launch)))
+            .map(|name| {
+                let servers = &servers;
+                threads.spawn(move || {
+                    let (_, slot) = servers.place(name)?;
+                    let taken = servers.take(name, &slot, slot.settled(false));
+                    taken
+                })
+            })
             .collect();
-        opening.into_iter().map(|one| one.join().unwrap()).collect()
+        taking.into_iter().map(|one| one.join().unwrap()).collect()
     });
-    let refused: Vec<usize> = (0..9).filter(|at| opened[*at].is_err()).collect();
-    let &[ninth] = refused.as_slice() else {
-        panic!("{opened:?}");
-    };
-    assert_eq!(opened[ninth], Err("editor_servers_full"));
+    let refused: Vec<_> = taken.iter().filter_map(|one| one.as_ref().err()).collect();
+    assert_eq!(refused, [&"editor_servers_full"]);
     assert_eq!(servers.running().len(), 8);
-    let first = usize::from(ninth == 0);
-    assert_eq!(open(&servers, &launches[first]), opened[first]);
-    assert_eq!(servers.stop(&launches[first].project), Ok(()));
-    assert!(open(&servers, &launches[ninth]).is_ok());
+    let ninth = taken.iter().position(Result::is_err).unwrap();
+    let launch = Launch {
+        project: names[ninth].clone(),
+        ..place.launch.clone()
+    };
+    assert_eq!(open(&servers, &launch), Err("editor_servers_full"));
+    drop(taken);
+    assert_eq!(servers.running(), Vec::<String>::new());
+    assert!(open(&servers, &launch).is_ok());
 }
 
 #[test]

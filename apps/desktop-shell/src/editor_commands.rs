@@ -75,8 +75,8 @@ fn named(project: &str) -> Result<&str, String> {
         .ok_or_else(|| "editor_project_invalid".to_owned())
 }
 
-/// What the page's editor commands share: a host session of their own, so that a start that
-/// outlasts one exchange marks no other call's host silent, and the one kept view.
+/// What the page's editor commands share: a host session of their own, so that a question
+/// about a start marks no other call's host silent, and the one kept view.
 pub struct Editor {
     host: Session,
     #[cfg(target_os = "macos")]
