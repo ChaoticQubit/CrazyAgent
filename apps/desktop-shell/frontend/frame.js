@@ -168,10 +168,12 @@ export function createFrame(env) {
       return;
     }
     plugin.last = state;
+    if (state.kind === "stopped") plugin.picks.clear();
     if (state.kind === "stopped") ask.drop(plugin);
     if (state.kind === "stopped") env.session?.close(plugin.name, false);
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
+    if (state.kind === "stopped" && plugin.users.size === 0) retire(plugin);
     if (state.kind !== "drawn") return;
     const from = plugin.acted ? plugin.pressed : null;
     if (plugin.acted) {
@@ -230,7 +232,9 @@ export function createFrame(env) {
       settled: () => {
         plugin.acted = true;
         plugin.dirty ||= !plugin.stale;
-        if (!sendPick(plugin)) flush(plugin);
+        if (sendPick(plugin)) return;
+        if (plugin.users.size === 0) retire(plugin);
+        else flush(plugin);
       },
       answer: env.session && ((phase, call, hold) => answered(plugin, env.session.answer(plugin.name, phase, call), hold)),
       uncertain: () => unconfirmed(plugin),
@@ -273,10 +277,16 @@ export function createFrame(env) {
     warn(entry);
   }
 
+  /** Takes a page off its plugin. A plugin no page uses is retired, after its held picks
+   * are sent. Input: the page entry. */
   function release(entry) {
     const plugin = entry.plugin;
     plugin.users.delete(entry);
-    if (plugin.users.size > 0) return;
+    if (plugin.users.size === 0 && plugin.picks.size === 0) retire(plugin);
+  }
+
+  function retire(plugin) {
+    if (plugins.get(plugin.key) !== plugin) return;
     plugin.handle?.close();
     plugins.delete(plugin.key);
     ask.drop(plugin);

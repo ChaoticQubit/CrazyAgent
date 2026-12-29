@@ -381,6 +381,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .switch[aria-checked="true"] { background: var(--primary); border-color: var(--primary); }
 .switch[aria-checked="true"]::after { transform: translateX(14px); background: var(--on-primary); }
 .switch-label { display: inline-flex; align-items: center; gap: var(--space-2); }
+.segmented-field { display: grid; gap: 6px; justify-items: start; min-width: 0; }
+.segmented-field > .label { font-weight: var(--weight-ui); }
 .segmented { display: inline-flex; justify-self: start; align-self: flex-start; max-width: 100%; flex-wrap: wrap; border: 1px solid var(--border-input); border-radius: var(--radius-control); padding: 2px; background: var(--surface); gap: 2px; }
 .segmented button { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; padding: 0 12px; border: 0; border-radius: var(--radius-segment); background: transparent; cursor: pointer; color: var(--text-2); font-weight: var(--weight-ui); }
 .segmented button:hover { color: var(--text); }

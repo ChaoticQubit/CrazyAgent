@@ -81,3 +81,53 @@ test("a control picked again while held sends after the others, so the newest va
     ["save:mode", "b", "a"], ["save:when", "c", "b"], ["save:mode", "a", "b"],
   ]);
 });
+
+const leave = (env, hash) => {
+  env.location.hash = hash;
+  env.target.emit("hashchange");
+};
+
+test("a pick held when the owner leaves the page is sent, and then the page's program ends", () => {
+  const env = drawn();
+  env.pick(1);
+  env.pick(2);
+  leave(env, "#/settings/theme");
+  assert.equal(env.worker.ended, 0, "the running write is not cut off");
+  acted(env.worker);
+  assert.deepEqual(env.sent(), ["b", "c"]);
+  assert.equal(env.worker.ended, 0);
+  acted(env.worker);
+  assert.equal(env.worker.ended, 1);
+});
+
+test("coming back while a held pick waits reuses the running page", () => {
+  const env = drawn();
+  env.pick(1);
+  env.pick(2);
+  leave(env, "#/settings/theme");
+  leave(env, "#/home");
+  acted(env.worker);
+  acted(env.worker);
+  assert.deepEqual(env.sent(), ["b", "c"]);
+  assert.deepEqual([env.workers.length, env.worker.ended], [1, 0]);
+});
+
+test("a page that fails after the owner left is dropped, so coming back starts it again", () => {
+  const env = drawn();
+  env.pick(1);
+  env.pick(2);
+  leave(env, "#/settings/theme");
+  env.worker.onerror();
+  leave(env, "#/home");
+  assert.equal(env.workers.length, 2);
+});
+
+test("a page that failed with a pick held starts again after the owner leaves and returns", () => {
+  const env = drawn();
+  env.pick(1);
+  env.pick(2);
+  env.worker.onerror();
+  leave(env, "#/settings/theme");
+  leave(env, "#/home");
+  assert.equal(env.workers.length, 2);
+});

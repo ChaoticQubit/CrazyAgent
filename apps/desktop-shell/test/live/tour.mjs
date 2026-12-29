@@ -139,7 +139,7 @@ try {
   }
   await go("#/metrics");
   await shot("metrics");
-  for (const area of ["accounts", "pools", "harnesses", "process", "quit", "sandbox", "service", "theme", "updates", "later"]) {
+  for (const area of ["accounts", "pools", "harnesses", "process", "quit", "sandbox", "service", "theme", "updates", "notifications", "later"]) {
     await go(`#/settings/${area}`);
     await shot(`settings-${area}`);
   }

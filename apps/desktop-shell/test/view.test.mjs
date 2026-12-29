@@ -336,8 +336,8 @@ test("a change action and a focus wish travel with their control, and only when 
   const change = { id: "save:p", inputs: ["p"] };
   const choice = { kind: "segmented", id: "p", label: "P", choices: [{ value: "a", label: "A" }], selected: 0 };
   const picker = drawn({ ...choice, change });
-  assert.deepEqual([picker.arg.change, picker.kids[0].arg.change], [change, change]);
-  assert.equal("change" in drawn(choice).arg, false);
+  assert.deepEqual([picker.kids[1].arg.change, picker.kids[1].kids[0].arg.change], [change, change]);
+  assert.equal("change" in drawn(choice).kids[1].arg, false);
   const field = { kind: "field", id: "f", label: "F", value: "", multiline: false };
   assert.equal(drawn({ ...field, focus: true }).kids[1].arg.focus, true);
   assert.equal("focus" in drawn(field).kids[1].arg, false);
