@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use kernel_sandbox::policy::AgentPolicy;
 use sdk::Refusal;
 use sdk::generated::context_rows::Edits;
+use sdk::launch::Section;
 
 use super::brief;
 use super::desk::Desk;
@@ -21,6 +22,10 @@ const CLAUDE_APPEND: &str = "--append-system-prompt-file";
 pub(super) struct Given {
     set: String,
     pub(super) owner: String,
+    /// The plugins' sections, which follow the app's own text.
+    added: String,
+    /// The list of what the launch gave, which only the owner reads.
+    listed: String,
 }
 
 impl Given {
@@ -36,7 +41,29 @@ impl Given {
         Ok(Self {
             set: brief::instruction_set(root, policy.access, &policy.shared_folders, ask_rule),
             owner: desk.briefing(project)?.owner,
+            added: String::new(),
+            listed: String::new(),
         })
+    }
+
+    /// Adds what a launch's bundle gives. Inputs: its sections, which the agent is told,
+    /// and the list of what was given, which is only kept.
+    pub(super) fn add(&mut self, sections: &[Section], listed: String) {
+        self.added = sections
+            .iter()
+            .map(|section| format!("\n## {}\n\n{}\n", section.title, section.text))
+            .collect();
+        self.listed = listed;
+    }
+
+    /// The text kept for the owner under the given owner's text. Input: that text.
+    fn record(&self, owner: &str) -> String {
+        format!(
+            "{}{}{}",
+            brief::whole(&self.set, owner),
+            self.added,
+            self.listed
+        )
     }
 
     /// Puts the text where the harness reads it, by its own mechanism: Claude Code gets one
@@ -51,14 +78,16 @@ impl Given {
     ) -> std::io::Result<()> {
         if !codex {
             let file = home.join(CLAUDE_FILE);
-            std::fs::write(&file, brief::whole(&self.set, &self.owner))?;
+            let text = brief::whole(&self.set, &self.owner) + &self.added;
+            std::fs::write(&file, text)?;
             let file = OsString::from(file)
                 .into_string()
                 .map_err(|_| std::io::ErrorKind::InvalidData)?;
             words.extend([CLAUDE_APPEND.to_owned(), file]);
             return Ok(());
         }
-        let config = format!("developer_instructions = {}\n", toml_text(&self.set));
+        let set = format!("{}{}", self.set, self.added);
+        let config = format!("developer_instructions = {}\n", toml_text(&set));
         std::fs::write(home.join("config.toml"), config)?;
         if !self.owner.is_empty() {
             std::fs::write(home.join("AGENTS.md"), &self.owner)?;
@@ -71,7 +100,7 @@ impl Given {
     pub(super) fn keep(&self, state_root: &Path, agent: &str) -> std::io::Result<()> {
         let file = kept_file(state_root, agent);
         std::fs::create_dir_all(state_root.join(GIVEN_FOLDER))?;
-        std::fs::write(file, brief::whole(&self.set, &self.owner))
+        std::fs::write(file, self.record(&self.owner))
     }
 
     /// The message a follow-up is sent as: the changed parts of the owner's instructions
@@ -100,7 +129,7 @@ impl Given {
         kept.push('\n');
         kept.push_str(&block);
         if kept.len() > KEPT_BYTES_MAX {
-            kept = brief::whole(&self.set, &now.owner);
+            kept = self.record(&now.owner);
         }
         std::fs::write(kept_file(state_root, agent), kept).map_err(failed)?;
         self.owner = now.owner;

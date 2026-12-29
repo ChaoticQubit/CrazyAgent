@@ -282,22 +282,17 @@ fn each_harness_is_given_the_same_one_server() {
     let desk = Arc::new(Memory::default());
     let channel = channel(&desk);
     let socket = channel.socket().display().to_string();
-    let mut words = vec!["--mcp-config".to_owned(), "{\"mcpServers\":{}}".to_owned()];
-    channel.name_server(false, &mut words).expect("named");
-    let claude: Value = serde_json::from_str(&words[1]).expect("json");
-    let server = &claude["mcpServers"]["crazyagent-team"];
-    assert_eq!(server["args"], json!(["-c", BRIDGE, "sh", socket]));
-    assert!(!words[1].contains(channel.token()));
-    let mut words = vec!["-c".to_owned(), "mcp_servers={}".to_owned()];
-    channel.name_server(true, &mut words).expect("named");
-    let codex: toml::Table = toml::from_str(&words[1]).expect("toml");
-    let server = &codex["mcp_servers"]["crazyagent-team"];
-    assert_eq!(server["args"][1].as_str(), Some(BRIDGE));
-    assert_eq!(server["args"][3].as_str(), Some(socket.as_str()));
-    assert_eq!(server["env_vars"][0].as_str(), Some(TOKEN_ENV));
-    assert_eq!(server["tool_timeout_sec"].as_integer(), Some(31_536_000));
-    assert!(!words[1].contains(channel.token()));
-    assert!(channel.name_server(true, &mut words).is_err());
+    let server = channel.server();
+    assert_eq!(server.name, "crazyagent-team");
+    assert_eq!(server.tools, ["ask"]);
+    assert_eq!(server.claude["args"], json!(["-c", BRIDGE, "sh", socket]));
+    assert!(!server.claude.to_string().contains(channel.token()));
+    let codex: toml::Table = toml::from_str(&server.codex).expect("toml");
+    assert_eq!(codex["args"][1].as_str(), Some(BRIDGE));
+    assert_eq!(codex["args"][3].as_str(), Some(socket.as_str()));
+    assert_eq!(codex["env_vars"][0].as_str(), Some(TOKEN_ENV));
+    assert_eq!(codex["tool_timeout_sec"].as_integer(), Some(31_536_000));
+    assert!(!server.codex.contains(channel.token()));
 }
 
 const ASK: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"ask","arguments":{"question":"Which colour?","kind":"multi","options":["red","blue"],"recommended":"red"}}}"#;
@@ -307,13 +302,13 @@ const ASK: &str = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"na
 fn asking(codex: bool) -> String {
     let find = if codex {
         format!(
-            "for word in \"$@\"; do case $word in mcp_servers=*) sock=$(printf '%s' \"$word\" | /usr/bin/sed -n 's/.*,\"sh\",\"\\([^\"]*\\)\"\\].*/\\1/p');; esac; done\n\
+            "sock=$(/usr/bin/sed -n 's/^args = .*, \"sh\", \"\\([^\"]*\\)\"\\]$/\\1/p' \"$CODEX_HOME/config.toml\")\n\
              bridge=$(/bin/cat <<'BRIDGE'\n{BRIDGE}\nBRIDGE\n)\n"
         )
     } else {
         "prev=\n\
          for word in \"$@\"; do [ \"$prev\" = --mcp-config ] && config=$word; prev=$word; done\n\
-         get() { printf '%s' \"$config\" | /usr/bin/plutil -extract \"mcpServers.crazyagent-team.args.$1\" raw -o - -; }\n\
+         get() { /usr/bin/plutil -extract \"mcpServers.crazyagent-team.args.$1\" raw -o - \"$config\"; }\n\
          bridge=$(get 1); sock=$(get 3)\n"
             .to_owned()
     };

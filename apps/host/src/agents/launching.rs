@@ -14,10 +14,12 @@ use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use sdk::Refusal;
+use sdk::launch::{Asked, Role};
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
 use super::began::Began;
 use super::briefed::Given;
+use super::bundle;
 use super::channel::{self, Channel};
 use super::kept::{self, Restored};
 use super::records::Record;
@@ -254,26 +256,45 @@ impl AgentCaps {
             .transpose()
             .map_err(|_| failed("agents_channel_unavailable"))?;
         let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
-        let given = self
+        let mut given = self
             .desk
             .as_deref()
             .map(|desk| Given::read(desk, &record.project, &record.root, paths.policy(), asking))
             .transpose()?;
+        let asked = Asked {
+            project: &record.project,
+            harness: &record.harness,
+            role: Role::Agent,
+        };
+        let added = self
+            .desk
+            .as_deref()
+            .map(|desk| desk.bundle(&asked))
+            .transpose()?
+            .unwrap_or_default();
+        let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers);
         let mut argv = built.argv;
-        if let Some(channel) = &channel {
-            channel
-                .name_server(codex, &mut argv)
-                .map_err(|()| failed("agents_channel_unnamed"))?;
-        }
         let paths = match &channel {
             Some(channel) => paths.reaching(channel.socket()),
             None => paths,
         };
-        if let Some(given) = &given {
+        let unwritten = |_| failed("agents_given_unwritten");
+        if let Some(given) = &mut given {
+            given.add(&added.sections, servers.listed());
             given
                 .hand_over(codex, &leaves.home, &mut argv)
-                .and_then(|()| given.keep(self.layout.state_root(), &record.id))
-                .map_err(|_| failed("agents_given_unwritten"))?;
+                .map_err(unwritten)?;
+        }
+        servers
+            .apply(codex, &leaves.home, &mut argv)
+            .map_err(|unapplied| match unapplied {
+                bundle::Unapplied::Unnamed => failed("agents_channel_unnamed"),
+                bundle::Unapplied::Unwritten => failed("agents_given_unwritten"),
+            })?;
+        if let Some(given) = &given {
+            given
+                .keep(self.layout.state_root(), &record.id)
+                .map_err(unwritten)?;
         }
         let (program, words) = argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
