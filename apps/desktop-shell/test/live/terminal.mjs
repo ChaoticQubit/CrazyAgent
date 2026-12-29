@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { close, dispose, home, settled, start, until } from "./harness.mjs";
+import { close, dispose, home, keepOffGitHub, settled, start, until } from "./harness.mjs";
 
 /** Shows in the real app that the chosen terminal size, colours, typing place and window theme
  * reach an open shell and survive a restart:
@@ -74,10 +74,10 @@ try {
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => page(`return document.activeElement?.tagName === "INPUT"`));
+  await keepOffGitHub(app);
   await app.send("key", "Test");
   await app.send("key", "\r");
   await until("the folder's sheet", () => sees("Make a new project folder"));
-  await press("Confirm", ".ask-panel", "Make this project a git repository");
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { dispose, home, run, settled, start, until } from "./harness.mjs";
+import { dispose, home, keepOffGitHub, run, settled, start, until } from "./harness.mjs";
 import { addClaudeAccount, addCodexAccount, assertExpected, assertNoAccountOutside, assertSealed, closeNetwork, REFUSAL, standIn, watch } from "./stand-in.mjs";
 import { waitUntil } from "./wait.mjs";
 
@@ -95,12 +95,11 @@ try {
   await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await until("the name focused", () => app.page(`return document.activeElement?.tagName === "INPUT"`));
+  await keepOffGitHub(app);
   await app.send("key", "Test");
   await app.send("key", "\r");
   await until("the folder's sheet after Enter", () => sees("Make a new project folder"));
   await sheetShot("sheet-new-folder");
-  await press("Confirm", ".ask-panel", "Make this project a git repository");
-  await sheetShot("sheet-first-commit");
   await press("Confirm", ".ask-panel", "Quick info");
   const project = await app.page(`return /^#\\/project\\/([^/]+)\\//.exec(location.hash)?.[1] ?? null`);
   assert.notEqual(project, null, "a project opened");

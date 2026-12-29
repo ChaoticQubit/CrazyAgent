@@ -189,13 +189,13 @@ async function finish(host: Host, draft: Draft, project: Added, pooled: Result<u
   const note = pooled === null || pooled.ok ? "" : problem("The project was added, but its pool wasn't saved.", pooled.refusal);
   const committed = await firstCommit(host, project.id);
   const wanted = draft.research.length > 0;
-  const researched = wanted && committed && chosenPool(draft) !== null && pooled?.ok === true
-    && await blocker(host, project.id) === null
-    && (await start(host, project.id, "research", startInput(draft.research))).ok;
+  const ready = wanted && committed && chosenPool(draft) !== null && pooled?.ok === true
+    && await blocker(host, project.id) === null;
+  const researched = ready && (await start(host, project.id, "research", startInput(draft.research))).ok;
   const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
   const sent = await publishCreated(host, draft.publishing, project);
   const said = [note, sent.note].filter((each) => each !== "").join(" ");
-  return { step: "created", id: project.id, name: project.name, missed, note: said, published: sent.started, open: said === "" && missed.length === 0 };
+  return { step: "created", id: project.id, name: project.name, missed, note: said, published: sent.started, open: said === "" && committed && researched === ready };
 }
 
 async function create(host: Host, draft: Draft, made: string | null, added: Added | null): Promise<Flow> {

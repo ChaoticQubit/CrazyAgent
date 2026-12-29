@@ -176,7 +176,7 @@ test("research left off, or no pool chosen, starts nothing that spends tokens", 
   const later = await opened({}, { ...FILLED, pool: ":default" });
   assert.ok(!writes(later.plugin).includes("workflow.start") && !writes(later.plugin).includes("model.save_pool"));
   assert.ok(texts(later.drawn.page).includes("Did not run: research."));
-  assert.equal(later.drawn.go, undefined);
+  assert.equal(later.drawn.go, OPEN, "a pool chosen later is no failure");
 });
 
 test("Choose later takes the project out of the pool the app put it in, before anything else can go wrong", async () => {
