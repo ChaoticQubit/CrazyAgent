@@ -189,6 +189,7 @@ fn main() {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("CrazyAgent")
                 .inner_size(900.0, 640.0)
+                .min_inner_size(760.0, 560.0)
                 .on_web_resource_request(secure)
                 .build()?;
             Ok(())
