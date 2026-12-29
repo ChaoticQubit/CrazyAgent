@@ -16,7 +16,7 @@ type RuleChoice { rule: text, on: bool }
 type RuleState { rule: text, state: text, message: option<text> }
 type RuleReport { rules: list<RuleState>, checks: list<text> }
 type Work { job: text, project: option<text> }
-type Ended { job: text, project: option<text>, code: option<text> }
+type Ended { job: text, project: option<text>, code: option<text>, output: bytes, ended_ms: u64 }
 capability github.status() -> Status
   tier: t2
   needs: github.read

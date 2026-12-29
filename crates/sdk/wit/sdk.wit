@@ -997,6 +997,8 @@ interface github-types {
     job: string,
     project: option<string>,
     code: option<string>,
+    output: list<u8>,
+    ended-ms: u64,
   }
 
   record github-changed {
