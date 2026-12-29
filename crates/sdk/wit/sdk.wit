@@ -120,6 +120,11 @@ interface agent-desk-types {
     continued: bool,
     lines: list<u8>,
   }
+
+  record given-text {
+    chunks: list<string>,
+    more: bool,
+  }
 }
 
 interface agent-desk {
@@ -133,6 +138,7 @@ interface agent-desk {
     change-list,
     cleanup-settings,
     diff as agent-desk-diff,
+    given-text,
     landing as agent-desk-landing,
     leftover-list,
     repository as agent-desk-repository,
@@ -141,6 +147,8 @@ interface agent-desk {
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
 
   %list: func(project: string, after: u32) -> result<agent-list, refusal>;
+
+  given: func(id: string) -> result<given-text, refusal>;
 
   output: func(id: string, %from: u64) -> result<agent-output, refusal>;
 
@@ -310,6 +318,11 @@ interface agents-types {
     error: string,
   }
 
+  record given-text {
+    chunks: list<string>,
+    more: bool,
+  }
+
   record repository {
     state: string,
     files: u32,
@@ -330,6 +343,7 @@ interface agents {
     change-list,
     cleanup-settings,
     diff as agents-diff,
+    given-text,
     landing as agents-landing,
     leftover-list,
     repository as agents-repository,
@@ -339,6 +353,8 @@ interface agents {
   start: func(project: string, harness: string, task: string) -> result<agent, refusal>;
 
   %list: func(project: string, after: u32) -> result<agent-list, refusal>;
+
+  given: func(id: string) -> result<given-text, refusal>;
 
   output: func(id: string, %from: u64) -> result<agent-output, refusal>;
 

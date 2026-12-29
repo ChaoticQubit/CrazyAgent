@@ -43,6 +43,9 @@ pub const COUNT_PAGE_MAX: usize = 64;
 /// multi question may carry no recommended option, since a graph names none.
 pub const WORKFLOW_ASKER_PREFIX: &str = "workflow:";
 
+/// The asker prefix of one agent working alone; the agent's id follows it.
+pub const AGENT_ASKER_PREFIX: &str = "agent:";
+
 const STORED_BYTES_MAX: usize = QUESTION_BYTES_MAX
     + OPTIONS_MAX * OPTION_BYTES_MAX
     + RECOMMENDED_BYTES_MAX
@@ -608,6 +611,28 @@ fn snapshot(db: &Connection) -> Result<Option<Transaction<'_>>, StorageError> {
         .then(|| db.unchecked_transaction())
         .transpose()
         .map_err(error)
+}
+
+/// Every pending question whose asker starts with a prefix. Inputs: the database and the
+/// prefix. Output: each number with its asker, or the store's refusal.
+pub fn pending_of(db: &Connection, prefix: &str) -> Result<Vec<(u64, String)>, StorageError> {
+    let mut statement = db
+        .prepare(
+            "SELECT id, asker FROM questions WHERE status = 'pending' \
+             AND substr(asker, 1, length(?1)) = ?1 ORDER BY id",
+        )
+        .map_err(error)?;
+    let rows = statement
+        .query_map(params![prefix], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(error)?;
+    let mut found = Vec::new();
+    for row in rows {
+        let (id, asker) = row.map_err(error)?;
+        found.push((unsigned(id)?, asker));
+    }
+    Ok(found)
 }
 
 /// The question with an id and the key it was asked under, or none.
