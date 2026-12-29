@@ -2763,6 +2763,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 24] = [
             "net.request",
             "secrets.find",
             "secrets.forget",
+            "secrets.put",
             "storage.read",
             "storage.write",
         ],
