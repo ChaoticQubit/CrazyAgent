@@ -41,6 +41,9 @@ mod channel;
 #[cfg(not(unix))]
 #[path = "agents/channel_absent.rs"]
 mod channel;
+/// The git folder of an agent's own copy, made anew before the copy runs with more reach
+/// than what last could write it: what the host puts in every such folder, and from the old
+/// one only the agent's work, each file by its known name and shape.
 mod clone_git;
 mod codex;
 mod codex_folder;

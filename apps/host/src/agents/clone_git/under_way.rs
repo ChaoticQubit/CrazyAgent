@@ -1,6 +1,3 @@
-//! A rebase, cherry-pick or patch series stopped part way: the files git goes on from, kept
-//! only while none of them has git start a program.
-
 use std::os::fd::{AsFd as _, BorrowedFd};
 
 use super::RUNS_PROGRAMS;

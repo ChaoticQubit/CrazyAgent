@@ -1,7 +1,3 @@
-//! The git folder of an agent's own copy, made anew before the copy runs with more reach
-//! than what last could write it: what the host puts in every such folder, and from the old
-//! one only the agent's work, each file by its known name and shape.
-
 use std::ffi::CStr;
 use std::fs;
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
@@ -10,7 +6,11 @@ use std::path::Path;
 use files::Kind;
 use rustix::fs::RenameFlags;
 
+/// Folders and files of a copy an agent could write, reached from the unconfined host one
+/// open folder at a time, so no step follows a link.
 pub(super) mod files;
+/// A rebase, cherry-pick or patch series stopped part way: the files git goes on from, kept
+/// only while none of them has git start a program.
 mod under_way;
 
 /// The copy holds a link, or something else git keeps no work in, where its work is.

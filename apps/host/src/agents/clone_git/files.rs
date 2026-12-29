@@ -1,6 +1,3 @@
-//! Folders and files of a copy an agent could write, reached from the unconfined host one
-//! open folder at a time, so no step follows a link.
-
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
