@@ -513,6 +513,58 @@ function decodeRepoPage(value      )           {
   };
 }
 
+function encodeOwnerList(value           )       {
+  return {
+    logins: value.logins,
+    more: value.more,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeOwnerList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_owner_list");
+  }
+  const record = value                                    ;
+  return {
+    logins: record.logins                     ,
+    more: record.more           ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRuleReport(value            )       {
+  return {
+    full_name: value.full_name,
+    is_private: value.is_private,
+    rules: value.rules,
+    checks: value.checks,
+    read_ms: value.read_ms === null ? null : encodeU64(value.read_ms),
+    loading: value.loading,
+    problem: value.problem,
+  };
+}
+
+function decodeRuleReport(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_rule_report");
+  }
+  const record = value                                    ;
+  return {
+    full_name: record.full_name                 ,
+    is_private: record.is_private           ,
+    rules: record.rules                        ,
+    checks: record.checks                     ,
+    read_ms: record.read_ms === null ? null : decodeU64(record.read_ms),
+    loading: record.loading           ,
+    problem: record.problem                 ,
+  };
+}
+
 function encodeEnded(value       )       {
   return {
     job: value.job,
@@ -640,17 +692,27 @@ function cloneStatus(host      )                               {
 const OWNERS             = {
   name: "github.owners",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function owners(host      )                             {
-  return call(host, OWNERS, {}, (value) => value             );
+  return call(host, OWNERS, {}, decodeOwnerList);
+}
+
+const OWNERS_LOAD             = {
+  name: "github.owners_load",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function ownersLoad(host      )                        {
+  return call(host, OWNERS_LOAD, {}, () => null);
 }
 
 const PUBLISH_START             = {
   name: "github.publish_start",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function publishStart(host      , project        , plan      )                        {
@@ -660,7 +722,7 @@ function publishStart(host      , project        , plan      )                  
 const PUBLISH             = {
   name: "github.publish",
   tier: "t2",
-  needs: "github.read",
+  needs: "github.publish",
 };
 
 function publish(host      , project        )                           {
@@ -670,23 +732,45 @@ function publish(host      , project        )                           {
 const PUBLISH_APPROVE             = {
   name: "github.publish_approve",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function publishApprove(
   host      ,
   project        ,
+  account        ,
   full_name        ,
   is_private         ,
+  description        ,
+  docs         ,
+  sends        ,
+  older                   ,
+  older_count        ,
   lines        ,
 )                        {
-  return call(host, PUBLISH_APPROVE, { project, full_name, is_private, lines }, () => null);
+  return call(
+    host,
+    PUBLISH_APPROVE,
+    {
+      project,
+      account,
+      full_name,
+      is_private,
+      description,
+      docs,
+      sends,
+      older,
+      older_count,
+      lines,
+    },
+    () => null,
+  );
 }
 
 const PUBLISH_EXCLUDE             = {
   name: "github.publish_exclude",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function publishExclude(host      , project        , path        )                        {
@@ -696,7 +780,7 @@ function publishExclude(host      , project        , path        )              
 const PUBLISH_RECHECK             = {
   name: "github.publish_recheck",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function publishRecheck(host      , project        )                        {
@@ -706,7 +790,7 @@ function publishRecheck(host      , project        )                        {
 const PUBLISH_CONTINUE             = {
   name: "github.publish_continue",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function publishContinue(host      , project        )                        {
@@ -716,7 +800,7 @@ function publishContinue(host      , project        )                        {
 const PUBLISH_DISCARD             = {
   name: "github.publish_discard",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function publishDiscard(host      , project        )                        {
@@ -726,17 +810,27 @@ function publishDiscard(host      , project        )                        {
 const PROMPT             = {
   name: "github.prompt",
   tier: "t2",
-  needs: "github.read",
+  needs: "github.publish",
 };
 
 function prompt(host      , project        )                           {
   return call(host, PROMPT, { project }, (value) => value           );
 }
 
+const PROMPT_LOAD             = {
+  name: "github.prompt_load",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function promptLoad(host      , project        )                        {
+  return call(host, PROMPT_LOAD, { project }, () => null);
+}
+
 const ANSWER_PROMPT             = {
   name: "github.answer_prompt",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function answerPrompt(
@@ -760,7 +854,7 @@ function defaults(host      )                                         {
 const SAVE_DEFAULTS             = {
   name: "github.save_defaults",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function saveDefaults(host      , rules                       )                        {
@@ -770,17 +864,27 @@ function saveDefaults(host      , rules                       )                 
 const RULES             = {
   name: "github.rules",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function rules(host      , project        )                              {
-  return call(host, RULES, { project }, (value) => value              );
+  return call(host, RULES, { project }, decodeRuleReport);
+}
+
+const RULES_LOAD             = {
+  name: "github.rules_load",
+  tier: "t2",
+  needs: "github.publish",
+};
+
+function rulesLoad(host      , project        )                        {
+  return call(host, RULES_LOAD, { project }, () => null);
 }
 
 const SET_RULE             = {
   name: "github.set_rule",
   tier: "t2",
-  needs: "github.write",
+  needs: "github.publish",
 };
 
 function setRule(
@@ -832,7 +936,7 @@ function decodeGithubEvent(kind        , body      )                     {
       return null;
   }
 }
-return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
+return { encodeStatus, decodeStatus, encodeRepoPage, decodeRepoPage, encodeOwnerList, decodeOwnerList, encodeRuleReport, decodeRuleReport, encodeEnded, decodeEnded, STATUS, status, SIGN_IN, signIn, CANCEL_SIGN_IN, cancelSignIn, USE_CLI, useCli, SAVE_TOKEN, saveToken, SIGN_OUT, signOut, REPOS, repos, REPOS_LOAD, reposLoad, CLONE, clone, CLONE_STATUS, cloneStatus, OWNERS, owners, OWNERS_LOAD, ownersLoad, PUBLISH_START, publishStart, PUBLISH, publish, PUBLISH_APPROVE, publishApprove, PUBLISH_EXCLUDE, publishExclude, PUBLISH_RECHECK, publishRecheck, PUBLISH_CONTINUE, publishContinue, PUBLISH_DISCARD, publishDiscard, PROMPT, prompt, PROMPT_LOAD, promptLoad, ANSWER_PROMPT, answerPrompt, DEFAULTS, defaults, SAVE_DEFAULTS, saveDefaults, RULES, rules, RULES_LOAD, rulesLoad, SET_RULE, setRule, TAKE, take, RUN, run, FINISH, finish, GITHUB_EVENT_KINDS, decodeGithubEvent };
 })();
 
 const __m3 = (() => {
