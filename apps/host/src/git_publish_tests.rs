@@ -10,6 +10,9 @@ use sdk::generated::git_publish::{Provide as _, Scan};
 use super::GitPublish;
 use crate::sdk_install::Installs;
 
+#[path = "git_publish_tests/scanned.rs"]
+mod scanned;
+
 const CALLER: &str = "github";
 const PROJECT: &str = "p1";
 
@@ -71,8 +74,15 @@ impl Case {
     }
 
     fn with<T>(&self, run: impl FnOnce(&GitPublish<'_>) -> T) -> T {
+        self.with_stop(&|| false, run)
+    }
+
+    fn with_stop<T>(
+        &self,
+        stopping: &dyn Fn() -> bool,
+        run: impl FnOnce(&GitPublish<'_>) -> T,
+    ) -> T {
         let installs = Installs::default();
-        let stopping = || false;
         let project = self.project.clone();
         let root_of = move |id: &str| (id == PROJECT).then(|| project.clone());
         run(&GitPublish {
@@ -80,7 +90,7 @@ impl Case {
             scratch: self.state.join("github-publish"),
             git: Box::new(|| Some(vec![OsString::from("/usr/bin/git")])),
             installs: &installs,
-            stopping: &stopping,
+            stopping,
         })
     }
 
@@ -475,4 +485,47 @@ fn inspect_gives_a_remote_without_its_sign_in() {
         .with(|publish| publish.inspect(CALLER, PROJECT.into()))
         .expect("inspected");
     assert_eq!(local.remote.as_deref(), Some("https://github.com/o/r.git"));
+}
+
+/// Times one scan and one commit of the project `PUBLISH_BENCH` names: `many` for 19,000
+/// files, `big` for one file of 190 MB in lines, `line` for one of 190 MB with no line end.
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn how_long_a_publish_takes() {
+    let shape = std::env::var("PUBLISH_BENCH").expect("PUBLISH_BENCH names the project");
+    let case = Case::repository();
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut word = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        format!("{seed:016x}")
+    };
+    match shape.as_str() {
+        "many" => {
+            for number in 0..19_000 {
+                let text: String = (0..60)
+                    .map(|_| format!("let {} = {};\n", word(), word()))
+                    .collect();
+                case.write(&format!("d{}/f{number}.rs", number / 100), text);
+            }
+        }
+        "big" | "line" => {
+            let end = if shape == "big" { "\n" } else { " " };
+            let mut text = String::new();
+            while text.len() < 190 << 20 {
+                text.push_str(&word());
+                text.push_str(&word());
+                text.push_str(end);
+            }
+            case.write("big.txt", text);
+        }
+        other => panic!("no project is named {other}"),
+    }
+    let since = std::time::Instant::now();
+    assert!(case.scan(&[]).expect("scanned").findings.is_empty());
+    let scanned = since.elapsed();
+    let since = std::time::Instant::now();
+    case.commit(&[]).expect("committed");
+    println!("{shape} scan {scanned:?} commit {:?}", since.elapsed());
 }

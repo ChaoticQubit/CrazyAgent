@@ -17,6 +17,8 @@ mod commit;
 mod files;
 #[cfg(unix)]
 mod scan;
+#[cfg(unix)]
+mod secrets;
 #[cfg(all(test, unix))]
 #[path = "git_publish_tests.rs"]
 mod tests;

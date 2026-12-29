@@ -158,15 +158,7 @@ impl<'a> Work<'a> {
             let writer = scope.spawn(move || stdin.write_all(input));
             let out = scope.spawn(|| bounded(stdout, OUTPUT_BYTES_MAX));
             let err = scope.spawn(|| bounded(stderr, ERROR_BYTES_MAX));
-            let status = command::wait(child, FAILED, || {
-                command::overdue(
-                    self.since,
-                    WORK_TIME,
-                    self.publish.stopping,
-                    STOPPED,
-                    TIMED_OUT,
-                )
-            });
+            let status = command::wait(child, FAILED, || self.give_up());
             let written = writer.join().map_err(|_| FAILED)?;
             let (out, over) = out.join().map_err(|_| FAILED)?;
             let (err, _) = err.join().map_err(|_| FAILED)?;
@@ -176,6 +168,17 @@ impl<'a> Work<'a> {
             }
             Ok(Ran { ok, out, err })
         })
+    }
+
+    /// The reason to give up now, if there is one: the host stops or the work's time is over.
+    pub(super) fn give_up(&self) -> Option<&'static str> {
+        command::overdue(
+            self.since,
+            WORK_TIME,
+            self.publish.stopping,
+            STOPPED,
+            TIMED_OUT,
+        )
     }
 
     fn checked(&self, command: &mut Command, input: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -393,7 +396,7 @@ fn build(
             .args(["index-pack", "--stdin", "--strict"]),
         &pack,
     )?;
-    let scan = scan::scan(work, &commit, &tree)?;
+    let scan = scan::scan(work, &commit, &tree, &repository.branch)?;
     Ok(Built {
         repository,
         history,
