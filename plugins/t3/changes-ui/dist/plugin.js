@@ -580,6 +580,7 @@ const WORDS                                      = {
   agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
+  agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
   agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
