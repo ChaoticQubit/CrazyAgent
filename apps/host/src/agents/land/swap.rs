@@ -163,7 +163,8 @@ impl<'a> Swap<'a> {
 
     /// What the change does at each path and the folders on the way, from what stood there
     /// and what git wrote. A path the owner's index does not hold as `old` does is not
-    /// removed. Inputs: the git, the raw records and what stood there.
+    /// removed. A file at a path git spelled another way than the records is one of those that
+    /// were looked at, or the change is refused. Inputs: the git, the raw records and what stood there.
     pub(super) fn entries(
         &self,
         git: &Git<'_>,
@@ -177,6 +178,13 @@ impl<'a> Swap<'a> {
         let differs: BTreeSet<&[u8]> = differs.split(|byte| *byte == 0).collect();
         let mut names = Names::default();
         let mut all = BTreeMap::new();
+        let known: BTreeSet<Mark> = seen
+            .values()
+            .filter_map(|was| match was {
+                Was::Thing(_, mark) => Some(*mark),
+                Was::Nothing | Was::Folder(_) => None,
+            })
+            .collect();
         for change in changes {
             if change.status != Status::Deleted || differs.contains(change.path) {
                 continue;
@@ -193,7 +201,10 @@ impl<'a> Swap<'a> {
         for (path, now) in written {
             let was = match seen.remove(&path) {
                 Some(was) => was,
-                None => self.was(&mut names, &path).map_err(|_| IN_THE_WAY)?,
+                None => match self.was(&mut names, &path).map_err(|_| IN_THE_WAY)? {
+                    Was::Thing(_, mark) if !known.contains(&mark) => return Err(IN_THE_WAY),
+                    was => was,
+                },
             };
             all.insert(path, (was, now));
         }

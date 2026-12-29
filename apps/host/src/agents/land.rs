@@ -508,3 +508,7 @@ mod putback_tests;
 #[cfg(test)]
 #[path = "land/settle_tests.rs"]
 mod settle_tests;
+
+#[cfg(test)]
+#[path = "land/window_tests.rs"]
+mod window_tests;

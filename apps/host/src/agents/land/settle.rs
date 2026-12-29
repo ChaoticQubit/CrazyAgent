@@ -160,7 +160,8 @@ impl AgentCaps {
 
     /// Switches the project's files and makes its next index, keeping the owner's
     /// uncommitted files. It refuses before any file is moved when the change would write
-    /// over one, ignored files included. Git only looks at the project: it writes the new
+    /// over one, ignored files included. What stands at each path is read before git and the
+    /// host look for such files, so a file that comes later is not the one the list names. Git only looks at the project: it writes the new
     /// files into a folder of the change's own, and the host moves them.
     fn switched(git: &Git<'_>, noted: &mut Noted, to: &Move<'_>) -> Result<(), &'static str> {
         let mut owner = OwnerIndex::take(git.root, noted)?;
@@ -170,14 +171,13 @@ impl AgentCaps {
             git.run(&Verb::Refresh {
                 lease: lease.clone(),
             })?;
-            at("looked");
-            in_the_way::clear(git, git.root, to.old, to.new, Tracked::OwnersIndex)?;
-            at("cleared");
             let listed = git.changed(to.old, to.new, false)?;
             let changes = landing::diff::raw(&listed)?;
             let swap = Swap::open(&noted.list)?;
             let seen = swap.seen(&changes)?;
             at("seen");
+            in_the_way::clear(git, git.root, to.old, to.new, Tracked::OwnersIndex)?;
+            at("cleared");
             let may = git.run(&Verb::MaySwitch {
                 lease: lease.clone(),
                 from: to.old.to_owned(),
