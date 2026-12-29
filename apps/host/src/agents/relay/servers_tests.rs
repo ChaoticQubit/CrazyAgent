@@ -572,14 +572,17 @@ fn a_name_is_reached_over_tls_at_the_address_looked_up_and_only_with_its_own_cer
 }
 
 #[test]
-fn a_key_too_short_to_find_is_refused() {
-    let short = Guarded {
-        name: "docs".into(),
-        url: "https://docs.example/mcp".into(),
-        keys: vec![("Authorization".into(), secret("1234567"))],
+fn a_key_too_short_to_keep_from_guesses_is_refused() {
+    let held = |key: &str| {
+        Behind::of(Guarded {
+            name: "docs".into(),
+            url: "https://docs.example/mcp".into(),
+            keys: vec![("Authorization".into(), secret(key))],
+        })
     };
-    let why = Behind::of(short).err().expect("refused");
-    assert!(why.contains("too short"), "{why}");
+    let why = held("123456789012345").err().expect("refused");
+    assert!(why.contains("shorter than 16 characters"), "{why}");
+    assert!(held("1234567890123456").is_ok());
 }
 
 #[test]

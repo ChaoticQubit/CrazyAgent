@@ -3,8 +3,8 @@ use kernel_security::secret::{SecretString, Zeroizing};
 use std::io::{Read, Write};
 use std::ops::Range;
 
-/// The fewest characters of a key that can be told apart from a reply's own words.
-pub(super) const KEY_CHARS_MIN: usize = 8;
+/// The fewest characters of a key whose cover in a reply does not give it away to guesses.
+pub(crate) const KEY_CHARS_MIN: usize = 16;
 /// The most bytes of one line that wait for its end.
 const LINE_WAITS_MAX: usize = 64 * 1024;
 const COVER: u8 = b'*';
@@ -19,8 +19,8 @@ pub(super) struct Mask {
 }
 
 impl Mask {
-    /// The mask of some keys. Output: it, or none when one of them is too short to be told
-    /// apart from a reply's own words.
+    /// The mask of some keys. Output: it, or none when one of them is short enough to be
+    /// guessed by what is covered.
     pub(super) fn of<'a>(keys: impl Iterator<Item = &'a SecretString>) -> Option<Self> {
         let mut kept = Vec::new();
         for key in keys {
