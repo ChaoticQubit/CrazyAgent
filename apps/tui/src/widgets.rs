@@ -66,6 +66,30 @@ impl TextField {
     /// Input: the key. Output: true when the field took it; a key that leaves the
     /// field is not taken.
     pub fn key(&mut self, key: &Key) -> bool {
+        let taken = match self.destination(key) {
+            Some(position) => {
+                self.cursor = position;
+                true
+            }
+            None => self.edit(key),
+        };
+        assert!(self.cursor <= self.len());
+        taken
+    }
+
+    /// Where a key that only moves puts the cursor.
+    fn destination(&self, key: &Key) -> Option<usize> {
+        let end = self.len();
+        Some(match key {
+            Key::Home | Key::Ctrl('a') => 0,
+            Key::End | Key::Ctrl('e') => end,
+            Key::Left => self.cursor.saturating_sub(1),
+            Key::Right => end.min(self.cursor + 1),
+            _ => return None,
+        })
+    }
+
+    fn edit(&mut self, key: &Key) -> bool {
         let here = self.cursor;
         match key {
             Key::Char(character) => self.put(*character),
@@ -75,13 +99,8 @@ impl TextField {
             Key::Delete => self.remove(here, here + 1),
             Key::Ctrl('w') => self.remove(self.word_start(), here),
             Key::Ctrl('u') => self.clear(),
-            Key::Left => self.cursor = here.saturating_sub(1),
-            Key::Right => self.cursor = self.len().min(here + 1),
-            Key::Home | Key::Ctrl('a') => self.cursor = 0,
-            Key::End | Key::Ctrl('e') => self.cursor = self.len(),
             _ => return false,
         }
-        assert!(self.cursor <= self.len());
         true
     }
 
