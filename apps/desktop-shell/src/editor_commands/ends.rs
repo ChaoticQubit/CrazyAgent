@@ -10,9 +10,6 @@ use serde_json::{Value, json};
 
 use super::keeper::all_saved;
 
-/// The most calls the owner's sheet may hold at once.
-const HELD_MAX: usize = 8;
-
 /// What one call does to the projects' editors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Change {
@@ -56,9 +53,16 @@ impl Held {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Notes a call the host put on the owner's sheet. Inputs: the capability, its input and
-    /// the answer the page is given.
-    pub(super) fn note(&self, capability: &str, input: &Value, answer: &Value) {
+    /// Notes a call the host put on the owner's sheet and forgets the calls no sheet holds any
+    /// more, so no more are kept than sheets can be open. Inputs: the capability, its input,
+    /// the answer the page is given and whether the call of a ticket still waits.
+    pub(super) fn note(
+        &self,
+        capability: &str,
+        input: &Value,
+        answer: &Value,
+        open: impl Fn(u64) -> bool,
+    ) {
         let Some(ticket) = answer["ask"]["ticket"].as_u64() else {
             return;
         };
@@ -66,15 +70,33 @@ impl Held {
             return;
         };
         let mut held = self.held();
+        held.retain(|ticket, _| open(*ticket));
         held.insert(ticket, change);
-        while held.len() > HELD_MAX {
-            held.pop_first();
-        }
     }
 
-    /// What the call of a ticket would do, told once.
-    pub(super) fn take(&self, ticket: u64) -> Option<Change> {
-        self.held().remove(&ticket)
+    /// Carries the owner's answer to the call of a ticket on, and forgets the call once it has
+    /// been answered. Inputs: the ticket, whether they
+    /// approved, what says whether a change that would end an editor may go on, and what gives
+    /// the call its answer. Output: what the call answered.
+    pub(super) async fn settle<May, Settled>(
+        &self,
+        ticket: u64,
+        approve: bool,
+        may: impl FnOnce(Change) -> May,
+        settle: impl FnOnce(bool) -> Settled,
+    ) -> Settled::Output
+    where
+        May: Future<Output = bool>,
+        Settled: Future,
+    {
+        let change = approve.then(|| self.held().get(&ticket).cloned()).flatten();
+        let approve = match change {
+            Some(change) => may(change).await,
+            None => approve,
+        };
+        let answer = settle(approve).await;
+        self.held().remove(&ticket);
+        answer
     }
 }
 
@@ -187,34 +209,68 @@ mod tests {
         assert_eq!(run(&policy("p1"), UNSAVED, true, false), (true, vec![]));
     }
 
+    fn sheet(ticket: u64) -> Value {
+        json!({ "ask": { "ticket": ticket } })
+    }
+
+    /// Answers one call's sheet. Output: what would happen to an editor, if the owner is asked
+    /// about it, and whether the call was carried out.
+    fn answer(held: &Held, ticket: u64, approve: bool, yes: bool) -> (Option<Change>, bool) {
+        let mut asked = None;
+        let may = |change| {
+            asked = Some(change);
+            std::future::ready(yes)
+        };
+        let done = held.settle(ticket, approve, may, std::future::ready);
+        let done = tauri::async_runtime::block_on(done);
+        (asked, done)
+    }
+
     #[test]
-    fn a_call_on_the_owners_sheet_is_known_by_its_ticket_once() {
+    fn a_call_on_the_owners_sheet_is_known_by_its_ticket_until_it_is_answered() {
         let held = Held::default();
-        let sheet = |ticket: u64| json!({ "ask": { "ticket": ticket } });
+        let note = |ticket, capability: &str, input: &Value| {
+            held.note(capability, input, &sheet(ticket), |_| true);
+        };
         let save = json!({"project": "p1", "policy": "text"});
-        held.note("project_policy.save", &save, &sheet(1));
-        held.note("project_policy.save_full_access", &save, &sheet(2));
-        for (ticket, capability) in [
+        note(1, "project_policy.save", &save);
+        note(2, "project_policy.save_full_access", &save);
+        for capability in [
             "projects.remove",
             "owner.trash_project",
             "owner.move_project",
             "owner.copy_project",
             "projects.move_project",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let ticket = 3 + ticket as u64;
-            held.note(capability, &json!({"project": "p1"}), &sheet(ticket));
-            assert_eq!(held.take(ticket), Some(gone("p1")), "{capability}");
+        ] {
+            note(3, capability, &json!({"project": "p1"}));
+            let asked = answer(&held, 3, true, true);
+            assert_eq!(asked, (Some(gone("p1")), true), "{capability}");
         }
-        held.note("projects.move_home", &json!({"target": {}}), &sheet(9));
-        held.note("projects.rename", &json!({"project": "p1"}), &sheet(10));
-        held.note("projects.remove", &json!({"project": "p1"}), &json!({}));
-        assert_eq!(held.take(1), Some(policy("p1")));
-        assert_eq!(held.take(1), None);
-        assert_eq!(held.take(2), Some(policy("p1")));
-        assert_eq!(held.take(9), Some(Change::Every));
-        assert_eq!(held.take(10), None);
+        note(4, "projects.move_home", &json!({"target": {}}));
+        note(5, "projects.rename", &json!({"project": "p1"}));
+        held.note("projects.remove", &save, &json!({}), |_| true);
+        assert_eq!(answer(&held, 1, true, false), (Some(policy("p1")), false));
+        assert_eq!(answer(&held, 1, true, true), (None, true));
+        assert_eq!(answer(&held, 2, true, true), (Some(policy("p1")), true));
+        assert_eq!(answer(&held, 4, true, true), (Some(Change::Every), true));
+        assert_eq!(answer(&held, 5, true, true), (None, true));
+    }
+
+    #[test]
+    fn calls_that_ended_never_push_out_the_note_of_an_open_one() {
+        let held = Held::default();
+        let remove = json!({"project": "p1"});
+        held.note("projects.remove", &remove, &sheet(1), |_| true);
+        for ticket in 2..40 {
+            held.note("projects.remove", &remove, &sheet(ticket), |_| true);
+            assert_eq!(answer(&held, ticket, false, true), (None, false));
+        }
+        assert_eq!(held.held().len(), 1);
+        for ticket in 40..80 {
+            let open = |other| other == 1 || other == ticket;
+            held.note("projects.remove", &remove, &sheet(ticket), open);
+        }
+        assert_eq!(held.held().len(), 2);
+        assert_eq!(answer(&held, 1, true, false), (Some(gone("p1")), false));
     }
 }

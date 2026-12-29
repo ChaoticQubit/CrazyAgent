@@ -237,26 +237,46 @@ pub async fn editor_leave(editor: State<'_, Editor>) -> Result<(), String> {
 
 impl Editor {
     /// Notes a plugin's call the owner is asked about, when carrying it out would end a
-    /// project's editor. Inputs: the capability, its input and the page's answer. Output: the
-    /// answer as it was.
-    pub fn asked(&self, capability: &str, input: &Value, answer: Value) -> Value {
+    /// project's editor. Inputs: the capability, its input, the page's answer and the session
+    /// that holds the call. Output: the answer as it was.
+    pub fn asked(
+        &self,
+        capability: &str,
+        input: &Value,
+        answer: Value,
+        session: &Session,
+    ) -> Value {
         #[cfg(target_os = "macos")]
-        self.held.note(capability, input, &answer);
+        self.held
+            .note(capability, input, &answer, |ticket| session.awaits(ticket));
         #[cfg(not(target_os = "macos"))]
-        let _ = (capability, input);
+        let _ = (capability, input, session);
         answer
     }
 
-    /// Whether the owner's yes to the call of a ticket may be carried out. An editor it would
-    /// end with files that may be unsaved is asked about first, in the app's own dialog.
-    pub async fn may_settle(&self, ticket: u64) -> bool {
+    /// Carries the owner's answer to the call of a ticket on. An editor the call would end with
+    /// files that may be unsaved is asked about first, in the app's own dialog. Inputs: the
+    /// ticket, whether they approved and what gives the call its answer. Output: the page's
+    /// answer.
+    pub async fn settle<Settled>(
+        &self,
+        ticket: u64,
+        approve: bool,
+        settle: impl FnOnce(bool) -> Settled,
+    ) -> Value
+    where
+        Settled: Future<Output = Value>,
+    {
         #[cfg(target_os = "macos")]
-        if let Some(change) = self.held.take(ticket) {
-            return self.may_change(&change).await;
+        {
+            let may = |change| async move { self.may_change(&change).await };
+            self.held.settle(ticket, approve, may, settle).await
         }
         #[cfg(not(target_os = "macos"))]
-        let _ = ticket;
-        true
+        {
+            let _ = ticket;
+            settle(approve).await
+        }
     }
 
     /// Hides the editor, kept loaded, and lets no late start show it.

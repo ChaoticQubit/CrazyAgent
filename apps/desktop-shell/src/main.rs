@@ -64,7 +64,7 @@ async fn host_call(
     }
     let answer = session.call(&plugin, phase, &capability, &input).await;
     let editor = app.state::<editor_commands::Editor>();
-    let answer = editor.asked(&capability, &input, answer);
+    let answer = editor.asked(&capability, &input, answer, &session);
     Ok(app.state::<Updates>().answered(&capability, &input, answer))
 }
 
@@ -79,9 +79,12 @@ async fn owner_answer(
     key: Option<String>,
 ) -> Result<Value, String> {
     let key = key.map(zeroize::Zeroizing::new);
-    let approve = approve && editor.may_settle(ticket).await;
-    let answer = session.settle(ticket, approve, key).await;
-    Ok(updates.settled(ticket, approve, answer))
+    let (session, updates) = (&session, &updates);
+    let settle = |approve| async move {
+        let answer = session.settle(ticket, approve, key).await;
+        updates.settled(ticket, approve, answer)
+    };
+    Ok(editor.settle(ticket, approve, settle).await)
 }
 
 /// Shows the folder dialog for one held call, as [`Session::choose`].

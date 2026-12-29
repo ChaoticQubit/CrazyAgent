@@ -84,10 +84,13 @@ fn a_declined_ask_and_a_released_plugin_send_nothing() {
         let stub = Stub::start(confirming).await;
         let session = stub.session();
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
+        assert!(session.awaits(ticket));
         let declined = session.settle(ticket, false, None).await;
         assert_eq!(declined["reply"]["refused"]["code"], "owner_declined");
+        assert!(!session.awaits(ticket));
         let ticket = remove(&session).await["ask"]["ticket"].as_u64().unwrap();
         session.close("projects-ui", true).await;
+        assert!(!session.awaits(ticket));
         let released = session.settle(ticket, true, None).await;
         assert_eq!(released["reply"]["refused"]["code"], "owner_ask_gone");
         assert_eq!(stub.count("confirm"), 0);

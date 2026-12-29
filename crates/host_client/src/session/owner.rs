@@ -582,6 +582,11 @@ impl Session {
         }
     }
 
+    /// Whether the call of a ticket still waits for the owner's answer. Input: the ticket.
+    pub fn awaits(&self, ticket: u64) -> bool {
+        lock(&self.asks).held.contains_key(&ticket)
+    }
+
     /// Answers a held call with the owner's choice. A refused one sends nothing. An approved
     /// confirmation mints the host's token for exactly the held capability and input and spends
     /// it on that call at once, so the token never leaves this function. A typed key goes to
