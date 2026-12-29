@@ -336,6 +336,8 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./view-chart.js", "./view-inputs.js", "./view-rich.js"]
         } else if name == "view-chart.js" {
             &["./icons.js", "./view-inputs.js"]
+        } else if name == "sections.js" {
+            &["./places.js", "./route.js", "./settings.js", "./theme.js"]
         } else if name == "go.js" {
             &["./route.js"]
         } else if name == "mount.js" {
@@ -372,6 +374,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./plugin.js",
                 "./places.js",
                 "./route.js",
+                "./sections.js",
                 "./settings.js",
                 "./theme.js",
                 "./terminals.js",

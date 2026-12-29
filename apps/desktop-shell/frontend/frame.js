@@ -6,8 +6,9 @@ import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
 import { formatRoute, matches, parseRoute, withSegment } from "./route.js";
-import { LATER_AREA, LATER_TITLE, laterNames, openArea, shownGroups } from "./settings.js";
-import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
+import { createSections } from "./sections.js";
+import { openArea, shownGroups } from "./settings.js";
+import { THEME_AREA } from "./theme.js";
 import { view } from "./view.js";
 import { TERMINAL_PLUGINS } from "./terminals.js";
 
@@ -17,12 +18,6 @@ export const ACT_DWELL_MS = 300;
 const FROZEN = "This page will not update by itself.";
 const UNCERTAIN = "We couldn't confirm that change. The page shows what the app has now.";
 const PROJECT_ID_MAX = 256;
-const LINKS = Object.freeze([
-  { label: "Home", route: { name: "home" } },
-  { label: "Metrics", route: { name: "metrics" } },
-  { label: "Settings", route: { name: "settings", area: "accounts" } },
-]);
-
 /** Throws when a frame belief is broken. Inputs: the belief and what it says. */
 function invariant(condition, message) {
   if (!condition) throw new Error(`frame invariant: ${message}`);
@@ -38,7 +33,6 @@ export function createFrame(env) {
   const places = checkPlaces(env.places ?? PLACES);
   const settings = [...places, { route: `settings/${THEME_AREA}`, slot: "main" }];
   const doc = env.document;
-  applyTheme(doc, readTheme(env.storage));
   const mac = env.modifier === "Cmd";
   const table = keyTable(mac);
   const keys = keyHints(table, env.modifier);
@@ -46,7 +40,6 @@ export function createFrame(env) {
   const plugins = new Map();
   const overlays = [];
   let route = parseRoute("");
-  let theme = null;
   let wantsNewProject = false;
 
   function el(tag, cls = "", text = null) {
@@ -59,19 +52,14 @@ export function createFrame(env) {
   const shell = el("div", "frame");
   const nav = el("nav", "frame-nav");
   nav.setAttribute("aria-label", "App");
-  const links = el("div", "frame-links");
   const navPages = el("div", "frame-nav-pages");
   const body = el("div", "frame-body");
-  const tabs = el("nav", "frame-tabs");
-  tabs.setAttribute("aria-label", "Sections");
-  const areas = el("nav", "settings-nav");
-  areas.setAttribute("aria-label", "Settings sections");
+  const sections = createSections({ document: doc, storage: env.storage, mac, places, settings });
+  const { links, tabs, areas } = sections;
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
   nav.append(links, navPages);
-  const later = el("section", "settings-later");
-  later.setAttribute("aria-label", LATER_TITLE);
   body.append(tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
@@ -319,18 +307,6 @@ export function createFrame(env) {
     invariant(region.childNodes.length === indexes.length, "a region holds exactly its placed pages");
   }
 
-  function link(label, target, current) {
-    const anchor = el("a", "frame-link", label);
-    anchor.setAttribute("href", formatRoute(target));
-    if (current) anchor.setAttribute("aria-current", "page");
-    return anchor;
-  }
-
-  function drawLinks() {
-    links.textContent = "";
-    for (const entry of LINKS) links.append(link(entry.label, entry.route, entry.route.name === route.name));
-  }
-
   /** Marks the sidebar control that leads to the open project, whichever tab is shown, and
    * unmarks the others. Input: the element to look under. */
   function markOpen(node) {
@@ -342,52 +318,6 @@ export function createFrame(env) {
       else node.removeAttribute("aria-current");
     }
     for (const kid of node.childNodes) markOpen(kid);
-  }
-
-  function drawTabs() {
-    tabs.textContent = "";
-    if (route.name !== "project") return;
-    for (const { segment, label } of projectTabs(places)) {
-      const tab = link(label, withSegment(route, segment), route.tab === segment);
-      tab.className = "tab";
-      tabs.append(tab);
-    }
-  }
-
-  function drawAreas() {
-    areas.textContent = "";
-    body.className = route.name === "settings" ? "frame-body with-areas" : "frame-body";
-    if (route.name !== "settings") return;
-    const item = (id, label) => {
-      const anchor = link(label, { name: "settings", area: id }, route.area === id);
-      anchor.className = "settings-nav-item";
-      return anchor;
-    };
-    for (const [at, group] of shownGroups(settings).entries()) {
-      const box = el("div");
-      const title = el("p", "settings-nav-title", group.title);
-      title.setAttribute("id", `settings-group-${at}`);
-      box.setAttribute("role", "group");
-      box.setAttribute("aria-labelledby", `settings-group-${at}`);
-      box.append(title, ...group.areas.map(({ id, label }) => item(id, label)));
-      areas.append(box);
-    }
-    areas.append(item(LATER_AREA, LATER_TITLE));
-  }
-
-  function drawLater() {
-    if (route.name !== "settings" || route.area !== LATER_AREA) return;
-    later.textContent = "";
-    const list = el("ul", "settings-later-list");
-    list.append(...laterNames(settings).map((name) => el("li", "", name)));
-    later.append(el("h2", "", LATER_TITLE), list);
-    main.append(later);
-  }
-
-  function drawTheme() {
-    if (route.name !== "settings" || route.area !== THEME_AREA) return;
-    theme = themeSection(doc, env.storage, mac);
-    main.append(theme);
   }
 
   function saveLastProject() {
@@ -414,15 +344,11 @@ export function createFrame(env) {
     const canonical = formatRoute(route);
     if (hash !== canonical) env.history.replaceState(null, "", canonical);
     saveLastProject();
-    drawLinks();
-    drawTabs();
-    drawAreas();
+    sections.draw(route, body);
     syncRegion("nav", navPages);
-    if (later.parentNode === main) main.removeChild(later);
-    if (theme !== null && theme.parentNode === main) main.removeChild(theme);
+    sections.clearMain(main);
     syncRegion("main", main);
-    drawLater();
-    drawTheme();
+    sections.drawMain(route, main);
     if (route.name !== "home") wantsNewProject = false;
     else startNewProject();
     markOpen(navPages);
