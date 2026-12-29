@@ -1,7 +1,10 @@
 use super::control::{answering, end_process};
-use super::{Control, Engine, act, refuse_other_link};
-use crate::sdk_service::{Manager, host_service};
-use kernel_processes::service::{Service, ServiceError, Status};
+#[cfg(unix)]
+use super::refuse_other_link;
+use super::{Control, Engine, act, program_for};
+use crate::sdk_service::{HOOKS, Manager, host_service};
+use kernel_common::Platform;
+use kernel_processes::service::{Service, ServiceError, Status, write_definition};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -74,7 +77,7 @@ impl Manager for Played {
 
     fn install(&self, service: &Service) -> Result<(), ServiceError> {
         self.note("install", service);
-        std::fs::write(&service.definition, service.definition_text()?).unwrap();
+        installed(service);
         self.serves(true);
         Ok(())
     }
@@ -129,7 +132,8 @@ fn service() -> (tempfile::TempDir, Service) {
 }
 
 fn installed(service: &Service) {
-    std::fs::write(&service.definition, service.definition_text().unwrap()).unwrap();
+    let text = service.definition_text().unwrap();
+    write_definition(&service.definition, &text, Platform::CURRENT).unwrap();
 }
 
 /// The service with a definition that another program of the same data folder wrote.
@@ -212,11 +216,9 @@ fn a_running_service_is_not_started_again_and_status_names_it() {
     let said = act("install", false, &service, &played).unwrap();
     says(&said, &["already installed", "running"]);
     let said = act("status", false, &service, &played).unwrap();
-    let program = service.executable.to_str().unwrap();
-    says(
-        &said,
-        &[&service.name, "(installed)", "yes (process 41)", program],
-    );
+    says(&said, &[&service.name, "(installed)", "yes (process 41)"]);
+    #[cfg(not(windows))]
+    says(&said, &[service.executable.to_str().unwrap()]);
     assert!(played.did().is_empty());
 }
 
@@ -289,14 +291,8 @@ fn install_takes_over_from_a_program_that_is_gone() {
 #[test]
 fn install_ends_running_work_only_when_told_and_says_when_it_cannot_count_it() {
     let (_folder, service) = service();
-    std::fs::write(
-        &service.definition,
-        service
-            .definition_text()
-            .unwrap()
-            .replace("/usr/bin", "/usr/old"),
-    )
-    .unwrap();
+    let text = service.definition_text().unwrap() + "\n";
+    write_definition(&service.definition, &text, Platform::CURRENT).unwrap();
     assert!(!service.current() && !service.runs_another_program());
     let played = Played::serving(0);
     played.engine.borrow_mut().as_mut().unwrap().work = None;
@@ -359,4 +355,20 @@ fn no_engine_answers_in_an_empty_folder_and_one_that_names_no_process_is_not_end
         let engine = Engine { pid, work: None };
         end_process(folder.path(), &engine).unwrap_err();
     }
+}
+
+#[test]
+fn only_an_install_copies_the_program_out_of_an_appimage() {
+    let folder = tempfile::tempdir().unwrap();
+    let base = folder.path().canonicalize().unwrap();
+    let (mount, root) = (base.join("mount"), base.join("state"));
+    std::fs::create_dir(&mount).unwrap();
+    (HOOKS.private_folder)(&root).unwrap();
+    let program = mount.join(format!("crazyagent-host{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&program, "host").unwrap();
+    let asked = program_for(false, program.clone(), &root, Some(&mount)).unwrap();
+    assert_eq!(asked, program);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    let kept = program_for(true, program, &root, Some(&mount)).unwrap();
+    assert!(kept.starts_with(&root) && kept.is_file(), "{kept:?}");
 }

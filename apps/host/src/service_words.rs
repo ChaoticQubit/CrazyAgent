@@ -27,8 +27,7 @@ const USAGE: &str = "usage: crazyagent service install|uninstall|start|stop|stat
 const USAGE_CODE: u8 = 2;
 
 /// This app's service: the one of this user's state folder, running this host program. Input:
-/// whether it is to be installed, when an AppImage's program is first copied to a place that
-/// outlives the mount; no other word writes a file. Output: the service.
+/// whether it is to be installed ([`program_for`]). Output: the service.
 fn own_service(kept: bool) -> Result<Service, String> {
     let Some(root) = host_root::host_data_root() else {
         return Err("There is no folder for this app's data.".to_owned());
@@ -37,12 +36,24 @@ fn own_service(kept: bool) -> Result<Service, String> {
     std::env::current_exe()
         .and_then(|program| program.canonicalize())
         .map_err(|error| ServiceError(format!("Couldn't find this program: {error}")))
-        .and_then(|program| match kept {
-            true => persistable(&program, &root, mounted.as_deref(), &HOOKS),
-            false => Ok(program),
-        })
+        .and_then(|program| program_for(kept, program, &root, mounted.as_deref()))
         .and_then(|program| host_service(program, &root))
         .map_err(|error| error.0)
+}
+
+/// The program a word names. Inputs: whether it is to be installed, this program, the data
+/// folder and the AppImage mount when there is one. Output: this program, or its copy in the
+/// data folder when a mounted one is installed; no other word writes a file.
+fn program_for(
+    kept: bool,
+    program: PathBuf,
+    root: &Path,
+    mounted: Option<&Path>,
+) -> Result<PathBuf, ServiceError> {
+    match kept {
+        true => persistable(&program, root, mounted, &HOOKS),
+        false => Ok(program),
+    }
 }
 
 /// Refuses to take `~/.local/bin/crazyagent` from another program that is still there.

@@ -1,6 +1,7 @@
 use std::fs::Metadata;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use kernel_storage::{StorageError, namespace::Namespace};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
@@ -29,17 +30,20 @@ fn identity(found: &Metadata) -> Option<String> {
     if !found.is_dir() {
         return None;
     }
+    let since = |made: SystemTime| made.duration_since(UNIX_EPOCH).ok();
+    let made = found
+        .created()
+        .ok()
+        .and_then(since)
+        .map(|age| age.as_nanos());
     #[cfg(unix)]
-    {
+    let place = {
         use std::os::unix::fs::MetadataExt;
-        Some(format!("{}:{}", found.dev(), found.ino()))
-    }
+        format!("{}:{}", found.dev(), found.ino())
+    };
     #[cfg(not(unix))]
-    {
-        let made = found.created().ok()?;
-        let since = made.duration_since(std::time::UNIX_EPOCH).ok()?;
-        Some(since.as_nanos().to_string())
-    }
+    let place = made?.to_string();
+    Some(format!("{place}:{}", made.unwrap_or_default()))
 }
 
 /// [`identity`] of the folder at a path.
