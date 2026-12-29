@@ -78,7 +78,7 @@ test("the styles keep the terminal out of every scrolling part and let only the 
   for (const [selector, words] of [
     [`.frame-main:has(> ${own} .ui-fill)`, ["overflow: hidden"]],
     [`${own} .ui-split.ui-fill`, ["flex-wrap: nowrap", "min-height: 0"]],
-    [`${own} .ui-fill > .ui-split-side:first-child`, ["overflow: hidden", "flex: 1 1 0 !important"]],
+    [`${own} .ui-fill > .ui-split-side:first-child`, ["overflow: hidden", "flex: 1 1 0 !important", "height: auto"]],
     [`${own} .ui-fill > .ui-split-side.ui-split-rest`, ["overflow: auto"]],
     [`${own} .ui-split-side:first-child > .ui-stack:has(> .terminal-box)`, ["overflow: hidden"]],
     [`${own} .terminal-box > .terminal-screen`, ["height: auto !important", "min-height: 0"]],

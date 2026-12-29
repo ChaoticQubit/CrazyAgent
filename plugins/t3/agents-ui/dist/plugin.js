@@ -1079,7 +1079,7 @@ async function untyped(host      , agent                   )                  {
   const read = await given(host, agent.id);
   if (!read.ok || !read.value.unsent) return [];
   return [stack(
-    el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed. Copy it into the terminal.", tone: "warning" }),
+    el({ kind: "notice", text: "The program wasn't ready in time, so its task was not typed: copy it into the terminal.", tone: "warning" }),
     el({ kind: "field", id: `untyped.${agent.id}`, label: "Task to copy", value: agent.task.replace(UNDRAWABLE, " "), multiline: true }),
     row(button("Done", `typed:${agent.id}`)),
   )];
