@@ -66,7 +66,7 @@ test("reorder, rename, order choice, add and remove change one facet and keep th
   assert.deepEqual(saved(), { ...MAIN, members: ["2", "1"] });
   await plugin.act("rename-save", { "name-main": " Night " });
   assert.deepEqual(saved(), { ...MAIN, name: "Night" });
-  await plugin.act("order-save", { "strategy-main": "default" });
+  await plugin.act("order:main:balanced", { "strategy-main": "default" });
   assert.deepEqual(saved(), { ...MAIN, strategy: null });
   await plugin.act("join:3");
   assert.deepEqual(saved(), { ...MAIN, members: ["1", "2", "3"] });
@@ -99,28 +99,144 @@ test("a pool is deleted only after yes", async () => {
   assert.deepEqual(last("model.remove_pool"), { id: "main" });
 });
 
-test("a schedule is checked before it is sent", async () => {
+test("a schedule is checked before it is sent and Save keeps the stored pin", async () => {
   const { plugin, draw, shown, last } = await open({ "model.set_plan": ok(null) });
   await plugin.act("plan:2");
   await draw();
-  await plugin.act("plan-save", { "rank-2": "0", "reserve-2": "5", "pin-2": "none" });
+  await plugin.act("plan-save", { "rank-2": "0", "reserve-2": "5" });
   assert.ok((await shown()).includes("Use a rank from 1 to 999, or leave it empty."));
-  await plugin.act("plan-save", { "rank-2": "1", "reserve-2": "100", "pin-2": "none" });
+  await plugin.act("plan-save", { "rank-2": "1", "reserve-2": "100" });
   assert.equal(last("model.set_plan"), undefined);
-  await plugin.act("plan-save", { "rank-2": "", "reserve-2": "15%", "pin-2": "use_last" });
-  assert.deepEqual(last("model.set_plan").plan, { account: "2", rank: null, reserve_percent: 15, pin: "use_last" });
+  await plugin.act("plan-save", { "rank-2": "", "reserve-2": "15%" });
+  assert.deepEqual(last("model.set_plan").plan, { account: "2", rank: null, reserve_percent: 15, pin: null });
 });
 
-test("the app order, live master and provider retry are saved", async () => {
-  const { plugin, last } = await open({
-    "model.set_strategy": ok(null), "model.set_live_master": ok(null), "model.set_provider_retry": ok(null),
-  });
-  await plugin.act("app-strategy", { "app-strategy": "manual_rank" });
-  assert.deepEqual(last("model.set_strategy"), { project: null, strategy: "manual_rank" });
-  await plugin.act("live-master", { "live-master": "move_when_idle" });
-  assert.deepEqual(last("model.set_live_master"), { choice: "move_when_idle" });
+test("provider retry keeps its Save button", async () => {
+  const { plugin, last } = await open({ "model.set_provider_retry": ok(null) });
   await plugin.act("retry-save", { "provider-retry": "stop_at_once" });
   assert.deepEqual(last("model.set_provider_retry"), { choice: "stop_at_once" });
+});
+
+const found = (page, id) => page.nodes.map((node) => node.component).find((component) => component.id === id);
+const writes = (plugin) => plugin.calls.filter(([capability]) => /\.(set_|save)/u.test(capability));
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+function world() {
+  const state = { pool: { ...MAIN }, strategy: "use_it_or_lose_it", live: "keep", plan: { account: "2", rank: 3, reserve_percent: 20, pin: null } };
+  const extra = {
+    "model.pools": () => ok({ pools: [{ ...state.pool }] }),
+    "model.schedule": () => ok({ strategy: state.strategy, live_master: state.live, projects: [], accounts: [{ ...state.plan }] }),
+    "model.save_pool": ({ pool: saved }) => { state.pool = saved; return ok(null); },
+    "model.set_strategy": ({ strategy }) => { state.strategy = strategy; return ok(null); },
+    "model.set_live_master": ({ choice }) => { state.live = choice; return ok(null); },
+    "model.set_plan": ({ plan }) => { state.plan = plan; return ok(null); },
+  };
+  return { state, extra };
+}
+
+async function scheduled(extra) {
+  const opened = await open(extra);
+  await opened.plugin.act("plan:2");
+  await opened.draw();
+  return opened;
+}
+
+const CHANGES = [
+  ["app-strategy", "app-strategy:use_it_or_lose_it"],
+  ["live-master", "live-master:keep"],
+  ["strategy-main", "order:main:balanced"],
+  ["pin-2", "pin:2:none"],
+];
+
+test("each choice carries its own change and its Save button is gone", async () => {
+  const { plugin } = await scheduled(world().extra);
+  const { desktop, tui } = await plugin.renderBoth({ page: "pools" });
+  for (const [input, id] of CHANGES) {
+    assert.deepEqual(found(desktop.page, input).change, { id, inputs: [input] }, input);
+    assert.deepEqual(found(tui.page, input).change, { id, inputs: [input] }, input);
+  }
+  const shown = texts(desktop.page);
+  for (const gone of ["Save for every pool", "Save for live masters", "Save order"]) assert.ok(!shown.includes(gone), gone);
+  for (const kept of ["Save schedule", "Rename pool", "Save changes"]) assert.ok(shown.includes(kept), kept);
+});
+
+test("one pick is one write of what was picked", async () => {
+  const { state, extra } = world();
+  const { plugin, draw } = await scheduled(extra);
+  await plugin.act("app-strategy:use_it_or_lose_it", { "app-strategy": "manual_rank" });
+  assert.deepEqual(writes(plugin), [["model.set_strategy", { project: null, strategy: "manual_rank" }]]);
+  await draw();
+  await plugin.act("live-master:keep", { "live-master": "move_when_idle" });
+  await plugin.act("order:main:balanced", { "strategy-main": "manual_rank" });
+  await plugin.act("pin:2:none", { "pin-2": "use_last" });
+  assert.equal(writes(plugin).length, 4);
+  assert.equal(state.live, "move_when_idle");
+  assert.deepEqual(state.pool, { ...MAIN, strategy: "manual_rank" });
+  assert.deepEqual(state.plan, { account: "2", rank: 3, reserve_percent: 20, pin: "use_last" });
+});
+
+test("two quick picks on the same drawn page end on the last one", async () => {
+  const { state, extra } = world();
+  const { plugin, draw } = await scheduled(extra);
+  for (const [first, second] of [["manual_rank", "balanced"], ["balanced", "use_it_or_lose_it"]]) {
+    await plugin.act("app-strategy:use_it_or_lose_it", { "app-strategy": first });
+    await draw();
+    await plugin.act("app-strategy:use_it_or_lose_it", { "app-strategy": second });
+    assert.equal(state.strategy, second);
+  }
+  await plugin.act("pin:2:none", { "pin-2": "use_last" });
+  await plugin.act("pin:2:none", { "pin-2": "never_use" });
+  assert.equal(state.plan.pin, "never_use");
+});
+
+test("a pick made on a value that changed elsewhere is not saved and says so", async () => {
+  const { state, extra } = world();
+  const { plugin, draw, shown } = await scheduled(extra);
+  state.strategy = "balanced";
+  state.live = "move_when_idle";
+  state.pool = { ...MAIN, strategy: "manual_rank" };
+  state.plan = { ...state.plan, pin: "never_use" };
+  const picked = ["use_it_or_lose_it", "keep", "use_it_or_lose_it", "use_last"];
+  for (const [at, [input, id]] of CHANGES.entries()) {
+    await plugin.act(id, { [input]: picked[at] });
+    assert.ok((await shown()).includes(ELSEWHERE), input);
+  }
+  assert.deepEqual(writes(plugin), []);
+  const { page } = await draw();
+  assert.equal(found(page, "app-strategy").selected, 2);
+});
+
+test("a change elsewhere after our own save is not overwritten by an older pick", async () => {
+  const { state, extra } = world();
+  const { plugin, draw } = await open(extra);
+  await plugin.act("app-strategy:use_it_or_lose_it", { "app-strategy": "manual_rank" });
+  state.strategy = "balanced";
+  await draw();
+  await plugin.act("app-strategy:use_it_or_lose_it", { "app-strategy": "manual_rank" });
+  assert.equal(state.strategy, "balanced");
+});
+
+test("a refused pick shows the stored value again and says why without a code", async () => {
+  const { plugin, draw, shown } = await scheduled({
+    "model.set_strategy": refused("disk_full"), "model.save_pool": refused("pool_not_found"), "model.set_plan": refused("disk_full"),
+  });
+  await plugin.act("app-strategy:use_it_or_lose_it", { "app-strategy": "manual_rank" });
+  assert.ok((await shown()).includes("Your pick wasn't saved because CrazyAgent couldn't write it."));
+  assert.equal(found((await draw()).page, "app-strategy").selected, 0);
+  await plugin.act("order:main:balanced", { "strategy-main": "default" });
+  assert.ok((await shown()).includes("Your pick wasn't saved. This pool is gone."));
+  await plugin.act("pin:2:none", { "pin-2": "use_last" });
+  assert.ok(!(await shown()).some((word) => word.includes("disk_full")));
+});
+
+test("a pick the page never offered writes nothing", async () => {
+  const { extra } = world();
+  const { plugin } = await scheduled(extra);
+  for (const [input, id] of CHANGES) {
+    await plugin.act(id, {});
+    await plugin.act(id, { [input]: "nonsense" });
+  }
+  assert.deepEqual(writes(plugin), []);
 });
 
 test("a full pool of 15 among 64 accounts draws with no room to add", async () => {

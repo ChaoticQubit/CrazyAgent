@@ -3134,6 +3134,28 @@ return { forgetLanding, landingSection, landingAct };
 })();
 
 const __m18 = (() => {
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+
+function picks() {
+  const saved = new Map                ();
+  return {
+    drawn(key        , stored        )       {
+      if (saved.get(key) !== stored) saved.delete(key);
+    },
+    older(key        , seen                    , stored        )          {
+      return seen !== stored && saved.get(key) !== stored;
+    },
+    wrote(key        , value        )       {
+      saved.set(key, value);
+    },
+  };
+}
+return { ELSEWHERE, UNWRITTEN, picks };
+})();
+
+const __m19 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3184,7 +3206,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m19 = (() => {
+const __m20 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3247,14 +3269,15 @@ async function removeAct(host      , project        , id        )               
 return { forgetRemove, removedPage, removeSection, removeAct };
 })();
 
-const __m20 = (() => {
+const __m21 = (() => {
 const { overview, saveRefresh, saveSetup, setup } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { accessAct, accessSection, forgetAccess } = __m15;
 const { forgetLanding, landingAct, landingSection } = __m17;
+const { ELSEWHERE, UNWRITTEN, picks } = __m18;
 const { PLATFORMS, codeOf, prose } = __m8;
-const { poolSection, savePoolChoice } = __m18;
-const { forgetRemove, removeAct, removeSection, removedPage } = __m19;
+const { poolSection, savePoolChoice } = __m19;
+const { forgetRemove, removeAct, removeSection, removedPage } = __m20;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
   { value: "refresh_only", label: "Refresh only" },
@@ -3273,6 +3296,8 @@ const FAILURES                                      = {
 
 let project                = null;
 let note = "";
+let unsaved = "";
+const made = picks();
 
 const failed = (result                 )         => {
   if (result.ok) return "";
@@ -3292,19 +3317,23 @@ function general(id        , fields             )       {
   );
 }
 
-function refreshing(settings                 )       {
+function refreshing(id        , settings                 )       {
+  made.drawn(`${id}:written`, settings.overview);
+  made.drawn(`${id}:applied`, settings.apply);
   return stack(
     heading("Overview"),
     text("The Overview tabs describe this project: Quick info, Features, Competitors and Install & use.", "muted"),
     el({
       kind: "segmented", id: "written", label: "Overview tabs", choices: WRITTEN,
       selected: WRITTEN.findIndex((each) => each.value === settings.overview),
+      change: { id: `overview:written:${settings.overview}`, inputs: ["written"] },
     }),
     el({
       kind: "segmented", id: "applied", label: "Refreshed tabs", choices: APPLIED,
       selected: APPLIED.findIndex((each) => each.value === settings.apply),
+      change: { id: `overview:applied:${settings.apply}`, inputs: ["applied"] },
     }),
-    button("Save", "save-refresh", ["written", "applied"]),
+    ...(unsaved === "" ? [] : [el({ kind: "notice", text: unsaved, tone: "warning" })]),
   );
 }
 
@@ -3317,6 +3346,7 @@ async function settingsPage(host      , id        , mac         )               
   if (id !== project) {
     project = id;
     note = "";
+    unsaved = "";
     forgetAccess();
     forgetRemove();
     forgetLanding();
@@ -3329,7 +3359,7 @@ async function settingsPage(host      , id        , mac         )               
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     fields.ok ? general(id, fields.value) : unread("project details", fields),
     await poolSection(host, id),
-    ...(read.ok ? [refreshing(read.value.refresh)] : []),
+    ...(read.ok ? [refreshing(id, read.value.refresh)] : []),
     await accessSection(host, id, mac),
     await landingSection(host, id),
     removeSection(),
@@ -3352,23 +3382,37 @@ async function saveGeneral(host      , id        , inputs                       
   note = failed(saved);
 }
 
-async function saveOverviewSettings(host      , id        , inputs                                    )                {
+async function pickOverview(
+  host      ,
+  id        ,
+  which                    ,
+  seen                    ,
+  inputs                                    ,
+)                  {
+  const offered = which === "written" ? WRITTEN : APPLIED;
+  const field = which === "written" ? "overview" : "apply";
+  const value = offered.find((each) => each.value === inputs[which ?? ""])?.value;
+  if (value === undefined) return "";
   const read = await overview(host, id);
-  const written = WRITTEN.find((each) => each.value === inputs.written)?.value;
-  const applied = APPLIED.find((each) => each.value === inputs.applied)?.value;
-  if (!read.ok) {
-    note = failed(read);
-    return;
-  }
-  if (written === undefined || applied === undefined) return;
-  note = failed(await saveRefresh(host, id, { ...read.value.refresh, overview: written, apply: applied }));
+  if (!read.ok) return UNWRITTEN;
+  const stored = read.value.refresh[field];
+  if (value === stored) return "";
+  if (made.older(`${id}:${which}`, seen, stored)) return ELSEWHERE;
+  const saved = await saveRefresh(host, id, { ...read.value.refresh, [field]: value });
+  if (!saved.ok) return UNWRITTEN;
+  made.wrote(`${id}:${which}`, value);
+  return "";
 }
 
 async function settingsAct(host      , id        , inputs                                    )                {
   if (project === null) return;
   note = "";
+  unsaved = "";
   if (id === "save-setup") await saveGeneral(host, project, inputs);
-  if (id === "save-refresh") await saveOverviewSettings(host, project, inputs);
+  if (id.startsWith("overview:")) {
+    const [, which, seen] = id.split(":");
+    unsaved = await pickOverview(host, project, which, seen, inputs);
+  }
   if (id === "save-pool") note = await savePoolChoice(host, project, inputs);
   await accessAct(host, project, id, inputs);
   await landingAct(host, project, id, inputs);
@@ -3380,7 +3424,7 @@ return { settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage } = __m13;
-const { settingsAct, settingsPage } = __m20;
+const { settingsAct, settingsPage } = __m21;
 
 const KINDS = ["projects.ProjectsChanged", "model.ModelChanged"];
 
