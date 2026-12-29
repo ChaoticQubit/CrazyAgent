@@ -46,7 +46,6 @@ use crate::switches::HostSwitches;
 use crate::workflow_graphs::Graphs;
 
 use super::requests::refused;
-use security::Security;
 
 mod model_keys;
 mod owner_pick;
@@ -55,7 +54,7 @@ mod paste;
 mod running;
 mod security;
 pub(crate) use model_keys::LeftKeys;
-pub(crate) use security::SavedKeys;
+pub(crate) use security::{SavedKeys, Security};
 
 #[cfg(test)]
 mod model_keys_tests;
@@ -113,6 +112,22 @@ fn secrets_of(security: &Security, paste: Option<OwnerEntry>) -> SecretsCaps<'_>
     SecretsCaps(security.secrets(paste))
 }
 
+/// Lends the secret store and network providers of one job the host's own GitHub worker
+/// runs, built here so no other file reaches them. Inputs: the parts and the job. Output:
+/// what the job answers.
+pub(crate) fn lend<T>(
+    security: &Security,
+    job: impl FnOnce(&SecretsCaps<'_>, &NetCaps<'_>) -> T,
+) -> T {
+    let secrets = secrets_of(security, None);
+    let net = NetCaps(Requests::new(
+        &secrets.0,
+        security.egress(),
+        security.rules(),
+    ));
+    job(&secrets, &net)
+}
+
 /// The host's calls of a session's plugin through the gateway: the state root every read
 /// call opens its own read connection on, the one write connection every write call takes
 /// in turn, the grant table the gateway checks, the owner's plugin switches as they stood
@@ -124,7 +139,7 @@ pub struct Dispatch {
     writer: Mutex<Connection>,
     serving: Arc<Serving>,
     home_watch: Mutex<Option<Arc<HomeWatch>>>,
-    security: Security,
+    security: Arc<Security>,
     exec: Option<ExecCaps>,
     #[cfg(unix)]
     agents: Option<Arc<AgentCaps>>,
@@ -142,7 +157,7 @@ impl Dispatch {
         writer: Connection,
         serving: Arc<Serving>,
     ) -> Self {
-        let security = Security::new(&state_root);
+        let security = Arc::new(Security::new(&state_root));
         Self {
             exec: None,
             #[cfg(unix)]
@@ -247,12 +262,15 @@ impl Dispatch {
             (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
                 self.keyed(plugin, capability, input, confirmed, turn)
             }
+            (true, Phase::Act) if paste::STORED_AFTER_COMMIT.contains(&capability) => {
+                self.stored_after_commit(plugin, capability, input, confirmed, turn)
+            }
             (true, Phase::Act)
                 if !OUTSIDE_THE_STORE
                     .iter()
                     .any(|stem| capability.starts_with(stem)) =>
             {
-                self.write(plugin, capability, input, confirmed, turn)
+                self.write(plugin, capability, input, confirmed, turn).0
             }
             _ => self.read(plugin, capability, input, confirmed, turn),
         };
@@ -309,20 +327,21 @@ impl Dispatch {
         input: &[u8],
         confirmed: Option<Confirmed>,
         turn: &Turn,
-    ) -> Vec<u8> {
+    ) -> (Vec<u8>, bool) {
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let Ok(tx) = db.transaction_with_behavior(TransactionBehavior::Immediate) else {
-            return refused(STORE_FAILED);
+            return (refused(STORE_FAILED), false);
         };
         let (result, healthy) = {
             let log = serving::writing(&tx, &self.serving);
             let result = self.run(&log, plugin, capability, input, confirmed, turn);
             (result, log.healthy().is_ok())
         };
-        if result.is_ok() && healthy && tx.commit().is_err() {
-            return refused(STORE_FAILED);
+        let commits = result.is_ok() && healthy;
+        if commits && tx.commit().is_err() {
+            return (refused(STORE_FAILED), false);
         }
-        reply(result, healthy)
+        (reply(result, healthy), commits)
     }
 
     /// Runs the call through the gateway bound to the plugin, over the providers of this

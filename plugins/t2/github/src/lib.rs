@@ -15,6 +15,9 @@ use sdk::generated::github::{
     Serve, Status, Work,
 };
 
+/// The job id no attempt has. Finishing it ends the wait for a paste's write and queues the
+/// deletion of a token that no sign-in and no account wants.
+pub const PASTE_SETTLED_JOB: &str = "paste.0";
 /// The bytes a project's id may hold.
 pub const PROJECT_BYTES_MAX: usize = 4096;
 /// The bytes a GitHub login or organization name may hold.
@@ -94,8 +97,9 @@ fn measured(inputs: &[Input<'_>]) -> Result<(), Refusal> {
     }
 }
 
-/// The GitHub plugin's server for the `github` stem. The sign-in by device code, the
-/// account and signing out work; every other verb measures its inputs and refuses.
+/// The GitHub plugin's server for the `github` stem. The sign-in by device code or a pasted
+/// token, the account and signing out work; every other verb measures its inputs and
+/// refuses.
 pub struct Github {
     sign_in: bool,
 }
@@ -134,9 +138,10 @@ impl Serve for Github {
         answer(&[])
     }
 
-    /// Serves github.save_token. Output: the refusal of [`answer`].
-    fn save_token(&self, _host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
-        answer(&[])
+    /// Serves github.save_token. Output: nothing, or the refusal of a paste that may not
+    /// be kept.
+    fn save_token(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        account::save_token(&mut Live(host), self.sign_in)
     }
 
     /// Serves github.sign_out. Output: nothing, or the kernel's refusal.

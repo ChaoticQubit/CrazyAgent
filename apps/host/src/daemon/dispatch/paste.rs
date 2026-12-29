@@ -1,5 +1,8 @@
 use super::model_keys::Deferred;
-use crate::security_caps::SecretsCaps;
+use super::{Dispatch, secrets_of};
+use crate::github_worker;
+use crate::security_caps::{SecretsCaps, absent};
+use bus_gateway::Confirmed;
 use crazyagent_plugin_model_access::catalog;
 use kernel_security::net::capture::host_key;
 use kernel_security::secrets::OwnerEntry;
@@ -17,6 +20,9 @@ pub(super) struct Turn {
     paste: Cell<Option<OwnerEntry>>,
     asked: Cell<Option<&'static str>>,
     pub(super) keys: Deferred,
+    /// Set for a call of [`STORED_AFTER_COMMIT`]: whether it carried a paste.
+    later: Cell<Option<bool>>,
+    wanted: Cell<Option<(&'static str, String)>>,
 }
 
 impl Turn {
@@ -48,6 +54,19 @@ pub(super) struct Asking<'a, 'r> {
 
 impl secrets::Provide for Asking<'_, '_> {
     fn put_from_owner(&self, caller: &'static str, name: String) -> Result<Secret, Refusal> {
+        match self.turn.later.get() {
+            Some(false) => {
+                self.turn.asked.set(Some(caller));
+                return Err(Refusal::Rejected {
+                    code: KEY_MISSING.to_owned(),
+                });
+            }
+            Some(true) => {
+                self.turn.wanted.set(Some((caller, name)));
+                return Ok(Secret::from_kernel(u64::MAX));
+            }
+            None => {}
+        }
         let put = self
             .turn
             .keys
@@ -61,17 +80,82 @@ impl secrets::Provide for Asking<'_, '_> {
     }
 
     fn find(&self, caller: &'static str, name: String) -> Result<Option<Secret>, Refusal> {
-        self.turn
-            .keys
-            .find(caller, &name)
-            .unwrap_or_else(|| self.inner.find(caller, name))
+        match self.turn.later.get() {
+            Some(_) => Err(absent()),
+            None => self
+                .turn
+                .keys
+                .find(caller, &name)
+                .unwrap_or_else(|| self.inner.find(caller, name)),
+        }
     }
 
     fn forget(&self, caller: &'static str, secret: Secret) -> Result<(), Refusal> {
-        self.turn
-            .keys
-            .forget()
-            .unwrap_or_else(|| self.inner.forget(caller, secret))
+        match self.turn.later.get() {
+            Some(_) => Err(absent()),
+            None => self
+                .turn
+                .keys
+                .forget()
+                .unwrap_or_else(|| self.inner.forget(caller, secret)),
+        }
+    }
+}
+
+/// The calls whose paste is stored only after their write has committed and the store's lock
+/// is free, so no credential store call holds that lock and the row that wants the secret
+/// exists before the secret does.
+pub(super) const STORED_AFTER_COMMIT: [&str; 1] = ["github.save_token"];
+
+/// The refusal of a paste while the one a stopped host left behind is not yet settled.
+const PASTES_HELD: &str = "github_sign_in_busy";
+
+/// The addresses a pasted GitHub token may be sent to.
+const GITHUB_ADDRESSES: [&str; 2] = ["https://api.github.com", "https://github.com"];
+
+impl Dispatch {
+    /// Runs a call of [`STORED_AFTER_COMMIT`]: its write, then the store of the paste with no
+    /// lock held, then the report of how the store ended. A paste the store refuses cancels
+    /// what the write queued; one kept after the owner cancelled is queued for deletion. The
+    /// report is retried until it commits or the host stops, and the call is refused
+    /// `github_sign_in_busy` while the report a stopped host left is still to be made. Inputs:
+    /// as [`Self::call`]. Output: the reply.
+    pub(super) fn stored_after_commit(
+        &self,
+        plugin: &'static str,
+        capability: &str,
+        input: &[u8],
+        confirmed: Option<Confirmed>,
+        turn: &Turn,
+    ) -> Vec<u8> {
+        let entry = turn.take_paste();
+        if self.serving.pastes_held() {
+            let busy = Refusal::Rejected {
+                code: PASTES_HELD.to_owned(),
+            };
+            return super::reply(Err(busy), true);
+        }
+        turn.later.set(Some(entry.is_some()));
+        let secrets = secrets_of(&self.security, entry);
+        let (reply, committed) = self.write(plugin, capability, input, confirmed, turn);
+        let Some((caller, name)) = turn.wanted.take().filter(|_| committed) else {
+            return reply;
+        };
+        let stored = secrets::Provide::put_from_owner(&secrets, caller, name);
+        github_worker::settle_paste_until_stopped(&self.parts(), stored.is_ok());
+        match stored {
+            Ok(_) => reply,
+            Err(refusal) => super::reply(Err(refusal), true),
+        }
+    }
+
+    fn parts(&self) -> github_worker::Parts<'_> {
+        github_worker::Parts {
+            writer: &self.writer,
+            grants: self.grants,
+            switches: &self.switches,
+            serving: &self.serving,
+        }
     }
 }
 
@@ -79,6 +163,13 @@ impl secrets::Provide for Asking<'_, '_> {
 /// which the owner approves with the paste. A call that names no address allows none.
 /// Inputs: the capability and its input. Output: the host keys.
 pub(super) fn hosts_of(capability: &str, input: &[u8]) -> Vec<String> {
+    if capability == "github.save_token" {
+        return GITHUB_ADDRESSES
+            .iter()
+            .filter_map(|address| url::Url::parse(address).ok())
+            .map(|url| host_key(&url))
+            .collect();
+    }
     if capability != "model.add" {
         return Vec::new();
     }

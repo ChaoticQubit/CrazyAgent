@@ -509,7 +509,6 @@ fn a_secret_is_found_by_handle_and_never_by_value_outside_the_write_lock() {
 /// other host; a plugin with no manifest row reaches none.
 #[test]
 fn a_bundled_plugin_reaches_only_the_hosts_its_manifest_lists() {
-    use kernel_security::net::Egress;
     let root = tempfile::tempdir().unwrap();
     let security = super::security::Security::new(root.path());
     let egress = security.egress();

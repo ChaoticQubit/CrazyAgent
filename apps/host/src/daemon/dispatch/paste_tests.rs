@@ -2,11 +2,15 @@ use super::tests::{MemoryStore, over};
 use super::{Dispatch, Phase};
 use bus_gateway::Grants;
 use kernel_plugin_host::generated::permissions::PERMISSIONS;
+use kernel_security::error::StoreError;
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
+use kernel_security::store::{SecretRef, Store};
 use sdk::Tier;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::serving::Serving;
 
@@ -194,4 +198,158 @@ fn a_local_model_reaches_codex_as_2_4_4_gave_it_and_never_claude_code() {
         accounts.pick("claude-code", "p1", "look").err(),
         Some("agents_no_account")
     );
+}
+
+const TOKEN: &str = "gho_PastedCanary4711";
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// A secret store whose write waits until the test lets it go.
+struct Hung {
+    inner: MemoryStore,
+    entered: Sender<()>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl Store for Hung {
+    fn put(
+        &self,
+        service: &str,
+        name: &str,
+        secret: &SecretString,
+    ) -> Result<SecretRef, StoreError> {
+        self.entered.send(()).unwrap();
+        self.release.lock().unwrap().recv().unwrap();
+        self.inner.put(service, name, secret)
+    }
+
+    fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        self.inner.get(found)
+    }
+
+    fn delete(&self, found: &SecretRef) -> Result<(), StoreError> {
+        self.inner.delete(found)
+    }
+
+    fn git_credential_helper(
+        &self,
+        found: &SecretRef,
+        username: &str,
+    ) -> Result<String, StoreError> {
+        self.inner.git_credential_helper(found, username)
+    }
+}
+
+struct Pasting {
+    _root: tempfile::TempDir,
+    dispatch: Arc<Dispatch>,
+    store: Arc<Hung>,
+    entered: Receiver<()>,
+    release: Sender<()>,
+}
+
+fn hung() -> Pasting {
+    let root = tempfile::tempdir().unwrap();
+    let grants = Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "github",
+                    Tier::T2,
+                    &[
+                        "net.request",
+                        "secrets.find",
+                        "secrets.forget",
+                        "secrets.put",
+                        "storage.read",
+                        "storage.write",
+                    ],
+                ),
+                ("screen", Tier::T3, &["github.read", "github.write"]),
+            ],
+            &[("github", "github")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ));
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let (entered_to, entered) = channel();
+    let (release, released) = channel();
+    let store = Arc::new(Hung {
+        inner: MemoryStore::default(),
+        entered: entered_to,
+        release: Mutex::new(released),
+    });
+    dispatch.security.use_store(Arc::clone(&store) as _);
+    Pasting {
+        _root: root,
+        dispatch: Arc::new(dispatch),
+        store,
+        entered,
+        release,
+    }
+}
+
+fn github(dispatch: &Dispatch, verb: &str) -> Value {
+    let reply = dispatch.call("screen", Phase::Act, verb, b"{}", None);
+    serde_json::from_slice(&reply).unwrap()
+}
+
+fn state(dispatch: &Dispatch) -> Value {
+    let reply = dispatch.call("screen", Phase::Render, "github.status", b"{}", None);
+    serde_json::from_slice::<Value>(&reply).unwrap()["output"]["state"].clone()
+}
+
+fn paste_token(pasting: &Pasting) -> std::thread::JoinHandle<Value> {
+    let dispatch = Arc::clone(&pasting.dispatch);
+    std::thread::spawn(move || {
+        let entry = OwnerEntry {
+            plugin: "github",
+            hosts: super::paste::hosts_of("github.save_token", b"{}"),
+            value: SecretString::new(TOKEN.as_bytes().to_vec()).unwrap(),
+        };
+        let reply = dispatch.paste("screen", "github.save_token", b"{}", entry);
+        serde_json::from_slice(&reply).unwrap()
+    })
+}
+
+#[test]
+fn a_paste_asks_for_a_token_that_may_go_only_to_github() {
+    let pasting = hung();
+    let asked = github(&pasting.dispatch, "github.save_token");
+    assert_eq!(
+        asked["ask"],
+        json!({"plugin": "github", "hosts": ["api.github.com", "github.com"]}),
+        "{asked}"
+    );
+    assert_eq!(state(&pasting.dispatch), "signed_out");
+}
+
+#[test]
+fn a_secret_store_that_hangs_on_a_paste_stops_no_other_write() {
+    let pasting = hung();
+    let pasted = paste_token(&pasting);
+    pasting
+        .entered
+        .recv_timeout(WAIT)
+        .expect("the store is reached");
+    assert_eq!(
+        state(&pasting.dispatch),
+        "checking",
+        "the row is there first"
+    );
+    let dispatch = Arc::clone(&pasting.dispatch);
+    let (done, finished) = channel();
+    std::thread::spawn(move || done.send(github(&dispatch, "github.sign_out")));
+    let other = finished.recv_timeout(WAIT).expect("the other write ends");
+    assert!(other["output"].is_null(), "{other}");
+    assert!(other["refusal"].is_null(), "{other}");
+    pasting.release.send(()).unwrap();
+    let reply = pasted.join().unwrap();
+    assert!(reply["refusal"].is_null(), "{reply}");
+    assert_eq!(state(&pasting.dispatch), "signed_out");
+    let kept = pasting.store.inner.0.lock().unwrap();
+    assert_eq!(kept.len(), 1, "queued to be deleted by the worker");
+    let value = String::from_utf8_lossy(kept.values().next().unwrap()).into_owned();
+    assert!(value.contains("api.github.com,github.com") && value.ends_with(TOKEN));
 }

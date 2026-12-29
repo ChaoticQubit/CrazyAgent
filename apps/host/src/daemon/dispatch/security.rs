@@ -7,6 +7,7 @@ use kernel_plugin_host::generated::permissions::{
 use kernel_sandbox::egress::Curl;
 use kernel_security::error::StoreError;
 use kernel_security::net::CaptureRules;
+use kernel_security::net::request::Egress;
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::{Handles, OwnerEntry, Scopes, Secrets};
 use kernel_security::store::{SecretRef, Store};
@@ -16,19 +17,19 @@ use sha2::{Digest, Sha256};
 /// the OS credential store under this state root's own namespace, one scope per bundled
 /// plugin, the handles minted so far, and an egress and capture rules that list what the
 /// bundled manifests list.
-pub(super) struct Security {
+pub(crate) struct Security {
     store: OsStore,
     namespace: String,
     scopes: Scopes,
     handles: Mutex<Handles>,
-    egress: Curl,
+    egress: Box<dyn Egress + Send + Sync>,
     rules: CaptureRules,
 }
 
 impl Security {
     /// The parts of one state root. The credential store is opened on the first call that
     /// reaches it, never at start.
-    pub(super) fn new(state_root: &Path) -> Self {
+    pub(crate) fn new(state_root: &Path) -> Self {
         let namespace = namespace(state_root);
         let scopes: Vec<_> = BUNDLED_GRANTS
             .iter()
@@ -42,7 +43,7 @@ impl Security {
             namespace,
             scopes: Scopes::new(&scopes).expect("bundled plugin ids are distinct store names"),
             handles: Mutex::new(Handles::new()),
-            egress: Curl::with_hosts(&BUNDLED_HOSTS),
+            egress: Box::new(Curl::with_hosts(&BUNDLED_HOSTS)),
             rules: CaptureRules::new(&BUNDLED_CAPTURES)
                 .and_then(|rules| rules.with_sends(&BUNDLED_SENDS))
                 .expect("the bundled manifests hold valid capture rows"),
@@ -51,7 +52,7 @@ impl Security {
 
     /// The secrets module of one call, with the owner's paste when the call carried one.
     /// Without it `secrets.put_from_owner` is refused `secret_owner_entry_missing`.
-    pub(super) fn secrets(&self, paste: Option<OwnerEntry>) -> Secrets<'_> {
+    pub(crate) fn secrets(&self, paste: Option<OwnerEntry>) -> Secrets<'_> {
         Secrets::for_request(
             &self.store,
             &self.namespace,
@@ -61,17 +62,23 @@ impl Security {
         )
     }
 
-    pub(super) fn egress(&self) -> &Curl {
-        &self.egress
+    pub(crate) fn egress(&self) -> &dyn Egress {
+        self.egress.as_ref()
     }
 
-    pub(super) fn rules(&self) -> &CaptureRules {
+    /// Puts another egress in the place of curl, so no test reaches the network.
+    #[cfg(test)]
+    pub(crate) fn use_egress(&mut self, egress: Box<dyn Egress + Send + Sync>) {
+        self.egress = egress;
+    }
+
+    pub(crate) fn rules(&self) -> &CaptureRules {
         &self.rules
     }
 
     /// Puts another store in the place of the OS one, so no test reaches the owner's.
     #[cfg(test)]
-    pub(super) fn use_store(&self, store: Arc<dyn Store>) {
+    pub(crate) fn use_store(&self, store: Arc<dyn Store>) {
         assert!(self.store.opened.set(Ok(store)).is_ok(), "no store is open");
     }
 }

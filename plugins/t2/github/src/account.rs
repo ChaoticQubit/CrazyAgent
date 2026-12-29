@@ -22,9 +22,13 @@ const USER_URL: &str = "https://api.github.com/user";
 /// GitHub echoes reaches a row or a page.
 const VERIFY_URL: &str = "https://github.com/login/device";
 const TOKEN: &str = "token";
+const NOT_DELETED: &str = "github_token_not_deleted";
 const DEVICE: &str = "device";
 const SIGN_IN_KEY: &str = "signin";
 const ACCOUNT_KEY: &str = "account";
+/// Present from the moment a paste is accepted until its write to the secret store settles.
+const PASTE_KEY: &str = "paste";
+const BUSY: &str = "github_sign_in_busy";
 const INTERVAL_DEFAULT_S: u64 = 5;
 const INTERVAL_MAX_S: u64 = 1800;
 const EXPIRY_MAX_S: u64 = 1800;
@@ -51,6 +55,7 @@ pub(crate) trait Kernel {
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, Refusal>;
     fn put(&mut self, key: &str, value: Vec<u8>) -> Result<(), Refusal>;
     fn remove(&mut self, key: &str) -> Result<(), Refusal>;
+    fn put_from_owner(&mut self, name: &str) -> Result<Secret, Refusal>;
     fn find(&mut self, name: &str) -> Result<Option<Secret>, Refusal>;
     fn forget(&mut self, secret: Secret) -> Result<(), Refusal>;
     fn request(&mut self, request: net::Request) -> Result<net::Reply, Refusal>;
@@ -72,6 +77,10 @@ impl Kernel for Live<'_> {
 
     fn remove(&mut self, key: &str) -> Result<(), Refusal> {
         self.0.storage_remove(key.into()).map(|_| ())
+    }
+
+    fn put_from_owner(&mut self, name: &str) -> Result<Secret, Refusal> {
+        self.0.secrets_put_from_owner(name.into())
     }
 
     fn find(&mut self, name: &str) -> Result<Option<Secret>, Refusal> {
@@ -97,14 +106,17 @@ enum Phase {
     Start,
     Wait,
     Check,
+    /// Signed out with the secrets still to be deleted.
+    Forget,
 }
 
 impl Phase {
-    const ALL: [(Phase, &'static str); 4] = [
+    const ALL: [(Phase, &'static str); 5] = [
         (Phase::Idle, "idle"),
         (Phase::Start, "start"),
         (Phase::Wait, "wait"),
         (Phase::Check, "check"),
+        (Phase::Forget, "forget"),
     ];
 }
 
@@ -115,14 +127,16 @@ enum Job {
     Poll,
     Read,
     Expire,
+    Forget,
 }
 
 impl Job {
-    const ALL: [(Job, &'static str, Phase); 4] = [
+    const ALL: [(Job, &'static str, Phase); 5] = [
         (Job::Start, "start", Phase::Start),
         (Job::Poll, "poll", Phase::Wait),
         (Job::Read, "read", Phase::Check),
         (Job::Expire, "expire", Phase::Wait),
+        (Job::Forget, "forget", Phase::Forget),
     ];
 
     fn id(self, attempt: u64) -> String {
@@ -150,10 +164,13 @@ struct SignIn {
     user_code: String,
     url: String,
     problem: String,
+    /// Whether the token being checked was pasted by the owner.
+    pasted: bool,
 }
 
 struct Account {
     login: String,
+    method: SignInMethod,
 }
 
 fn text_of(value: &Json, name: &str) -> String {
@@ -199,6 +216,7 @@ impl SignIn {
             user_code: text_of(&value, "user_code"),
             url: text_of(&value, "url"),
             problem: text_of(&value, "problem"),
+            pasted: text_of(&value, "method") == "token",
         })
     }
 
@@ -215,6 +233,7 @@ impl SignIn {
             ("user_code", Json::text(&self.user_code)),
             ("url", Json::text(&self.url)),
             ("problem", Json::text(&self.problem)),
+            ("method", Json::text(method_word(self.pasted))),
         ]);
         kernel.put(SIGN_IN_KEY, value.write())
     }
@@ -232,6 +251,15 @@ impl SignIn {
             user_code: String::new(),
             url: String::new(),
             problem: String::new(),
+            pasted: false,
+        }
+    }
+
+    /// The same attempt ending, with its secrets still to delete.
+    fn ending(&self, problem: &str) -> SignIn {
+        SignIn {
+            problem: problem.into(),
+            ..SignIn::new(self.attempt, Phase::Forget)
         }
     }
 
@@ -243,21 +271,37 @@ impl SignIn {
         }
     }
 
-    /// The earliest time of the next request: one interval after `from_ms`, and never
-    /// sooner than already set.
-    fn wait_from(&mut self, from_ms: u64) {
-        let interval = match self.interval_s {
+    /// The time between two requests.
+    fn interval_ms(&self) -> u64 {
+        let interval_s = match self.interval_s {
             0 => INTERVAL_DEFAULT_S,
             given => given,
         };
-        let due = from_ms.saturating_add(interval.saturating_mul(1000));
+        interval_s.saturating_mul(1000)
+    }
+
+    /// The earliest time of the next request: one interval after `from_ms`, and never
+    /// sooner than already set.
+    fn wait_from(&mut self, from_ms: u64) {
+        let due = from_ms.saturating_add(self.interval_ms());
         self.next_ms = self.next_ms.max(due);
+    }
+}
+
+fn method_word(pasted: bool) -> &'static str {
+    match pasted {
+        true => "token",
+        false => "device",
     }
 }
 
 fn account(kernel: &dyn Kernel) -> Result<Option<Account>, Refusal> {
     Ok(stored(kernel, ACCOUNT_KEY)?.map(|value| Account {
         login: text_of(&value, "login"),
+        method: match text_of(&value, "method") == "token" {
+            true => SignInMethod::Token,
+            false => SignInMethod::Device,
+        },
     }))
 }
 
@@ -288,7 +332,7 @@ pub(crate) fn status(kernel: &dyn Kernel, available: bool) -> Result<Status, Ref
     if let Some(account) = account(kernel)? {
         status.state = SignInState::SignedIn;
         status.login = Some(account.login);
-        status.method = Some(SignInMethod::Device);
+        status.method = Some(account.method);
         return Ok(status);
     }
     if !available {
@@ -297,8 +341,16 @@ pub(crate) fn status(kernel: &dyn Kernel, available: bool) -> Result<Status, Ref
     }
     let sign_in = SignIn::load(kernel)?;
     status.problem = (!sign_in.problem.is_empty()).then_some(sign_in.problem);
+    let finishing = match sign_in.phase {
+        Phase::Forget => status.problem.is_none() || pasting(kernel)?,
+        Phase::Idle => pasting(kernel)?,
+        _ => false,
+    };
+    if finishing {
+        status.problem = Some(BUSY.into());
+    }
     status.state = match sign_in.phase {
-        Phase::Idle => SignInState::SignedOut,
+        Phase::Idle | Phase::Forget => SignInState::SignedOut,
         Phase::Start => SignInState::Starting,
         Phase::Check => SignInState::Checking,
         Phase::Wait => {
@@ -313,50 +365,110 @@ pub(crate) fn status(kernel: &dyn Kernel, available: bool) -> Result<Status, Ref
 
 /// Queues a sign-in by device code. Inputs: the kernel and whether this system may sign
 /// in. Output: nothing; a sign-in already under way is left as it is.
+/// The secret store is not reached.
 ///
 /// # Errors
 ///
 /// `github_sign_in_unavailable` where sign-in is off, `github_already_signed_in` with an
-/// account, or the kernel's refusal.
+/// account, `github_sign_in_busy` while a paste is being stored, or the kernel's refusal.
 pub(crate) fn sign_in(kernel: &mut dyn Kernel, available: bool) -> Result<(), Refusal> {
+    startable(kernel, available)?;
+    if pasting(kernel)? {
+        return Err(busy());
+    }
+    let last = SignIn::load(kernel)?;
+    if !matches!(last.phase, Phase::Idle | Phase::Forget) {
+        return Ok(());
+    }
+    SignIn::new(last.attempt.saturating_add(1), Phase::Start).save(kernel)?;
+    kernel.changed()
+}
+
+/// Stops the sign-in under way and queues the deletion of what it saved. Input: the
+/// kernel. Output: nothing; with none under way, nothing changes.
+pub(crate) fn cancel(kernel: &mut dyn Kernel) -> Result<(), Refusal> {
+    let sign_in = SignIn::load(kernel)?;
+    if matches!(sign_in.phase, Phase::Idle | Phase::Forget) {
+        return Ok(());
+    }
+    sign_in.ending("").save(kernel)?;
+    kernel.changed()
+}
+
+/// Forgets the account and queues the deletion of the token and the device code. Input: the
+/// kernel. Output: nothing.
+pub(crate) fn sign_out(kernel: &mut dyn Kernel) -> Result<(), Refusal> {
+    kernel.remove(ACCOUNT_KEY)?;
+    SignIn::load(kernel)?.ending("").save(kernel)?;
+    kernel.changed()
+}
+
+/// Keeps the token the owner pasted and queues the check of whose it is. Inputs: the kernel
+/// and whether this system may sign in. Output: nothing.
+///
+/// # Errors
+///
+/// `github_sign_in_unavailable` where sign-in is off, `github_already_signed_in` with an
+/// account, `github_sign_in_busy` until a sign-in, a deletion or an earlier paste under way
+/// has ended, or the kernel's refusal.
+pub(crate) fn save_token(kernel: &mut dyn Kernel, available: bool) -> Result<(), Refusal> {
+    startable(kernel, available)?;
+    let last = SignIn::load(kernel)?;
+    if last.phase != Phase::Idle || pasting(kernel)? {
+        return Err(busy());
+    }
+    kernel.put_from_owner(TOKEN)?;
+    kernel.put(PASTE_KEY, number(last.attempt).write())?;
+    SignIn {
+        pasted: true,
+        ..SignIn::new(last.attempt.saturating_add(1), Phase::Check)
+    }
+    .save(kernel)?;
+    kernel.changed()
+}
+
+fn pasting(kernel: &dyn Kernel) -> Result<bool, Refusal> {
+    Ok(kernel.get(PASTE_KEY)?.is_some())
+}
+
+fn busy() -> Refusal {
+    Refusal::Rejected { code: BUSY.into() }
+}
+
+/// Ends the wait for a paste's write and queues the deletion of what no sign-in and no
+/// account wants. Inputs: the kernel and whether the write kept the token. Output: nothing.
+fn settle_paste(kernel: &mut dyn Kernel, stored_it: bool) -> Result<(), Refusal> {
+    let waited = pasting(kernel)?;
+    if waited {
+        kernel.remove(PASTE_KEY)?;
+    }
+    let sign_in = SignIn::load(kernel)?;
+    let unwanted = match sign_in.phase {
+        Phase::Idle => kernel.get(SIGN_IN_KEY)?.is_some() && account(kernel)?.is_none(),
+        Phase::Check => !stored_it,
+        _ => false,
+    };
+    if unwanted {
+        sign_in.ending(&sign_in.problem).save(kernel)?;
+    }
+    match waited || unwanted {
+        true => kernel.changed(),
+        false => Ok(()),
+    }
+}
+
+fn startable(kernel: &dyn Kernel, available: bool) -> Result<(), Refusal> {
     if !available {
         return Err(Refusal::Failed {
             code: "github_sign_in_unavailable".into(),
         });
     }
-    if account(kernel)?.is_some() {
-        return Err(Refusal::Rejected {
+    match account(kernel)? {
+        Some(_) => Err(Refusal::Rejected {
             code: "github_already_signed_in".into(),
-        });
+        }),
+        None => Ok(()),
     }
-    let last = SignIn::load(kernel)?;
-    if last.phase != Phase::Idle {
-        return Ok(());
-    }
-    forget_secrets(kernel)?;
-    SignIn::new(last.attempt.saturating_add(1), Phase::Start).save(kernel)?;
-    kernel.changed()
-}
-
-/// Stops the sign-in under way and forgets what it saved. Input: the kernel. Output:
-/// nothing; with none under way, nothing changes.
-pub(crate) fn cancel(kernel: &mut dyn Kernel) -> Result<(), Refusal> {
-    let sign_in = SignIn::load(kernel)?;
-    if sign_in.phase == Phase::Idle {
-        return Ok(());
-    }
-    forget_secrets(kernel)?;
-    sign_in.over("").save(kernel)?;
-    kernel.changed()
-}
-
-/// Forgets the token, the device code and the account. Input: the kernel. Output: nothing;
-/// a secret the store will not delete refuses, and the account stays shown.
-pub(crate) fn sign_out(kernel: &mut dyn Kernel) -> Result<(), Refusal> {
-    forget_secrets(kernel)?;
-    kernel.remove(ACCOUNT_KEY)?;
-    SignIn::load(kernel)?.over("").save(kernel)?;
-    kernel.changed()
 }
 
 /// Starts the job that is due. Inputs: the kernel, whether this system may sign in and the
@@ -366,12 +478,19 @@ pub(crate) fn take(
     available: bool,
     now_ms: u64,
 ) -> Result<Option<Work>, Refusal> {
-    if !available {
+    let mut sign_in = SignIn::load(kernel)?;
+    if pasting(kernel)? || (!available && sign_in.phase != Phase::Forget) {
         return Ok(None);
     }
-    let mut sign_in = SignIn::load(kernel)?;
+    let latest_ms = now_ms.saturating_add(sign_in.interval_ms());
+    if sign_in.next_ms > latest_ms {
+        sign_in.next_ms = latest_ms;
+        sign_in.save(kernel)?;
+        return Ok(None);
+    }
     let due = now_ms >= sign_in.next_ms;
     let job = match sign_in.phase {
+        Phase::Forget if due => Job::Forget,
         Phase::Wait if now_ms >= sign_in.expires_ms => Job::Expire,
         Phase::Start if due => Job::Start,
         Phase::Wait if due => Job::Poll,
@@ -560,10 +679,14 @@ fn scope(word: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || matches!(byte, b':' | b'_'))
 }
 
-fn read_account(kernel: &mut dyn Kernel) -> Result<Learned, Learned> {
-    let token = kernel
-        .find(TOKEN)?
-        .ok_or_else(|| Learned::not("github_sign_in_lost"))?;
+/// Asks GitHub whose the kept token is, then deletes the device code, which has served.
+/// A pasted token the store does not hold is looked for again later.
+fn read_account(kernel: &mut dyn Kernel, pasted: bool) -> Result<Learned, Learned> {
+    let missing = match pasted {
+        true => "github_token_unsaved",
+        false => "github_sign_in_lost",
+    };
+    let token = kernel.find(TOKEN)?.ok_or_else(|| Learned::not(missing))?;
     let mut asked = request(Method::Get, USER_URL, "application/vnd.github+json");
     asked.bearer = Some(token);
     asked.reply_headers = vec!["x-oauth-scopes".into()];
@@ -589,11 +712,12 @@ fn read_account(kernel: &mut dyn Kernel) -> Result<Learned, Learned> {
         .take(SCOPES_MAX)
         .map(Json::text)
         .collect();
+    forget(kernel, DEVICE)?;
     Ok(Learned::done(Json::object([
         ("login", Json::text(&login)),
         ("user_id", number(user_id)),
         ("scopes", Json::list(scopes)),
-        ("method", Json::text("device")),
+        ("method", Json::text(method_word(pasted))),
     ])))
 }
 
@@ -605,9 +729,15 @@ pub(crate) fn run(kernel: &mut dyn Kernel, work: Work) -> Result<Ended, Refusal>
         .filter(|(_, attempt, phase)| *attempt == sign_in.attempt && *phase == sign_in.phase);
     let learned = match current {
         None => Learned::not("github_job_stale"),
-        Some((Job::Start, ..)) => start_device(kernel).unwrap_or_else(|not| not),
+        Some((Job::Start, ..)) => forget_secrets(kernel)
+            .map_err(Learned::from)
+            .and_then(|()| start_device(kernel))
+            .unwrap_or_else(|not| not),
         Some((Job::Poll, ..)) => poll(kernel).unwrap_or_else(|not| not),
-        Some((Job::Read, ..)) => read_account(kernel).unwrap_or_else(|not| not),
+        Some((Job::Read, ..)) => read_account(kernel, sign_in.pasted).unwrap_or_else(|not| not),
+        Some((Job::Forget, ..)) => {
+            forget_secrets(kernel).map_or_else(Learned::from, |()| Learned::done(Json::object([])))
+        }
         Some((Job::Expire, ..)) => Learned::not("github_sign_in_expired"),
     };
     Ok(Ended {
@@ -623,9 +753,14 @@ pub(crate) fn run(kernel: &mut dyn Kernel, work: Work) -> Result<Ended, Refusal>
 }
 
 /// Records how a job ended. A job of a sign-in that was cancelled, signed out of or
-/// replaced changes nothing, and what it kept is forgotten. Inputs: the kernel and the
-/// ended job, `ended_ms` being when its run returned. Output: nothing, or the refusal.
+/// replaced changes nothing; with no sign-in and no account left, it queues the deletion of
+/// what it may have kept. The job [`crate::PASTE_SETTLED_JOB`] reports a paste's write, its
+/// code set when the store refused it. The secret store is not reached. Inputs: the kernel
+/// and the ended job, `ended_ms` being when its run returned. Output: nothing, or the refusal.
 pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusal> {
+    if ended.job == crate::PASTE_SETTLED_JOB {
+        return settle_paste(kernel, ended.code.is_none());
+    }
     let Some((job, attempt, phase)) = Job::parse(&ended.job) else {
         return Err(Refusal::Rejected {
             code: "github_job_invalid".into(),
@@ -633,9 +768,11 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
     };
     let mut sign_in = SignIn::load(kernel)?;
     if attempt != sign_in.attempt || phase != sign_in.phase {
-        let unused = matches!(sign_in.phase, Phase::Idle | Phase::Start);
-        if unused && account(kernel)?.is_none() {
-            forget_secrets(kernel)?;
+        let unwanted = sign_in.phase == Phase::Idle
+            && kernel.get(SIGN_IN_KEY)?.is_some()
+            && account(kernel)?.is_none();
+        if unwanted {
+            sign_in.ending(&sign_in.problem).save(kernel)?;
         }
         return Ok(());
     }
@@ -644,8 +781,11 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
         false => json::read(&ended.output)?,
     };
     let from_ms = ended.ended_ms.max(sign_in.asked_ms);
-    sign_in.problem.clear();
     let before = sign_in.phase;
+    let shown = sign_in.problem.clone();
+    if job != Job::Forget {
+        sign_in.problem.clear();
+    }
     match (job, ended.code.as_deref()) {
         (Job::Start, None) => {
             sign_in.phase = Phase::Wait;
@@ -664,8 +804,24 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
         }
         (Job::Read, None) => {
             kernel.put(ACCOUNT_KEY, ended.output)?;
-            forget(kernel, DEVICE)?;
             sign_in = sign_in.over("");
+        }
+        (Job::Forget, None) => {
+            let problem = match shown == NOT_DELETED {
+                true => "",
+                false => &shown,
+            };
+            sign_in = sign_in.over(problem);
+        }
+        (Job::Forget, Some(_)) => {
+            if sign_in.problem.is_empty() {
+                sign_in.problem = NOT_DELETED.into();
+            }
+            sign_in.interval_s = match sign_in.interval_s {
+                0 => INTERVAL_DEFAULT_S,
+                last => last.saturating_mul(2).min(INTERVAL_MAX_S),
+            };
+            sign_in.wait_from(from_ms);
         }
         (Job::Poll, Some("github_sign_in_pending")) => {
             sign_in.failures = 0;
@@ -685,15 +841,14 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
             let code = code.unwrap_or_default();
             sign_in.failures = sign_in.failures.saturating_add(1);
             if TERMINAL.contains(&code) || sign_in.failures >= FAILURES_MAX {
-                forget_secrets(kernel)?;
-                sign_in = sign_in.over(code);
+                sign_in = sign_in.ending(code);
             } else {
                 sign_in.wait_from(from_ms);
             }
         }
     }
     sign_in.save(kernel)?;
-    match sign_in.phase == before {
+    match sign_in.phase == before && sign_in.problem == shown {
         true => Ok(()),
         false => kernel.changed(),
     }
