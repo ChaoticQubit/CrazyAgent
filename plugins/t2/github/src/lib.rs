@@ -109,8 +109,8 @@ fn measured(inputs: &[Input<'_>]) -> Result<(), Refusal> {
 }
 
 /// The GitHub plugin's server for the `github` stem. The sign-in by device code or a pasted
-/// token, the account, signing out, the list of repositories, cloning one and publishing work; every
-/// other verb measures its inputs and refuses.
+/// token, the account, signing out, the list of repositories, cloning, publishing and the rules of
+/// a published repository work; signing in through the GitHub CLI refuses.
 pub struct Github {
     sign_in: bool,
 }
@@ -386,39 +386,43 @@ impl Serve for Github {
         defaults::save(&mut Live(host), &rules)
     }
 
-    /// Serves github.rules. Output: the refusal of [`answer`].
+    /// Serves github.rules. Input: the project. Output: its repository's rules as last read.
     fn rules(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<RuleReport, Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        rules::rules(&Live(host), &project)
     }
 
-    /// Serves github.rules_load. Output: the refusal of [`answer`].
+    /// Serves github.rules_load. Input: the project. Output: nothing once the read is queued.
     fn rules_load(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
     ) -> Result<(), Refusal> {
-        answer(&[Input::Text(&project, PROJECT_BYTES_MAX)])
+        measured(&[Input::Text(&project, PROJECT_BYTES_MAX)])?;
+        rules::load(&mut Live(host), &project)
     }
 
-    /// Serves github.set_rule. Output: the refusal of [`answer`].
+    /// Serves github.set_rule. Inputs: the project, the rule and whether it is to be on.
+    /// Output: nothing once the change is queued.
     fn set_rule(
         &self,
-        _host: &dyn sdk::Host,
+        host: &dyn sdk::Host,
         _caller: &'static str,
         project: String,
         rule: String,
-        _on: bool,
+        on: bool,
     ) -> Result<(), Refusal> {
-        answer(&[
+        measured(&[
             Input::Text(&project, PROJECT_BYTES_MAX),
             Input::Text(&rule, WORD_BYTES_MAX),
-        ])
+        ])?;
+        rules::set(&mut Live(host), &project, &rule, on)
     }
 
     /// Serves github.take. Input: the clock. Output: the job that is due.
@@ -439,6 +443,9 @@ impl Serve for Github {
             return Ok(Some(work));
         }
         if let Some(work) = prompt::take(&mut kernel, now_ms)? {
+            return Ok(Some(work));
+        }
+        if let Some(work) = rules::take(&mut kernel, now_ms)? {
             return Ok(Some(work));
         }
         publish::take(&mut kernel, now_ms)
@@ -462,6 +469,7 @@ impl Serve for Github {
             job if repos::owns(job) => repos::run(&mut Live(host), work),
             job if owners::owns(job) => owners::run(&mut Live(host), work),
             job if prompt::owns(job) => prompt::run(&mut Live(host), work),
+            job if rules::owns(job) => rules::run(&mut Live(host), work),
             job if publish::owns(job) => publish::run(&mut Live(host), work),
             _ => account::run(&mut Live(host), work),
         }
@@ -486,6 +494,7 @@ impl Serve for Github {
             job if repos::owns(job) => repos::finish(&mut Live(host), ended),
             job if owners::owns(job) => owners::finish(&mut Live(host), ended),
             job if prompt::owns(job) => prompt::finish(&mut Live(host), ended),
+            job if rules::owns(job) => rules::finish(&mut Live(host), ended),
             job if publish::owns(job) => publish::finish(&mut Live(host), ended),
             _ => account::finish(&mut Live(host), ended),
         }

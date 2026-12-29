@@ -13,7 +13,10 @@ use sdk::json::{self, Json};
 use sdk::secrets::Secret;
 
 use crate::account::{self, Account, Kernel, Live, number, number_of, stored, text_of};
-use crate::repos::{NAME_INVALID, NOT_SIGNED_IN, Phase, attempt_of, rejected, some, split};
+use crate::create::CHANGED;
+use crate::repos::{
+    NAME_INVALID, NOT_SIGNED_IN, Phase, REPO_NOT_FOUND, attempt_of, rejected, some, split,
+};
 use crate::rules::{self, Chosen};
 use crate::{DESCRIPTION_BYTES_MAX, FINDINGS_MAX, PATH_BYTES_MAX, defaults, ignore};
 
@@ -208,6 +211,8 @@ struct Row {
     tried: bool,
     made: String,
     made_id: u64,
+    /// Whether the project names the repository as its origin, once that was tried.
+    origin: Option<bool>,
     stopped: String,
     left: String,
 }
@@ -284,6 +289,7 @@ impl Row {
                 tried: flag(&value, "tried"),
                 made: text_of(&value, "made"),
                 made_id: number_of(&value, "made_id"),
+                origin: value.field("origin").and_then(Json::as_bool),
                 stopped: text_of(&value, "stopped"),
                 left: text_of(&value, "left"),
             }
@@ -325,6 +331,7 @@ impl Row {
             ("tried", Json::bool(self.tried)),
             ("made", Json::text(&self.made)),
             ("made_id", number(self.made_id)),
+            ("origin", self.origin.map_or_else(Json::null, Json::bool)),
             ("stopped", Json::text(&self.stopped)),
             ("left", Json::text(&self.left)),
         ]);
@@ -356,6 +363,7 @@ impl Row {
             tried: false,
             made: String::new(),
             made_id: 0,
+            origin: None,
             stopped: String::new(),
             left: String::new(),
         }
@@ -368,6 +376,17 @@ impl Row {
     /// Whether a repository of this publish is, or may be, on GitHub already.
     fn may_be_made(&self) -> bool {
         !self.made.is_empty() || self.step == Step::Creating
+    }
+
+    fn published(&self) -> Published {
+        Published {
+            full_name: self.made.clone(),
+            id: self.made_id,
+            is_private: self.plan.is_private,
+            user_id: self.user_id,
+            rules: self.rules.clone(),
+            busy: self.phase != Phase::Over,
+        }
     }
 
     fn is_of(&self, account: &Account) -> bool {
@@ -427,6 +446,27 @@ fn due(kernel: &mut dyn Kernel, project: &str, mut row: Row) -> Result<(), Refus
     kernel.changed()
 }
 
+/// The repository a publish made and pushed to.
+pub(crate) struct Published {
+    pub(crate) full_name: String,
+    pub(crate) id: u64,
+    pub(crate) is_private: bool,
+    /// The account that made it.
+    pub(crate) user_id: u64,
+    /// The rules it was approved with.
+    pub(crate) rules: Chosen,
+    /// Whether the publish still works on it.
+    pub(crate) busy: bool,
+}
+
+/// The repository of a project, once its commit is there. Inputs: the kernel and the project.
+pub(crate) fn published(kernel: &dyn Kernel, project: &str) -> Result<Option<Published>, Refusal> {
+    let row = Row::load(kernel, project)?;
+    Ok(row
+        .filter(|row| matches!(row.step, Step::Pushed | Step::Done))
+        .map(|row| row.published()))
+}
+
 /// Whether a project has a publish that was not discarded. Inputs: the kernel and the project.
 pub(crate) fn recorded(kernel: &dyn Kernel, project: &str) -> Result<bool, Refusal> {
     Ok(Row::load(kernel, project)?.is_some_and(|row| row.step != Step::NotStarted))
@@ -465,7 +505,7 @@ fn still(kernel: &dyn Kernel, project: &str) -> Result<Row, Refusal> {
 ///
 /// `github_repo_name_invalid`, `github_repo_description_invalid`, `github_not_signed_in`,
 /// `github_publish_running`, `github_publish_in_progress` when an earlier publish has made its
-/// repository or may have and is not done, or the kernel's refusal.
+/// repository or may have and its commit is not there yet, or the kernel's refusal.
 pub(crate) fn start(kernel: &mut dyn Kernel, project: &str, plan: Plan) -> Result<(), Refusal> {
     known(project)?;
     if split(&format!("{}/{}", plan.owner, plan.name)).is_none() {
@@ -482,7 +522,8 @@ pub(crate) fn start(kernel: &mut dyn Kernel, project: &str, plan: Plan) -> Resul
         if last.phase != Phase::Over {
             return Err(rejected(RUNNING));
         }
-        if last.may_be_made() && last.step != Step::Done {
+        let sent = last.step == Step::Done || last.origin.is_some();
+        if last.may_be_made() && !sent {
             return Err(rejected("github_publish_in_progress"));
         }
     }
@@ -748,6 +789,9 @@ pub(crate) fn take(kernel: &mut dyn Kernel, now_ms: u64) -> Result<Option<Work>,
                 row.sent_ms = now_ms.max(1);
             }
         }
+        if row.step == Step::Pushed && row.origin.is_some() {
+            rules::starting(kernel, &project, &row.published(), now_ms)?;
+        }
         row.save(kernel, &project)?;
         return Ok(Some(Work {
             job: format!("publish.{}", row.attempt),
@@ -793,7 +837,12 @@ pub(crate) fn finish(kernel: &mut dyn Kernel, ended: Ended) -> Result<(), Refusa
         Step::Checking => checked(&mut row, &output, &code),
         Step::Creating => created(&mut row, &output, &code),
         Step::Created => pushed(&mut row, &code),
-        Step::Pushed => settled(&mut row, &output, &code),
+        Step::Pushed if row.origin.is_none() => settled(&mut row, &output, &code),
+        Step::Pushed => {
+            let learned = (&output, code.as_str());
+            rules::applied(kernel, &project, &row.published(), learned, ended.ended_ms)?;
+            ruled(&mut row, &code)
+        }
         _ => false,
     };
     if next {
@@ -927,12 +976,22 @@ fn pushed(row: &mut Row, code: &str) -> bool {
     }
 }
 
-/// Records what follows a push.
+/// Records whether the project names the repository now. Its rules are set next.
 fn settled(row: &mut Row, output: &Json, code: &str) -> bool {
     row.stopped = code.into();
     if code.is_empty() {
+        row.origin = Some(flag(output, "origin"));
+    }
+    code.is_empty()
+}
+
+/// Records that the rules were gone over. One GitHub refused is told with the rules and holds
+/// nothing up; a repository that is gone ends the publish.
+fn ruled(row: &mut Row, code: &str) -> bool {
+    row.stopped = code.into();
+    if code.is_empty() || [REPO_NOT_FOUND, CHANGED].contains(&code) {
         row.step = Step::Done;
-        if !flag(output, "origin") {
+        if code.is_empty() && row.origin == Some(false) {
             row.stopped = "github_publish_origin_kept".into();
         }
     }

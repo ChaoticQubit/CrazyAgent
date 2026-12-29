@@ -14,7 +14,7 @@ use crate::account::{Account, number};
 use crate::create::{self, Made, Unmade, Wanted};
 use crate::ignore;
 use crate::repos::{self, STALE, code_of};
-use crate::rules::Rule;
+use crate::rules::{self, Rule};
 
 const PUSH_FAILED: &str = "github_push_failed";
 const WORKFLOW_SCOPE: &str = "github_publish_workflow_scope";
@@ -59,7 +59,8 @@ fn step(kernel: &mut dyn Publisher, project: &str, row: &Row, account: &Account)
         Step::Checking => check(kernel, project, row, account),
         Step::Creating => create(kernel, row, account),
         Step::Created => push(kernel, row),
-        Step::Pushed => settle(kernel, project, row),
+        Step::Pushed if row.origin.is_none() => settle(kernel, project, row),
+        Step::Pushed => ruling(kernel, project, row),
         _ => Err(stopped(STALE)),
     }
 }
@@ -258,4 +259,13 @@ fn settle(kernel: &mut dyn Publisher, project: &str, row: &Row) -> Learned {
         .attach(project, repository, &row.branch, &row.commit)
         .map(|origin| Json::object([("origin", Json::bool(origin))]))
         .map_err(|refusal| stopped(code_of(refusal)))
+}
+
+/// Sets the rules the publish was approved with and reads them back.
+fn ruling(kernel: &mut dyn Publisher, project: &str, row: &Row) -> Learned {
+    match rules::apply(kernel, project, &row.published()) {
+        Ok((None, learned)) => Ok(learned),
+        Ok((Some(code), learned)) => Err((code, learned)),
+        Err(refusal) => Err(stopped(code_of(refusal))),
+    }
 }
