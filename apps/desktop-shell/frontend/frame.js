@@ -217,6 +217,7 @@ export function createFrame(env) {
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
+      restarting: (sent) => plugin.users.forEach((entry) => entry.mount.restarted(sent)),
       settled: () => {
         plugin.acted = true;
         plugin.press = null;
