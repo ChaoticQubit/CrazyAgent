@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use super::terminal::SESSION_TASK;
+
 /// The most record files read at start.
 const RECORDS_MAX: usize = 4096;
 
@@ -50,6 +52,14 @@ pub(crate) struct Record {
     pub(crate) base: String,
     pub(crate) target: String,
     pub(crate) account: u64,
+    /// Whether the last run was on a terminal. A record that does not say is one only when
+    /// it is an interactive session.
+    #[serde(default)]
+    pub(crate) terminal: bool,
+    /// When the last run started, in milliseconds since the epoch, or 0 when the record
+    /// does not say.
+    #[serde(default)]
+    pub(crate) started_ms: u64,
     /// Whether the agent's copy has a git folder of its own, set when it was made.
     #[serde(default)]
     pub(crate) own_branch: bool,
@@ -104,6 +114,7 @@ impl Records {
             if record.state == State::Running {
                 record.state = State::Stopped;
             }
+            record.terminal |= record.task == SESSION_TASK;
             held.insert(record.id.clone(), record);
         }
         Ok(Self {
@@ -129,6 +140,16 @@ impl Records {
     /// Every record, in id order. Output: the records.
     pub(crate) fn all(&self) -> impl Iterator<Item = &Record> {
         self.held.values()
+    }
+
+    /// The running agents of each project. Output: the project ids in order with their
+    /// counts, none with zero.
+    pub(crate) fn running(&self) -> BTreeMap<&str, u32> {
+        let mut counted = BTreeMap::new();
+        for record in self.all().filter(|record| record.state == State::Running) {
+            *counted.entry(record.project.as_str()).or_insert(0) += 1;
+        }
+        counted
     }
 
     /// The folder the records are in. Output: the folder.
@@ -161,3 +182,7 @@ impl Records {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "records_tests.rs"]
+mod tests;

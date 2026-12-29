@@ -104,6 +104,13 @@ fn session(harness: &str, program: &str) -> String {
     };
     refused(resize(0, 80), "exec_size_invalid");
     resize(30, 100).expect("resized");
+    let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+    assert!(
+        listed
+            .items
+            .iter()
+            .any(|agent| agent.id == id && agent.terminal)
+    );
     typed(&case, &id, "hello\r");
     let all = shown(&case, &id, "30 100");
     assert!(all.contains("got hello"), "{all}");
@@ -174,9 +181,33 @@ fn a_running_agent_gets_no_terminal_and_a_stopped_one_does() {
         "terminal_unknown",
     );
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    let last = || {
+        let listed = case.caps.list(PLUGIN, "p1".into(), 0).expect("listed");
+        let found = listed.items.into_iter().find(|item| item.id == agent.id);
+        let found = found.expect("the agent");
+        (found.terminal, found.started_ms)
+    };
+    let after = |stamp: u64| {
+        while crate::agents::now_ms() <= stamp {
+            std::thread::yield_now();
+        }
+    };
+    after(agent.started_ms);
     let id = opened(&case, open());
     assert_eq!(id, agent.id);
     shown(&case, &id, "screen");
+    let on_screen = last();
+    assert!(
+        on_screen.0 && on_screen.1 > agent.started_ms,
+        "{on_screen:?}"
+    );
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    after(on_screen.1);
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("restarted");
+    let headless = last();
+    assert!(!headless.0 && headless.1 > on_screen.1, "{headless:?}");
     case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
 }
 

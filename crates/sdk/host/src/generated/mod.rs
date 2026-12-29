@@ -67,6 +67,29 @@ impl agent_desk::Serve for Unserved {
         })
     }
 
+    fn open(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _harness: alloc::string::String,
+        _task: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Agent, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
+    fn counts(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+    ) -> Result<sdk::generated::agent_desk::AgentCounts, Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn list(
         &self,
         _host: &dyn sdk::Host,
@@ -1485,6 +1508,82 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Emits AgentsChanged (agent_desk.cap) through the gateway.
+    /// Inputs: the event body. Output: nothing, or the refusal.
+    fn agent_desk_emit_agents_changed(
+        &self,
+        body: &sdk::generated::agent_desk::AgentsChanged,
+    ) -> Result<(), Refusal> {
+        self.caller.emit("AgentsChanged", &sdk::event_body(body))
+    }
+
+    /// Emits a batch of agent_desk.cap events through the gateway, all or none: each body is
+    /// encoded as closed JSON, then the gateway checks and appends the batch.
+    /// Inputs: the events. Output: nothing, or the refusal.
+    fn agent_desk_emit_batch(
+        &self,
+        events: &[sdk::generated::agent_desk::Emitted],
+    ) -> Result<(), Refusal> {
+        let encoded: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)> = events
+            .iter()
+            .map(|event| match event {
+                sdk::generated::agent_desk::Emitted::AgentsChanged(body) => {
+                    ("AgentsChanged", sdk::event_body(body))
+                }
+            })
+            .collect();
+        let batch: alloc::vec::Vec<(&'static str, &[u8])> = encoded
+            .iter()
+            .map(|(kind, body)| (*kind, body.as_slice()))
+            .collect();
+        self.caller.emit_batch(&batch)
+    }
+
+    /// Calls agent_desk.open (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_open(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<sdk::generated::agent_desk::Agent, Refusal> {
+        self.caller.serve(
+            &agent_desk::OPEN,
+            (project, harness, task),
+            |(project, harness, task)| agent_desk::check_open_input(project, harness, task),
+            |provider, (project, harness, task)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .agent_desk
+                    .open(&host, self.caller.plugin(), project, harness, task)
+            },
+            agent_desk::check_open_output,
+        )
+    }
+
+    /// Calls agent_desk.counts (agent_desk.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agent_desk_counts(&self) -> Result<sdk::generated::agent_desk::AgentCounts, Refusal> {
+        self.caller.serve(
+            &agent_desk::COUNTS,
+            (),
+            |_| agent_desk::check_counts_input(),
+            |provider, _| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.agent_desk.counts(&host, self.caller.plugin())
+            },
+            agent_desk::check_counts_output,
+        )
+    }
+
     /// Calls agent_desk.list (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_list(
@@ -2118,6 +2217,39 @@ impl sdk::Host for Bound<'_, '_> {
                     .start(self.caller.plugin(), project, harness, task)
             },
             agents::check_start_output,
+        )
+    }
+
+    /// Calls agents.open (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_open(
+        &self,
+        project: alloc::string::String,
+        harness: alloc::string::String,
+        task: alloc::string::String,
+    ) -> Result<sdk::generated::agents::Agent, Refusal> {
+        self.caller.call(
+            &agents::OPEN,
+            (project, harness, task),
+            |(project, harness, task)| agents::check_open_input(project, harness, task),
+            |(project, harness, task)| {
+                self.providers
+                    .agents
+                    .open(self.caller.plugin(), project, harness, task)
+            },
+            agents::check_open_output,
+        )
+    }
+
+    /// Calls agents.counts (agents.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn agents_counts(&self) -> Result<sdk::generated::agents::AgentCounts, Refusal> {
+        self.caller.call(
+            &agents::COUNTS,
+            (),
+            |_| agents::check_counts_input(),
+            |_| self.providers.agents.counts(self.caller.plugin()),
+            agents::check_counts_output,
         )
     }
 

@@ -1210,6 +1210,58 @@ return { forgetAccess, accessSection, accessAct };
 
 const __m9 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeAgent(value       )       {
+  return {
+    id: value.id,
+    project: value.project,
+    harness: value.harness,
+    task: value.task,
+    state: value.state,
+    branch: value.branch,
+    base: value.base,
+    target: value.target,
+    terminal: value.terminal,
+    started_ms: encodeU64(value.started_ms),
+  };
+}
+
+function decodeAgent(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    project: record.project          ,
+    harness: record.harness          ,
+    task: record.task          ,
+    state: record.state          ,
+    branch: record.branch          ,
+    base: record.base          ,
+    target: record.target          ,
+    terminal: record.terminal           ,
+    started_ms: decodeU64(record.started_ms),
+  };
+}
+
+function encodeAgentList(value           )       {
+  return {
+    items: value.items.map(encodeAgent),
+    more: value.more,
+  };
+}
+
+function decodeAgentList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAgent),
+    more: record.more           ,
+  };
+}
+
 function encodeAgentOutput(value             )       {
   return {
     data: encodeBytes(value.data),
@@ -1272,7 +1324,32 @@ function start(
   harness        ,
   task        ,
 )                         {
-  return call(host, START, { project, harness, task }, (value) => value         );
+  return call(host, START, { project, harness, task }, decodeAgent);
+}
+
+const OPEN             = {
+  name: "agent_desk.open",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function open(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, OPEN, { project, harness, task }, decodeAgent);
+}
+
+const COUNTS             = {
+  name: "agent_desk.counts",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function counts(host      )                               {
+  return call(host, COUNTS, {}, (value) => value               );
 }
 
 const LIST             = {
@@ -1282,7 +1359,7 @@ const LIST             = {
 };
 
 function list(host      , project        , after        )                             {
-  return call(host, LIST, { project, after }, (value) => value             );
+  return call(host, LIST, { project, after }, decodeAgentList);
 }
 
 const GIVEN             = {
@@ -1482,7 +1559,7 @@ const FINISHED             = {
 };
 
 function finished(host      , project        , after        )                             {
-  return call(host, FINISHED, { project, after }, (value) => value             );
+  return call(host, FINISHED, { project, after }, decodeAgentList);
 }
 
 const REMOVE             = {
@@ -1558,7 +1635,18 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+
+const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
+
+function decodeAgentDeskEvent(kind        , body      )                        {
+  switch (kind) {
+    case "AgentsChanged":
+      return { kind: "AgentsChanged", body: body                  };
+    default:
+      return null;
+  }
+}
+return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
 const __m10 = (() => {
@@ -1593,6 +1681,7 @@ const WORDS                                      = {
   agents_repository_too_many_files: "This folder holds too many files for a first commit. Add them to .gitignore and try again.",
   agents_harness_unserved: "This build can't run that harness yet.",
   agents_running_full: "Too many agents are running. Stop one and try again.",
+  agents_terminal_unserved: "This build can't start an agent in a terminal yet.",
   agents_task_invalid: "Write what the agent should do, in 8 KB or less.",
   agents_message_invalid: "Write a message of 8 KB or less.",
   agents_commit_message_invalid: "Write a commit message of 8 KB or less.",

@@ -454,6 +454,48 @@ fn closing_for_a_host_stop_takes_the_owners_word_to_end_a_running_agent() {
 }
 
 #[test]
+fn an_agent_says_when_it_started_and_is_counted_only_while_it_runs() {
+    let case = Case::new();
+    let counted = || {
+        let counts = case.caps.counts(PLUGIN).expect("counted");
+        assert!(!counts.more);
+        counts
+            .items
+            .into_iter()
+            .map(|count| (count.project, count.running))
+            .collect::<Vec<_>>()
+    };
+    assert!(counted().is_empty());
+    let agent = case.start().expect("started");
+    case.printed(&agent, "ready");
+    assert!(!agent.terminal);
+    assert!(
+        agent.id.starts_with(&format!("ag-{}-", agent.started_ms)),
+        "{} {}",
+        agent.id,
+        agent.started_ms
+    );
+    assert_eq!(counted(), [("p1".to_owned(), 1)]);
+    case.caps.stop(PLUGIN, agent.id.clone()).expect("stopped");
+    assert!(counted().is_empty());
+}
+
+#[test]
+fn a_start_on_a_terminal_is_not_served_yet_and_starts_nothing() {
+    let case = Case::new();
+    assert_eq!(
+        case.caps
+            .open(PLUGIN, "p1".into(), "claude-code".into(), "t".into())
+            .expect_err("refused"),
+        Refusal::Rejected {
+            code: "agents_terminal_unserved".into()
+        }
+    );
+    assert!(case.accounts.0.lock().expect("log").is_empty());
+    assert_eq!(case.caps.running().expect("none"), 0);
+}
+
+#[test]
 fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     let case = Case::new();
     let agent = case.start().expect("started");

@@ -1087,12 +1087,13 @@ fn an_emitted_kind_named_like_the_batch_enum_is_refused() {
 
 /// The reviewed access of every shipped capability, sorted by name: a change of one word
 /// here is a change of what the kernel lets a plugin call while it renders.
-const SHIPPED_ACCESS: [(&str, Access); 235] = [
+const SHIPPED_ACCESS: [(&str, Access); 239] = [
     ("agent_desk.accept", Access::Write),
     ("agent_desk.branches", Access::Read),
     ("agent_desk.changes", Access::Read),
     ("agent_desk.cleanup", Access::Read),
     ("agent_desk.commit_owner_files", Access::Write),
+    ("agent_desk.counts", Access::Read),
     ("agent_desk.create_repository", Access::Write),
     ("agent_desk.diff", Access::Read),
     ("agent_desk.discard", Access::Write),
@@ -1102,6 +1103,7 @@ const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("agent_desk.landing", Access::Read),
     ("agent_desk.leftovers", Access::Read),
     ("agent_desk.list", Access::Read),
+    ("agent_desk.open", Access::Write),
     ("agent_desk.output", Access::Read),
     ("agent_desk.remove", Access::Write),
     ("agent_desk.remove_leftover", Access::Write),
@@ -1120,6 +1122,7 @@ const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("agents.changes", Access::Read),
     ("agents.cleanup", Access::Read),
     ("agents.commit_owner_files", Access::Write),
+    ("agents.counts", Access::Read),
     ("agents.create_repository", Access::Write),
     ("agents.diff", Access::Read),
     ("agents.discard", Access::Write),
@@ -1129,6 +1132,7 @@ const SHIPPED_ACCESS: [(&str, Access); 235] = [
     ("agents.landing", Access::Read),
     ("agents.leftovers", Access::Read),
     ("agents.list", Access::Read),
+    ("agents.open", Access::Write),
     ("agents.output", Access::Read),
     ("agents.remove", Access::Write),
     ("agents.remove_leftover", Access::Write),

@@ -17,8 +17,8 @@ use kernel_security::secret::SecretString;
 use landing::Verb;
 use sdk::Refusal;
 use sdk::generated::agents::{
-    self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupSettings, Diff,
-    GivenText, Landing, LeftoverList, SignIn,
+    self, Accepted, Agent, AgentCounts, AgentList, AgentOutput, BranchList, ChangeList,
+    CleanupSettings, Diff, GivenText, Landing, LeftoverList, SignIn,
 };
 
 use crate::layout::HostLayout;
@@ -360,6 +360,8 @@ impl AgentCaps {
             branch: record.branch.clone(),
             base: record.base.clone(),
             target: record.target.clone(),
+            terminal: record.terminal,
+            started_ms: record.started_ms,
         }
     }
 
@@ -515,6 +517,16 @@ impl agents::Provide for AgentCaps {
             WORKFLOW_PLUGIN => started,
             _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
         }
+    }
+
+    fn open(&self, _: &'static str, _: String, _: String, _: String) -> Result<Agent, Refusal> {
+        Err(rejected("agents_terminal_unserved"))
+    }
+
+    fn counts(&self, _: &'static str) -> Result<AgentCounts, Refusal> {
+        let mut held = self.held();
+        self.reap(&mut held)?;
+        Ok(Self::counted(&held))
     }
 
     fn list(&self, _: &'static str, project: String, after: u32) -> Result<AgentList, Refusal> {
@@ -883,6 +895,8 @@ impl AgentCaps {
             .map_err(failed)?;
         let mut record = Self::record(&held, id)?;
         record.account = picked.id;
+        record.terminal = false;
+        record.started_ms = now_ms();
         if let Err(refusal) = self.launch(&mut held, &record, &picked, None) {
             self.accounts.release(picked.id);
             return Err(refusal);
@@ -935,6 +949,8 @@ impl AgentCaps {
             base: base.clone(),
             target,
             account: picked.id,
+            terminal: screen.is_some(),
+            started_ms: now,
             kept: None,
             accepted: None,
             accepted_at_ms: 0,
