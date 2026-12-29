@@ -15,141 +15,143 @@ pub fn width(text: &str) -> usize {
     Span::raw(text).width()
 }
 
-/// Cuts text to a width, ending in the ellipsis glyph when anything was cut.
-/// Inputs: text, width in cells and the ellipsis. Output: text no wider than
-/// the width.
+/// Shortens text to a width, marking the loss with the ellipsis.
+/// Inputs: text, width in cells and the ellipsis. Output: the text itself when it
+/// fits, nothing for no width, else its start and the ellipsis.
 pub fn cut(text: &str, limit: usize, ellipsis: &str) -> String {
     if width(text) <= limit {
         return text.to_owned();
     }
-    if limit == 0 {
+    let Some(room) = limit.checked_sub(1) else {
         return String::new();
-    }
-    let mut out = String::new();
-    let mut used = 0;
-    for character in text.chars() {
-        let cells = char_width(character);
-        if used + cells > limit - 1 {
-            break;
-        }
-        used += cells;
-        out.push(character);
-    }
-    out.push_str(ellipsis);
-    out
+    };
+    let mut cells = 0;
+    let end = text.find(|character| {
+        cells += char_width(character);
+        cells > room
+    });
+    [&text[..end.unwrap_or(text.len())], ellipsis].concat()
 }
 
-/// Wraps text on spaces to a width; words longer than the width are split.
-/// Inputs: text and width. Output: lines no wider than the width, except that a
-/// character wider than the width gets a line of its own; explicit newlines start
-/// new lines; empty text gives no lines.
+/// Breaks text into lines of a width, at spaces where it can.
+/// Inputs: text and a width above zero. Output: the lines; a newline always
+/// breaks, a longer word is split, a character wider than the width stands
+/// alone, and blank lines at the end are left out.
 pub fn wrap(text: &str, limit: usize) -> Vec<String> {
     assert!(limit > 0);
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
-        let mut current = String::new();
-        for word in paragraph.split(' ') {
-            let candidate = if current.is_empty() {
-                word.to_owned()
-            } else {
-                format!("{current} {word}")
-            };
-            if width(&candidate) <= limit {
-                current = candidate;
-                continue;
-            }
-            if !current.is_empty() {
-                lines.push(std::mem::take(&mut current));
-            }
-            let mut rest = word;
-            while width(rest) > limit {
-                let mut used = 0;
-                let split = rest
-                    .char_indices()
-                    .find(|(_, character)| {
-                        used += char_width(*character);
-                        used > limit
-                    })
-                    .map_or(rest.len(), |(index, character)| match index {
-                        0 => character.len_utf8(),
-                        _ => index,
-                    });
-                assert!(split > 0);
-                lines.push(rest[..split].to_owned());
-                rest = &rest[split..];
-            }
-            current = rest.to_owned();
-        }
-        lines.push(current);
+        fill(paragraph, limit, &mut lines);
     }
-    while lines.last().is_some_and(String::is_empty) && lines.len() > 1 {
-        lines.pop();
-    }
-    if lines.len() == 1 && lines[0].is_empty() {
-        lines.clear();
-    }
+    let kept = lines.iter().rposition(|line| !line.is_empty());
+    lines.truncate(kept.map_or(0, |last| last + 1));
     lines
 }
 
-/// Pads or cuts a line to exactly one width.
-/// Inputs: the line, the width and the glyph set for the ellipsis. Output: the
-/// line with trailing spaces, or cut with an ellipsis when too wide.
-pub fn pad(line: Line<'static>, limit: usize, glyphs: &Glyphs) -> Line<'static> {
-    let current = line.width();
-    if current == limit {
-        return line;
-    }
-    if current < limit {
-        let mut spans = line.spans;
-        spans.push(Span::raw(" ".repeat(limit - current)));
-        return Line::from(spans);
-    }
-    let mut spans = Vec::new();
-    let mut used = 0;
-    for span in line.spans {
-        let span_width = span.width();
-        if used + span_width < limit {
-            used += span_width;
-            spans.push(span);
-            continue;
+/// Adds the lines of one paragraph, at least one.
+/// Inputs: text without newlines, the width and the lines so far. Output: none.
+fn fill(paragraph: &str, limit: usize, lines: &mut Vec<String>) {
+    let mut open = String::new();
+    for word in paragraph.split(' ') {
+        if !open.is_empty() {
+            let before = open.len();
+            open.push(' ');
+            open.push_str(word);
+            if width(&open) <= limit {
+                continue;
+            }
+            open.truncate(before);
+            lines.push(std::mem::take(&mut open));
         }
-        let room = limit - used;
-        let text = cut(&span.content, room, glyphs.ellipsis);
-        used += width(&text);
-        spans.push(Span::styled(text, span.style));
-        break;
+        open.push_str(shed(word, limit, lines));
     }
-    if used < limit {
-        spans.push(Span::raw(" ".repeat(limit - used)));
-    }
-    Line::from(spans)
+    lines.push(open);
 }
 
-/// Builds one row with text on the left and text aligned to the right edge.
-/// Inputs: total width, left line and right line. Output: a line of exactly
-/// that width; the left side is cut first when both do not fit.
+/// Moves full lines off the front of a word until the rest fits.
+/// Inputs: the word, the width and the lines so far. Output: the rest.
+fn shed<'word>(mut word: &'word str, limit: usize, lines: &mut Vec<String>) -> &'word str {
+    while width(word) > limit {
+        let (head, rest) = word.split_at(head_bytes(word, limit));
+        assert!(!head.is_empty());
+        lines.push(head.to_owned());
+        word = rest;
+    }
+    word
+}
+
+/// Measures the longest start of a word that fits a line, one character at least.
+/// Inputs: the word and the width. Output: its length in bytes.
+fn head_bytes(word: &str, limit: usize) -> usize {
+    let mut cells = 0;
+    for (at, character) in word.char_indices() {
+        cells += char_width(character);
+        if cells > limit {
+            return if at == 0 { character.len_utf8() } else { at };
+        }
+    }
+    word.len()
+}
+
+/// Makes a line exactly one width.
+/// Inputs: the line, the width and the glyph set for the ellipsis. Output: the
+/// line filled with spaces, or cut short when it is too wide.
+pub fn pad(mut line: Line<'static>, limit: usize, glyphs: &Glyphs) -> Line<'static> {
+    let taken = line.width();
+    if taken == limit {
+        return line;
+    }
+    if taken < limit {
+        line.spans.push(blank(limit - taken));
+        return Line::from(line.spans);
+    }
+    let mut room = limit;
+    let mut kept = Vec::new();
+    for span in line.spans {
+        let cells = span.width();
+        if cells < room {
+            room -= cells;
+            kept.push(span);
+            continue;
+        }
+        let end = cut(&span.content, room, glyphs.ellipsis);
+        room = room.saturating_sub(width(&end));
+        kept.push(Span::styled(end, span.style));
+        break;
+    }
+    if room > 0 {
+        kept.push(blank(room));
+    }
+    Line::from(kept)
+}
+
+/// A run of spaces. Input: how many. Output: the span.
+fn blank(cells: usize) -> Span<'static> {
+    Span::raw(" ".repeat(cells))
+}
+
+/// Sets one text at the left of a row and one against its right edge.
+/// Inputs: total width, left, right and the glyph set. Output: a line of that
+/// width; when both do not fit the left one is cut first.
 pub fn row(
     limit: usize,
     left: Line<'static>,
     right: Line<'static>,
     glyphs: &Glyphs,
 ) -> Line<'static> {
-    let right_width = right.width();
-    let left = if left.width() + right_width > limit {
-        pad(left, limit.saturating_sub(right_width + 1), glyphs)
+    let room = limit.saturating_sub(right.width());
+    let left = if left.width() > room {
+        pad(left, room.saturating_sub(1), glyphs)
     } else {
         left
     };
-    let gap = limit.saturating_sub(left.width() + right_width);
-    let mut spans = left.spans;
-    spans.push(Span::raw(" ".repeat(gap)));
-    spans.extend(right.spans);
-    pad(Line::from(spans), limit, glyphs)
+    let gap = Line::from(blank(room.saturating_sub(left.width())));
+    pad(join([left, gap, right]), limit, glyphs)
 }
 
-/// Lays out table cells at fixed widths with a gap between them.
-/// Inputs: column widths, one line per column and the gap. Output: one line;
-/// each cell is padded or cut to its width.
+/// Sets values side by side in columns of fixed widths.
+/// Inputs: column widths, one value per column, the gap and the glyph set.
+/// Output: one line with each value padded or cut to its column.
 pub fn cells(
     widths: &[usize],
     values: Vec<Line<'static>>,
@@ -158,25 +160,23 @@ pub fn cells(
 ) -> Line<'static> {
     assert_eq!(widths.len(), values.len());
     let mut spans = Vec::new();
-    let count = widths.len();
-    for (index, (limit, value)) in widths.iter().zip(values).enumerate() {
-        spans.extend(pad(value, *limit, glyphs).spans);
-        if index + 1 < count {
-            spans.push(Span::raw(" ".repeat(gap)));
+    for (column, (value, &limit)) in values.into_iter().zip(widths).enumerate() {
+        if column > 0 {
+            spans.push(blank(gap));
         }
+        spans.append(&mut pad(value, limit, glyphs).spans);
     }
     Line::from(spans)
 }
 
-/// Joins lines of spans into one line.
+/// Puts lines one after another on one line.
 /// Input: the parts. Output: their spans in order.
 pub fn join(parts: impl IntoIterator<Item = Line<'static>>) -> Line<'static> {
-    Line::from(
-        parts
-            .into_iter()
-            .flat_map(|line| line.spans)
-            .collect::<Vec<_>>(),
-    )
+    let mut spans = Vec::new();
+    for mut part in parts {
+        spans.append(&mut part.spans);
+    }
+    Line::from(spans)
 }
 
 /// One plain span in a role's style.
