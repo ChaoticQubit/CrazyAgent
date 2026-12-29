@@ -23,6 +23,8 @@ mod codex_hooks;
 mod keys;
 #[cfg(all(test, unix))]
 mod keys_tests;
+#[cfg(test)]
+mod launch_tests;
 #[cfg(all(test, unix))]
 mod mcp_tests;
 mod packs;

@@ -178,3 +178,6 @@ pub(super) fn settled(id: &Value, question: u64, outcome: Option<Outcome>) -> Va
         json!({ "content": [{ "type": "text", "text": data.to_string() }], "isError": false }),
     )
 }
+
+#[cfg(test)]
+mod tests;
