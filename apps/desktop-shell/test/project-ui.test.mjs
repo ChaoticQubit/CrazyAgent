@@ -16,6 +16,12 @@ const LIST = ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], mor
 const roadmapOf = (extra = {}) => ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0", ...extra });
 
 const open = (fixtures = {}) => loadPlugin("project-ui", {
+  "model.money": ok({
+    main_number: "dollars", prices: "bundled", project_limits: "hidden",
+    spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off",
+  }),
+  "model.accounts": ok({ items: [], more: false }),
+  "model.project_usage": ok({ rows: [], more: false }),
   "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), ...fixtures,
 });
 const markdown = (page) => page.nodes.filter((node) => node.component.kind === "markdown").map((node) => node.component.text);

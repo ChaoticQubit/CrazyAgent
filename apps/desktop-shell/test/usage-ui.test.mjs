@@ -18,6 +18,8 @@ const fixtures = (changed = {}) => ({
   "model.usage_table": ok({ rows: [used(1, "claude-opus-4", 9_000_000_000n, 2000, 1234)], more: false }),
   "model.set_money": ok(null),
   "model.set_reset": ok(null),
+  "model.project_usage": ok({ rows: [used(1, "gpt-5", 100, 20, 7)], more: false }),
+  "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
   ...changed,
 });
 const chartOf = (page) => page.nodes.map((node) => node.component).find((part) => part.kind === "chart");
@@ -136,4 +138,57 @@ test("a page at every bound still passes the reply check", async () => {
   }));
   const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
   for (const drawn of [desktop, tui]) assert.equal(chartOf(drawn.page).bars.length, 64);
+});
+
+const HIDDEN_NOTE = "Limits belong to accounts, not projects. Pick All projects to see them, or show them here.";
+const selectOf = (page) => page.nodes.map((node) => node.component).find((part) => part.kind === "select");
+
+test("picking a project reads its usage alone and hides the account limits until Shown", async () => {
+  let shown = "hidden";
+  const plugin = await loadPlugin("usage-ui", fixtures({ "model.money": () => ok(settings({ project_limits: shown })) }));
+  const all = (await plugin.render({ page: "metrics" })).page;
+  assert.deepEqual(selectOf(all).choices, [{ value: ":all", label: "All projects" }, { value: "p1", label: "Alpha" }]);
+  assert.ok(!texts(all).includes("Account limits here") && texts(all).includes("Account limits"));
+  await plugin.act("project:show", { project: "p1" });
+  const { desktop, tui } = await plugin.renderBoth({ page: "metrics" });
+  assert.equal(calls(plugin, "model.project_usage").at(-1).project, "p1");
+  for (const drawn of [desktop, tui]) {
+    const seen = texts(drawn.page);
+    for (const words of ["gpt-5", "$0.07", "Account limits here", HIDDEN_NOTE, "Tokens this project's agents used. Counts come from each run's own record."]) {
+      assert.ok(seen.includes(words), words);
+    }
+    assert.ok(!seen.includes("Account limits") && !actions(drawn.page).includes("edit:1:weekly"));
+    assert.ok(actions(drawn.page).includes("money:project_limits:shown"));
+  }
+  assert.equal(selectOf(desktop.page).selected, 1);
+  shown = "shown";
+  const open = (await plugin.render({ page: "metrics" })).page;
+  assert.ok(texts(open).includes("Account limits") && !texts(open).includes(HIDDEN_NOTE));
+});
+
+test("a picked project that left the list falls back, and a refused list offers no filter", async () => {
+  let items = [{ id: "p1", name: "Alpha", repository_count: 1 }];
+  const plugin = await loadPlugin("usage-ui", fixtures({ "projects.list": () => ok({ items, more: false }) }));
+  await plugin.act("project:show", { project: "p1" });
+  items = [];
+  const gone = (await plugin.render({ page: "metrics" })).page;
+  assert.equal(selectOf(gone).selected, 0);
+  assert.ok(texts(gone).includes("claude-opus-4") && !texts(gone).includes("Account limits here"));
+  const down = await loadPlugin("usage-ui", fixtures({ "projects.list": refused() }));
+  const page = (await down.render({ page: "metrics" })).page;
+  assert.equal(selectOf(page), undefined);
+  assert.ok(texts(page).includes("claude-opus-4"));
+});
+
+test("more projects than a select holds are cut and said so", async () => {
+  const many = Array.from({ length: 70 }, (_, at) => ({ id: `p${at}`, name: `Project ${at}`, repository_count: 1 }));
+  const plugin = await loadPlugin("usage-ui", fixtures({
+    "projects.list": ({ after, limit }) => {
+      const from = after === null ? 0 : many.findIndex((each) => each.id === after) + 1;
+      return ok({ items: many.slice(from, from + Number(limit)), more: from + Number(limit) < many.length });
+    },
+  }));
+  const { desktop } = await plugin.renderBoth({ page: "metrics" });
+  assert.equal(selectOf(desktop.page).choices.length, 64);
+  assert.ok(texts(desktop.page).includes("Only the first 63 projects are listed."));
 });

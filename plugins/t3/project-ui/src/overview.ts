@@ -5,6 +5,7 @@ import { button, clean, el, heading, row, stack, text } from "../../../../crates
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } from "./common.ts";
 import { roadmapAct, roadmapSection } from "./roadmap.ts";
+import { usageCard } from "./usage.ts";
 
 const TABS: readonly { readonly id: OverviewTabId; readonly label: string }[] = [
   { id: "quick_info", label: "Quick info" },
@@ -133,6 +134,7 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
     read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
     plan.tree,
+    await usageCard(host, id),
     fields.ok ? facts(fields.value) : refused("project details", fields),
     ...(read.ok && fields.ok ? [] : [button("Try again", "retry")]),
   );
