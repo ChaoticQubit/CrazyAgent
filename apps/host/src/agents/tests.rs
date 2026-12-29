@@ -710,11 +710,32 @@ fn owner_commit_update_and_accept_merge_both_sides() {
 }
 
 #[test]
+fn a_file_written_after_the_diff_was_read_survives_a_discard() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let stale = shown(&case, &agent);
+    let later = case.worktree(&agent).join("later.txt");
+    fs::write(&later, "later\n").expect("a later file");
+    let refused = case.caps.discard(PLUGIN, agent.id.clone(), stale);
+    assert_eq!(read(later), "later\n");
+    assert_eq!(
+        refused.expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_changes_moved".into()
+        }
+    );
+    case.caps
+        .discard(PLUGIN, agent.id.clone(), shown(&case, &agent))
+        .expect("discarded");
+    assert!(!case.worktree(&agent).exists());
+}
+
+#[test]
 fn discard_removes_the_copy_and_restore_brings_the_changes_back() {
     let case = Case::new();
     let agent = finished(&case);
     case.caps
-        .discard(PLUGIN, agent.id.clone())
+        .discard(PLUGIN, agent.id.clone(), shown(&case, &agent))
         .expect("discarded");
     assert!(!case.worktree(&agent).exists());
     assert_eq!(read(case.project.join("kept.txt")), "first\n");

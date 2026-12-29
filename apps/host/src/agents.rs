@@ -694,8 +694,8 @@ impl agents::Provide for AgentCaps {
         self.accepted(&mut self.held(), &id, &tree)
     }
 
-    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.discarded(&mut self.held(), &id)
+    fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        self.discarded(&mut self.held(), &id, &tree)
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {

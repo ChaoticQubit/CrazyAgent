@@ -85,7 +85,7 @@ capability agent_desk.accept(id: text, tree: text) -> Accepted
   needs: agent_desk.write
   access: write
   words: "Start, steer and land your agents"
-capability agent_desk.discard(id: text) -> unit
+capability agent_desk.discard(id: text, tree: text) -> unit
   tier: t2
   needs: agent_desk.confirm
   access: write

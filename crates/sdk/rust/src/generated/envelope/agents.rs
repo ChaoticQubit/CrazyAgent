@@ -534,13 +534,14 @@ impl core::convert::From<super::super::agents::Accepted> for AcceptOutput {
 #[serde(deny_unknown_fields)]
 pub struct DiscardInput {
     pub id: alloc::string::String,
+    pub tree: alloc::string::String,
 }
 
 impl DiscardInput {
     /// Converts the envelope to the SDK inputs, each handle rebuilt from its kernel
     /// id for the bus to check against the caller. Output: the inputs in `.cap` order.
-    pub fn into_parts(self) -> (alloc::string::String,) {
-        (self.id,)
+    pub fn into_parts(self) -> (alloc::string::String, alloc::string::String) {
+        (self.id, self.tree)
     }
 }
 

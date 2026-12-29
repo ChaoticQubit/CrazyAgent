@@ -51,6 +51,7 @@ pub(super) fn calls(none: &crate::generated::Providers<'_>, seen: &dyn Fn(Result
         none.agents,
         "plugin",
         String::new(),
+        String::new(),
     ));
     seen(sdk::generated::agents::Provide::restore(
         none.agents,

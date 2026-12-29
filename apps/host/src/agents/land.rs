@@ -371,13 +371,17 @@ impl AgentCaps {
         Self::put(held, record)
     }
 
-    /// Stops an agent, keeps its changes under a ref of its own and removes its copy.
-    pub(super) fn discarded(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+    /// Stops an agent, keeps its changes under a ref of its own and removes its copy,
+    /// refused unless they are the tree `shown`, the one the caller's diff was read at.
+    pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
         open(&Self::record(held, id)?)?;
         self.halt(held, id)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
-        let (snapshot, _) = Self::agent_snapshot(&git, &record).map_err(failed)?;
+        let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
+        if tree != shown {
+            return Err(failed("agents_changes_moved"));
+        }
         git.output(&Verb::KeepRef {
             kind: RefKind::Discarded,
             id: change_id(id),

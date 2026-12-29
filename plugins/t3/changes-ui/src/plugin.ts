@@ -110,14 +110,26 @@ function settled(result: Result<unknown>, note: string): boolean {
   return result.ok;
 }
 
-/** Discards only the changes the owner has seen: newer ones are shown to them first. */
+/** Shows a set's newer changes and says why it was not discarded. */
+function movedSince(id: string): void {
+  page.note = "";
+  page.problem = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+  pick(id);
+}
+
+/** Discards only the changes on screen: the host refuses a set that is no longer them. */
 async function discardChanges(host: Host, id: string): Promise<void> {
-  if (page.shown.id !== id) {
+  const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
+  if (tree === "") {
     page.problem = "Read the changes, then discard them.";
-  } else if (!await unchanged(host, page.shown)) {
-    page.problem = "The agent's files changed since you read them. Read the new diff, then discard.";
-    page.note = "";
-  } else if (settled(await discard(host, id), "Discarded. You can restore these changes.")) pick(id);
+  } else if (!await unchanged(host, page.shown) && page.shown.newer) {
+    movedSince(id);
+  } else {
+    const discarded = await discard(host, id, tree);
+    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+      movedSince(id);
+    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+  }
 }
 
 /** Runs a write on one set and reads it again when it passed. */

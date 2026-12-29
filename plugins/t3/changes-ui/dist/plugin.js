@@ -398,8 +398,8 @@ const DISCARD             = {
   needs: "agent_desk.confirm",
 };
 
-function discard(host      , id        )                        {
-  return call(host, DISCARD, { id }, () => null);
+function discard(host      , id        , tree        )                        {
+  return call(host, DISCARD, { id, tree }, () => null);
 }
 
 const RESTORE             = {
@@ -942,7 +942,7 @@ function choices(agent       , shown       , acceptable         )         {
   if (agent.state === "discarded") return [...newer, button("Restore", `restore:${id}`)];
   const update = agent.state === "running" ? [] : [button("Update from your branch", `update:${id}`)];
   const take = acceptable ? [button("Accept", `accept:${id}`)] : [];
-  const drop = shown.newer ? [] : [button("Discard", `discard:${id}`)];
+  const drop = shown.newer || shown.read === null ? [] : [button("Discard", `discard:${id}`)];
   return [...newer, ...take, ...update, ...drop];
 }
 
@@ -1061,13 +1061,24 @@ function settled(result                 , note        )          {
   return result.ok;
 }
 
+function movedSince(id        )       {
+  page.note = "";
+  page.problem = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+  pick(id);
+}
+
 async function discardChanges(host      , id        )                {
-  if (page.shown.id !== id) {
+  const tree = page.shown.id === id ? page.shown.read?.tree ?? "" : "";
+  if (tree === "") {
     page.problem = "Read the changes, then discard them.";
-  } else if (!await unchanged(host, page.shown)) {
-    page.problem = "The agent's files changed since you read them. Read the new diff, then discard.";
-    page.note = "";
-  } else if (settled(await discard(host, id), "Discarded. You can restore these changes.")) pick(id);
+  } else if (!await unchanged(host, page.shown) && page.shown.newer) {
+    movedSince(id);
+  } else {
+    const discarded = await discard(host, id, tree);
+    if (!discarded.ok && "code" in discarded.refusal && discarded.refusal.code === "agents_changes_moved") {
+      movedSince(id);
+    } else if (settled(discarded, "Discarded. You can restore these changes.")) pick(id);
+  }
 }
 
 async function wrote(result                 , id        , note        )                {

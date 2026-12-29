@@ -398,8 +398,8 @@ const DISCARD             = {
   needs: "agent_desk.confirm",
 };
 
-function discard(host      , id        )                        {
-  return call(host, DISCARD, { id }, () => null);
+function discard(host      , id        , tree        )                        {
+  return call(host, DISCARD, { id, tree }, () => null);
 }
 
 const RESTORE             = {

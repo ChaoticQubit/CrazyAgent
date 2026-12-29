@@ -157,8 +157,8 @@ impl agents::Provide for Seen {
     fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
         self.commit(format!("accept {id} {}", tree.len()))
     }
-    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.unit(format!("discard {id}"))
+    fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        self.unit(format!("discard {id} {}", &tree[..4]))
     }
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
         self.unit(format!("restore {id}"))
@@ -353,7 +353,7 @@ fn every_served_verb_reaches_the_kernel_verb_of_its_own_name() {
 
 fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
     match name {
-        "agent_desk.discard" => agent_desk::discard(h, text("ag-1")),
+        "agent_desk.discard" => agent_desk::discard(h, text("ag-1"), text(&"a".repeat(40))),
         "agent_desk.remove" => agent_desk::remove(h, text("ag-1")),
         "agent_desk.remove_leftover" => agent_desk::remove_leftover(h, text("p1"), text("ag-2")),
         "agent_desk.create_repository" => {
@@ -378,7 +378,7 @@ fn destroying(name: &str, h: &dyn sdk::Host) -> Result<(), Refusal> {
 fn a_destroying_verb_reaches_the_kernel_only_with_the_owners_confirmation() {
     let seen = Seen::default();
     let rows = [
-        ("agent_desk.discard", "discard ag-1"),
+        ("agent_desk.discard", "discard ag-1 aaaa"),
         ("agent_desk.remove", "remove ag-1"),
         ("agent_desk.remove_leftover", "remove_leftover p1 ag-2"),
         ("agent_desk.create_repository", "create_repository p1 1 0 d"),

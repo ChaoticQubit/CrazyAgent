@@ -724,7 +724,7 @@ impl agents::Provide for Absent {
         Err(absent())
     }
 
-    fn discard(&self, _: &'static str, _: String) -> Result<(), Refusal> {
+    fn discard(&self, _: &'static str, _: String, _: String) -> Result<(), Refusal> {
         Err(absent())
     }
 

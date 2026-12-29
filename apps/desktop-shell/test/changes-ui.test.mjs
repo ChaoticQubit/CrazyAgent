@@ -71,7 +71,7 @@ test("accept, discard, restore, undo and update each call their own verb", async
   await draw(plugin);
   for (const verb of ["accept", "discard", "restore", "undo", "update"]) {
     await plugin.act(`${verb}:ag-1`);
-    const sent = verb === "accept" ? { id: "ag-1", tree: "a".repeat(40) } : { id: "ag-1" };
+    const sent = verb === "accept" || verb === "discard" ? { id: "ag-1", tree: "a".repeat(40) } : { id: "ag-1" };
     assert.deepEqual(plugin.calls.filter(([name]) => name === `agent_desk.${verb}`).at(-1), [`agent_desk.${verb}`, sent]);
     await draw(plugin);
   }
@@ -280,7 +280,9 @@ test("a part turned after the files changed is not taken", async () => {
   assert.ok(texts(redrawn).includes("Newer changes are waiting"));
 });
 
-test("Discard is not sent when the files changed since they were read", async () => {
+const MOVED = "The agent's files changed since you read them, so nothing was discarded. These are the new changes.";
+
+test("Discard is not sent when the files changed since they were read, and the newer ones are shown", async () => {
   let tree = "a".repeat(40);
   const plugin = await loadPlugin("changes-ui", fixtures({
     "agent_desk.diff": () => ok(part({ tree })), "agent_desk.discard": ok(null),
@@ -289,11 +291,28 @@ test("Discard is not sent when the files changed since they were read", async ()
   tree = "b".repeat(40);
   await plugin.act("discard:ag-1");
   assert.deepEqual(sent(plugin, "discard"), []);
-  assert.ok(texts(await draw(plugin)).includes("The agent's files changed since you read them. Read the new diff, then discard."));
-  await plugin.act("show");
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).includes(MOVED));
+  assert.ok(!texts(shown).includes("Newer changes are waiting"));
+  await plugin.act("discard:ag-1");
+  assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1", tree: "b".repeat(40) }]);
+});
+
+test("a Discard the host refuses shows the newer changes and says why", async () => {
+  let tree = "a".repeat(40);
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": () => ok(part({ tree })),
+    "agent_desk.discard": () => {
+      tree = "b".repeat(40);
+      return refused("agents_changes_moved");
+    },
+  }));
   await draw(plugin);
   await plugin.act("discard:ag-1");
-  assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1" }]);
+  assert.deepEqual(sent(plugin, "discard"), [{ id: "ag-1", tree: "a".repeat(40) }]);
+  const shown = await draw(plugin);
+  assert.ok(texts(shown).includes(MOVED));
+  assert.deepEqual((await offers(plugin, "ag-1")).at(-1), "discard:ag-1");
 });
 
 test("a list that cannot be read for a moment keeps the diff open", async () => {
@@ -317,7 +336,7 @@ test("a diff too large or unread offers no Accept", async () => {
   assert.ok(texts(await draw(large)).includes("These changes are too large to show in full, so they can't be accepted here."));
   const unread = await loadPlugin("changes-ui", fixtures({ "agent_desk.diff": refused() }));
   await draw(unread);
-  assert.deepEqual(await offers(unread, "ag-1"), ["update:ag-1", "discard:ag-1"]);
+  assert.deepEqual(await offers(unread, "ag-1"), ["update:ag-1"]);
   await unread.act("accept:ag-1");
   assert.ok(!unread.calls.some(([name]) => name === "agent_desk.accept"));
 });

@@ -96,7 +96,11 @@ pub trait Host {
     ) -> Result<agent_desk::Accepted, Refusal>;
 
     /// Calls agent_desk.discard (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+    fn agent_desk_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls agent_desk.restore (agent_desk.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agent_desk_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;
@@ -249,7 +253,11 @@ pub trait Host {
     ) -> Result<agents::Accepted, Refusal>;
 
     /// Calls agents.discard (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal>;
+    fn agents_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls agents.restore (agents.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn agents_restore(&self, id: alloc::string::String) -> Result<(), Refusal>;

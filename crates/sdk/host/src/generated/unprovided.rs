@@ -121,7 +121,12 @@ impl agents::Provide for Unprovided {
         Err(unprovided())
     }
 
-    fn discard(&self, _caller: &'static str, _id: alloc::string::String) -> Result<(), Refusal> {
+    fn discard(
+        &self,
+        _caller: &'static str,
+        _id: alloc::string::String,
+        _tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
         Err(unprovided())
     }
 

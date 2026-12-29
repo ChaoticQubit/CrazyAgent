@@ -214,6 +214,7 @@ impl agent_desk::Serve for Unserved {
         _host: &dyn sdk::Host,
         _caller: &'static str,
         _id: alloc::string::String,
+        _tree: alloc::string::String,
     ) -> Result<(), Refusal> {
         Err(Refusal::Failed {
             code: "capability_unserved".into(),
@@ -2212,12 +2213,16 @@ impl sdk::Host for Bound<'_, '_> {
 
     /// Calls agent_desk.discard (agent_desk.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agent_desk_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
+    fn agent_desk_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
         self.caller.serve(
             &agent_desk::DISCARD,
-            id,
-            |id| agent_desk::check_discard_input(id),
-            |provider, id| {
+            (id, tree),
+            |(id, tree)| agent_desk::check_discard_input(id, tree),
+            |provider, (id, tree)| {
                 let host = Bound {
                     caller: provider,
                     providers: self.providers,
@@ -2225,7 +2230,7 @@ impl sdk::Host for Bound<'_, '_> {
                 };
                 self.served
                     .agent_desk
-                    .discard(&host, self.caller.plugin(), id)
+                    .discard(&host, self.caller.plugin(), id, tree)
             },
             agent_desk::check_discard_output,
         )
@@ -2801,12 +2806,20 @@ impl sdk::Host for Bound<'_, '_> {
 
     /// Calls agents.discard (agents.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
-    fn agents_discard(&self, id: alloc::string::String) -> Result<(), Refusal> {
+    fn agents_discard(
+        &self,
+        id: alloc::string::String,
+        tree: alloc::string::String,
+    ) -> Result<(), Refusal> {
         self.caller.call(
             &agents::DISCARD,
-            id,
-            |id| agents::check_discard_input(id),
-            |id| self.providers.agents.discard(self.caller.plugin(), id),
+            (id, tree),
+            |(id, tree)| agents::check_discard_input(id, tree),
+            |(id, tree)| {
+                self.providers
+                    .agents
+                    .discard(self.caller.plugin(), id, tree)
+            },
             agents::check_discard_output,
         )
     }
