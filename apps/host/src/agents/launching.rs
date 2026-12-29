@@ -94,7 +94,7 @@ impl AgentCaps {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|_| failed("agents_program_path_not_text"))?;
         let paths = self.projects.launch_paths(&record.project)?;
-        Self::readied(held, record, paths.policy().access)?;
+        self.readied(held, record, paths.policy().access)?;
         held.owners += 1;
         let owner = Owner(held.owners);
         let key = run_key(std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
@@ -209,8 +209,16 @@ impl AgentCaps {
     /// it. Before Full access, a copy a confined run could write gets a git folder made anew
     /// or, with none of its own, is looked through. Inputs: what is held, the record and the
     /// level. Output: done, or the refusal, on which the copy counts as confined still.
-    fn readied(held: &mut Held, record: &mut Record, access: AgentAccess) -> Result<(), Refusal> {
+    fn readied(
+        &self,
+        held: &mut Held,
+        record: &mut Record,
+        access: AgentAccess,
+    ) -> Result<(), Refusal> {
         if record.writer.confined_before(access) {
+            if self.confined_shell(held, &record.project) {
+                return Err(failed("agents_copy_terminal_open"));
+            }
             if record.writer.may_remain(boot()) {
                 return Err(failed("agents_copy_still_written"));
             }

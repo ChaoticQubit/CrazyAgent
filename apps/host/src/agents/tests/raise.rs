@@ -456,3 +456,24 @@ fn a_sandboxed_agents_planted_rebase_keeps_its_copy_from_starting() {
     let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
     assert_eq!(refused, "agents_copy_runs_programs");
 }
+
+#[test]
+fn a_project_terminal_of_the_earlier_level_keeps_a_copy_from_starting_until_it_closes() {
+    let (case, saved) = at(AgentAccess::OwnBranch);
+    let agent = worked(&case, "true");
+    let shell = Action::Shell {
+        project: "p1".into(),
+        rows: 24,
+        cols: 80,
+    };
+    let Answer::Opened(id) = case.caps.terminal(shell).expect("a shell") else {
+        panic!("a shell opens");
+    };
+    raise(&case, &saved);
+    let refused = code(case.caps.restart(PLUGIN, agent.id.clone()));
+    assert_eq!(refused, "agents_copy_terminal_open");
+    case.caps.terminal(Action::Close { id }).expect("closed");
+    case.caps
+        .restart(PLUGIN, agent.id.clone())
+        .expect("started");
+}

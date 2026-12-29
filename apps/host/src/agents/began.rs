@@ -20,6 +20,11 @@ pub(super) struct Began {
 }
 
 impl Began {
+    /// Whether it runs inside a sandbox.
+    pub(super) fn confined(&self) -> bool {
+        self.access != AgentAccess::Full
+    }
+
     /// What a launch gets. Inputs: the launch's paths and the project's folder.
     pub(super) fn under(paths: &LaunchPaths, project: &Path) -> Self {
         let policy = paths.policy();

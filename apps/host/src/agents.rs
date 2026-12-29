@@ -479,11 +479,21 @@ impl AgentCaps {
     fn open_shells(&self, held: &Held) -> usize {
         held.shells
             .values()
-            .filter(|shell| {
-                let (owner, run) = shell.run;
-                self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
-            })
+            .filter(|shell| self.shell_runs(shell))
             .count()
+    }
+
+    fn shell_runs(&self, shell: &terminal::Shell) -> bool {
+        let (owner, run) = shell.run;
+        self.runs.read(owner, run, 0).is_ok_and(|read| !read.ended)
+    }
+
+    /// Whether a project's shell that runs in a sandbox, which can write the project's
+    /// folder and so every copy in it, is still open. Inputs: what is held and the project.
+    fn confined_shell(&self, held: &Held, project: &str) -> bool {
+        held.shells.values().any(|shell| {
+            shell.project == project && shell.began.confined() && self.shell_runs(shell)
+        })
     }
 
     /// How much work runs now: agents, project shells and open sign-ins.
