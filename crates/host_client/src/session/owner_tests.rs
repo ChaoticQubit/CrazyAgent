@@ -120,6 +120,29 @@ fn a_render_never_asks_and_the_held_asks_are_bounded() {
     });
 }
 
+#[test]
+fn a_typed_folder_is_kept_only_for_a_folder_ask_and_only_as_a_full_path() {
+    block_on(async {
+        let stub = Stub::start(|_| Reply::Usual).await;
+        let session = stub.session();
+        let answer = ask_of(&session, "owner.set_projects_folder", json!({})).await;
+        let ticket = answer["ask"]["ticket"].as_u64().unwrap();
+        for typed in ["projects", "", "/tmp/a\nb"] {
+            let kept = session.type_folder(ticket, typed);
+            assert_eq!(kept["failed"], "folder_path_invalid", "{typed:?}");
+        }
+        assert_eq!(
+            session.type_folder(ticket, "/tmp/here")["path"],
+            "/tmp/here"
+        );
+        let named = json!({ "name": "site" });
+        let answer = ask_of(&session, "owner.new_project_folder", named).await;
+        let other = answer["ask"]["ticket"].as_u64().unwrap();
+        let kept = session.type_folder(other, "/tmp/here");
+        assert_eq!(kept["failed"], "owner_ask_gone");
+    });
+}
+
 const WANTS_KEY: &str = r#"{"refusal":{"kind":"rejected","code":"secret_owner_entry_missing"},"ask":{"plugin":"model-access","hosts":["openrouter.ai"]}}"#;
 
 #[test]
