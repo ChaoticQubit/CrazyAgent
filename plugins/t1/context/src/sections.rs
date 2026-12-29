@@ -1,6 +1,6 @@
 use alloc::borrow::ToOwned;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
 const SECTION_REMOVED: &str = "This section was removed.";
@@ -13,61 +13,94 @@ const SECTION_SEPARATOR: &str = "\n\n";
 const CHANGED_HEADER: &str =
     "Your instructions changed since you started. The changed sections now read:";
 
-/// One part of an instruction text: a `## ` heading line with the lines up to the next
-/// one, or the text before the first heading (an empty heading). `place` counts the parts
-/// with the same heading before it, so a repeated heading is told apart by its place.
-struct Section<'a> {
-    heading: &'a str,
-    place: usize,
-    text: &'a str,
+/// What tells one part of a text from another: its `## ` heading line, empty for the text
+/// before the first, and how many parts above it carry the same one.
+type Key<'a> = (&'a str, usize);
+
+/// Cuts a text before every line starting `## `, blank pieces aside. Output: each part's
+/// key and its text without the blank lines around it, in order.
+fn parts(text: &str) -> Vec<(Key<'_>, &str)> {
+    let cuts = text.match_indices("\n## ").map(|(at, _)| at + 1);
+    let ends = cuts.clone().chain([text.len()]);
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    [0].into_iter()
+        .chain(cuts)
+        .zip(ends)
+        .filter_map(|(from, to)| {
+            let piece = &text[from..to];
+            let heading = match piece.lines().next() {
+                Some(line) if line.starts_with("## ") => line.trim_end(),
+                _ => "",
+            };
+            let body = piece.trim();
+            if body.is_empty() {
+                return None;
+            }
+            assert!(body.starts_with(heading));
+            let count = seen.entry(heading).or_default();
+            let key = (heading, *count);
+            *count += 1;
+            Some((key, body))
+        })
+        .collect()
 }
 
-/// Splits an instruction text at its `## ` heading lines, leaving out blank parts. Input:
-/// the text. Output: the parts in order, each without the blank lines around it.
-fn sections(text: &str) -> Vec<Section<'_>> {
-    let mut bounds = Vec::new();
-    let mut at = 0;
-    for line in text.split_inclusive('\n') {
-        if line.starts_with("## ") {
-            bounds.push(at);
-        }
-        at += line.len();
-    }
-    assert_eq!(at, text.len());
-    let mut found: Vec<Section<'_>> = Vec::new();
-    let preamble = text[..bounds.first().copied().unwrap_or(text.len())].trim();
-    if !preamble.is_empty() {
-        found.push(Section {
-            heading: "",
-            place: 0,
-            text: preamble,
-        });
-    }
-    for (index, start) in bounds.iter().enumerate() {
-        let end = bounds.get(index + 1).copied().unwrap_or(text.len());
-        let whole = &text[*start..end];
-        let part = whole.trim();
-        let heading = whole.lines().next().unwrap_or_default().trim_end();
-        assert!(heading.starts_with("##") && part.starts_with(heading));
-        let place = found.iter().filter(|seen| seen.heading == heading).count();
-        found.push(Section {
-            heading,
-            place,
-            text: part,
-        });
-    }
-    found
-}
-
-/// Tells whether two parts read the same once blank lines and trailing spaces are left out.
-fn same_text(left: &str, right: &str) -> bool {
-    left.lines()
+/// The lines of a part that count when two readings of it are compared.
+fn solid_lines(part: &str) -> impl Iterator<Item = &str> {
+    part.lines()
         .map(str::trim_end)
         .filter(|line| !line.is_empty())
-        .eq(right
-            .lines()
-            .map(str::trim_end)
-            .filter(|line| !line.is_empty()))
+}
+
+/// Every part that differs between the two texts, uncut: the added and edited ones in the
+/// order they now read, then the removed ones.
+fn changed_parts(started: &str, now: &str) -> Vec<String> {
+    let before = parts(started);
+    let after = parts(now);
+    let had: BTreeMap<Key<'_>, &str> = before.iter().copied().collect();
+    let kept: BTreeSet<Key<'_>> = after.iter().map(|(key, _)| *key).collect();
+    let edited = after.iter().filter_map(|(key, body)| {
+        let same = had
+            .get(key)
+            .is_some_and(|old| solid_lines(old).eq(solid_lines(body)));
+        (!same).then(|| (*body).to_owned())
+    });
+    let removed = before
+        .iter()
+        .filter(|(key, _)| !kept.contains(key))
+        .map(|((heading, _), _)| match *heading {
+            "" => PREAMBLE_REMOVED.to_owned(),
+            heading => [heading, SECTION_SEPARATOR, SECTION_REMOVED].concat(),
+        });
+    edited.chain(removed).collect()
+}
+
+/// Keeps the changed parts that fit in `limit` bytes joined by blank lines: all of them, or
+/// the leading ones that fit with `SECTIONS_CUT` as the last line. Inputs: the parts and the
+/// limit, at least the cut line and one separator. Output: at most `limit` bytes of parts.
+fn fit_sections(mut changed: Vec<String>, limit: usize) -> Vec<String> {
+    let note = SECTION_SEPARATOR.len() + SECTIONS_CUT.len();
+    assert!(limit >= note);
+    let mut length = 0;
+    let mut ends = changed.iter().map(|part| {
+        length += part.len() + SECTION_SEPARATOR.len();
+        length - SECTION_SEPARATOR.len()
+    });
+    if ends.all(|end| end <= limit) {
+        return changed;
+    }
+    let mut length = 0;
+    let fitting = changed
+        .iter()
+        .take_while(|part| {
+            length += part.len() + SECTION_SEPARATOR.len();
+            length + SECTIONS_CUT.len() <= limit
+        })
+        .count();
+    changed.truncate(fitting);
+    changed.push(SECTIONS_CUT.to_owned());
+    assert!(changed.join(SECTION_SEPARATOR).len() <= limit);
+    changed
 }
 
 /// The parts of the owner's instruction text that changed between what an agent started with
@@ -80,107 +113,39 @@ pub fn changed_sections(started: &str, now: &str, limit: usize) -> Vec<String> {
     fit_sections(changed_parts(started, now), limit)
 }
 
-/// Every part that changed between the two texts, as `changed_sections` describes, uncut.
-/// Inputs: both texts. Output: the parts.
-fn changed_parts(started: &str, now: &str) -> Vec<String> {
-    let before = sections(started);
-    let after = sections(now);
-    let mut changed: Vec<String> = after
-        .iter()
-        .filter(|part| {
-            !before.iter().any(|old| {
-                old.heading == part.heading
-                    && old.place == part.place
-                    && same_text(old.text, part.text)
-            })
-        })
-        .map(|part| part.text.to_owned())
-        .collect();
-    changed.extend(
-        before
-            .iter()
-            .filter(|old| {
-                !after
-                    .iter()
-                    .any(|part| part.heading == old.heading && part.place == old.place)
-            })
-            .map(|old| match old.heading {
-                "" => PREAMBLE_REMOVED.to_owned(),
-                heading => [heading, SECTION_SEPARATOR, SECTION_REMOVED].concat(),
-            }),
-    );
-    changed
-}
-
-/// Keeps the changed parts that fit in `limit` bytes joined by blank lines: all of them, or
-/// the leading ones that fit with `SECTIONS_CUT` as the last line. Inputs: the parts and the
-/// limit, at least the cut line and one separator. Output: at most `limit` bytes of parts.
-fn fit_sections(changed: Vec<String>, limit: usize) -> Vec<String> {
-    assert!(limit >= SECTION_SEPARATOR.len() + SECTIONS_CUT.len());
-    if changed.join(SECTION_SEPARATOR).len() <= limit {
-        return changed;
-    }
-    let room = limit - SECTION_SEPARATOR.len() - SECTIONS_CUT.len();
-    let mut kept = Vec::new();
-    let mut used = 0;
-    for part in changed {
-        let cost = part.len()
-            + if kept.is_empty() {
-                0
-            } else {
-                SECTION_SEPARATOR.len()
-            };
-        if used + cost > room {
-            break;
-        }
-        used += cost;
-        kept.push(part);
-    }
-    kept.push(SECTIONS_CUT.to_owned());
-    assert!(kept.join(SECTION_SEPARATOR).len() <= limit);
-    kept
+/// The text without control characters other than line feed and tab.
+fn plain(text: &str) -> String {
+    text.replace(
+        |found: char| found.is_control() && found != '\n' && found != '\t',
+        "",
+    )
 }
 
 /// The block a running agent's next task starts with after the owner edited its
-/// instructions: `CHANGED_HEADER`, then the changed parts. Inputs: at least one part from
-/// `changed_sections` and the limit they were cut to. Output: the block, ending in a blank
-/// line.
-fn changed_message(sections: &[String], limit: usize) -> String {
-    assert!(!sections.is_empty());
-    let message = [
-        CHANGED_HEADER,
-        SECTION_SEPARATOR,
-        &sections.join(SECTION_SEPARATOR),
-        SECTION_SEPARATOR,
-    ]
-    .concat();
-    assert!(message.len() <= CHANGED_HEADER.len() + 2 * SECTION_SEPARATOR.len() + limit);
-    message
-}
-
-/// The change block cut to fit `bytes`, for a terminal input with a size limit such as the
-/// live master's: the changed parts that fit, then `SECTIONS_CUT` when some do not, with
-/// control characters other than line feed and tab dropped so the input stays plain. Inputs:
-/// the text the agent has, the text now, the bytes the block may take and the most bytes of
-/// parts. Output: the block, or none when not even the header and the cut line fit.
+/// instructions, cut to fit `bytes`, for a terminal input with a size limit such as the
+/// live master's: `CHANGED_HEADER`, the changed parts that fit, then `SECTIONS_CUT` when some
+/// do not, ending in a blank line, with control characters other than line feed and tab
+/// dropped so the input stays plain. Inputs: the text the agent has, the text now, the bytes
+/// the block may take and the most bytes of parts. Output: the block, or none when not even
+/// the header and the cut line fit.
 pub fn changed_block(started: &str, now: &str, bytes: usize, limit: usize) -> Option<String> {
     let framing = CHANGED_HEADER.len() + 2 * SECTION_SEPARATOR.len();
     let limit = bytes.checked_sub(framing)?.min(limit);
     if limit < SECTION_SEPARATOR.len() + SECTIONS_CUT.len() {
         return None;
     }
-    let plain = |text: &str| -> String {
-        text.chars()
-            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-            .collect()
-    };
-    let parts = match changed_parts(&plain(started), &plain(now)) {
-        parts if parts.is_empty() => vec![SECTIONS_CUT.to_owned()],
-        parts => fit_sections(parts, limit),
-    };
-    let message = changed_message(&parts, limit);
-    assert!(message.len() <= bytes);
-    Some(message)
+    let mut changed = changed_parts(&plain(started), &plain(now));
+    if changed.is_empty() {
+        changed.push(SECTIONS_CUT.to_owned());
+    }
+    let mut block = String::from(CHANGED_HEADER);
+    for part in fit_sections(changed, limit) {
+        block.push_str(SECTION_SEPARATOR);
+        block.push_str(&part);
+    }
+    block.push_str(SECTION_SEPARATOR);
+    assert!(block.len() <= bytes);
+    Some(block)
 }
 
 #[cfg(test)]
