@@ -418,5 +418,44 @@ test("a change too large to show that moved is not accepted", async () => {
   const page = await draw(plugin);
   const box = page.nodes.map((node) => node.component).find((found) => found.kind === "field" && found.id.startsWith("message."));
   await plugin.act("send:ag-1", { [box.id]: box.value });
-  assert.deepEqual(sent(plugin, "accept_unshown"), []);
+  assert.deepEqual([...sent(plugin, "accept_unshown"), ...sent(plugin, "accept")], []);
+  assert.ok(texts(await draw(plugin)).some((line) => line.includes("changed since")));
 });
+
+test("a large change the host finds moved is told so and never sent as one that was read", async () => {
+  const plugin = await loadPlugin("changes-ui", fixtures({
+    "agent_desk.diff": ok(huge()),
+    "agent_desk.accept": ok({ commit: "0123456789abcdef" }),
+    "agent_desk.accept_unshown": refused("agents_changes_moved"),
+  }));
+  await draw(plugin);
+  await acceptNow(plugin, "ag-1");
+  assert.equal(sent(plugin, "accept_unshown").length, 1);
+  assert.deepEqual(sent(plugin, "accept"), []);
+  const shown = texts(await draw(plugin)).join("\n");
+  assert.match(shown, /changed since you read them, so nothing was accepted/u);
+});
+
+const STOPPED = {
+  agents_project_left_changed: /could not be put back.*Activity/u,
+  agents_files_set_aside: /saved meanwhile.*Activity/u,
+  agents_your_files_changed: /changed at that moment/u,
+  agents_landing_write_failed: /disk has room/u,
+  agents_landing_unsettled: /neither finished nor undone/u,
+  agents_index_locked: /Another git command/u,
+  agents_record_write_failed: /couldn't save/u,
+  diff_too_large: /more files than can be read/u,
+};
+
+test("an accept that is stopped says why in words", async () => {
+  for (const [code, words] of Object.entries(STOPPED)) {
+    const plugin = await loadPlugin("changes-ui", fixtures({ "agent_desk.accept": refused(code) }));
+    await draw(plugin);
+    await acceptNow(plugin, "ag-1");
+    const shown = texts(await draw(plugin)).join("\n");
+    assert.match(shown, words, code);
+    assert.ok(!shown.includes(code), code);
+    assert.ok(!shown.includes("in the way"), code);
+  }
+});
+
