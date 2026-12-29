@@ -131,7 +131,11 @@ impl Worker {
     ///
     /// The refusal code of the store, the gateway or the plugin.
     pub(crate) fn pass(&self, now_ms: &dyn Fn() -> u64) -> Result<(), StorageError> {
-        if !self.switches.is_on(PLUGIN) || !self.due(now_ms())? {
+        if !self.switches.is_on(PLUGIN) {
+            return Ok(());
+        }
+        self.record_placed(now_ms());
+        if !self.due(now_ms())? {
             return Ok(());
         }
         let now = now_ms();
@@ -144,11 +148,46 @@ impl Worker {
         let starting = self.status()?.state == SignInState::Starting;
         let mut ended = self.run(work)?;
         ended.ended_ms = now_ms();
-        finish(&self.parts(), ended)?;
+        if !self.commit(&ended) {
+            return Ok(());
+        }
+        git_remote::forget_placed(&self.state_root);
         if starting {
             self.open_page()?;
         }
         Ok(())
+    }
+
+    /// Records how a job ended, trying again until it commits or the host stops. Output:
+    /// whether it committed.
+    fn commit(&self, ended: &Ended) -> bool {
+        self.serving
+            .until_done(
+                RETRY,
+                || finish(&self.parts(), ended.clone()),
+                |error| eprintln!("host_github_job_unrecorded {}", error.0),
+            )
+            .is_some()
+    }
+
+    /// Records as done a clone that was put in place while its end was not recorded, which
+    /// is what a host stopped in between leaves. Input: the clock in milliseconds.
+    fn record_placed(&self, now_ms: u64) {
+        let Some((job, folder)) = git_remote::placed(&self.state_root) else {
+            return;
+        };
+        let ended = Ended {
+            job,
+            project: None,
+            code: None,
+            output: serde_json::json!({ "folder": folder })
+                .to_string()
+                .into_bytes(),
+            ended_ms: now_ms,
+        };
+        if self.commit(&ended) {
+            git_remote::forget_placed(&self.state_root);
+        }
     }
 
     /// Opens GitHub's page for the code a sign-in has just been given. An address that is not
@@ -204,13 +243,15 @@ impl Worker {
             db: RefCell::new(store::reader(&self.state_root)?),
             at_ms: Clock::System.now_ms(),
         };
+        let job = work.job.clone();
         dispatch::lend(&self.security, |secrets, net| {
             let remote = GitRemote::new(
                 &secrets.0,
                 (self.cloning)(&self.state_root, home),
                 &self.installs,
                 &stopping,
-            );
+            )
+            .for_job(&job);
             let providers = Providers {
                 storage: &storage,
                 secrets,

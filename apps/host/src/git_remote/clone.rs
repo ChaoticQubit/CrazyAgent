@@ -76,6 +76,8 @@ pub(super) fn clone(
     if !home.is_absolute() || !std::fs::symlink_metadata(home).is_ok_and(|found| found.is_dir()) {
         return Err(HOME_MISSING);
     }
+    let placing = placing_record(&setup.records);
+    let _ = std::fs::remove_file(&placing);
     let destination = home.join(name);
     if taken(&destination) {
         return Err(TAKEN);
@@ -144,9 +146,43 @@ pub(super) fn clone(
         return Err(code);
     }
     verify_config(&git, &empty, &checkout.join(".git/config"), &address)?;
-    place(&checkout, &destination)?;
     let folder = destination.to_str().ok_or(FAILED)?.to_owned();
+    let from = checkout.to_str().ok_or(FAILED)?;
+    std::fs::write(&placing, format!("{}\0{from}\0{folder}", remote.job)).map_err(|_| FAILED)?;
+    place(&checkout, &destination).inspect_err(|_| {
+        let _ = std::fs::remove_file(&placing);
+    })?;
     Ok(Cloned { folder })
+}
+
+/// Where a clone about to be renamed into place is written down: beside the folder of
+/// records, as the job, the checkout and the destination. Input: the folder of records.
+pub(super) fn placing_record(records: &Path) -> PathBuf {
+    records.with_extension("placing")
+}
+
+/// The job, checkout and destination written down by [`placing_record`], when readable.
+fn placing(records: &Path) -> Option<(String, PathBuf, String)> {
+    let mut text = String::new();
+    std::fs::File::open(placing_record(records))
+        .ok()?
+        .take(READ_BYTES_MAX)
+        .read_to_string(&mut text)
+        .ok()?;
+    let mut parts = text.split('\0');
+    let job = parts.next()?.to_owned();
+    let from = PathBuf::from(parts.next()?);
+    let folder = parts.next()?.to_owned();
+    (!job.is_empty()).then_some((job, from, folder))
+}
+
+/// The clone written down as going into place whose checkout has left its staging folder
+/// and whose destination is a folder. Input: the folder of records. Output: its job and
+/// folder, or none.
+pub(super) fn placed(records: &Path) -> Option<(String, String)> {
+    let (job, from, folder) = placing(records)?;
+    let there = std::fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir());
+    (!taken(&from) && there).then_some((job, folder))
 }
 
 /// Why a measured folder ends its clone: it holds more bytes or more files than the
@@ -325,9 +361,13 @@ fn recorded(record: &Path) -> Option<Recorded> {
         .then_some(Recorded { folder, group })
 }
 
-/// Ends the git each record names, then removes each recorded folder that is still a real
+/// Forgets a clone written down as going into place whose checkout is still in its staging
+/// folder, since it was never renamed. Then ends the git each record names, removes each recorded folder that is still a real
 /// folder, then its record. A record whose git will not end is kept for the next start.
 pub(super) fn sweep(records: &Path) {
+    if placing(records).is_some_and(|(_, from, _)| taken(&from)) {
+        let _ = std::fs::remove_file(placing_record(records));
+    }
     let Ok(entries) = std::fs::read_dir(records) else {
         return;
     };
