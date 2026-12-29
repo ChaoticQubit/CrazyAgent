@@ -1,7 +1,7 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import { schedule, setLiveMaster, setPlan, setStrategy } from "../../../../crates/sdk/ts/src/generated/model.ts";
 import type { AccountPlan, Held, ScheduleView } from "../../../../crates/sdk/ts/src/generated/model.ts";
-import { el, heading, stack } from "../../../../crates/sdk/ts/src/page_kit.ts";
+import { heading, list, listRow, row, stack } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { ELSEWHERE, picks } from "../../../../crates/sdk/ts/src/picks.ts";
 import { field, form, hint, picker, pickRefused, why } from "./common.ts";
@@ -34,7 +34,7 @@ export const planOf = (view: ScheduleView, account: bigint): AccountPlan =>
   view.accounts.find((plan) => plan.account === account) ?? { account, rank: null, reserve_percent: 0, pin: null };
 
 /** One account's plan in words. Input: the plan. Output: the line. */
-function planLine(plan: AccountPlan): string {
+export function planLine(plan: AccountPlan): string {
   if (plan.pin === "never_use") return "Never used";
   const parts = [
     plan.rank === null ? "No rank" : `Rank ${plan.rank}`,
@@ -65,15 +65,19 @@ export function appChoices(view: ScheduleView): Tree {
   const master = LIVE_MASTER.find((item) => item.value === view.live_master);
   made.drawn("app-strategy", view.strategy);
   made.drawn("live-master", view.live_master);
-  return stack(
-    heading("How every pool picks an account"),
-    picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy,
-      `app-strategy:${view.strategy}`),
-    hint(strategy?.hint ?? ""),
-    heading("Live master account"),
-    picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master,
-      `live-master:${view.live_master}`),
-    hint(master?.hint ?? ""),
+  return list(
+    listRow(
+      null,
+      picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy,
+        `app-strategy:${view.strategy}`),
+      hint(strategy?.hint ?? ""),
+    ),
+    listRow(
+      null,
+      picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master,
+        `live-master:${view.live_master}`),
+      hint(master?.hint ?? ""),
+    ),
   );
 }
 
@@ -83,13 +87,13 @@ export function planPanel(view: ScheduleView, account: bigint, name: string): Tr
   const reserve = `reserve-${account}`;
   const pin = plan.pin ?? "none";
   made.drawn(`pin:${account}`, pin);
-  return el(
-    { kind: "card", action: null },
+  return stack(
     heading(`Schedule for ${name}`),
-    hint(`${planLine(plan)}. Applies in every pool this account is in.`),
-    form("form-plan", "Save schedule", "plan-save", [rank, reserve],
+    hint("Applies in every pool this account is in."),
+    form("form-plan", "Save schedule", "plan-save", [rank, reserve], row(
       field(rank, "Rank", plan.rank === null ? "" : String(plan.rank)),
-      field(reserve, "Reserve %", String(plan.reserve_percent))),
+      field(reserve, "Reserve %", String(plan.reserve_percent)),
+    )),
     picker("segmented", `pin-${account}`, `Pin for ${name}`, PINS, pin, `pin:${account}:${pin}`),
   );
 }

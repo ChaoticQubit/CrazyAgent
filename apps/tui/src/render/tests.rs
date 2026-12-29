@@ -1000,3 +1000,28 @@ fn a_menu_and_a_fold_are_drawn_as_a_title_over_their_children() {
         assert!(rows[1].contains("inside"), "{rows:?}");
     }
 }
+
+#[test]
+fn the_open_row_of_a_list_is_marked_on_its_first_line_only() {
+    let row = |current| Component::ListRow {
+        action: None,
+        icon: None,
+        current,
+    };
+    let page = Page {
+        nodes: vec![
+            node(Component::List { selectable: true }, vec![1, 4, 6]),
+            node(row(Some(true)), vec![2, 3]),
+            text("Main"),
+            text("3 accounts"),
+            node(row(Some(false)), vec![5]),
+            text("Night work"),
+            node(row(None), vec![7]),
+            text("Spare"),
+        ],
+        root: 0,
+    };
+    assert!(::ui::check(page.clone()).is_ok());
+    let rows = plain_rows(&lines(&page, 0, 1, wide(), &plain(), &UNICODE));
+    assert_eq!(rows, ["\u{25b8} Main", "3 accounts", "Night work", "Spare"]);
+}

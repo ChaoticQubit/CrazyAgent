@@ -41,9 +41,15 @@ const writes = (plugin) => plugin.calls.map(([name]) => name)
 test("the list names each account with its provider, status and pool count, controls removed", async () => {
   const plugin = await open();
   const reply = await plugin.renderBoth({ page: "accounts" });
-  const table = reply.desktop.page.nodes.find((node) => node.component.kind === "table").component;
-  assert.deepEqual(table.rows[0].cells, ["Work  key", "OpenAI API", "Use an API key", "Key saved", "1"]);
-  assert.deepEqual(table.rows[1].cells, ["Home", "Local models (Ollama)", "Connect a URL", "Signed in", "0"]);
+  for (const { page } of [reply.desktop, reply.tui]) {
+    const rows = page.nodes.filter((node) => node.component.kind === "list_row").map((node) => [
+      node.component.action.id, ...node.children.map((at) => page.nodes[at].component).map((each) => (each.kind === "status_chip" ? [each.text, each.tone] : each.text)),
+    ]);
+    assert.deepEqual(rows, [
+      ["open:1", "Work  key", "OpenAI API. Sign-in method: Use an API key. In 1 pool.", ["Key saved", "success"]],
+      ["open:2", "Home", "Local models (Ollama). Sign-in method: Connect a URL. Not in a pool.", ["Signed in", "success"]],
+    ]);
+  }
   assert.ok(texts(reply.tui.page).includes("2 accounts"));
   assert.deepEqual(writes(plugin), []);
 });
@@ -59,6 +65,33 @@ test("no accounts shows the empty state and a refused read shows retry", async (
 test("a refused pools read keeps the accounts", async () => {
   const plugin = await open({ "model.pools": refused() });
   assert.ok((await ids(plugin)).includes("open:1"));
+  assert.ok((await shown(plugin)).includes("OpenAI API. Sign-in method: Use an API key."));
+});
+
+test("a limited or signed out account's chip warns, and one that only holds a URL stays plain", async () => {
+  const chip = async (more, set) => {
+    const plugin = await open({ "model.accounts": page([account("1", "A", more)]), "model.profile": ok(profile("1", set)) });
+    const { nodes } = (await plugin.render({ page: "accounts" })).page;
+    const found = nodes.find((node) => node.component.kind === "status_chip").component;
+    return [found.text, found.tone];
+  };
+  assert.deepEqual(await chip({ limited: true, signed_in: true }, {}), ["At a limit", "warning"]);
+  assert.deepEqual(await chip({}, { method: "subscription", keyed: false }), ["Not signed in", "warning"]);
+  assert.deepEqual(await chip({}, { method: "url", keyed: false }), ["Saved", "muted"]);
+});
+
+test("search, provider and the button are one row, and a picked provider filters at once", async () => {
+  const plugin = await open();
+  const { page: drawn } = await plugin.render({ page: "accounts" });
+  const form = drawn.nodes.find((node) => node.component.id === "filter-accounts");
+  assert.deepEqual([form.component.label, form.component.submit.inputs], ["Search", ["account-search", "account-provider"]]);
+  assert.equal(form.children.length, 1);
+  assert.deepEqual(drawn.nodes[form.children[0]].children.map((at) => drawn.nodes[at].component.id), ["account-search", "account-provider"]);
+  await plugin.act("filter", { "account-search": "home", "account-provider": "all" });
+  await plugin.act("filter-provider", { "account-provider": "openai_api" });
+  assert.ok((await shown(plugin)).includes("No accounts match."), "the search stays");
+  await plugin.act("filter-provider", { "account-provider": "all" });
+  assert.ok((await shown(plugin)).includes("1 of 2 accounts"));
 });
 
 test("search and provider narrow the list", async () => {

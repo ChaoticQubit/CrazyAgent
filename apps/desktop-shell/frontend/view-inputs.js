@@ -70,13 +70,14 @@ export function button(key, component) {
   });
 }
 
-/** A list row or card, a pressable button when it has an action. Inputs: the kind, key,
- * component and children. */
+/** A list row or card, a pressable button when it has an action. The open row of a list says so.
+ * Inputs: the kind, key, component and children. */
 export function pressable(kind, key, component, kids) {
   const cls = kind === "card" ? "ui-card" : "ui-list-row";
-  if (component.action === null || component.action === undefined) return h("div", key, cls, { kids });
+  const open = component.current === true ? { "aria-current": "true" } : {};
+  if (component.action === null || component.action === undefined) return h("div", key, cls, { attrs: open, kids });
   return h("button", key, `${cls} ui-pressable`, {
-    attrs: pressAttrs(component.action),
+    attrs: { ...pressAttrs(component.action), ...open },
     on: "act",
     arg: actionArg(component.action),
     kids,

@@ -48,9 +48,9 @@ async function render(_host      , input             )                       {
   const target = input.target;
   const project = target.kind === "project" && actionable(target.id) ? target.id : null;
   return reply(stack(
-    heading("Terminals"),
+    project === null ? heading("Terminals")
+      : row(heading("Terminals"), button("New shell", `term:shell:${project}`, [], { icon: "plus" })),
     text("A login shell confined to the project. It keeps running while you look elsewhere.", "muted"),
-    ...(project === null ? [] : [row(button("New shell", `term:shell:${project}`))]),
     el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "shell" }),
   ));
 }

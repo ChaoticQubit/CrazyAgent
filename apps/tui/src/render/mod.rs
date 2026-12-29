@@ -5,7 +5,7 @@ use ::ui::{
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
-use super::glyphs::Glyphs;
+use super::glyphs::{Glyphs, Status};
 use super::markdown::{self, Role as MdRole};
 use super::text::{cells, cut, join, pad, styled, width, wrap};
 use super::theme::{Role, Theme};
@@ -116,6 +116,17 @@ fn lines(
             direction: Direction::Row,
             gap,
         } => row(page, below, *gap, depth + 1, budget, theme, glyphs),
+        Component::ListRow {
+            current: Some(true),
+            ..
+        } => {
+            let mut out = column(page, below, 0, depth + 1, budget, theme, glyphs);
+            if let Some(first) = out.first_mut() {
+                let mark = format!("{} ", glyphs.status(Status::Active));
+                *first = join([Line::raw(mark), std::mem::take(first)]);
+            }
+            out
+        }
         Component::Dialog { .. }
         | Component::List { .. }
         | Component::ListRow { .. }

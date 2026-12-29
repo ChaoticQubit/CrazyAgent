@@ -320,6 +320,54 @@ fn a_fold_follows_the_page_until_the_owner_turns_it() {
 }
 
 #[test]
+fn the_buttons_and_the_menu_inside_a_list_row_are_drawn_and_pressed() {
+    let node =
+        |component: Value, below: &[usize]| json!({ "component": component, "children": below });
+    let stack = |direction: &str| json!({ "kind": "stack", "direction": direction, "gap": 1 });
+    let row = || json!({ "kind": "list_row", "action": null });
+    let words = |said: &str| json!({ "kind": "text", "text": said, "tone": "normal" });
+    let nodes = [
+        node(json!({ "kind": "list", "selectable": false }), &[1, 8]),
+        node(row(), &[2, 5]),
+        node(stack("row"), &[3, 4]),
+        node(words("Research"), &[]),
+        node(
+            json!({ "kind": "status_chip", "text": "Failed", "tone": "warning" }),
+            &[],
+        ),
+        node(stack("row"), &[6, 7]),
+        node(button("Retry"), &[]),
+        node(button("Dismiss"), &[]),
+        node(row(), &[9, 10, 12]),
+        node(words("Work Claude"), &[]),
+        node(
+            json!({ "kind": "menu", "label": "More for Work Claude" }),
+            &[11],
+        ),
+        node(button("Schedule"), &[]),
+        node(stack("column"), &[13]),
+        node(field("rank", false), &[]),
+    ];
+    let mut probe =
+        Probe::new(json!({ "page": { "root": 0, "nodes": nodes }, "kinds": ["probe.changed"] }));
+    let drawn = probe.text();
+    for shown in [
+        "Research",
+        "Failed",
+        "Retry",
+        "Dismiss",
+        "More for Work Claude [+]",
+        "rank",
+    ] {
+        assert!(drawn.contains(shown), "{shown} in {drawn}");
+    }
+    probe.press(&[Key::Tab, ENTER]);
+    probe.press(&[Key::Tab, ENTER]);
+    probe.press(&[Key::Tab, ENTER]);
+    assert_eq!(probe.sent(), ["Dismiss ", "Schedule "]);
+}
+
+#[test]
 fn a_look_and_an_icon_never_hide_the_label() {
     let mut drawn = button("Remove");
     drawn["look"] = json!("danger");

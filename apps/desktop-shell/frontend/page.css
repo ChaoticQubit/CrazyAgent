@@ -504,15 +504,19 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row.ui-has-icon { grid-template-columns: auto minmax(40%, 1fr) minmax(0, max-content); }
 .frame-main .ui-list-row > :is(.badge, .btn, .ui-menu) ~ :is(.badge, .btn, .ui-menu) { grid-column: 1; grid-row: auto; justify-self: start; margin: 6px 0 0; }
 .frame-main .ui-list-row > :is(.field, .segmented-field) ~ :is(.field, .segmented-field) { display: grid; grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) auto; margin-top: 10px; }
+.frame-main .ui-list-row > .ui-column:not(:first-child) { margin-top: var(--space-3); }
 .frame-main .ui-list-row > .icon { margin-right: var(--space-3); }
 .frame-main li:first-child > button.ui-list-row { border-radius: var(--radius-panel) var(--radius-panel) 0 0; }
 .frame-main li:last-child > button.ui-list-row { border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
 .frame-main li:only-child > button.ui-list-row { border-radius: var(--radius-panel); }
 .frame-main button.ui-list-row:focus-visible { outline-offset: -2px; }
+.frame-main .ui-list-row[aria-current], .frame-main button.ui-list-row[aria-current]:hover { background: var(--accent-soft); }
+.frame-main .ui-list-row[aria-current] > .ui-text:not(.ui-tone-muted) { color: var(--accent-text); font-weight: 600; }
 .frame-main .ui-list-row > :not(.icon) { grid-column: 1; }
 .frame-main .ui-list-row > .icon { color: var(--text-2); }
 .frame-main .ui-has-icon > :not(.icon) { grid-column: 2; }
 .frame-main .ui-list-row > :is(.badge, .btn, .ui-menu, .ui-row:has(> :is(.btn, .ui-menu):first-child):not(:first-child)) { grid-column: -2; grid-row: 1 / span 6; justify-self: end; margin-left: var(--space-4); }
+.frame-main .ui-list-row > .ui-row:first-child:has(+ .ui-row:last-child > .btn:first-child) { grid-row: 1 / span 6; align-self: center; }
 .frame-main .ui-list-row > :is(.field, .segmented-field):not(:has(> .textarea)) { display: contents; }
 .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(label, .label) { grid-column: 1; font-weight: var(--weight-ui); }
 .frame-main .ui-list-row > :is(.field, .segmented-field) > :is(.input, .select, .segmented) { grid-column: 2; grid-row: 1 / span 6; justify-self: end; align-self: center; width: auto; margin-left: var(--space-4); }
@@ -523,6 +527,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-list-row > :is(.field:has(> .textarea), .ui-kv, .ui-table, .ui-list, .empty-state) { grid-column: 1 / -1; max-width: none; }
 .frame-main .ui-list-row > .switch-label { grid-column: 1 / -1; flex-direction: row-reverse; justify-content: space-between; }
 .frame-main .ui-card > :is(.ui-list, .ui-table) { margin: var(--space-1) calc(-1 * var(--space-4)) calc(-1 * var(--space-3)); width: auto; border-width: 1px 0 0; border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
+.frame-main .ui-card > :is(.ui-list, .ui-table):not(:last-child) { margin-bottom: 0; border-bottom-width: 1px; border-radius: 0; }
 .frame-main .ui-card > .ui-text:first-child + .ui-heading { font-size: 22px; line-height: 28px; font-variant-numeric: tabular-nums; }
 .frame-main .ui-card > .ui-row:first-child:has(> .icon:first-child) { flex-wrap: nowrap; }
 .frame-main .ui-row > .icon { flex: none; }
@@ -537,6 +542,9 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main .ui-table .num { text-align: right; }
 .frame-main .ui-table tr.ui-pressable:is(:hover, :focus-visible) { background: var(--surface-2); }
 .frame-main .ui-table tr.ui-pressable:focus-visible { outline-offset: -2px; }
+.frame-main .ui-form:has(> .ui-row:first-child:nth-last-child(2)) { display: flex; flex-wrap: wrap; align-items: flex-end; }
+.frame-main .ui-form > .ui-row:first-child:nth-last-child(2) { flex: 1 1 240px; }
+.frame-main .ui-form > .ui-row > .field { flex: 1 1 110px; }
 .frame-main .ui-kv { grid-template-columns: fit-content(38%) minmax(0, 1fr); }
 .frame-main .ui-list-row > .ui-kv { margin-top: var(--space-2); font-size: var(--font-secondary); line-height: 18px; color: var(--text-2); }
 .frame-main .ui-kv dt { font-size: var(--font-secondary); }
@@ -621,7 +629,7 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .terminal-tabs, .terminal-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .terminal-tabs { flex-wrap: nowrap; overflow-x: auto; }
 .terminal-tabs .btn { display: block; flex: none; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
-.terminal-tabs .btn[aria-pressed="true"] { border-color: var(--text); }
+.terminal-tabs .btn[aria-pressed="true"] { border-color: var(--accent-text); background: var(--accent-soft); color: var(--accent-text); }
 .terminal-screen { height: 320px; border-radius: var(--radius-control); background: var(--terminal-bg); }
 .terminal-box [hidden] { display: none; }
 .frame-main:has(> [data-plugin="agents-ui"] .ui-fill) { overflow: hidden; padding: var(--space-3) var(--space-4); }
@@ -664,3 +672,9 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
   .frame-main [data-plugin="projects-ui"] + [data-plugin] + [data-plugin="dashboard-ui"] .ui-list-row > .btn { grid-column: 2; grid-row: auto; justify-self: start; margin: var(--space-2) 0 0; }
 }
 .frame-main:has(> [data-plugin="terminals-ui"] .terminal-box) { padding-bottom: var(--space-3); }
+[data-plugin="terminals-ui"] .terminal-box { flex-flow: row wrap; align-items: center; gap: 0 var(--space-2); }
+[data-plugin="terminals-ui"] .terminal-tabs { flex: 1 1 72px; min-width: 0; padding: 4px; margin: -4px; }
+[data-plugin="terminals-ui"] .terminal-tools { flex: none; max-width: 100%; margin-left: auto; }
+[data-plugin="terminals-ui"] :is(.terminal-tabs, .terminal-tools) > .btn { height: 28px; padding: 0 10px; }
+[data-plugin="terminals-ui"] .terminal-box > :is(.terminal-status, .terminal-fix, .terminal-screen) { flex: none; width: 100%; }
+[data-plugin="terminals-ui"] .terminal-box > :is(.terminal-status, .terminal-fix):not(:empty), [data-plugin="terminals-ui"] .terminal-screen { margin-top: var(--space-2); }

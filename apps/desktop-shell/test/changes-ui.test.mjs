@@ -45,10 +45,23 @@ test("each set is listed and the first shows its files, on the desktop and the T
   const plugin = await loadPlugin("changes-ui", fixtures());
   const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
   for (const drawn of [desktop, tui]) {
-    for (const want of ["▸ Task of ag-1", "Task of ag-4", "Changes from Task of ag-1", "Modified", "src/f0.rs", "65 changed files"]) {
+    for (const want of ["Task of ag-1", "Task of ag-4", "Changes from Task of ag-1", "Modified", "src/f0.rs", "65 changed files"]) {
       assert.ok(texts(drawn.page).includes(want), want);
     }
   }
+});
+
+test("the list marks the picked set, and no words of the page do", async () => {
+  const plugin = await loadPlugin("changes-ui", fixtures());
+  const marked = (page) => page.nodes.map((node) => node.component)
+    .filter((component) => component.kind === "list_row" && component.current === true).map((component) => component.action.id);
+  const { desktop, tui } = await plugin.renderBoth({ page: "changes", target });
+  for (const { page } of [desktop, tui]) {
+    assert.deepEqual(marked(page), ["pick:ag-1"]);
+    assert.ok(!texts(page).some((words) => words.includes("▸")));
+  }
+  await plugin.act("pick:ag-4");
+  assert.deepEqual(marked(await draw(plugin)), ["pick:ag-4"]);
 });
 
 test("Next and Previous page the files", async () => {

@@ -17,6 +17,14 @@ test("the Terminals tab offers a shell and a terminal node, and calls nothing", 
   assert.deepEqual(plugin.calls, []);
 });
 
+test("New shell sits on the title's row", async () => {
+  const plugin = await loadPlugin("terminals-ui", {});
+  const { nodes, root } = (await plugin.render(project)).page;
+  const title = nodes[nodes[root].children[0]];
+  assert.deepEqual(title.children.map((at) => nodes[at].component.kind), ["heading", "button"]);
+  assert.equal(nodes[title.children[1]].component.label, "New shell");
+});
+
 test("only a plain terminal action id opens anything", () => {
   assert.deepEqual(targetForAction("term:shell:p1").target, { kind: "shell", project: "p1" });
   assert.deepEqual(targetForAction("term:agent:a1").target, { kind: "agent", id: "a1" });

@@ -3115,7 +3115,7 @@ const __m15 = (() => {
 const { setup } = __m3;
 const { cancel, dismiss, recovery, retry, runs, start, status } = __m1;
 const { gitStep, makeCommit } = __m14;
-const { actionable, button, clean, el, heading, row, stack, text } = __m4;
+const { actionable, button, clean, el, heading, list, listRow, row, stack, text } = __m4;
 const { codeOf, utf8 } = __m7;
 const { blocker, fix, lostNow, sentence } = __m13;
 const RUNS_PAGE = 64;
@@ -3154,8 +3154,8 @@ function startInput(kinds                          )             {
 
 const title = (workflow        )         => (Object.hasOwn(TITLES, workflow) ? TITLES[workflow]  : clean(workflow));
 
-const line = (name        , state        , tone                      , ...buttons        )       =>
-  row(text(name), el({ kind: "status_chip", text: state, tone }), ...buttons);
+const line = (name        , state        , tone                      , why        , ...buttons        )       =>
+  listRow(null, row(text(name), el({ kind: "status_chip", text: state, tone })), ...why, row(...buttons));
 
 async function runsSection(host      , project        )                {
   shown = project;
@@ -3164,6 +3164,7 @@ async function runsSection(host      , project        )                {
   const picked = await setup(host, project);
   const stuck = failed.ok ? failed.value.runs : [];
   const lines         = [];
+  const rows         = [];
   const git = actionable(project) ? await gitStep(host, project, `run:git:${project}`) : [];
   const open = new Set(stuck.map((each) => each.workflow));
   for (const item of listed.ok ? listed.value.runs : []) {
@@ -3172,7 +3173,7 @@ async function runsSection(host      , project        )                {
     if (!view.ok || view.value.project !== project) continue;
     const paused = view.value.paused !== null;
     open.add(view.value.workflow);
-    lines.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent",
+    rows.push(line(title(view.value.workflow), paused ? "Paused" : "Running", paused ? "warning" : "accent", [],
       button("Cancel", `run:cancel:${item.run}`)));
   }
   const known = listed.ok && failed.ok;
@@ -3186,14 +3187,12 @@ async function runsSection(host      , project        )                {
     const opens = block === null ? await fix(host, project, each.reason) : null;
     const shownAlready = fixes.has(JSON.stringify(opens));
     fixes.add(JSON.stringify(opens));
-    lines.push(
-      line(title(each.workflow), "Failed", "warning",
-        ...(each.retry && block === null ? [button("Retry", `run:retry:${each.run}`)] : []),
-        button("Dismiss", `run:dismiss:${each.run}`)),
-      text(sentence(each.reason), "muted"),
-      ...(opens === null || shownAlready ? [] : [row(opens)]),
-    );
+    rows.push(line(title(each.workflow), "Failed", "warning", [text(sentence(each.reason), "muted")],
+      ...(each.retry && block === null ? [button("Retry", `run:retry:${each.run}`)] : []),
+      button("Dismiss", `run:dismiss:${each.run}`),
+      ...(opens === null || shownAlready ? [] : [opens])));
   }
+  if (rows.length > 0) lines.push(list(...rows));
   if (!known) lines.push(text("Couldn't read this project's research and planning.", "warning"));
   const starts         = [];
   if (research) {

@@ -515,11 +515,11 @@ function size(count        )         {
 async function shownItem(host      , project        , item      )                {
   const head = row(heading(clean(item.id)), button("Delete", "delete"));
   const read = await readItem(host, project, item.from, item.id);
-  if (!read.ok) return stack(head, el({ kind: "notice", text: failure("Couldn't open this item.", read.refusal), tone: "danger" }));
+  if (!read.ok) return el({ kind: "card" }, head, el({ kind: "notice", text: failure("Couldn't open this item.", read.refusal), tone: "danger" }));
   const value = shown(read.value.chunks.join(""));
   const body = value.trim() === "" ? [text("This item is empty.", "muted")] : parts(value).map((part) => text(part));
   if (read.value.cut) body.unshift(el({ kind: "notice", text: "This item is long. Only its first 16 KB are shown.", tone: "warning" }));
-  return stack(head, ...body);
+  return el({ kind: "card" }, head, ...body);
 }
 
 async function listed(host      , project        , add      )                {
@@ -536,8 +536,8 @@ async function listed(host      , project        , add      )                {
     return stack(el({ kind: "empty", text: "Nothing here yet" }), text("Agents can search the items listed here.", "muted"), fold(true));
   }
   const rows = page.value.items.map((item, at) => el(
-    { kind: "list_row", action: { id: `pick:${at}` } },
-    text(`${item.from === open?.from && item.id === open.id ? "▸ " : ""}${clean(item.id)}`),
+    { kind: "list_row", action: { id: `pick:${at}` }, current: item.from === open?.from && item.id === open.id },
+    text(clean(item.id)),
     text(`${item.from === OWN ? "Added by you" : `From ${clean(item.from)}`}, ${size(item.bytes)}`, "muted"),
   ));
   const pager         = [];
