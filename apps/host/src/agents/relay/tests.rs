@@ -9,6 +9,9 @@ use std::time::Instant;
 const KEY: &str = "sk-test-relay-0123456789abcdef";
 const WAIT: Duration = Duration::from_secs(20);
 
+/// The wait for a reply the provider sends only after it has read the whole temp folder.
+const SCAN_WAIT: Duration = Duration::from_secs(180);
+
 fn key() -> SecretString {
     SecretString::new(KEY.as_bytes().to_vec()).unwrap()
 }
@@ -103,8 +106,13 @@ fn header<'a>(incoming: &'a Incoming, name: &str) -> Option<&'a str> {
 /// Sends one raw request to the relay and reads the whole reply.
 /// Output: the status code, the header block and the body.
 fn send(port: u16, raw: &[u8]) -> (u16, String, Vec<u8>) {
+    send_within(port, raw, WAIT)
+}
+
+/// [`send`] for a provider that needs up to `wait` before each part of its reply.
+fn send_within(port: u16, raw: &[u8], wait: Duration) -> (u16, String, Vec<u8>) {
     let mut stream = kernel_processes::spawn_gate::connect_tcp_std(("127.0.0.1", port)).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream.set_read_timeout(Some(wait)).unwrap();
     stream.write_all(raw).unwrap();
     let mut reply = Vec::new();
     stream.read_to_end(&mut reply).unwrap();
@@ -842,13 +850,14 @@ fn a_request_body_never_lands_in_the_temp_folder_an_agent_grant_reaches() {
     });
     let relay = Relay::start(&provider.origin(), Arc::new(key())).unwrap();
     let body = format!(r#"{{"messages":[{{"role":"user","content":"{marker}"}}]}}"#);
-    let (status, _, _) = send(
+    let (status, _, _) = send_within(
         relay.port(),
         &post(
             "/v1/messages",
             &format!("x-api-key: {}", relay.token()),
             &body,
         ),
+        SCAN_WAIT,
     );
     assert_eq!(status, 200);
     assert_eq!(provider.seen()[0].body, body.as_bytes());
