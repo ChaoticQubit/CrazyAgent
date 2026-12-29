@@ -51,27 +51,32 @@ function projectPage(hash) {
 }
 
 /** The box a message is typed in, sent by Enter or its button, keeping what was typed for
- * each terminal until it has gone. Inputs: the element maker, the button maker and what sends
- * a text, answering whether it went. Output: `form` and `turn`, told the terminal in front. */
-function message(make, press, send) {
+ * each terminal until it has gone, also while the page draws no box. Inputs: the element
+ * maker, the button maker, what sends a text, answering whether it went, and what outlasts
+ * one box: `drafts` and `sending` by terminal, the terminal in `front` and the drawn `field`.
+ * Output: `form` and `turn`, told the terminal in front. */
+function message(make, press, send, held) {
   const form = make("div", "terminal-composer");
   const field = make("textarea", "textarea");
   field.setAttribute("aria-label", "Message to the terminal");
   field.setAttribute("placeholder", "Message. Enter sends, Shift-Enter adds a line.");
   field.setAttribute("rows", "2");
-  const drafts = new Map();
-  let front = null;
-  let busy = false;
+  if (held.field !== null) held.drafts.set(held.front, held.field.value);
+  field.value = held.drafts.get(held.front) ?? "";
+  held.field = field;
   const submit = async () => {
-    if (busy) return;
-    busy = true;
-    const at = front;
+    const at = held.front;
+    if (held.sending.has(at)) return;
+    held.sending.add(at);
     const text = field.value;
-    if (await send(text)) {
-      if (front !== at) drafts.delete(at);
-      else if (field.value === text) field.value = "";
-    }
-    busy = false;
+    const went = await send(text);
+    held.sending.delete(at);
+    if (!went) return;
+    const now = at === held.front ? held.field.value : held.drafts.get(at) ?? "";
+    if (!now.startsWith(text)) return;
+    const rest = now.slice(text.length).trimStart();
+    held.drafts.set(at, rest);
+    if (at === held.front) held.field.value = rest;
   };
   field.addEventListener("keydown", (event) => {
     if (event.isTrusted !== true || event.key !== "Enter") return;
@@ -81,15 +86,15 @@ function message(make, press, send) {
   });
   form.append(field, press("Send", submit));
   const turn = (terminal) => {
-    if (terminal === front) return;
-    drafts.set(front, field.value);
-    field.value = drafts.get(terminal) ?? "";
-    front = terminal;
+    if (terminal === held.front) return;
+    held.drafts.set(held.front, field.value);
+    field.value = held.drafts.get(terminal) ?? "";
+    held.front = terminal;
   };
   return { form, turn };
 }
 
-function chrome(document, box, terminals) {
+function chrome(document, box, terminals, held) {
   const make = (tag, className, text) => {
     const node = document.createElement(tag);
     node.className = className;
@@ -122,7 +127,7 @@ function chrome(document, box, terminals) {
   const status = make("p", "terminal-status muted");
   status.setAttribute("role", "status");
   const fix = make("div", "terminal-fix");
-  const composer = message(make, press, (text) => terminals.send(text));
+  const composer = message(make, press, (text) => terminals.send(text), held);
   const screen = make("div", "terminal-screen");
   screen.setAttribute("role", "group");
   screen.setAttribute("aria-label", "Terminal");
@@ -160,6 +165,7 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
   let queued = false;
   let listed = false;
   const pages = new WeakMap();
+  const held = { drafts: new Map(), sending: new Set(), front: null, field: null };
 
   function measure() {
     if (parts === null || !parts.box.isConnected) return null;
@@ -210,7 +216,7 @@ export function createTerminalBox({ window, document, invoke, Channel, input }) 
     queued = false;
     const box = document.querySelector(BOX);
     if (box !== null && (parts === null || parts.box !== box)) {
-      parts = chrome(document, box, terminals);
+      parts = chrome(document, box, terminals, held);
       parts.show = terminals.show;
       parts.mend = terminals.mend;
       fill(parts, terminals.state());
