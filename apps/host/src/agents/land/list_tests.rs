@@ -225,3 +225,28 @@ fn a_list_that_cannot_be_removed_holds_back_the_next_change() {
     assert!(restarted.undo(PLUGIN, agent.id.clone()).is_err());
     assert_eq!(on_disk(&case.project), before);
 }
+
+#[test]
+fn files_of_a_folder_wait_while_the_new_file_in_its_place_cannot_be_taken_out() {
+    let mut case = Case::new();
+    put(&case.project, "folder/one.txt", "one\n");
+    commit(&case);
+    let (agent, copy) = finished(&case);
+    fs::remove_dir_all(copy.join("folder")).expect("removed");
+    put(&copy, "folder", "a file now\n");
+    let before = on_disk(&case.project);
+    let root = case.project.clone();
+    let lock = move |point: &str| {
+        if point == "switched" {
+            locked(&root, true);
+        }
+    };
+    let refused = branch_held(&case, || acting(lock, || accept(&case, &agent)));
+    assert_eq!(refused, Err("agents_project_left_changed".into()));
+    let again = accept(&case, &agent);
+    locked(&case.project, false);
+    assert_eq!(again, Err("agents_landing_unsettled".into()));
+    case.caps = case.restarted();
+    assert_eq!(on_disk(&case.project), before);
+    assert_eq!(leftovers(&case), Vec::<PathBuf>::new());
+}

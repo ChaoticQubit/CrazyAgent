@@ -494,6 +494,21 @@ impl<'a> Swap<'a> {
             .make(&own, |made| (made == own).then_some(mode))
     }
 
+    /// Whether a new file of the change's own still stands at a path or in the place of a
+    /// folder it is in.
+    fn ours_in_place(&self, path: &[u8]) -> io::Result<bool> {
+        for entry in &self.list.entries {
+            let at = entry.path.0.as_slice();
+            if let Now::Thing(ours) = entry.now
+                && (at == path || folders_of(path).any(|folder| folder == at))
+                && self.project.stood(at)? == Stood::Thing(ours)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Puts one older file that waits back at its own name. It goes on waiting while the
     /// change's own new file cannot be taken out of its place.
     fn back(&self, entry: &Entry, name: &[u8], newer_stay: bool) -> io::Result<()> {
@@ -510,9 +525,7 @@ impl<'a> Swap<'a> {
             }
             done => return done,
         };
-        if let (Now::Thing(ours), Stood::Thing(found)) = (entry.now, self.project.stood(&own)?)
-            && ours == found
-        {
+        if self.ours_in_place(path)? {
             return Err(blocked);
         }
         if newer_stay {
