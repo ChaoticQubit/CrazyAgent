@@ -1620,6 +1620,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             let (p0,) = crate::wire::call_input::<projects::RemoveInput>(input)?.into_parts();
             crate::wire::call_output(host.projects_remove(p0).map(projects::RemoveOutput::from))
         }
+        "projects.rename" => {
+            let (p0, p1) = crate::wire::call_input::<projects::RenameInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_rename(p0, p1)
+                    .map(projects::RenameOutput::from),
+            )
+        }
         "projects.move_project" => {
             let (p0, p1) =
                 crate::wire::call_input::<projects::MoveProjectInput>(input)?.into_parts();
@@ -2298,6 +2305,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.save_setup" => Some(&super::projects::SAVE_SETUP),
         "projects.adopt" => Some(&super::projects::ADOPT),
         "projects.remove" => Some(&super::projects::REMOVE),
+        "projects.rename" => Some(&super::projects::RENAME),
         "projects.move_project" => Some(&super::projects::MOVE_PROJECT),
         "projects.end_move" => Some(&super::projects::END_MOVE),
         "projects.move_home" => Some(&super::projects::MOVE_HOME),

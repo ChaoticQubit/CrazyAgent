@@ -2547,6 +2547,8 @@ interface projects {
 
   remove: func(project: string) -> result<bool, refusal>;
 
+  rename: func(project: string, name: string) -> result<_, refusal>;
+
   move-project: func(project: string, name: string) -> result<project-moved, refusal>;
 
   end-move: func(finish: bool) -> result<_, refusal>;

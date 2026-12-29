@@ -53,6 +53,12 @@ capability projects.remove(project: text) -> bool
   confirm: owner
   words: "Remove a project from CrazyAgent"
   emits: ProjectsChanged { changed: bool }
+capability projects.rename(project: text, name: text) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
+  emits: ProjectsChanged { changed: bool }
 type ProjectMoved { name: text }
 capability projects.move_project(project: text, name: text) -> ProjectMoved
   tier: t1

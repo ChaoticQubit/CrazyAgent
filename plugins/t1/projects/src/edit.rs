@@ -79,15 +79,15 @@ pub fn adopt(host: &dyn sdk::Host, folder: String) -> Result<ProjectView, Refusa
             return Err(rejected("projects_exists"));
         }
         return Ok(ProjectView {
+            name: crate::name::shown(host, &row.id, &row.name)?,
             id: row.id,
-            name: row.name,
             repository_count: row.repository_count,
         });
     }
     storage::put(host, key, encode(&id, &folder, repository_count))?;
     Ok(ProjectView {
+        name: crate::name::shown(host, &id, &folder)?,
         id,
-        name: folder,
         repository_count,
     })
 }
@@ -242,6 +242,7 @@ pub fn remove(host: &dyn sdk::Host, project: String) -> Result<bool, Refusal> {
     }
     crate::overview::forget(host, &project)?;
     crate::plan::forget(host, &project)?;
+    crate::name::forget(host, &project)?;
     storage::remove(host, format!("{SETUP}{project}"))?;
     storage::remove(host, format!("{HEAD}{project}"))
 }

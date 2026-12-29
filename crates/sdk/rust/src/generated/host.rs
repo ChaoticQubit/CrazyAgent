@@ -1424,6 +1424,13 @@ pub trait Host {
     /// Calls projects.remove (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_remove(&self, project: alloc::string::String) -> Result<bool, Refusal>;
 
+    /// Calls projects.rename (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_rename(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
+
     /// Calls projects.move_project (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_move_project(
         &self,

@@ -162,7 +162,7 @@ fn runs_history(line: &str) -> bool {
 }
 
 /// Whether a character draws as nothing or reorders what is drawn around it.
-fn hidden(character: char) -> bool {
+pub(crate) fn hidden(character: char) -> bool {
     character.is_control()
         || matches!(
             character,

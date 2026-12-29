@@ -16,6 +16,7 @@ use sdk::generated::projects::{
 
 mod commands;
 mod edit;
+mod name;
 mod overview;
 mod page;
 mod plan;
@@ -24,6 +25,7 @@ mod roadmap_status;
 
 pub use crate::commands::commands;
 pub use crate::edit::{adopt, home, remove, save_setup, setup};
+pub use crate::name::rename;
 pub use crate::overview::overview_propose;
 pub use crate::overview::{
     overview, overview_accept, overview_reject, overview_save, save_refresh,
@@ -185,7 +187,7 @@ impl Serve for Projects {
         let mut items = Vec::with_capacity(page.rows.len());
         for row in page.rows {
             items.push(ProjectView {
-                name: row.name,
+                name: name::shown(host, &row.id, &row.name)?,
                 id: row.id,
                 repository_count: row.repository_count,
             });
@@ -210,8 +212,8 @@ impl Serve for Projects {
         let mut cards = Vec::with_capacity(page.rows.len());
         for row in page.rows {
             cards.push(ProjectCard {
-                folder: row.name.clone(),
-                name: row.name,
+                name: name::shown(host, &row.id, &row.name)?,
+                folder: row.name,
                 id: row.id,
             });
         }
@@ -284,6 +286,17 @@ impl Serve for Projects {
         project: String,
     ) -> Result<bool, Refusal> {
         told(host, remove(host, project))
+    }
+
+    /// Serves `rename`.
+    fn rename(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<(), Refusal> {
+        told(host, rename(host, project, name))
     }
 
     /// Serves `move_project`: the kernel carries out only the move it holds as pending.
