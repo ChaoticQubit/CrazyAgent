@@ -1,0 +1,16 @@
+type Cloned { folder: text }
+capability git_remote.clone(owner: text, name: text, token: secrets.Secret) -> Cloned
+  tier: kernel
+  needs: git_remote.write
+  access: write
+  words: "Clone a GitHub repository into your projects folder"
+capability git_remote.push(project: text, owner: text, name: text, commit: text, branch: text, token: secrets.Secret) -> unit
+  tier: kernel
+  needs: git_remote.write
+  access: write
+  words: "Push only a publish you approved to its GitHub repository; anything else is refused"
+capability git_remote.keep_cli_token() -> bool
+  tier: kernel
+  needs: git_remote.write
+  access: write
+  words: "Keep the GitHub CLI's sign-in in your system's secret store"

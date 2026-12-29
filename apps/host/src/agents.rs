@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crazyagent_plugin_harnesses::launch::{Account, GitIdentity, Launch, build};
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
 use kernel_exec_cap::{ClaudeAccount, Harness, HarnessValues, Proxy};
-use kernel_processes::exec::{Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
+use kernel_processes::exec::{CLEANUP_UNCONFIRMED, Owner, RunId, Runs, Size, WRITE_BYTES_MAX};
 use kernel_processes::finding::Places;
 use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
@@ -233,7 +233,7 @@ impl AgentCaps {
         Ok(Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
-            runs: Arc::default(),
+            runs: Arc::new(Runs::contained(kernel_sandbox::profile::warden::contained)),
             projects,
             accounts: accounts.into(),
             desk: None,
@@ -806,29 +806,44 @@ impl AgentCaps {
         }
         held.closing = true;
         held.sign_ins = sign_in::SignIns::default();
+        let mut ended = Ok(());
         for shell in std::mem::take(&mut held.shells).into_values() {
-            let _ = self.runs.stop(shell.run.0, shell.run.1);
+            ended = ended.and(self.end_run(shell.run.0, shell.run.1));
         }
         for id in running {
-            self.halt(&mut held, &id)?;
+            ended = ended.and(self.halt(&mut held, &id));
         }
-        Ok(())
+        held.closing = ended.is_ok();
+        ended
+    }
+
+    /// Stops a run of the agents' table. Inputs: its owner and id. Output: Ok once the run
+    /// is stopped or was already gone, or `agents_stop_unconfirmed` when something it
+    /// started could not be confirmed ended.
+    fn end_run(&self, owner: Owner, run: RunId) -> Result<(), Refusal> {
+        match self.runs.stop(owner, run) {
+            Err(CLEANUP_UNCONFIRMED) => Err(failed("agents_stop_unconfirmed")),
+            _ => Ok(()),
+        }
     }
 
     /// Ends an agent's harness, removes its run files and gives its account back.
     fn halt(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
         self.reap(held)?;
+        let mut ended = Ok(());
         if let Some(live) = held.live.remove(id) {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
             drop(live.channel);
-            let _ = self.runs.stop(live.leaves.owner, live.run);
+            ended = self.end_run(live.leaves.owner, live.run);
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
             drop(live.credential);
-            torn_down(&live.leaves.folder, &live.leaves.profile);
+            if ended.is_ok() {
+                torn_down(&live.leaves.folder, &live.leaves.profile);
+            }
             if let Some(account) = live.account {
                 self.accounts.release(account);
             }
@@ -838,7 +853,7 @@ impl AgentCaps {
             record.state = State::Stopped;
             Self::put(held, record)?;
         }
-        Ok(())
+        ended
     }
 
     fn put(held: &mut Held, record: Record) -> Result<(), Refusal> {
@@ -1189,8 +1204,10 @@ impl AgentCaps {
             .map(|(id, _)| id.clone())
             .collect();
         for id in shells {
-            if let Some(shell) = held.shells.remove(&id) {
-                let _ = self.runs.stop(shell.run.0, shell.run.1);
+            if let Some(shell) = held.shells.remove(&id)
+                && let Err(refusal) = self.end_run(shell.run.0, shell.run.1)
+            {
+                eprintln!("agents_lowered_stop_failed id={id} {refusal:?}");
             }
         }
     }

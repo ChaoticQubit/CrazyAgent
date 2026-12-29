@@ -77,6 +77,21 @@ pub const WRITE_TOO_LARGE: &str = "exec_write_too_large";
 /// The run is a pipe run, which has no terminal to resize.
 pub const NOT_TERMINAL: &str = "exec_not_terminal";
 
+/// A stop ran, but a run's [`Containment`] did not confirm that every process of the run had
+/// ended.
+pub const CLEANUP_UNCONFIRMED: &str = "exec_cleanup_unconfirmed";
+
+/// What ends the processes of one run that its group or job cannot reach, such as one that
+/// started a session of its own.
+pub trait Containment: Send {
+    /// Ends those processes. Output: Ok once confirmed, otherwise a cause code.
+    fn end(self: Box<Self>) -> Result<(), &'static str>;
+}
+
+/// Spawns a run's command. Output: the child, not yet reaped, and what contains its
+/// processes where this command and platform have it, or the spawn's error.
+pub type Spawn = fn(&mut Command) -> std::io::Result<(Child, Option<Box<dyn Containment>>)>;
+
 /// One run's id in its table: from a counter, never reused, so an id whose run is gone is
 /// unknown and never names another run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -134,6 +149,7 @@ impl Size {
 pub struct Runs {
     table: Mutex<Table>,
     threads: Arc<AtomicUsize>,
+    contain: Option<Spawn>,
 }
 
 /// The runs by id, in start order, and the next id to give.
@@ -219,6 +235,8 @@ struct Life {
     leader: Option<u64>,
     #[cfg(windows)]
     tree: Option<crazyagent_win_sandbox::ProcessTree>,
+    containment: Option<Box<dyn Containment>>,
+    unconfirmed: bool,
 }
 
 /// Locks a mutex, taking the data of one a panicking thread left. Input: the mutex.
@@ -228,6 +246,16 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Runs {
+    /// A table whose runs start through `spawn`, so that ending a run also ends what `spawn`
+    /// contains; [`Runs::default`] starts each command with no containment. Input: the
+    /// spawn. Output: the empty table.
+    #[must_use]
+    pub fn contained(spawn: Spawn) -> Self {
+        let mut runs = Self::default();
+        runs.contain = Some(spawn);
+        runs
+    }
+
     /// Starts a pipe run for `owner`: stdin piped, stdout and stderr into one ordered
     /// output, the child leading its own group (Unix) or held in its own job (Windows).
     /// Where `required`, a program other than `launcher` is refused before any spawn.
@@ -243,7 +271,9 @@ impl Runs {
         if required && command.get_program() != launcher.as_os_str() {
             return Err(NOT_CONFINED);
         }
-        self.started(owner, |threads| launch(command, None, threads))
+        self.started(owner, |threads| {
+            launch(command, None, self.contain, threads)
+        })
     }
 
     /// Starts a run as [`Runs::start`] does, with a new pseudo-terminal of the given size as
@@ -264,7 +294,9 @@ impl Runs {
             return Err(NOT_CONFINED);
         }
         size.checked()?;
-        self.started(owner, |threads| launch(command, Some(size), threads))
+        self.started(owner, |threads| {
+            launch(command, Some(size), self.contain, threads)
+        })
     }
 
     fn started(
@@ -328,7 +360,7 @@ impl Runs {
         assert!(table.slots.len() <= RUNS_MAX);
         drop(table);
         if let Some(run) = evicted {
-            run.retired();
+            let _ = run.retired();
         }
         Ok(id)
     }
@@ -439,8 +471,7 @@ impl Runs {
             table.slots.remove(&id);
             run
         };
-        run.retired();
-        Ok(())
+        run.retired()
     }
 
     /// Test helper: how many reader, writer and waiter threads of this table's runs are
@@ -455,7 +486,7 @@ impl Drop for Runs {
     fn drop(&mut self) {
         let slots = std::mem::take(&mut locked(&self.table).slots);
         for run in slots.into_values().filter_map(|slot| slot.run) {
-            run.retired();
+            let _ = run.retired();
         }
     }
 }
@@ -474,8 +505,12 @@ impl Run {
     /// Makes the run terminal once it leaves its table or fails to start: ends its group or
     /// job while the leader is not reaped, ends its input and its output, then rouses its
     /// reader and writer. Output: none.
-    fn retired(&self) {
-        end_group(&mut locked(&self.life));
+    fn retired(&self) -> Result<(), &'static str> {
+        let unconfirmed = {
+            let mut life = locked(&self.life);
+            end_group(&mut life);
+            life.unconfirmed
+        };
         {
             let mut queue = locked(&self.input);
             queue.gone = true;
@@ -485,6 +520,10 @@ impl Run {
         locked(&self.output).closed = true;
         self.drained.notify_all();
         self.roused();
+        if unconfirmed {
+            return Err(CLEANUP_UNCONFIRMED);
+        }
+        Ok(())
     }
 
     /// Wakes the reader and the writer waiting on their pipes; called only once the run is
@@ -502,11 +541,18 @@ impl Run {
     }
 }
 
-/// Kills every process of a run's group, or ends its job, while the leader is not reaped,
-/// so a group number is never signalled once it may lead another group; on macOS it first
-/// kills the leader's descendants that left the group. Input: the run's process hold.
-/// Output: none.
+/// Ends what a run's [`Containment`] holds, once and before the sweep that would kill it,
+/// recording a failure to confirm. Then kills every process of the run's group, or ends its
+/// job, while the leader is not reaped, so a group number is never signalled once it may
+/// lead another group; on macOS it first kills the leader's descendants that left the
+/// group. Input: the run's process hold. Output: none.
 fn end_group(life: &mut Life) {
+    if let Some(containment) = life.containment.take()
+        && let Err(cause) = containment.end()
+    {
+        eprintln!("{CLEANUP_UNCONFIRMED} cause={cause}");
+        life.unconfirmed = true;
+    }
     if life.reaped {
         return;
     }
@@ -529,6 +575,7 @@ fn end_group(life: &mut Life) {
 fn launch(
     command: &mut Command,
     size: Option<Size>,
+    contain: Option<Spawn>,
     threads: &Arc<AtomicUsize>,
 ) -> Result<Arc<Run>, &'static str> {
     #[cfg(unix)]
@@ -568,12 +615,15 @@ fn launch(
         use std::os::windows::process::CommandExt;
         command.creation_flags(crate::run::CREATE_SUSPENDED | crate::run::CREATE_NO_WINDOW);
     }
-    let spawned = spawn_gate::spawn(command);
+    let spawned = match contain {
+        Some(spawn) => spawn(command),
+        None => spawn_gate::spawn(command).map(|child| (child, None)),
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = spawned.map_err(|_| SPAWN_FAILED)?;
+    let (mut child, containment) = spawned.map_err(|_| SPAWN_FAILED)?;
     let life = Life {
         reaped: false,
         #[cfg(unix)]
@@ -592,6 +642,8 @@ fn launch(
                 return Err(SPAWN_FAILED);
             }
         },
+        containment,
+        unconfirmed: false,
     };
     #[cfg(unix)]
     let (reader, stdin, terminal) = match pty {
@@ -738,7 +790,7 @@ fn abandoned(run: &Run, mut child: Child, watch: Option<ExitWatch>) -> &'static 
     life.reaped = true;
     drop(life);
     run.exited.store(true, Ordering::Release);
-    run.retired();
+    let _ = run.retired();
     SPAWN_FAILED
 }
 

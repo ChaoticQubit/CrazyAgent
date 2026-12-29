@@ -22,7 +22,10 @@ const go = async (hash) => {
   await app.page(`location.hash = ${JSON.stringify(hash)}; return null`);
   await settled(app);
 };
-const theme = (name) => app.page(`document.documentElement.setAttribute("data-theme", "${name}"); return null`);
+const theme = (name) => app.page(`
+  document.documentElement.style.setProperty("--dur-fast", "0ms");
+  document.documentElement.setAttribute("data-theme", "${name}");
+  return null`);
 const shot = async (name, themes = ["dark", "light"]) => {
   for (const each of themes) {
     await theme(each);

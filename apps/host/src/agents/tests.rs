@@ -39,6 +39,8 @@ use crate::switches::HostSwitches;
 mod account_home;
 mod codex;
 #[cfg(target_os = "macos")]
+pub(crate) mod detached;
+#[cfg(target_os = "macos")]
 mod installed;
 mod keyed;
 pub(in crate::agents) mod policy;

@@ -41,11 +41,13 @@ try {
   const press = async (name, within, then) => {
     await settled(app);
     await app.tap(name, within);
-    await until(`"${then}" after ${name}`, () => sees(then));
+    await until(`"${then}" after ${name}`, () => sees(then))
+      .catch(async (error) => { console.error(await app.page(`return document.body.innerText`)); throw error; });
   };
   await press("Choose folder", ".frame-main", "asks you to choose a folder");
   await press("Choose folder", ".ask-panel", "Confirm");
-  await press("Confirm", ".ask-panel", "Add an account");
+  await press("Confirm", ".ask-panel", "Install graphify");
+  await press("Skip for now", ".frame-main", "Add an account");
   await press("New project", ".frame-main", "Create project");
   await app.page(`document.querySelector(".frame-main input").focus(); return null`);
   await app.send("key", "Shells");
@@ -54,6 +56,11 @@ try {
   await press("Open project", ".frame-main", "Quick info");
   await press("Terminals", undefined, "New shell");
   await press("New shell", ".frame-main", "Close terminal");
+  const views = async () => (await app.send("views", "")).flatMap((window) => window.views)
+    .filter((view) => view.class === "CrazyAgentNativeTerminalView");
+  await until("a shell's prompt on a terminal the owner sees", async () =>
+    (await views()).some((view) => !view.hidden && view.text.trim() !== ""))
+    .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
   await close(app);
   app = null;
   console.log("live run passed: start, read, write, close, reopen, quit with a terminal");

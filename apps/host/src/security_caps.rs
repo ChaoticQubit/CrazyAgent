@@ -567,6 +567,8 @@ impl update::Provide for Absent {
 }
 
 #[cfg(test)]
+mod github_tests;
+#[cfg(test)]
 mod tests;
 
 impl events::Provide for Absent {

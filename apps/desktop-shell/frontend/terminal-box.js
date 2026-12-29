@@ -6,6 +6,8 @@ const FLOATING = "[role='dialog'], [role='menu']";
 const SAMPLES = Object.freeze([0.02, 0.25, 0.5, 0.75, 0.98]);
 const POLL_MS = 250;
 const SCREEN_MIN_PX = 160;
+const SCREEN_SHARE = 0.6;
+const SCREEN_ENOUGH = 0.4;
 const SCREEN_GAP_PX = 16;
 
 /** Whether anything of the page is over the box: a modal sheet open anywhere, a dialog or
@@ -25,6 +27,14 @@ export function isCovered(document, screen) {
     const seen = document.elementFromPoint(left + width * across, top + height * down);
     return seen === null || (seen !== screen && !screen.contains(seen));
   }));
+}
+
+/** The height of a terminal's screen: the rest of the window under it, or most of the window
+ * when too little is left, which the owner then scrolls to. Inputs: the window's height and
+ * the screen's top on the unscrolled page. Output: whole pixels. */
+export function screenHeight(inner, top) {
+  const left = Math.floor(inner - top - SCREEN_GAP_PX);
+  return Math.max(SCREEN_MIN_PX, left >= inner * SCREEN_ENOUGH ? left : Math.floor(inner * SCREEN_SHARE));
 }
 
 function chrome(document, box, terminals) {
@@ -70,6 +80,7 @@ function fill(parts, state) {
     parts.tabs.append(tab);
   }
   parts.tools.hidden = state.selected === null;
+  parts.screen.hidden = !state.used;
   parts.status.textContent = state.message || (state.items.length === 0 ? "No terminal is open." : "");
 }
 
@@ -80,6 +91,7 @@ function fill(parts, state) {
 export function createTerminalBox({ window, document, invoke, Channel }) {
   let parts = null;
   let queued = false;
+  let place = null;
 
   function measure() {
     if (parts === null || !parts.box.isConnected) return null;
@@ -91,6 +103,12 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
     };
   }
 
+  function reveal() {
+    if (parts === null || !parts.box.isConnected) return;
+    fit();
+    parts.screen.scrollIntoView({ block: "end" });
+  }
+
   const terminals = createTerminals({
     invoke,
     channel: () => new Channel(),
@@ -98,6 +116,7 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
     draw: (state) => {
       if (parts !== null) fill(parts, state);
     },
+    reveal,
   });
 
   /** A node that names a run shows that run's terminal, or a button that opens it. */
@@ -114,7 +133,7 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
     if (parts === null || !parts.box.isConnected) return;
     const scrolled = document.querySelector(".frame-main")?.scrollTop ?? 0;
     const top = parts.screen.getBoundingClientRect().top + scrolled;
-    const height = `${Math.max(SCREEN_MIN_PX, Math.floor(window.innerHeight - top - SCREEN_GAP_PX))}px`;
+    const height = `${screenHeight(window.innerHeight, top)}px`;
     if (parts.screen.style.height !== height) parts.screen.style.height = height;
   }
 
@@ -125,7 +144,12 @@ export function createTerminalBox({ window, document, invoke, Channel }) {
       parts = chrome(document, box, terminals);
       parts.show = terminals.show;
       fill(parts, terminals.state());
-      terminals.list().then(() => named(box)).catch(() => {});
+      const came = window.location.hash !== place;
+      place = window.location.hash;
+      terminals.list().then(() => {
+        named(box);
+        if (came && terminals.state().used) reveal();
+      }).catch(() => {});
     }
     fit();
     terminals.moved();

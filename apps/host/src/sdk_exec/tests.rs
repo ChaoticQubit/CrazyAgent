@@ -931,6 +931,7 @@ fn each_exec_code_has_one_class() {
         kernel_exec_cap::OUTSIDE_GRANT,
         kernel_exec_cap::UNCONFINED_REFUSED,
         kernel_exec_cap::WRAP_REFUSED,
+        kernel_processes::exec::CLEANUP_UNCONFIRMED,
         kernel_processes::exec::INPUT_CLOSED,
         kernel_processes::exec::INPUT_FULL,
         kernel_processes::exec::NOT_CONFINED,
@@ -1315,4 +1316,19 @@ fn the_start_sweep_follows_no_link_out_of_a_run_folder() {
 
     assert!(fs::symlink_metadata(&folder).is_err(), "{folder:?}");
     assert_eq!(fs::read(outside.join("kept")).unwrap(), b"kept");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_step_that_ends_by_itself_ends_a_process_it_detached() {
+    use crate::agents::tests::detached::{DETACH, Detached};
+    let case = Case::new();
+    case.bind(A);
+    let script = format!("{DETACH}\nread -r go\n");
+    let run = case
+        .start(A, pipe("sh", &["-c", &script], &case.worktree))
+        .expect("the step starts");
+    let detached = Detached::written(&case.worktree);
+    case.write(A, run, b"go\n").expect("the write lands");
+    detached.assert_ends();
 }

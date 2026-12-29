@@ -932,3 +932,72 @@ fn a_saved_account_key_is_read_only_for_the_host_the_owner_approved() {
         Some("agents_account_key_missing")
     );
 }
+
+/// A test grant table: the GitHub plugin serving its namespace and a screen holding its
+/// permissions. Output: the table.
+fn github_grants() -> &'static Grants {
+    Box::leak(Box::new(
+        Grants::new_serving(
+            &[
+                (
+                    "github",
+                    Tier::T2,
+                    &[
+                        "net.request",
+                        "secrets.find",
+                        "secrets.forget",
+                        "storage.read",
+                        "storage.write",
+                    ],
+                ),
+                ("screen", Tier::T3, &["github.read", "github.write"]),
+            ],
+            &[("github", "github")],
+            &PERMISSIONS,
+        )
+        .unwrap(),
+    ))
+}
+
+#[test]
+fn a_page_queues_a_github_sign_in_and_the_verbs_with_no_code_are_not_ready() {
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), github_grants(), &Arc::new(Serving::new()));
+    dispatch
+        .security
+        .use_store(Arc::new(MemoryStore::default()));
+    let queued = call(&dispatch, "screen", Phase::Act, "github.sign_in", "{}");
+    let refused = cfg!(target_os = "linux").then_some("github_sign_in_unavailable");
+    assert_eq!(queued["refusal"]["code"].as_str(), refused, "{queued}");
+    let status = call(&dispatch, "screen", Phase::Render, "github.status", "{}");
+    let state = match refused {
+        None => "starting",
+        Some(_) => "signed_out",
+    };
+    assert_eq!(status["output"]["state"], state, "{status}");
+    let unready = call(
+        &dispatch,
+        "screen",
+        Phase::Render,
+        "github.clone_status",
+        "{}",
+    );
+    assert_eq!(unready["refusal"]["code"], "github_not_ready", "{unready}");
+    let long = format!(r#"{{"full_name":"{}"}}"#, "a".repeat(141));
+    let clone = call(&dispatch, "screen", Phase::Act, "github.clone", &long);
+    assert_eq!(
+        clone["refusal"]["code"], "github_input_too_large",
+        "{clone}"
+    );
+    let approve = call(
+        &dispatch,
+        "screen",
+        Phase::Act,
+        "github.publish_approve",
+        r#"{"project":"p","full_name":"o/n","is_private":true,"lines":".env*\n*.pem"}"#,
+    );
+    assert_eq!(
+        approve["refusal"]["code"], "capability_needs_owner",
+        "{approve}"
+    );
+}

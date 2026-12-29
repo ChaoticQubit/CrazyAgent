@@ -33,6 +33,7 @@ function terminalsOver() {
     channel: host.channel,
     measure: () => ({ rect: [10, 20, 600, 400], viewport: 800, covered: false }),
     draw: () => {},
+    reveal: () => {},
   });
   return { ...host, terminals };
 }
@@ -65,6 +66,7 @@ function node(tag) {
       this.children.push(...added);
     },
     contains: () => false,
+    scrollIntoView() {},
     getBoundingClientRect: () => ({ left: 10, top: 20, width: 600, height: 400 }),
   };
 }
@@ -83,6 +85,7 @@ async function box() {
   };
   const window = {
     innerHeight: 800,
+    location: { hash: "#/project/p1/terminals" },
     MutationObserver: class { observe() {} },
     addEventListener() {},
     setInterval() {},
