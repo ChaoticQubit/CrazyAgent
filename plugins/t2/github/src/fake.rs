@@ -54,6 +54,7 @@ pub(crate) struct Fake {
     /// The codes the next commits refuse with.
     pub(crate) commit_refusals: Vec<&'static str>,
     pub(crate) push_refusals: Vec<&'static str>,
+    pub(crate) attach_refusals: Vec<&'static str>,
     pub(crate) prepared: Vec<(String, bool, Files)>,
     pub(crate) committed: Vec<(Vec<String>, Option<String>, u32)>,
     pub(crate) workflows: bool,
@@ -270,6 +271,7 @@ impl Fake {
             },
             commit_refusals: Vec::new(),
             push_refusals: Vec::new(),
+            attach_refusals: Vec::new(),
             prepared: Vec::new(),
             committed: Vec::new(),
             workflows: false,
@@ -569,6 +571,7 @@ impl Publisher for Fake {
         branch: &str,
         commit: &str,
     ) -> Result<bool, Refusal> {
+        refusal(&mut self.attach_refusals)?;
         self.attached
             .push(format!("{project} {owner}/{name} {branch} {commit}"));
         Ok(self.origin)
