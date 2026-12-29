@@ -841,6 +841,7 @@ impl Grants {
         assert!(read.iter().chain(&write).chain(&git_write).all(|grant| {
             secrets.iter().all(|secret| {
                 carved.is_some_and(|(home, folder)| home == grant && folder == secret)
+                    || (sandbox.opened().contains(grant) && grant.starts_with(secret))
                     || (!grant.starts_with(secret) && !secret.starts_with(grant))
             })
         }));

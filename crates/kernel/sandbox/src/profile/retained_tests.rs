@@ -211,6 +211,44 @@ fn the_seatbelt_profile_denies_a_retained_root() {
     );
 }
 
+/// Only a folder strictly inside a retained root is opened for reading: the profile allows
+/// it after the root's denial, and nothing beside it, the root itself or a folder outside.
+#[test]
+fn one_folder_inside_a_retained_root_is_opened_for_reading() {
+    let folders = scratch();
+    let own = folders.retained.join("own");
+    let beside = folders.retained.join("beside");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir_all(&beside).unwrap();
+    let guarded = || retained(&folders, &folders.project, &folders.retained).unwrap();
+    for refused in [&folders.retained, &folders.legacy, &folders.project] {
+        assert!(
+            guarded().allow_read_in_retained(refused).is_err(),
+            "{refused:?}"
+        );
+    }
+    let opened = guarded().allow_read_in_retained(&own).unwrap();
+    assert!(opened.secret_paths().contains(&folders.retained));
+    assert!(opened.read_roots().contains(&own));
+    assert!(!opened.read_roots().contains(&beside));
+    #[cfg(target_os = "linux")]
+    assert!(crate::linux::launch::written_roots(&opened).is_ok());
+    #[cfg(target_os = "macos")]
+    {
+        let profile = opened.profile();
+        let denied = profile
+            .rfind(&format!("\n  (subpath \"{}\")", folders.retained.display()))
+            .expect("denied");
+        let allowed = profile
+            .rfind(&format!(
+                "(allow file-read*\n  (subpath \"{}\"))",
+                own.display()
+            ))
+            .expect("allowed");
+        assert!(denied < allowed, "{profile}");
+    }
+}
+
 /// On Linux a read grant over a retained root is refused when the policy is built, while the
 /// guarded policy itself still yields its Landlock roots.
 #[cfg(target_os = "linux")]

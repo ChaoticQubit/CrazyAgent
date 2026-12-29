@@ -25,6 +25,9 @@ use kernel_sandbox::settings::{LinuxSockets, LinuxStrict, LinuxSupervisor, Sandb
 use kernel_sandbox::toolchains::ToolchainHooks;
 use kernel_storage::StorageError;
 
+mod hooks;
+pub(crate) use hooks::{NoHookFolder, remove_hooks};
+
 #[cfg(test)]
 mod tests;
 
@@ -155,6 +158,7 @@ pub(crate) struct HostLayout {
     profiles: PathBuf,
     agents: PathBuf,
     retained: Vec<PathBuf>,
+    hooks: PathBuf,
 }
 
 impl HostLayout {
@@ -189,6 +193,7 @@ impl HostLayout {
         }
         assert!(plain_absolute(&state_root));
         Ok(Self {
+            hooks: hooks::root_from(&var)?,
             profiles: state_root.join(PROFILES_FOLDER),
             agents: state_root.join(AGENTS_FOLDER),
             state_root,
@@ -589,6 +594,7 @@ pub(crate) fn agent_sandbox(
         paths,
         Checkout::Linked,
         None,
+        None,
     )
 }
 
@@ -644,6 +650,7 @@ pub(crate) fn project_shell(
         },
         network,
         |sandbox| {
+            let sandbox = sandbox.guard_retained(layout.hooks_root())?;
             let reader = Reader::ProjectShell;
             paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root, reader)
         },
@@ -653,8 +660,9 @@ pub(crate) fn project_shell(
 /// [`agent_sandbox`] for an agent whose harness is installed outside the project: the
 /// folder of the program's real file, and the `node` beside a Node harness, are also
 /// readable. With `unread`, paths with a part of that name are closed to the launch, save
-/// where its home, temp folder, program folder or socket sits in one. Inputs: those of
-/// [`agent_sandbox`], the program and the name. Output: the installed sandbox, or the
+/// where its home, temp folder, program folder or socket sits in one. Of the hook folders it
+/// reads `hooks` alone and writes none. Inputs: those of
+/// [`agent_sandbox`], the program, the name and the run's own hook folder. Output: the installed sandbox, or the
 /// refusal, which a folder holding a secret path gives.
 #[expect(clippy::too_many_arguments)]
 pub(crate) fn agent_sandbox_running(
@@ -669,6 +677,7 @@ pub(crate) fn agent_sandbox_running(
     paths: &LaunchPaths,
     checkout: Checkout,
     unread: Option<&'static str>,
+    hooks: Option<&Path>,
 ) -> Result<InstalledSandbox, SandboxError> {
     refuse_outside(layout, profile, agent_home, agent_tmp).map_err(invalid)?;
     assert_eq!(
@@ -683,6 +692,7 @@ pub(crate) fn agent_sandbox_running(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
+    sandbox = sandbox.guard_retained(layout.hooks_root())?;
     let sandbox = match checkout {
         Checkout::Linked => sandbox.confine_to_worktree(worktree)?,
         Checkout::Own => sandbox.confine_to_clone(worktree)?,
@@ -697,6 +707,10 @@ pub(crate) fn agent_sandbox_running(
         HOST_HOOKS.toolchain,
         agent_home,
     )?)?;
+    let sandbox = match hooks {
+        Some(folder) => sandbox.allow_read_in_retained(folder)?,
+        None => sandbox,
+    };
     let mut installed_in = None;
     let sandbox = match program {
         Some(program) => {
@@ -775,6 +789,7 @@ pub(crate) fn repo_sandbox(
     for root in layout.retained() {
         sandbox = sandbox.guard_retained(root)?;
     }
+    sandbox = sandbox.guard_retained(layout.hooks_root())?;
     let sandbox = sandbox.adding_worktrees();
     let sandbox = sandbox.allow_scratch(&kernel_sandbox::toolchains::make_tmp(
         HOST_HOOKS.toolchain,
