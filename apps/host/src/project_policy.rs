@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 
 mod choices;
 mod files;
+mod shared;
+#[cfg(all(test, target_os = "macos"))]
+mod shared_tests;
 #[cfg(test)]
 mod tests;
 
@@ -67,9 +70,22 @@ pub struct LaunchPaths {
     policy: AgentPolicy,
     reads: Vec<String>,
     hidden: Vec<String>,
+    asking: Option<PathBuf>,
 }
 
 impl LaunchPaths {
+    /// Opens the launch's sandbox for one socket: the run's own way to ask the owner. Input:
+    /// the socket. Output: the paths with it.
+    pub(crate) fn reaching(mut self, socket: PathBuf) -> Self {
+        self.asking = Some(socket);
+        self
+    }
+
+    /// The one socket the launch may connect to, none without it.
+    pub(crate) fn asking(&self) -> Option<&Path> {
+        self.asking.as_deref()
+    }
+
     /// The access level, network and toolchain choices of the launch.
     pub(crate) fn policy(&self) -> &AgentPolicy {
         &self.policy
@@ -101,6 +117,7 @@ impl LaunchPaths {
             policy: AgentPolicy::default(),
             reads: Vec::new(),
             hidden: vec![folder.to_owned()],
+            asking: None,
         }
     }
 
@@ -257,6 +274,7 @@ pub fn launch_paths(storage: &dyn storage::Provide, project: &str) -> Result<Lau
         policy: launch_policy(held.policy.as_deref())?,
         reads: held.read_paths,
         hidden: held.hidden_paths,
+        asking: None,
     })
 }
 
@@ -366,7 +384,7 @@ fn checked_hidden(texts: &[String], project: &Path) -> Result<Vec<String>, Refus
 }
 
 /// What the owner reads in the confirmation before a project's agents get Full access.
-const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 /// Whether a policy's JSON asks for Full access. Input: the JSON, none when nothing is
 /// saved. Output: false for a text that does not read.

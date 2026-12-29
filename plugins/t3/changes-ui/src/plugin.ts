@@ -34,7 +34,7 @@ function pick(id: string): void {
 function commitForm(id: string): Tree[] {
   const field = `commit.${page.turn}`;
   return [
-    text("Your uncommitted files are in the way of these changes. This commits every uncommitted file in your project folder that Git does not ignore, then accepts.", "muted"),
+    text("Your uncommitted files are in the way of these changes. This commits every uncommitted file in your project folder that Git does not ignore, then accepts. Move a file Git ignores out of the folder yourself.", "muted"),
     el(
       { kind: "form", id: "commit", label: "Commit my files, then accept", submit: { id: `commit:${id}`, inputs: [field] } },
       el({ kind: "field", id: field, label: "Commit message for your files", value: "", multiline: false }),

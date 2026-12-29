@@ -3,6 +3,8 @@ use std::fs;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::process::Command;
+#[cfg(not(test))]
+use std::process::Stdio;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -216,10 +218,45 @@ impl Drop for Flow {
     }
 }
 
+/// Opens an address in the owner's browser. It is only ever given an address this host has
+/// checked against the maker's own sign-in origin, never one a caller named.
+pub(super) type Browser = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// The system's own opener, with no shell. A failure is not reported, as the page draws the
+/// address as well.
+#[cfg(not(test))]
+fn system_browser() -> Browser {
+    Arc::new(|url| {
+        let opener = if cfg!(target_os = "macos") {
+            "/usr/bin/open"
+        } else {
+            "/usr/bin/xdg-open"
+        };
+        let spawned = Command::new(opener)
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Ok(mut child) = spawned {
+            let _ = std::thread::Builder::new()
+                .name("sign-in-browser".into())
+                .spawn(move || child.wait());
+        }
+    })
+}
+
+/// No test opens a real browser.
+#[cfg(test)]
+fn system_browser() -> Browser {
+    Arc::new(|_| {})
+}
+
 /// The open sign-ins, by harness and account, and how long the owner has to finish one.
 pub(super) struct SignIns {
     flows: HashMap<(&'static str, u64), Flow>,
     pub(super) time: Duration,
+    pub(super) browser: Browser,
 }
 
 impl Default for SignIns {
@@ -227,6 +264,7 @@ impl Default for SignIns {
         Self {
             flows: HashMap::new(),
             time: FLOW_TIME,
+            browser: system_browser(),
         }
     }
 }
@@ -261,6 +299,7 @@ fn flow(
     device_code: bool,
     time: Duration,
     done: Done,
+    browser: Browser,
 ) -> Result<Flow, &'static str> {
     let codex = cli.codex;
     let run = if codex {
@@ -293,7 +332,7 @@ fn flow(
         initialize(&runs, owner, run)?;
         std::thread::Builder::new()
             .name("codex-sign-in".into())
-            .spawn(move || codex_sign_in(&runs, owner, run, &request, watch))
+            .spawn(move || codex_sign_in(&runs, owner, run, &request, watch, &browser))
     } else {
         std::thread::Builder::new()
             .name("claude-sign-in".into())
@@ -383,7 +422,16 @@ fn plain_url(url: &str) -> bool {
     url.len() <= URL_BYTES_MAX && url.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-fn codex_sign_in(runs: &Runs, owner: Owner, run: RunId, request: &Value, watch: Watch) {
+/// Follows a Codex sign-in. Its app server opens no browser, so the host opens the checked
+/// address once, when the sign-in starts to wait on the owner. Claude Code opens its own.
+fn codex_sign_in(
+    runs: &Runs,
+    owner: Owner,
+    run: RunId,
+    request: &Value,
+    watch: Watch,
+    browser: &Browser,
+) {
     let Watch {
         view,
         ended,
@@ -397,7 +445,18 @@ fn codex_sign_in(runs: &Runs, owner: Owner, run: RunId, request: &Value, watch: 
             let Some(shown) = codex_challenge(&frame["result"]) else {
                 return true;
             };
-            *locked(&view) = shown;
+            let url = shown.url.clone();
+            let started = {
+                let mut view = locked(&view);
+                let starting = view.state == SignInState::Starting;
+                if view.open() {
+                    *view = shown;
+                }
+                starting
+            };
+            if started {
+                browser(&url);
+            }
             return false;
         }
         if frame["method"] == "account/login/completed" {
@@ -634,8 +693,9 @@ impl AgentCaps {
         let accounts = Arc::clone(&self.accounts);
         let done: Done = Box::new(move || accounts.record_sign_in(account, true));
         let runs = Arc::clone(&self.runs);
-        let started =
-            flow(runs, owner, cli, device_code, held.sign_ins.time, done).map_err(failed)?;
+        let time = held.sign_ins.time;
+        let browser = Arc::clone(&held.sign_ins.browser);
+        let started = flow(runs, owner, cli, device_code, time, done, browser).map_err(failed)?;
         let reply = locked(&started.view).reply();
         held.sign_ins.flows.insert((id, account), started);
         Ok(reply)

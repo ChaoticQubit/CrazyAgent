@@ -225,6 +225,16 @@ function list(host      , project        , after        )                       
   return call(host, LIST, { project, after }, (value) => value             );
 }
 
+const GIVEN             = {
+  name: "agent_desk.given",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function given(host      , id        )                             {
+  return call(host, GIVEN, { id }, (value) => value             );
+}
+
 const OUTPUT             = {
   name: "agent_desk.output",
   tier: "t2",
@@ -488,7 +498,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m2 = (() => {
@@ -585,7 +595,8 @@ const WORDS                                      = {
   agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
-  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
+  agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
@@ -849,7 +860,7 @@ function pick(id        )       {
 function commitForm(id        )         {
   const field = `commit.${page.turn}`;
   return [
-    text("Your uncommitted files are in the way of these changes. This commits every uncommitted file in your project folder that Git does not ignore, then accepts.", "muted"),
+    text("Your uncommitted files are in the way of these changes. This commits every uncommitted file in your project folder that Git does not ignore, then accepts. Move a file Git ignores out of the folder yourself.", "muted"),
     el(
       { kind: "form", id: "commit", label: "Commit my files, then accept", submit: { id: `commit:${id}`, inputs: [field] } },
       el({ kind: "field", id: field, label: "Commit message for your files", value: "", multiline: false }),

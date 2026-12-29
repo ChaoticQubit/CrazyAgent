@@ -225,6 +225,16 @@ function list(host      , project        , after        )                       
   return call(host, LIST, { project, after }, (value) => value             );
 }
 
+const GIVEN             = {
+  name: "agent_desk.given",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function given(host      , id        )                             {
+  return call(host, GIVEN, { id }, (value) => value             );
+}
+
 const OUTPUT             = {
   name: "agent_desk.output",
   tier: "t2",
@@ -488,7 +498,7 @@ const REMOVE_LEFTOVER             = {
 function removeLeftover(host      , project        , name        )                        {
   return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
 }
-return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
+return { encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover };
 })();
 
 const __m2 = (() => {
@@ -627,7 +637,8 @@ const WORDS                                      = {
   agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
-  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
+  agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",
@@ -706,7 +717,7 @@ return { settingsPage, save };
 })();
 
 const __m6 = (() => {
-const { output } = __m1;
+const { given, output } = __m1;
 const { el, stack, text } = __m2;
 const ENTRIES_MAX = 40;
 const ENTRY_CHARS_MAX = 2_000;
@@ -793,14 +804,25 @@ function shown(held                        )       {
     })),
   );
 }
-return { transcript, entries, follow, shown };
+
+async function instructions(host      , id        )                {
+  const read = await given(host, id);
+  if (!read.ok) return text("The instructions could not be read.", "warning");
+  const { chunks, more } = read.value;
+  if (chunks.length === 0) return text("No instructions were recorded for this agent.", "muted");
+  return stack(
+    ...chunks.map((chunk) => el({ kind: "message", author: "Instructions", tone: "muted", text: chunk.replace(UNDRAWABLE, " ") })),
+    ...(more ? [text("The rest is not shown.", "muted")] : []),
+  );
+}
+return { transcript, entries, follow, shown, instructions };
 })();
 
 const { finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop } = __m1;
 const { gitStep, makeCommit } = __m3;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
 const { save, settingsPage } = __m5;
-const { follow, shown, transcript } = __m6;
+const { follow, instructions, shown, transcript } = __m6;
 const { failed, words } = __m4;
 
 const HARNESSES = [
@@ -818,6 +840,7 @@ const STATES                                                                    
 const page = {
   project: "",
   open: null                 ,
+  given: null                 ,
   problem: "",
   poolless: false,
   turn: 0,
@@ -858,8 +881,10 @@ function buttons(agent       )         {
   page.harnesses.set(id, agent.harness);
   const open = page.open === id;
   const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
-  if (agent.state === "running") return [output, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
-  const kept = page.read.has(id) ? [output] : [];
+  const given = page.given === id
+    ? button("Hide instructions", "hide-given") : button("Show instructions", `given:${id}`);
+  if (agent.state === "running") return [output, given, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
+  const kept = page.read.has(id) ? [output, given] : [given];
   if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
   if (agent.state === "discarded" || page.unserved.has(agent.harness)) return kept;
   return [...kept, button("Start again", `restart:${id}`), ...terminal(id)];
@@ -885,6 +910,7 @@ async function card(host      , agent       )                {
       ));
     }
   }
+  if (page.given === agent.id) below.push(await instructions(host, agent.id));
   return el(
     { kind: "card", action: null },
     heading(clean(agent.task)),
@@ -1005,6 +1031,8 @@ async function act(
     if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
   } else if (verb === "show") page.open = id;
   else if (verb === "hide") page.open = null;
+  else if (verb === "given") page.given = id;
+  else if (verb === "hide-given") page.given = null;
   else if (verb === "refresh") page.problem = "";
   else if (verb === "cleanup") await save(host, action.inputs ?? {});
   else if (verb === "start") await startAgent(host, action.inputs ?? {});

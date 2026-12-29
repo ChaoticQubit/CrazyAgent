@@ -5,7 +5,7 @@ use kernel_plugin_host::generated::permissions::PERMISSIONS;
 use sdk::generated::agent_desk;
 use sdk::generated::agents::{
     self, Accepted, Agent, AgentList, AgentOutput, BranchList, ChangeList, CleanupMode,
-    CleanupSettings, Diff, DiffFile, DiffStatus, Landing, LandingMode, LeftoverList,
+    CleanupSettings, Diff, DiffFile, DiffStatus, GivenText, Landing, LandingMode, LeftoverList,
 };
 use sdk::{Refusal, Tier};
 use sdk_host::Bound;
@@ -89,6 +89,10 @@ impl agents::Provide for Seen {
     }
     fn list(&self, _: &'static str, p: String, after: u32) -> Result<AgentList, Refusal> {
         self.list_of(format!("list {p} {after}"))
+    }
+    fn given(&self, _: &'static str, id: String) -> Result<GivenText, Refusal> {
+        self.note(format!("given {id}"));
+        Err(absent())
     }
     fn output(&self, _: &'static str, id: String, from: u64) -> Result<AgentOutput, Refusal> {
         self.note(format!("output {id} {from}"));

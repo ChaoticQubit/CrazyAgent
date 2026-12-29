@@ -48,7 +48,7 @@ mod terminal;
 mod usage;
 
 const WAIT: Duration = Duration::from_secs(60);
-pub(super) const PLUGIN: &str = "agents-ui";
+pub(crate) const PLUGIN: &str = "agents-ui";
 
 /// A harness that keeps its task, writes a file and tries to write outside its worktree.
 const HARNESS: &str = "#!/bin/sh\n\
@@ -137,7 +137,7 @@ pub(super) fn git(folder: &Path, args: &[&str]) -> String {
 }
 
 /// A provider over a temp home, a temp repository and the fake harness.
-pub(super) struct Case {
+pub(crate) struct Case {
     pub(super) caps: AgentCaps,
     pub(super) project: PathBuf,
     pub(super) accounts: Counted,
@@ -148,7 +148,7 @@ pub(super) struct Case {
 }
 
 impl Case {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let root = tempfile::tempdir().expect("a temp folder");
         let base = kernel_sandbox::paths::canonical(root.path()).expect("resolves");
         let home = base.join("home");
@@ -209,12 +209,19 @@ impl Case {
             .expect("executable");
     }
 
+    /// The folder the agent records and the saved landing choices are in.
+    pub(super) fn records_folder(&self) -> PathBuf {
+        layout_of(&self.env)
+            .state_root()
+            .join(super::RECORDS_FOLDER)
+    }
+
     /// The provider a restarted host would build.
-    pub(super) fn restarted(&self) -> AgentCaps {
+    pub(crate) fn restarted(&self) -> AgentCaps {
         provider(&self.env, &self.bin, &self.project, &self.accounts)
     }
 
-    pub(super) fn start(&self) -> Result<Agent, Refusal> {
+    pub(crate) fn start(&self) -> Result<Agent, Refusal> {
         self.caps.start(
             PLUGIN,
             "p1".into(),
