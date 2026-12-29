@@ -36,6 +36,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_check_running: "This server is being checked.",
   mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",
+  mcp_key_short: "A key for a server reached by URL needs at least 16 characters: a shorter one can be guessed from what the server repeats back. Nothing was saved.",
   owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",

@@ -272,6 +272,22 @@ test("a server by URL takes keys by header, and says agents never see them", asy
   ]);
 });
 
+test("a web server with a key too short to hide says so where its state is read", async () => {
+  const keys = [{ name: "Authorization", saved: true, cleared: false, short: true }];
+  const url = "https://docs.example/mcp";
+  const plugin = await served([command({ runs: null, url, keys, state: "approved" })], { "mcp.save_secret": refused("mcp_key_short") });
+  const { desktop, tui } = await plugin.renderBoth(settings);
+  for (const reply of [desktop, tui]) {
+    const said = texts(reply.page);
+    assert.ok(said.includes("Key too short") && !said.includes("Approved") && !said.includes("Key saved"));
+    assert.ok(said.includes("Agents don't get this server: Authorization is shorter than 16 characters, so it could be guessed. Replace it with a longer key."));
+  }
+  assert.ok(actions(desktop.page).includes("save-key:docs:Authorization"));
+  await plugin.act("save-key:docs:Authorization");
+  const after = texts((await plugin.render(settings)).page);
+  assert.ok(after.includes("A key for a server reached by URL needs at least 16 characters: a shorter one can be guessed from what the server repeats back. Nothing was saved."));
+});
+
 test("an approved command server can be checked, and the card shows what was found", async () => {
   const approved = (check) => command({ state: "approved", check });
   const found = [

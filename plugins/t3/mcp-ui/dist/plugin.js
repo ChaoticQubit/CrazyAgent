@@ -928,7 +928,11 @@ function facts(server        , here               , name                    )   
 
 const LOOPBACK = /^https?:\/\/(localhost|127(\.\d+){3}|\[::1\])([:/?#]|$)/iu;
 
+const shortKeys = (server        )                    =>
+  server.url === null ? [] : server.keys.filter((key) => key.short).map((key) => clean(key.name));
+
 function status(server        , here               )       {
+  if (shortKeys(server).length > 0) return el({ kind: "status_chip", text: "Key too short", tone: "warning" });
   const off = !server.on || (here !== null && !server.on_here);
   const [word, tone] = server.state === "needs_approval" ? ["Needs approval", "warning"]
     : off ? ["Turned off", "muted"]          : ["Approved", "success"]         ;
@@ -950,11 +954,15 @@ function keys(server        , owned         )                  {
   if (server.keys.length === 0) return [];
   const what = server.url === null ? "command" : "address";
   const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
+  const short = shortKeys(server);
+  const chip = (key                        ) => short.includes(clean(key.name)) ? ["Too short", "warning"]
+    : key.saved ? ["Key saved", "success"]          : ["Not saved", "warning"]         ;
   return [
+    ...(short.length === 0 ? [] : [el({ kind: "notice", text: `Agents don't get this server: ${short.join(", ")} is shorter than 16 characters, so it could be guessed. Replace it with a longer key.`, tone: "danger" })]),
     ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The ${what} changed, and a saved key is only given to the ${what} it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
-      el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
+      el({ kind: "status_chip", text: chip(key)[0], tone: chip(key)[1] }),
       ...(owned ? [button(key.saved ? "Replace key" : "Save key", `save-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
       ...(owned && key.saved ? [button("Forget", `forget-key:${server.id}:${key.name}`, [], { look: "quiet" })] : []),
     )),
@@ -1081,6 +1089,7 @@ const SENTENCES                                   = {
   mcp_check_running: "This server is being checked.",
   mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",
+  mcp_key_short: "A key for a server reached by URL needs at least 16 characters: a shorter one can be guessed from what the server repeats back. Nothing was saved.",
   owner_key_invalid: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   paste_refused: "A key is 1 to 1024 characters with no spaces. Nothing was saved.",
   plugin_off: "MCP servers are turned off under App plugins.",
