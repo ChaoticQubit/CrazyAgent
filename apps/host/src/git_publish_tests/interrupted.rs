@@ -24,13 +24,20 @@ fn records(case: &Case) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Leaves the disk as it is when the host dies at a point of a commit: the locks and the
-/// record of that moment, which the commit would otherwise take away itself.
 fn died_at(case: &Case, point: &str) {
-    let aside = case.folder.path().join("aside");
-    fs::create_dir(&aside).expect("aside");
+    died_in(case, point, |publish| {
+        let done = case.commit_through(publish, &[".gitignore"]);
+        done.map(|done| done.commit).map_err(code)
+    });
+}
+
+/// Leaves the disk as it is when the host dies at a point of a job: the locks and the record
+/// of that moment, which the job would otherwise take away itself.
+fn died_in<T>(case: &Case, point: &str, run: impl FnOnce(&GitPublish<'_>) -> Result<T, String>) {
+    let aside = tempfile::tempdir_in(case.folder.path()).expect("aside");
     let git = case.project.join(".git");
-    let locks = ["index.lock", "refs/heads/main.lock"].map(|name| git.join(name));
+    let locks = ["index.lock", "config.lock", "refs/heads/main.lock"];
+    let locks = locks.map(|name| git.join(name));
     let kept = std::cell::RefCell::new(Vec::new());
     let dead = std::cell::Cell::new(false);
     let at = |now: &str| {
@@ -38,15 +45,13 @@ fn died_at(case: &Case, point: &str) {
             return;
         }
         for (number, place) in locks.iter().chain(&records(case)).enumerate() {
-            let copy = aside.join(number.to_string());
+            let copy = aside.path().join(number.to_string());
             if fs::rename(place, &copy).is_ok() {
                 kept.borrow_mut().push((copy, place.clone()));
             }
         }
     };
-    let done = case.with_steps(&|| dead.get(), &at, |publish| {
-        case.commit_through(publish, &[".gitignore"])
-    });
+    let done = case.with_steps(&|| dead.get(), &at, run);
     assert!(done.is_err(), "{point}");
     for (copy, place) in kept.into_inner() {
         fs::rename(copy, place).expect("as it was");
@@ -115,6 +120,33 @@ fn a_start_leaves_the_lock_of_another_git_alone() {
     fs::write(&lock, "another git\n").expect("another git takes it");
     sweep_at_start(case.layout.state_root());
     assert_eq!(fs::read(&lock).expect("still there"), b"another git\n");
+}
+
+#[test]
+fn an_origin_cut_short_leaves_no_lock_after_the_next_start() {
+    let case = Case::repository();
+    case.write("app.txt", "one\n");
+    let commit = case.commit(&[]).expect("committed");
+    died_in(&case, "attaching", |publish| {
+        case.attach_through(publish, &commit)
+    });
+    let lock = case.project.join(".git/config.lock");
+    assert!(lock.exists());
+    sweep_at_start(case.layout.state_root());
+    assert!(!lock.exists());
+    assert_eq!(records(&case), Vec::<PathBuf>::new());
+    case.git(&["config", "alias.mine", "status"]);
+    assert_eq!(case.attach(&commit), Ok(true));
+
+    died_in(&case, "attaching", |publish| {
+        case.git(&["remote", "remove", "origin"]);
+        case.attach_through(publish, &commit)
+    });
+    let theirs = case.project.join(".git/theirs");
+    fs::write(&theirs, "theirs").expect("another file");
+    fs::rename(&theirs, &lock).expect("another git takes it");
+    sweep_at_start(case.layout.state_root());
+    assert_eq!(fs::read(&lock).expect("still there"), b"theirs");
 }
 
 #[test]

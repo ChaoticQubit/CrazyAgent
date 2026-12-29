@@ -12,7 +12,7 @@ use sdk::generated::git_publish::{Approved, Committed, Local, Scan};
 
 use super::confined::{Call, STORE, THEIRS, Work};
 use super::files::{self, Repository};
-use super::held::Held;
+use super::held::{Held, Locked};
 use super::ignores;
 use super::kept;
 use super::scan::{self, LISTING_BYTES_MAX, PATHS_SHOWN_MAX, Scanned, TOO_LARGE};
@@ -31,7 +31,7 @@ pub(super) const MOVED: &str = "github_publish_head_moved";
 const NOT_SEEN: &str = "github_publish_files_not_seen";
 const SECRET: &str = "github_publish_secret_found";
 const OLDER: &str = "github_publish_older_private_files";
-const STOPPED: &str = "github_publish_stopped";
+pub(super) const STOPPED: &str = "github_publish_stopped";
 
 /// How long git lists before the host looks for a pipe that holds it, and the most between
 /// two looks.
@@ -468,7 +468,7 @@ pub(super) fn scan(
 pub(super) struct Lock<'a> {
     at: BorrowedFd<'a>,
     name: String,
-    file: File,
+    pub file: File,
     held: bool,
 }
 
@@ -594,6 +594,7 @@ pub(super) fn commit(
         work.beside(),
         &project.path,
         &repository.branch,
+        Locked::Index,
         &index.file,
     )?;
     let built = build(&work, &project, &repository, &choice, (login, &email))?;
