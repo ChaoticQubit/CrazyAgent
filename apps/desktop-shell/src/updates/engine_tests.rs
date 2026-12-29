@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::updates::{Order, PROGRESS, RESTART_ENGINE, Updates};
+use crate::updates::{Order, PROGRESS, RESTART_ENGINE, Updates, tests::standing};
 
 const CONNECTED: &str = "connected";
 
@@ -129,4 +129,24 @@ fn an_owner_who_keeps_the_engine_to_save_files_sees_it_run_and_can_press_again()
     assert_eq!(failure(&updates), Value::Null);
     assert_eq!(press(&updates), json!({ "ok": null }));
     assert_eq!(orders.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn the_engines_restart_asks_about_the_editors_before_it_stops_anything() {
+    for may in [false, true] {
+        let (updates, app) = standing();
+        assert_eq!(press(&updates), json!({ "ok": null }));
+        assert_eq!(app.done(), Vec::<&str>::new(), "nothing before the answer");
+        assert_eq!(told(&updates, CONNECTED), "host_restarting");
+        app.answer(may);
+        assert_eq!(app.done(), if may { vec!["engine"] } else { Vec::new() });
+        if !may {
+            assert_eq!(updates.link(of(CONNECTED)), of(CONNECTED));
+            assert_eq!(
+                press(&updates),
+                json!({ "ok": null }),
+                "it can be pressed again"
+            );
+        }
+    }
 }

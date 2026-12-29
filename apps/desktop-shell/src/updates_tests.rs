@@ -194,3 +194,63 @@ fn without_a_host_a_newer_release_installs_only_on_the_owners_yes() {
     assert_eq!(offered(true), Ok(true));
     assert_eq!(std::fs::read(fixture.program()).unwrap(), b"new app");
 }
+
+/// An app that notes what a restart did and holds the question until a row answers it.
+#[derive(Clone, Default)]
+pub(super) struct StandIn {
+    asked: Arc<Mutex<Vec<Answered>>>,
+    done: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl StandIn {
+    pub(super) fn answer(&self, may: bool) {
+        let then = self
+            .asked
+            .lock()
+            .unwrap()
+            .pop()
+            .expect("a question is open");
+        then(may);
+    }
+
+    pub(super) fn done(&self) -> Vec<&'static str> {
+        self.done.lock().unwrap().clone()
+    }
+}
+
+impl Restarts for StandIn {
+    fn may_end(&self, then: Answered) {
+        self.asked.lock().unwrap().push(then);
+    }
+
+    fn app(&self) {
+        self.done.lock().unwrap().push("app");
+    }
+
+    fn engine(&self, _: &Tracker) {
+        self.done.lock().unwrap().push("engine");
+    }
+}
+
+/// Updates whose restarts go to a stand-in app.
+pub(super) fn standing() -> (Updates, StandIn) {
+    let app = StandIn::default();
+    let running = app.clone();
+    let updates = Updates::new(Box::new(move |order, tracker| {
+        restart(running.clone(), &order, tracker);
+    }));
+    (updates, app)
+}
+
+#[test]
+fn the_apps_restart_asks_about_the_editors_before_it_ends() {
+    for may in [false, true] {
+        let (updates, app) = standing();
+        updates.tracker.finished(Ok(()));
+        let answer = updates.answered(RESTART, &json!({}), ok());
+        assert_eq!(answer["reply"], json!({ "ok": null }));
+        assert_eq!(app.done(), Vec::<&str>::new(), "nothing before the answer");
+        app.answer(may);
+        assert_eq!(app.done(), if may { vec!["app"] } else { Vec::new() });
+    }
+}

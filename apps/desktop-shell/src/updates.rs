@@ -227,6 +227,46 @@ fn order_of(capability: &str, input: &Value) -> Option<Order> {
 
 type Run = Box<dyn Fn(Order, Tracker) + Send + Sync>;
 
+/// What follows the owner's answer about the open editors.
+type Answered = Box<dyn FnOnce(bool) + Send>;
+
+/// What a restart needs of the running app.
+trait Restarts: Clone + Send + 'static {
+    /// Asks whether every editor may close, and then runs `then` with the answer.
+    fn may_end(&self, then: Answered);
+    /// Ends the app and starts the installed one.
+    fn app(&self);
+    /// Restarts the engine, or starts it when none runs.
+    fn engine(&self, tracker: &Tracker);
+}
+
+impl<R: Runtime> Restarts for AppHandle<R> {
+    fn may_end(&self, then: Answered) {
+        before_end(self, then);
+    }
+
+    fn app(&self) {
+        self.request_restart();
+    }
+
+    fn engine(&self, tracker: &Tracker) {
+        engine::restarted(self, tracker);
+    }
+}
+
+/// Restarts the app or its engine once the owner's editors may close. An engine the owner
+/// keeps is told as it was. Inputs: the running app, which restart and the tracker.
+fn restart(running: impl Restarts, order: &Order, tracker: Tracker) {
+    let whole = *order == Order::Restart;
+    let ending = running.clone();
+    running.may_end(Box::new(move |may| match (may, whole) {
+        (true, true) => ending.app(),
+        (true, false) => ending.engine(&tracker),
+        (false, false) => tracker.stays(),
+        (false, true) => {}
+    }));
+}
+
 /// The app's side of `update.*`: the host checks who may call and asks the owner, and this
 /// carries out what the host accepted and reports how far it is.
 pub struct Updates {
@@ -247,24 +287,7 @@ impl Updates {
     /// build that still runs work.
     pub fn over<R: Runtime>(app: AppHandle<R>) -> Self {
         Self::new(Box::new(move |order, tracker| match order {
-            Order::Restart => {
-                let ending = app.clone();
-                before_end(&app, move |may| {
-                    if may {
-                        ending.request_restart();
-                    }
-                });
-            }
-            Order::RestartEngine => {
-                let ending = app.clone();
-                before_end(&app, move |may| {
-                    if may {
-                        engine::restarted(&ending, &tracker);
-                    } else {
-                        tracker.stays();
-                    }
-                });
-            }
+            Order::Restart | Order::RestartEngine => restart(app.clone(), &order, tracker),
             Order::StartEngine => {
                 let app = app.clone();
                 std::thread::spawn(move || engine::started(&app, &tracker));

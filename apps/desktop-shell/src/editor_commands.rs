@@ -1,8 +1,6 @@
 //! The page's commands for the project editor. The page names a project and where its box is;
 //! the address, the token and the host's file paths stay in the shell.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use host_client::session::{Lost, Phase, Session, State as Link};
 use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Manager, Runtime, State};
@@ -77,7 +75,7 @@ pub struct Editor {
     host: Session,
     #[cfg(target_os = "macos")]
     keeper: keeper::Keeper<view::Shell>,
-    ending: AtomicBool,
+    asking: asking::Asking,
 }
 
 impl Editor {
@@ -89,7 +87,7 @@ impl Editor {
             host,
             #[cfg(target_os = "macos")]
             keeper: keeper::Keeper::new(view::Shell(app.clone())),
-            ending: AtomicBool::new(false),
+            asking: asking::Asking::default(),
         }
     }
 
@@ -216,21 +214,18 @@ impl Editor {
         true
     }
 
-    /// Whether every editor may close, asking the owner about unsaved files. While one such
-    /// question is open, a second one is answered with no.
+    /// Whether every editor may close, asking the owner about unsaved files.
     fn may_all_end(&self) -> bool {
         if self.none_loaded() {
             return true;
         }
-        if self.ending.swap(true, Ordering::AcqRel) {
-            return false;
-        }
-        #[cfg(target_os = "macos")]
-        let may = self.may_all_close();
-        #[cfg(not(target_os = "macos"))]
-        let may = true;
-        self.ending.store(false, Ordering::Release);
-        may
+        self.asking.all(|| {
+            #[cfg(target_os = "macos")]
+            let may = self.may_all_close();
+            #[cfg(not(target_os = "macos"))]
+            let may = true;
+            may
+        })
     }
 }
 
@@ -279,6 +274,7 @@ pub fn view_ended(app: &AppHandle, label: &str) {
     });
 }
 
+mod asking;
 #[cfg(target_os = "macos")]
 mod keeper;
 #[cfg(target_os = "macos")]
