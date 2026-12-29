@@ -52,9 +52,11 @@ pub(crate) fn host_binary() -> &'static Path {
 }
 
 /// Ends a background host once this test process is gone, however it went: a shell waits on
-/// a pipe this process holds, and then ends that pid if it still names a host under test.
+/// a pipe this process holds, and then ends that pid if it still names a host under test. The
+/// shell is in a group of its own, so what ends the test's group leaves it to do that.
 #[cfg(unix)]
 pub(crate) fn ends_with_the_test(sidecar: &Sidecar) {
+    use std::os::unix::process::CommandExt as _;
     static WATCHERS: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
     let Some(child) = sidecar.child.as_ref() else {
         return;
@@ -67,6 +69,9 @@ pub(crate) fn ends_with_the_test(sidecar: &Sidecar) {
             &child.id().to_string(),
         ])
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
         .unwrap();
     WATCHERS.lock().unwrap().push(watcher);
