@@ -51,6 +51,12 @@ test("the terminal app gets a way to every section the table places, under the s
   }
 });
 
+test("Pool leads to Pools while there is none", async () => {
+  const plugin = await settings({ "model.pools": ok({ pools: [] }) });
+  const { desktop } = await plugin.renderBoth(POOL);
+  assert.ok(texts(desktop.page).includes("No pools yet") && actions(desktop.page).includes("go:settings:pools"));
+});
+
 test("General draws its name and its description each in a card with its own button", async () => {
   const { desktop } = await (await settings()).renderBoth(GENERAL);
   const held = (id) => desktop.page.nodes.find(({ component, children }) => component.kind === "card"

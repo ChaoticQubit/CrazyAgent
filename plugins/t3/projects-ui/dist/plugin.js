@@ -2829,7 +2829,12 @@ async function poolSection(host      , project        )                {
   }
   const offered = listed.value.pools.filter((pool) => actionable(pool.id));
   if (offered.length === 0) {
-    return stack(heading("Account pool"), text("No pools yet. Make one under Settings, Pools. Agents can't start without one.", "muted"));
+    return stack(
+      heading("Account pool"),
+      el({ kind: "empty", text: "No pools yet" }),
+      text("Agents can't start without one.", "muted"),
+      button("Open pools", "go:settings:pools"),
+    );
   }
   const choices = [{ value: NONE, label: "No pool" }, ...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) }))];
   const held = offered.find((pool) => pool.projects.includes(project));

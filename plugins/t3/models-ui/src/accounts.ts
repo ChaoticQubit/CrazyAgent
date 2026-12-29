@@ -133,13 +133,13 @@ function table(shown: readonly Entry[], list: readonly Pool[] | null): Tree {
     const inside = list === null ? null : memberOf(list, held.account.id).length;
     const about = [
       providerName(held),
-      ...(held.profile === null ? [] : [`Sign-in method: ${held.profile.method_label}`]),
+      ...(held.profile === null ? [] : [held.profile.method_label]),
       ...(inside === null ? [] : [inside === 0 ? "Not in a pool" : `In ${inside} ${inside === 1 ? "pool" : "pools"}`]),
     ];
     return el(
       { kind: "list_row", action: { id: `open:${held.account.id}` } },
       text(clean(held.account.label)),
-      hint(clean(`${about.join(". ")}.`)),
+      hint(clean(about.join(" · "))),
       el({ kind: "status_chip", text: word, tone: TONES[word] ?? "muted" }),
     );
   }));
