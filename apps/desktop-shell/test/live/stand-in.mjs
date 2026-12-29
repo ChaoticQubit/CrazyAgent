@@ -105,11 +105,12 @@ export function addCodexAccount(state, url) {
  * that screen shows it was saved. Without this an agent's sandbox has a proxy to every public
  * address. Inputs: the app, its navigation and the project id. */
 export async function closeNetwork({ app, go, settled, until }, project) {
-  const group = `.frame-main [role=radiogroup][aria-label="Network"]`;
   await until("the project's network saved as None", async () => {
     await go(`#/project/${project}/overview`);
     await go(`#/project/${project}/settings`);
-    await until("the network choice", () => app.page(`return document.querySelector(${JSON.stringify(group)}) !== null`));
+    const title = await until("the network choice", () => app.page(`return [...document.querySelectorAll(".frame-main [role=radiogroup]")]
+      .map((each) => each.getAttribute("aria-labelledby")).find((id) => id !== null && document.getElementById(id)?.innerText.trim() === "Network") ?? null`));
+    const group = `.frame-main [role=radiogroup][aria-labelledby="${title}"]`;
     if (await app.page(`return document.querySelector(${JSON.stringify(`${group} [aria-checked="true"]`)})?.innerText.trim()`) === "None") return true;
     await app.tap("None", group);
     await settled(app);

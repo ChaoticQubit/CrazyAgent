@@ -21,6 +21,7 @@ const CLAUDE = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].find((path)
 assert.ok(CLAUDE, "Claude Code is not installed here");
 const CODEX = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"].find((path) => existsSync(path));
 const NO_POOL = "This project has no account pool";
+const NO_ACCOUNT = "Sign in to an account to start agents.";
 const PICK_A_POOL = "No pool. Pick a pool to start.";
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const state = join(home, "Library/Application Support/CrazyAgent/host");
@@ -102,7 +103,11 @@ try {
   };
   const boxes = () => app.page(`return document.querySelectorAll(".frame-main section.terminal-box").length`);
   await go(`#/project/${project}/agents`);
-  await until("what is missing, on the first draw", () => sees(PICK_A_POOL));
+  await until("the account missing, on the first draw", () => sees(NO_ACCOUNT));
+  assert.equal(await boxes(), 0, "no terminal box before an account");
+  await addClaudeAccount({ app, go, press, settled, until }, state, model.url);
+  await go(`#/project/${project}/agents`);
+  await until("the pool missing once an account is there", () => sees(PICK_A_POOL));
   assert.equal(await boxes(), 0, "no terminal box");
   await shot("no-pool");
   assert.doesNotMatch(log(), /what=project_session/u, "no session was tried");
@@ -112,8 +117,6 @@ try {
   assert.deepEqual(running(), []);
 
   await press("Open Pools", ".frame-main", "New pool");
-  await addClaudeAccount({ app, go, press, settled, until }, state, model.url);
-  await go("#/settings/pools");
   await press("New pool", ".frame-main", "Create pool");
   await app.page(`const field = document.querySelector(".frame-main input[type=text], .frame-main input:not([type])"); field.focus(); field.select(); return null`);
   await app.send("key", "Mine");
@@ -173,7 +176,7 @@ try {
   await app.page(`document.getElementById("typed").remove(); return null`);
 
   const agentScreen = async (words) => {
-    await app.page(`document.querySelector("section.terminal-box").scrollIntoView(); return null`);
+    await app.page(`document.querySelector("section.terminal-box .terminal-screen").scrollIntoView({ block: "end" }); return null`);
     return until(`"${words}" on the agent's screen`, async () =>
       (await views()).find((view) => !view.hidden && view.height > 100 && view.text.includes(words)))
       .catch(async (error) => { console.error(JSON.stringify(await views())); console.error(await app.text()); throw error; });
