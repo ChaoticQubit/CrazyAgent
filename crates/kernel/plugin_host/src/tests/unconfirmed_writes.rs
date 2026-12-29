@@ -221,3 +221,13 @@ fn cloning_has_a_screen_word_of_its_own_held_by_the_github_page_and_home() {
         .collect();
     assert_eq!(holders, ["github-ui", "projects-ui"]);
 }
+
+#[test]
+fn only_the_github_page_publishes() {
+    let holders: Vec<&str> = BUNDLED_GRANTS
+        .iter()
+        .filter(|grant| grant.permissions.contains(&"github.publish"))
+        .map(|grant| grant.plugin)
+        .collect();
+    assert_eq!(holders, ["github-ui"]);
+}

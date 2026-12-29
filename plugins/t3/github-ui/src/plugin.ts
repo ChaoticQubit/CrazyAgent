@@ -5,6 +5,7 @@ import { button, clean, el, heading, reply, row, stack, text } from "../../../..
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Client, RenderInput, RenderReply, Tone } from "../../../../crates/sdk/ts/src/ui.ts";
 import { cloneAct, clonePage } from "./clone.ts";
+import { publishAct, publishPage } from "./publish.ts";
 
 const KINDS = ["github.GithubChanged"];
 const USER_CODE = /^[A-Z0-9-]{4,16}$/u;
@@ -101,6 +102,7 @@ function body(read: Status, client: Client): readonly Tree[] {
 
 export async function render(host: Host, input: RenderInput): Promise<RenderReply> {
   if (input.page === "clone") return clonePage(host);
+  if (input.page === "publish") return publishPage(host, input);
   const read = await status(host);
   if (!read.ok) {
     return reply(stack(heading("GitHub"), el({ kind: "load_error", text: "Couldn't load your GitHub sign-in." })), KINDS);
@@ -110,6 +112,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 }
 
 export async function act(host: Host, press: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
+  if (press.id.startsWith("publish-")) return publishAct(host, press.id, press.inputs ?? {});
   failed = "";
   toClone = press.id === "clone-open";
   if (toClone) await reposLoad(host, 1);
