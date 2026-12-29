@@ -1,6 +1,7 @@
 //! How the owner chose the native terminals to look: the font, its size and the colours. The
 //! page names a choice from closed lists and every view draws it.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use native_terminal::host;
@@ -69,11 +70,17 @@ impl Chosen {
     }
 }
 
-/// What every terminal of this run of the app is drawn with.
+/// What every terminal of this run of the app is drawn with, and whether typing in one reaches
+/// its program.
 #[derive(Default)]
-pub struct Look(Mutex<Chosen>);
+pub struct Look(Mutex<Chosen>, AtomicBool);
 
 impl Look {
+    /// Whether the owner's keys and paste in a view reach its program.
+    pub fn typing(&self) -> bool {
+        !self.1.load(Ordering::Acquire)
+    }
+
     fn chosen(&self) -> Chosen {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -92,6 +99,13 @@ impl Look {
 #[tauri::command]
 pub fn terminal_fonts() -> Vec<&'static str> {
     families()
+}
+
+/// Says whether typing in a view opened later reaches its program, or only the message box
+/// does.
+#[tauri::command]
+pub fn terminal_input(look: State<'_, Look>, typing: bool) {
+    look.1.store(!typing, Ordering::Release);
 }
 
 /// Keeps a choice for every view opened later and redraws the open ones with it.
@@ -128,6 +142,7 @@ mod tests {
         assert_eq!(style.family, "JetBrains Mono");
         assert_eq!(style.font_px, 13.0);
         assert_eq!(style.theme, Theme::default());
+        assert!(Look::default().typing());
     }
 
     #[test]

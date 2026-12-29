@@ -8,6 +8,7 @@ use tauri::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
 use tauri::{AppHandle, LogicalPosition, Manager, Runtime, State, WebviewWindow};
 
 use crate::terminal_commands::{apply, calls_for};
+use crate::terminal_look::Look;
 
 /// The menu's entries in order, as id, words and the ask a pick makes.
 const ENTRIES: [(&str, &str, &str); 4] = [
@@ -16,6 +17,13 @@ const ENTRIES: [(&str, &str, &str); 4] = [
     ("terminal-menu-paste", "Paste", "paste"),
     ("terminal-menu-jump", "Jump to latest", "jump"),
 ];
+
+/// The menu's entries, Paste left out while typing does not reach the program.
+fn entries(typing: bool) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    ENTRIES
+        .into_iter()
+        .filter(move |(_, _, ask)| typing || *ask != "paste")
+}
 
 /// The largest page coordinate the menu opens at, in CSS pixels.
 const POINT_MAX: f64 = 100_000.0;
@@ -76,7 +84,8 @@ pub async fn terminal_menu<R: Runtime>(
     let at = point(x, y)?;
     let failed = |_| "terminal_menu_failed".to_owned();
     let menu = Menu::new(&window).map_err(failed)?;
-    for (id, words, _) in ENTRIES {
+    let typing = window.try_state::<Look>().is_none_or(|look| look.typing());
+    for (id, words, _) in entries(typing) {
         let item = MenuItem::with_id(&window, id, words, true, None::<&str>).map_err(failed)?;
         menu.append(&item).map_err(failed)?;
     }

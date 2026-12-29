@@ -179,6 +179,7 @@ pub struct Open {
     pub viewport: f64,
     pub style: Style,
     pub covered: bool,
+    pub typing: bool,
     pub events: Channel<NativeEvent>,
     pub wire: mpsc::Sender<Wire>,
 }
@@ -199,6 +200,7 @@ pub enum Command {
     Copy(bool),
     Paste(String),
     PasteClipboard,
+    Send(String),
     Jump,
     Close,
 }
@@ -626,6 +628,7 @@ impl Native {
             open.events,
         )?;
         let mut pane = super::pane::Pane::new(true);
+        pane.set_typing(open.typing);
         if !pane.on_attached(cols, rows) {
             let _ = platform::dismiss_view(platform);
             return Err("terminal_size_bounds");
@@ -745,6 +748,15 @@ impl Native {
             Command::Paste(text) => entry.pane.seed(&text)?,
             Command::PasteClipboard if !heard(entry.covered, &ViewEvent::Paste) => Action::Nothing,
             Command::PasteClipboard => owner_paste(&mut entry.pane, self.clip.read()),
+            Command::Send(_) if entry.covered => return Err("native_terminal_view_covered"),
+            Command::Send(text) => {
+                for bytes in entry.pane.message(&text)? {
+                    self.send(page, Wire::Input(bytes));
+                }
+                self.layout(page);
+                self.tell(page);
+                return Ok(());
+            }
             Command::Jump => {
                 entry.pane.jump();
                 Action::Local

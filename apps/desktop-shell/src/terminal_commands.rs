@@ -97,6 +97,7 @@ pub async fn terminal_open(
         rect,
         viewport,
         style: look.style()?,
+        typing: look.typing(),
         covered: false,
         events,
         wire,
@@ -184,6 +185,32 @@ pub async fn terminal_ask(window: WebviewWindow, view: u64, ask: String) -> Resu
     apply(window.app_handle(), window.label(), view, calls).await
 }
 
+/// The longest message the box beside a terminal sends, in bytes.
+const MESSAGE_BYTES_MAX: usize = 64 * 1024;
+
+/// The view call one sent message makes.
+///
+/// # Errors
+///
+/// `terminal_message_invalid` for no words or too many bytes.
+fn message(text: String) -> Result<Command, &'static str> {
+    if text.trim().is_empty() || text.len() > MESSAGE_BYTES_MAX {
+        return Err("terminal_message_invalid");
+    }
+    Ok(Command::Send(text))
+}
+
+/// Types the message the owner sent from the box into the view's program, then Enter.
+///
+/// # Errors
+///
+/// `terminal_message_invalid`, else the view's own code.
+#[tauri::command]
+pub async fn terminal_send(window: WebviewWindow, view: u64, text: String) -> Result<(), String> {
+    let call = message(text)?;
+    apply(window.app_handle(), window.label(), view, vec![call]).await
+}
+
 /// Ends what runs in a terminal the shell opened and takes its view away.
 #[tauri::command]
 pub async fn terminal_close(
@@ -217,6 +244,19 @@ pub fn terminal_list(terminals: State<'_, Arc<Terminals>>) -> Vec<Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_has_words_and_a_bounded_length() {
+        assert!(matches!(message("go".into()), Ok(Command::Send(_))));
+        for wrong in [
+            String::new(),
+            " \n".into(),
+            "a".repeat(MESSAGE_BYTES_MAX + 1),
+        ] {
+            assert_eq!(message(wrong).err(), Some("terminal_message_invalid"));
+        }
+        assert!(calls_for("send").is_none());
+    }
 
     #[test]
     fn leaving_only_closes_the_view() {

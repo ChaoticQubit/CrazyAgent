@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 15] = [
+const PERMISSIONS_ALLOWED: [&str; 17] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
@@ -19,6 +19,8 @@ const PERMISSIONS_ALLOWED: [&str; 15] = [
     "allow-terminal-menu",
     "allow-terminal-fonts",
     "allow-terminal-style",
+    "allow-terminal-input",
+    "allow-terminal-send",
 ];
 const CONNECT_ALLOWED: [&str; 3] = ["'self'", "ipc:", "http://ipc.localhost"];
 
@@ -749,13 +751,16 @@ fn only_the_terminal_script_calls_a_terminal_command() {
             "terminal_menu",
             "terminal_fonts",
             "terminal_style",
+            "terminal_input",
+            "terminal_send",
         ] {
             if text.contains(&format!("\"{command}\"")) {
-                let owner = if ["terminal_fonts", "terminal_style"].contains(&command) {
-                    "terminal-settings.js"
-                } else {
-                    "terminals.js"
-                };
+                let owner =
+                    if ["terminal_fonts", "terminal_style", "terminal_input"].contains(&command) {
+                        "terminal-settings.js"
+                    } else {
+                        "terminals.js"
+                    };
                 assert_eq!(name, owner, "{name} {command}");
             }
         }
