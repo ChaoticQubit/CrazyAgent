@@ -309,3 +309,42 @@ fn an_agent_on_an_open_network_reaches_an_approved_server_on_this_computer_and_n
         assert_eq!(answered.as_deref(), Some("reached\n"), "{harness}");
     }
 }
+
+/// A stand-in program in a folder of its own outside the project, which says its words.
+fn tool_in(folder: &Path) -> std::path::PathBuf {
+    let program = folder.join("tool");
+    fs::write(&program, "#!/bin/sh\necho \"$@\"\n").expect("written");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("set");
+    program
+}
+
+/// Adds and approves `docs` as this program with two words.
+fn approved_tool(owner: &Owner, program: &Path) {
+    let runs = json!([program, "served", "first"]);
+    let draft = json!({ "runs": runs, "url": null });
+    let add = json!({ "id": "docs", "project": null, "draft": draft });
+    owner.page("mcp.add", &add);
+    let input = json!({ "id": "docs", "runs": runs, "url": null, "project": null, "version": "1" });
+    owner.page("mcp.approve", &input);
+}
+
+#[test]
+fn a_saved_rule_that_changes_nothing_keeps_an_agent_with_an_outside_server_running() {
+    let owner = Owner::new();
+    let tools = tempfile::tempdir().expect("a folder");
+    let program = tool_in(&fs::canonicalize(tools.path()).expect("a path"));
+    approved_tool(&owner, &program);
+    for &harness in HARNESSES {
+        let caps = &owner.case.caps;
+        let agent = caps
+            .start(PLUGIN, "p1".into(), harness.into(), "do".into())
+            .expect("started");
+        let record = AgentCaps::record(&caps.held(), &agent.id).expect("a record");
+        let seen = AgentCaps::worktree(&record).join("seen");
+        let until = Instant::now() + Duration::from_secs(60);
+        assert!(poll_until(until, || seen.exists()), "nothing given");
+        caps.enforce_access();
+        assert!(caps.held().live.contains_key(&agent.id), "{harness}");
+        caps.stop(PLUGIN, agent.id).expect("stopped");
+    }
+}

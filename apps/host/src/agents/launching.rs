@@ -315,7 +315,9 @@ impl AgentCaps {
         )
         .map_err(unapplied)?;
         let program = argv.first().expect("a launch has a program").clone();
-        let paths = paths.starting(servers.programs(&added.servers), [&record.root, &worktree]);
+        let opened = paths
+            .clone()
+            .starting(servers.programs(&added.servers), [&record.root, &worktree]);
         let installed = agent_sandbox_running(
             &self.layout,
             &record.root,
@@ -325,7 +327,7 @@ impl AgentCaps {
             reach.network,
             &leaves.profile,
             Some(Path::new(&program)),
-            &paths,
+            &opened,
             match record.own_branch {
                 true => Checkout::Own,
                 false => Checkout::Linked,
