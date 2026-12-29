@@ -107,7 +107,7 @@ export function field(key, component, scope) {
   const multiline = component.multiline;
   const id = domId(scope, "field", component.id);
   const control = h(multiline ? "textarea" : "input", "control", multiline ? "textarea" : "input", {
-    attrs: multiline ? { id, rows: "3" } : { id, type: "text" },
+    attrs: multiline ? { id, rows: "3", spellcheck: "false" } : { id, type: "text", spellcheck: "false" },
     on: "type",
     arg: component.focus === true ? { id: component.id, focus: true } : { id: component.id },
     input: { id: component.id, kind: "field", first: component.value },

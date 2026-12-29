@@ -192,3 +192,14 @@ test("tab arrows, Home and End select and focus a tab, wrap, and ignore modifier
   bubble(byTag(container, "button").find((node) => node.own === "Go"), "click");
   assert.deepEqual(sent, [["act:go", { tb: "2" }]]);
 });
+
+test("a text field keeps what was typed, with no system spelling substitution", () => {
+  const { container } = mounted([
+    { component: { kind: "stack", direction: "column", gap: 2 }, children: [1, 2] },
+    { component: { kind: "field", id: "line", label: "Line", value: "", multiline: false } },
+    { component: { kind: "field", id: "many", label: "Many", value: "", multiline: true } },
+  ]);
+  const fields = [...byTag(container, "input"), ...byTag(container, "textarea")];
+  assert.equal(fields.length, 2);
+  for (const field of fields) assert.equal(field.attrs.get("spellcheck"), "false");
+});
