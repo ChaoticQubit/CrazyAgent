@@ -16,7 +16,7 @@ const components = (shown, kind) => shown.nodes.map((node) => node.component).fi
 const under = (shown, node) => (node.children ?? []).map((at) => shown.nodes[at]);
 const said = (shown, node) => [node.component.text, ...under(shown, node).flatMap((kid) => said(shown, kid))].filter(Boolean);
 const choices = (shown) => shown.nodes.filter((node) => node.component.kind === "list_row").map((node) => ({
-  words: under(shown, node).map((kid) => kid.component.label ?? kid.component.text), on: under(shown, node)[0].component.on,
+  words: under(shown, node).map((kid) => kid.component.label), on: under(shown, node)[0].component.on,
 }));
 const switches = (shown) => components(shown, "switch");
 /** The inputs an Answer press sends with the switches at these places on. */
@@ -31,7 +31,7 @@ test("a pending question shows who asked, its text, its context and its options"
       assert.ok(texts(shown).includes(words), words);
     }
     assert.deepEqual(choices(shown), [
-      { words: ["SQLite", "Recommended"], on: false },
+      { words: ["SQLite (recommended)"], on: false },
       { words: ["Postgres"], on: false },
     ]);
   }

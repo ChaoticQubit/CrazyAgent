@@ -879,8 +879,7 @@ function choices(question          , key        )                               
   const ids = question.options.map((option, at) => `pick-${key}-${at}-${mark(option)}`);
   const rows = question.options.map((option, at) => el(
     { kind: "list_row", action: null },
-    el({ kind: "switch", id: ids[at] , label: clean(option), on: false }),
-    ...(option === question.recommended ? [el({ kind: "status_chip", text: "Recommended", tone: "accent" })] : []),
+    el({ kind: "switch", id: ids[at] , label: option === question.recommended ? `${clean(option)} (recommended)` : clean(option), on: false }),
   ));
   return { ids, tree: el({ kind: "list", selectable: false }, ...rows) };
 }

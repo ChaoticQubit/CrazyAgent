@@ -686,4 +686,4 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main [data-plugin="questions-ui"] .ui-card > .ui-row:first-child { flex-wrap: nowrap; justify-content: space-between; }
 .frame-main [data-plugin="questions-ui"] .ui-card > .ui-row:first-child > .ui-heading { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .frame-main [data-plugin="questions-ui"] .ui-card > .ui-row:first-child > .badge { flex: none; }
-.frame-main [data-plugin="questions-ui"] .ui-list-row .ui-text { min-width: 0; overflow-wrap: anywhere; }
+.frame-main [data-plugin="questions-ui"] .ui-list-row .switch-label > span { min-width: 0; overflow-wrap: anywhere; }
