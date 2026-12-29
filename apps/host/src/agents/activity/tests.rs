@@ -8,6 +8,8 @@ use sdk::launch::Role;
 use serde_json::Value;
 
 use super::*;
+use crate::agents::Projects;
+use crate::agents::host::HostProjects;
 use crate::agents::terminal::{Action, Answer};
 use crate::agents::tests::{Case, PLUGIN};
 use crate::poll_support::poll_until;
@@ -151,14 +153,12 @@ fn accepting_or_discarding_a_running_agent_is_one_row() {
 }
 
 #[test]
-fn a_refused_act_leaves_no_row_and_a_run_it_ended_is_still_told() {
+fn a_refused_act_leaves_no_row() {
     let case = case(WAITS);
     let agent = running(&case);
     assert!(!accept(&case, &agent, "0".repeat(40)));
-    assert_eq!(kinds(&case), ["started", "stopped"]);
-    assert!(!accept(&case, &agent, "0".repeat(40)));
     assert!(case.caps.undo(PLUGIN, agent.id.clone()).is_err());
-    assert_eq!(kinds(&case), ["started", "stopped"]);
+    assert_eq!(kinds(&case), ["started"]);
 }
 
 #[test]
@@ -357,4 +357,12 @@ fn a_page_is_sixty_four_rows_and_skips_what_the_host_never_writes() {
     assert_eq!(rest.items[0].at_ms, 0);
     let outside = case.caps.activity(PLUGIN, "../p1".into(), 0).expect("read");
     assert!(outside.items.is_empty());
+}
+
+#[test]
+fn only_a_project_the_store_no_longer_lists_is_removed() {
+    let case = Case::new();
+    let listed = HostProjects(case.state_root());
+    assert!(listed.removed("p1"));
+    assert!(!HostProjects(case.state_root().join("absent")).removed("p1"));
 }

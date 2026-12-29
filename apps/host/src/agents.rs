@@ -115,6 +115,12 @@ pub trait Projects: Send + Sync {
     /// The folder of a project. Input: the project id. Output: the folder, when known.
     fn root(&self, project: &str) -> Option<PathBuf>;
 
+    /// Whether the host no longer lists a project. Input: the project id. Output: true only
+    /// when that is known, not for a folder that cannot be reached.
+    fn removed(&self, project: &str) -> bool {
+        self.root(project).is_none()
+    }
+
     /// The project's saved read and hidden folders, as `project_policy::launch_paths`
     /// answers them. Input: the project id. Output: them, or the refusal, on which no agent
     /// starts.
@@ -620,27 +626,6 @@ impl AgentCaps {
         Ok(())
     }
 
-    /// Runs an act of the owner that ends the agent's run as part of itself, so the act has
-    /// one row. A refused act that ended the run leaves the stop's row.
-    fn one_act<T>(
-        &self,
-        id: &str,
-        act: impl FnOnce(&mut Held) -> Result<T, Refusal>,
-    ) -> Result<T, Refusal> {
-        let mut held = self.held();
-        self.reap(&mut held)?;
-        let ran = Self::record(&held, id).is_ok_and(|record| record.state == State::Running);
-        let done = act(&mut held);
-        if done.is_err()
-            && ran
-            && let Ok(record) = Self::record(&held, id)
-            && record.state == State::Stopped
-        {
-            Self::log_activity(&held, &record, Event::Stopped(Stop::Owner));
-        }
-        done
-    }
-
     /// Removes a removed project's activity. Input: the `projects.remove` input envelope. A
     /// project the host still has keeps it.
     pub(crate) fn forget_activity(&self, input: &[u8]) {
@@ -652,7 +637,7 @@ impl AgentCaps {
             return;
         };
         let _held = self.held();
-        if self.projects.root(&removed.project).is_none() {
+        if self.projects.removed(&removed.project) {
             activity::forget(self.layout.state_root(), &removed.project);
         }
     }
@@ -814,7 +799,7 @@ impl agents::Provide for AgentCaps {
     }
 
     fn restart(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.one_act(&id, |held| self.start_again(held, &id))
+        self.start_again(&mut self.held(), &id)
             .inspect_err(|refusal| start_refused("restart", refusal))
     }
 
@@ -834,11 +819,11 @@ impl agents::Provide for AgentCaps {
         message: String,
     ) -> Result<Accepted, Refusal> {
         land::may_commit(&message)?;
-        self.one_act(&id, |held| self.accepted(held, &id, &tree, &message))
+        self.accepted(&mut self.held(), &id, &tree, &message)
     }
 
     fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
-        self.one_act(&id, |held| self.discarded(held, &id, &tree))
+        self.discarded(&mut self.held(), &id, &tree)
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
