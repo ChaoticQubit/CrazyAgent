@@ -18,7 +18,7 @@ test("33 projects show 32 cards and More reads after the 32nd", async () => {
   const first = (await plugin.render({ page: "projects" })).page;
   assert.equal(first.nodes.filter((node) => node.component.kind === "card").length, 32);
   assert.ok(texts(first).includes("Project 32") && !texts(first).includes("Project 33"));
-  assert.deepEqual(actions(first).slice(0, 3), ["new:open", "existing:open", "go:project:overview:p1"]);
+  assert.deepEqual(actions(first).slice(0, 4), ["new:open", "clone:open", "existing:open", "go:project:overview:p1"]);
   assert.ok(actions(first).includes("more:p32"));
   await plugin.act("more:p32");
   const second = (await plugin.render({ page: "projects" })).page;
@@ -409,4 +409,24 @@ test("Home's cards follow agents, questions and the window's focus, with New pro
   for (const kind of ["projects.ProjectsChanged", "agent_desk.AgentsChanged", "questions.QuestionAsked", "window.Focused"]) assert.ok(shown.kinds.includes(kind), kind);
   const primary = shown.page.nodes.filter((node) => node.component.look === "primary");
   assert.deepEqual(primary.map((node) => node.component.label), ["New project"]);
+});
+
+test("Clone from GitHub loads the list and opens its page in one press", async () => {
+  for (const all of [[], projects(1)]) {
+    const plugin = await loadPlugin("projects-ui", { ...served(all), "github.repos_load": ok(null) });
+    const before = await plugin.render({ page: "projects" });
+    assert.ok(texts(before.page).includes("Clone from GitHub"));
+    assert.equal(before.go, undefined);
+    await plugin.act("clone:open");
+    assert.deepEqual(plugin.calls.at(-1), ["github.repos_load", { page: 1 }]);
+    assert.equal((await plugin.render({ page: "projects" })).go, "go:clone");
+    await plugin.act("retry");
+    assert.equal((await plugin.render({ page: "projects" })).go, undefined);
+  }
+});
+
+test("Clone from GitHub opens its page when nothing could be read, so the page says why", async () => {
+  const plugin = await loadPlugin("projects-ui", { ...served([]), "github.repos_load": refused("github_not_signed_in") });
+  await plugin.act("clone:open");
+  assert.equal((await plugin.render({ page: "projects" })).go, "go:clone");
 });

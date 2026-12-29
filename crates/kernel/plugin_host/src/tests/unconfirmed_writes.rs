@@ -161,7 +161,7 @@ fn a_ui_manifest_gets_the_github_sign_in_and_nothing_else_that_writes() {
 }
 
 #[test]
-fn cloning_has_a_screen_word_of_its_own_that_only_the_github_page_holds() {
+fn cloning_has_a_screen_word_of_its_own_held_by_the_github_page_and_home() {
     let mut cloning: Vec<&str> = PERMISSIONS
         .iter()
         .filter(|row| row.needs == "github.clone")
@@ -186,5 +186,5 @@ fn cloning_has_a_screen_word_of_its_own_that_only_the_github_page_holds() {
         .filter(|grant| grant.permissions.contains(&"github.clone"))
         .map(|grant| grant.plugin)
         .collect();
-    assert_eq!(holders, ["github-ui"]);
+    assert_eq!(holders, ["github-ui", "projects-ui"]);
 }

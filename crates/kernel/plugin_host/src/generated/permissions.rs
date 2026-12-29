@@ -2981,6 +2981,7 @@ pub const BUNDLED_GRANTS: [BundledGrant; 25] = [
             "agent_desk.confirm",
             "agent_desk.events",
             "agent_desk.read",
+            "github.clone",
             "model.read",
             "model.write",
             "projects.events",

@@ -1,5 +1,6 @@
 import type { Host } from "../../../../crates/sdk/ts/src/core.ts";
 import type { RenderInput, RenderReply } from "../../../../crates/sdk/ts/src/ui.ts";
+import { reposLoad } from "../../../../crates/sdk/ts/src/generated/github.ts";
 import { found, home } from "../../../../crates/sdk/ts/src/generated/projects.ts";
 import { actionable, button, clean, el, heading, reply, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
@@ -25,6 +26,7 @@ const FOLDER_PAGES = 8;
 const FOLDERS_LISTED_MAX = 512;
 
 let after: string | null = null;
+let cloning = false;
 
 /** The names of the cards' projects whose folder is not there. Nothing is claimed unless the
  * whole folder list was read from a saved, readable folder with no move left unfinished.
@@ -71,7 +73,10 @@ function failed(): Tree {
 async function grid(host: Host): Promise<Tree> {
   const page = await read(host, after, CARDS_PER_PAGE);
   if (page === null) return failed();
-  const create = row(button("New project", "new:open", [], { look: "primary" }), button("Add an existing folder", "existing:open"));
+  const create = row(
+    button("New project", "new:open", [], { look: "primary" }), button("Clone from GitHub", "clone:open"),
+    button("Add an existing folder", "existing:open"),
+  );
   if (page.cards.length === 0 && after === null) {
     return stack(
       el({ kind: "empty", text: "No projects yet" }),
@@ -101,13 +106,15 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
     return reply(tree, KINDS, go === null ? {} : { go });
   }
   if (adding()) return reply(existingPage(), KINDS);
-  return reply(await grid(host), HOME_KINDS);
+  return reply(await grid(host), HOME_KINDS, cloning ? { go: "go:clone" } : {});
 }
 
-/** Runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
+/** Opens the clone page with its list being read, runs New project and turns the pages of the cards; "retry" changes nothing and the redraw
  * reads again. Inputs: the bound host and the action. Output: none. */
 export async function act(host: Host, action: { readonly id: string; readonly inputs?: Readonly<Record<string, string>> }): Promise<void> {
-  if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
+  cloning = action.id === "clone:open";
+  if (cloning) await reposLoad(host, 1);
+  else if (action.id.startsWith("new:")) await createAct(host, action.id, action.inputs ?? {});
   else if (action.id.startsWith("existing:")) await existingAct(host, action.id);
   else if (action.id.startsWith("run:")) await runAct(host, action.id);
   else if (action.id === "first") after = null;
