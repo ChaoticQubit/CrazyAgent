@@ -3958,7 +3958,7 @@ const NEXT_COMMIT = "It's tried again after the next commit.";
 const LATER = "It's tried again in a while.";
 
 const WHY_NOT                                      = {
-  graph_no_commit: "This project has no commit yet, and the graph is built from committed files.",
+  graph_no_commit: "There is no commit to build it from yet.",
   graph_files_unreadable: `The project's committed files couldn't be read. ${NEXT_COMMIT}`,
   graph_project_too_large: `The project has more files than a graph is built from: over 50,000, or over 512 MB. ${NEXT_COMMIT}`,
   graph_took_too_long: `It took longer than 10 minutes, so it was ended. ${NEXT_COMMIT}`,

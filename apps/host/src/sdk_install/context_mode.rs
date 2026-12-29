@@ -2,7 +2,7 @@
 //! only when the tarball npm fetched and the program inside it are the ones the pin names.
 
 use std::ffi::OsString;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,6 +17,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha512};
 
 use super::Ran;
+use crate::agents::Below;
 use crate::layout::SetupFolders;
 
 #[cfg(test)]
@@ -193,23 +194,26 @@ fn judged(folder: &Path, pin: &NpmPin) -> Result<PathBuf, &'static str> {
 
 /// The bytes of a regular file that is no link and holds at most `most`. Output: them, or none.
 fn whole(path: &Path, most: u64) -> Option<Vec<u8>> {
-    use rustix::fs::{Mode, OFlags};
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = File::from(rustix::fs::open(path, flags, Mode::empty()).ok()?);
-    if !file.metadata().ok()?.is_file() {
+    let folder = Below::open(path.parent()?).ok()?;
+    let mut file = folder.file(path.file_name()?.as_encoded_bytes()).ok()??;
+    let length = file.metadata().ok()?.len();
+    if length > most {
         return None;
     }
-    let mut bytes = Vec::new();
-    file.take(most + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= most).then_some(bytes)
+    let mut bytes = vec![0; usize::try_from(length).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// Removes every folder on the shelf but the one in use; one that stays costs only disk.
 fn keep_only(shelf: &Path, home: &Path) {
-    for entry in fs::read_dir(shelf).into_iter().flatten().flatten() {
-        let stale = entry.path();
-        if stale != home && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            let _ = fs::remove_dir_all(stale);
+    let Ok(versions) = fs::read_dir(shelf) else {
+        return;
+    };
+    for version in versions.filter_map(Result::ok) {
+        let real = version.file_type().is_ok_and(|kind| kind.is_dir());
+        if real && version.path() != home {
+            let _ = fs::remove_dir_all(version.path());
         }
     }
 }

@@ -51,6 +51,9 @@ const EVERY: Duration = Duration::from_secs(10);
 /// How long a project waits after a build that could not even start.
 const RETRY_AFTER: Duration = Duration::from_secs(15 * 60);
 
+/// How long a project without a commit is left alone.
+const NO_COMMIT_REST: Duration = Duration::from_secs(60);
+
 /// How many times as long as its last build a project rests before the next one, so a project
 /// that changes all the time does not keep the computer busy.
 const REST: u32 = 4;
@@ -222,6 +225,8 @@ impl AgentCaps {
             return;
         };
         let Some(tip) = self.graph_tip(project, &root) else {
+            let again = Instant::now() + NO_COMMIT_REST;
+            self.graphs.known().rests.insert(project.to_owned(), again);
             return self.graphs.keep_from(project, Some(NO_COMMIT));
         };
         let basis = Basis {

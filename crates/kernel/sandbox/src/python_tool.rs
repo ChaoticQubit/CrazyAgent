@@ -83,18 +83,18 @@ impl PythonTool {
 /// The folder an environment's settings name its Python in. Input: the file. Output: the
 /// folder as written, or none for a file that is a link, too long or names no clean path.
 fn python_folder(settings: &Path) -> Option<PathBuf> {
-    if !fs::symlink_metadata(settings).is_ok_and(|found| found.is_file()) {
+    let about = fs::symlink_metadata(settings).ok()?;
+    if !about.is_file() || about.len() > SETTINGS_BYTES_MAX {
         return None;
     }
-    let mut text = String::new();
-    let read = fs::File::open(settings)
-        .and_then(|file| file.take(SETTINGS_BYTES_MAX + 1).read_to_string(&mut text));
-    if read.is_err() || text.len() as u64 > SETTINGS_BYTES_MAX {
-        return None;
+    let mut held = Vec::new();
+    let mut opened = fs::File::open(settings).ok()?.take(SETTINGS_BYTES_MAX);
+    opened.read_to_end(&mut held).ok()?;
+    for line in std::str::from_utf8(&held).ok()?.lines() {
+        if let Some(("home", folder)) = line.split_once('=').map(|(key, at)| (key.trim(), at)) {
+            let folder = PathBuf::from(folder.trim());
+            return clean_absolute(&folder).then_some(folder);
+        }
     }
-    let named = text.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == "home").then(|| PathBuf::from(value.trim()))
-    })?;
-    clean_absolute(&named).then_some(named)
+    None
 }
