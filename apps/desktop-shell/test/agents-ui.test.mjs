@@ -27,7 +27,7 @@ const fixtures = (over = {}) => ({
   "agent_desk.list": ok({ items: [agent("ag-1", "running"), agent("ag-2", "stopped"), agent("ag-3", "accepted")], more: false }),
   "agent_desk.finished": ok({ items: [agent("ag-3", "accepted")], more: false }),
   "agent_desk.leftovers": ok({ items: ["ag-9"], more: false }),
-  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }], more: false }),
+  "agent_desk.counts": ok({ items: [{ project: "p1", running: 1 }], places: [{ project: "p1", running: 1 }], more: false }),
   "agent_desk.given": ok({ chunks: [], more: false, unsent: false }),
   "model.project_usage": ok({ rows: [], more: false }),
   "agent_desk.output": ({ from }) => ok(from === "0"

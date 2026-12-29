@@ -73,6 +73,7 @@ interface agent-desk-types {
 
   record agent-counts {
     items: list<agent-count>,
+    places: list<agent-count>,
     more: bool,
   }
 
@@ -308,6 +309,7 @@ interface agents-types {
 
   record agent-counts {
     items: list<agent-count>,
+    places: list<agent-count>,
     more: bool,
   }
 

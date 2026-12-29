@@ -390,6 +390,25 @@ mod tests {
     }
 
     #[test]
+    fn a_session_typed_in_is_counted_in_the_places_and_not_as_an_agent() {
+        let case = case();
+        let id = id_of(open(&case.caps, None));
+        let held = |case: &Case| {
+            let counts = case.caps.counts(PLUGIN).expect("counts");
+            let places = counts.places.iter().map(|each| each.running).sum::<u32>();
+            (counts.items.len(), places as usize)
+        };
+        assert_eq!(held(&case), (0, 0), "an untouched one gives its place up");
+        typed(&case, &id);
+        assert_eq!(held(&case), (0, 1));
+        let started = full_of_real_agents(&case, RUNNING_MAX - 1);
+        assert!(started.iter().all(Result::is_ok), "{started:?}");
+        assert_eq!(held(&case).1, RUNNING_MAX);
+        assert!(case.start().is_err(), "the limit counts the same places");
+        case.caps.close(true).expect("closed");
+    }
+
+    #[test]
     fn a_session_is_no_agent_and_is_running_work_once_typed_in() {
         let case = case();
         let id = id_of(open(&case.caps, None));

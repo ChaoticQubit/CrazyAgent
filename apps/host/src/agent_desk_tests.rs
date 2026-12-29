@@ -77,6 +77,7 @@ impl agents::Provide for Seen {
         self.note("counts".to_owned());
         Ok(AgentCounts {
             items: Vec::new(),
+            places: Vec::new(),
             more: false,
         })
     }
