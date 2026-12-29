@@ -45,6 +45,8 @@ pub mod model_rows;
 /// The owner capability files the host keeps for its owner clients, and the check that
 /// admits an owner client by them.
 pub mod owner_auth;
+#[cfg(unix)]
+mod plain_file;
 #[cfg(test)]
 #[path = "../../../crates/test_support/poll_support/mod.rs"]
 mod poll_support;

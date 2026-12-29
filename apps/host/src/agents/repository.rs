@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use landing::{Lease, Verb};
@@ -108,11 +109,9 @@ fn looks_secret(root: &Path, path: &str) -> bool {
         return true;
     }
     let file = root.join(path);
-    if !fs::symlink_metadata(&file).is_ok_and(|found| found.is_file()) {
-        return false;
-    }
     let mut head = Vec::new();
-    let read = fs::File::open(file).and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
+    let read = crate::plain_file::opened(&file)
+        .and_then(|open| open.take(HEAD_BYTES).read_to_end(&mut head));
     read.is_ok() && String::from_utf8_lossy(&head).contains("PRIVATE KEY-----")
 }
 
@@ -226,6 +225,7 @@ fn exclude(root: &Path, paths: &[String]) -> Result<(), &'static str> {
     fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .custom_flags(crate::plain_file::unfollowed())
         .open(file)
         .and_then(|mut open| open.write_all(text.as_bytes()))
         .map_err(|_| FAILED)

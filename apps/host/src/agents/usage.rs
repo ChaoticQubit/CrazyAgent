@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -181,7 +180,7 @@ impl Tail {
                 continue;
             };
             let name: String = name.chars().take(RUN_NAME_BYTES_MAX).collect();
-            let Some(bytes) = rollout(&path) else {
+            let Some(bytes) = rollout(home, &path) else {
                 continue;
             };
             let kept = bytes
@@ -216,15 +215,10 @@ fn rollouts(folder: &Path, depth: usize, found: &mut Vec<(PathBuf, u64)>) {
     }
 }
 
-fn rollout(path: &Path) -> Option<Vec<u8>> {
-    let mut unfollowed = OpenOptions::new();
-    unfollowed
-        .custom_flags(super::account_home::no_follow())
-        .read(true);
-    let file = unfollowed
-        .open(path)
-        .ok()
-        .filter(|file| file.metadata().is_ok_and(|held| held.is_file()))?;
+/// The start of one listed rollout file. Inputs: the agent's home and the file. Output: its
+/// bytes, or none once it is anything but a plain file reached through no link.
+fn rollout(home: &Path, path: &Path) -> Option<Vec<u8>> {
+    let file = crate::plain_file::below(home, path.strip_prefix(home).ok()?).ok()?;
     let mut text = Vec::new();
     let read = file.take(ROLLOUT_BYTES_MAX).read_to_end(&mut text);
     read.ok().map(|_| text)

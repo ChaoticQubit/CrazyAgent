@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::Ordering;
@@ -15,6 +16,7 @@ use super::land::list::{Noted, Same};
 use super::land::steps::at;
 use super::land::swap::lease_name;
 use crate::layout::{HostLayout, repo_sandbox};
+use crate::plain_file;
 use crate::sdk_exec::{ExecCaps, Leaves, run_key, torn_down};
 
 /// The failure of a git run that could not start in its sandbox.
@@ -103,7 +105,7 @@ impl Git<'_> {
                     return Err(FAILED);
                 }
                 let mut out = Vec::new();
-                fs::File::open(&file)
+                plain_file::opened(&file)
                     .and_then(|file| file.take(most as u64 + 1).read_to_end(&mut out))
                     .map_err(|_| FAILED)?;
                 Ok(out)
@@ -191,8 +193,10 @@ impl Git<'_> {
                 fs::create_dir_all(gitdir.join(folder)).map_err(|_| FAILED)?;
             }
             fs::write(gitdir.join("HEAD"), "ref: refs/heads/main\n").map_err(|_| FAILED)?;
-            if fs::symlink_metadata(&exclude).is_ok_and(|found| found.is_file()) {
-                fs::copy(&exclude, gitdir.join("info/exclude")).map_err(|_| FAILED)?;
+            if let Ok(mut kept) = plain_file::opened(&exclude) {
+                fs::File::create(gitdir.join("info/exclude"))
+                    .and_then(|mut copy| std::io::copy(&mut kept, &mut copy))
+                    .map_err(|_| FAILED)?;
             }
             Ok(Verb::Untracked {
                 lease: Lease {
@@ -381,15 +385,14 @@ impl Git<'_> {
         let info = git.join("info");
         real(&info)?;
         let exclude = info.join("exclude");
-        let found = fs::symlink_metadata(&exclude);
-        if found.as_ref().is_ok_and(|found| !found.is_file()) {
-            return Err(UNSAFE);
+        let mut text = Vec::new();
+        match plain_file::opened(&exclude) {
+            Ok(mut kept) => {
+                kept.read_to_end(&mut text).map_err(|_| UNSAFE)?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err(UNSAFE),
         }
-        let mut text = if found.is_ok() {
-            fs::read(&exclude).map_err(|_| UNSAFE)?
-        } else {
-            Vec::new()
-        };
         let line = format!("/{}/", kernel_common::names::CRAZYAGENT_DIRECTORY);
         if !text
             .split(|byte| *byte == b'\n')
@@ -400,7 +403,13 @@ impl Git<'_> {
             }
             text.extend_from_slice(line.as_bytes());
             text.push(b'\n');
-            fs::write(&exclude, text).map_err(|_| UNSAFE)?;
+            let mut options = fs::File::options();
+            options.write(true).create(true).truncate(true);
+            options
+                .custom_flags(plain_file::unfollowed())
+                .open(&exclude)
+                .and_then(|mut file| file.write_all(&text))
+                .map_err(|_| UNSAFE)?;
         }
         Ok(worktrees)
     }

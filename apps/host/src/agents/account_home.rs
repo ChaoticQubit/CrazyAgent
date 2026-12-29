@@ -266,7 +266,7 @@ fn source_record(source: &Path, codex: bool) -> Result<Zeroizing<Vec<u8>>, &'sta
 fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(no_follow())
+        .custom_flags(crate::plain_file::unfollowed())
         .open(path)
         .map_err(|_| MISSING)?;
     let stat = file.metadata().map_err(|_| UNREADABLE)?;
@@ -281,11 +281,6 @@ fn read_record(path: &Path) -> Result<Zeroizing<Vec<u8>>, &'static str> {
         return Err(UNREADABLE);
     }
     Ok(bytes)
-}
-
-/// The open flag that refuses a link as the last part of a path.
-pub(super) fn no_follow() -> i32 {
-    i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).expect("a flag fits an int")
 }
 
 /// Writes the copy as a new file only its owner reads, taking the place of any entry of

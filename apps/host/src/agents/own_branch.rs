@@ -1,5 +1,8 @@
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+
+use crate::plain_file;
 
 /// The failure for an agent whose own git folder could not be made.
 const FAILED: &str = "agents_own_branch_failed";
@@ -50,9 +53,11 @@ pub(super) fn give(
     fs::write(git.join("config"), config).map_err(failed)?;
     fs::copy(admin.join("index"), git.join("index")).map_err(failed)?;
     let exclude = project.join("info/exclude");
-    if fs::symlink_metadata(&exclude).is_ok_and(|found| found.is_file()) {
+    if let Ok(mut kept) = plain_file::opened(&exclude) {
         fs::create_dir_all(git.join("info")).map_err(failed)?;
-        fs::copy(exclude, git.join("info/exclude")).map_err(failed)?;
+        fs::File::create(git.join("info/exclude"))
+            .and_then(|mut copy| std::io::copy(&mut kept, &mut copy))
+            .map_err(failed)?;
     }
     Ok(())
 }
@@ -65,9 +70,12 @@ const REFS_BYTES_MAX: u64 = 1024 * 1024;
 fn inside(git: &Path, name: &str) -> Option<String> {
     let folder = fs::canonicalize(git).ok()?;
     let file = fs::canonicalize(folder.join(name)).ok()?;
-    let found = fs::metadata(&file).ok()?;
-    let plain = file.starts_with(&folder) && found.is_file() && found.len() <= REFS_BYTES_MAX;
-    plain.then(|| fs::read_to_string(&file).ok()).flatten()
+    let file = plain_file::below(&folder, file.strip_prefix(&folder).ok()?).ok()?;
+    let mut text = String::new();
+    file.take(REFS_BYTES_MAX + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= REFS_BYTES_MAX).then_some(text)
 }
 
 fn is_commit(text: &str) -> bool {
