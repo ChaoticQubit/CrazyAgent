@@ -436,3 +436,29 @@ fn nothing_is_sent_once_the_port_is_no_longer_the_servers() {
         assert!(stand.seen().is_empty());
     });
 }
+
+#[test]
+fn no_reply_that_carries_the_token_may_be_kept() {
+    run(async {
+        let (stand, _tasks) = stand_in().await;
+        let kept = |reply: &str| -> Vec<String> {
+            let head = reply.split_once("\r\n\r\n").unwrap().0.to_ascii_lowercase();
+            head.lines()
+                .filter(|line| line.starts_with("cache-control:"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let ask = format!("GET /?{OPENED}");
+        let once = ["cache-control: no-store"];
+        *stand.answer.lock().unwrap() = html("Cache-Control: max-age=60\r\n", PAGE);
+        assert_eq!(kept(&stand.page(&ask, "\r\n").await), once);
+        let moved = format!(
+            "HTTP/1.1 302 Found\r\nSet-Cookie: vscode-tkn={TOKEN}\r\nCache-Control: max-age=60\r\nContent-Length: 0\r\n\r\n"
+        );
+        *stand.answer.lock().unwrap() = moved;
+        let reply = stand.page(&ask, "\r\n").await;
+        assert_eq!(status(&reply), "302");
+        assert!(reply.contains(TOKEN), "{reply}");
+        assert_eq!(kept(&reply), once);
+    });
+}

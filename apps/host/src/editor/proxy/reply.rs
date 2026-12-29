@@ -55,6 +55,15 @@ impl Reply {
     }
 }
 
+/// A server's reply that nothing may keep, its body as it came. Inputs: its status line, its
+/// fields and its body.
+fn unkept(start: &str, mut fields: Vec<Field>, body: &[u8]) -> Vec<u8> {
+    fields.retain(|field| field.name != "cache-control");
+    fields.push(Field::new("cache-control", "no-store"));
+    let head = format!("{start}\r\n{}\r\n", lines(&fields));
+    [head.as_bytes(), body].concat()
+}
+
 /// What the workbench page gets on its way to the browser.
 pub struct Dress<'a> {
     /// The proxy's port, where the webview hosts are.
@@ -69,7 +78,8 @@ pub struct Dress<'a> {
 
 impl Dress<'_> {
     /// Dresses the server's whole reply: an HTML page gets its settings, a tighter policy and
-    /// its new length, and any other reply passes as it came. Input: the reply's bytes.
+    /// its new length, and any other reply passes as it came. One that holds the token or
+    /// sets a cookie says that nothing may keep it. Input: the reply's bytes.
     ///
     /// # Errors
     ///
@@ -85,7 +95,13 @@ impl Dress<'_> {
         });
         let (_, status) = start.split_once(' ').ok_or(Malformed)?;
         if !page || !status.starts_with("200") {
-            return Ok(raw);
+            let token = self.token.as_bytes();
+            let carries = fields.iter().any(|field| field.name == "set-cookie")
+                || raw.windows(token.len()).any(|span| span == token);
+            return Ok(match carries {
+                true => unkept(start, fields, &raw[end + super::BLANK_LINE.len()..]),
+                false => raw,
+            });
         }
         let encoded = ["transfer-encoding", "content-encoding"];
         if fields
@@ -100,13 +116,16 @@ impl Dress<'_> {
         let mut policy = String::new();
         for field in fields {
             match field.name.as_str() {
-                "content-length" | "connection" | "keep-alive" => {}
+                "content-length" | "connection" | "keep-alive" | "cache-control" => {}
                 "content-security-policy" => policy = policy + &field.value + ";",
                 _ => reply.fields.push(field),
             }
         }
         let policy = self.tightened(&policy);
-        Ok(reply.with("content-security-policy", policy).wire(false))
+        Ok(reply
+            .with("content-security-policy", policy)
+            .with("cache-control", "no-store")
+            .wire(false))
     }
 
     /// The page with the webview address, the token and the starting settings among its
