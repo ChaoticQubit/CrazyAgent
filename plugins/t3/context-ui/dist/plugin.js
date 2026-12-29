@@ -665,7 +665,7 @@ async function editor(host      , project               , extra                 
     tree.push(el(
       { kind: "dialog", title: held.preview.title, close: "cancel" },
       text(held.preview.about, "muted"),
-      ...read(held.preview.text),
+      ...(held.preview.formatted ? [el({ kind: "markdown", text: shown(held.preview.text) })] : read(held.preview.text)),
       row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),
     ));
   }
@@ -717,6 +717,7 @@ async function edit(host      , id        , inputs                              
         about: "It replaces the editor's text; nothing is saved until you click Save.",
         text: found.value.join(""),
         append: false,
+        formatted: true,
       }, "");
     }
   } else if (id === "use" && held.preview !== null) take(inputs, held.preview);
