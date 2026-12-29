@@ -254,6 +254,7 @@ export const CAPABILITIES: readonly Capability[] = [
   mcp.APPROVE,
   mcp.SAVE_SECRET,
   mcp.FORGET_SECRET,
+  mcp.CHECK,
   message_rows.SEND,
   message_rows.REPLY,
   message_rows.WITHDRAW,

@@ -1014,6 +1014,9 @@ pub trait Host {
         name: alloc::string::String,
     ) -> Result<(), Refusal>;
 
+    /// Calls mcp.check (mcp.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_check(&self, id: alloc::string::String) -> Result<(), Refusal>;
+
     /// Calls message_rows.send (message_rows.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn message_rows_send(
         &self,

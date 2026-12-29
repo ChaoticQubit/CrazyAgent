@@ -1310,6 +1310,17 @@ impl mcp::Serve for Unserved {
             code: "capability_unserved".into(),
         })
     }
+
+    fn check(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _id: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
 }
 
 impl model::Serve for Unserved {
@@ -6103,6 +6114,25 @@ impl sdk::Host for Bound<'_, '_> {
                     .forget_secret(&host, self.caller.plugin(), id, name)
             },
             mcp::check_forget_secret_output,
+        )
+    }
+
+    /// Calls mcp.check (mcp.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn mcp_check(&self, id: alloc::string::String) -> Result<(), Refusal> {
+        self.caller.serve(
+            &mcp::CHECK,
+            id,
+            |id| mcp::check_check_input(id),
+            |provider, id| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served.mcp.check(&host, self.caller.plugin(), id)
+            },
+            mcp::check_check_output,
         )
     }
 

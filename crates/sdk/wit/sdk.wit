@@ -1485,6 +1485,12 @@ interface mcp-types {
     saved: bool,
   }
 
+  record server-check {
+    running: bool,
+    problem: option<string>,
+    tools: list<string>,
+  }
+
   record server {
     id: string,
     project: option<string>,
@@ -1495,6 +1501,7 @@ interface mcp-types {
     on-here: bool,
     state: server-state,
     version: u64,
+    check: option<server-check>,
   }
 
   record mcp-changed {
@@ -1528,6 +1535,8 @@ interface mcp {
   save-secret: func(id: string, name: string, reaches: string) -> result<_, refusal>;
 
   forget-secret: func(id: string, name: string) -> result<_, refusal>;
+
+  check: func(id: string) -> result<_, refusal>;
 }
 
 interface message-rows-types {

@@ -2,7 +2,8 @@ events "Follow your MCP servers"
 enum ServerState { needs_approval, approved }
 type Draft { runs: option<list<text>>, url: option<text>, keys: list<text> }
 type ServerKey { name: text, saved: bool }
-type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, keys: list<ServerKey>, on: bool, on_here: bool, state: ServerState, version: u64 }
+type ServerCheck { running: bool, problem: option<text>, tools: list<text> }
+type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, keys: list<ServerKey>, on: bool, on_here: bool, state: ServerState, version: u64, check: option<ServerCheck> }
 capability mcp.servers(project: option<text>) -> list<Server>
   tier: t2
   needs: mcp.read
@@ -50,4 +51,10 @@ capability mcp.forget_secret(id: text, name: text) -> unit
   needs: mcp.write
   access: write
   words: "Delete a key kept for an MCP server"
+  emits: McpChanged { changed: bool }
+capability mcp.check(id: text) -> unit
+  tier: t2
+  needs: mcp.write
+  access: write
+  words: "Start an approved MCP server once and list its tools"
   emits: McpChanged { changed: bool }

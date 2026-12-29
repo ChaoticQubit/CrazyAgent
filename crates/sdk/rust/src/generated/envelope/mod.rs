@@ -1146,6 +1146,10 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(mcp::ForgetSecretOutput::from),
             )
         }
+        "mcp.check" => {
+            let (p0,) = crate::wire::call_input::<mcp::CheckInput>(input)?.into_parts();
+            crate::wire::call_output(host.mcp_check(p0).map(mcp::CheckOutput::from))
+        }
         "message_rows.send" => {
             let (p0, p1) = crate::wire::call_input::<message_rows::SendInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -2235,6 +2239,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "mcp.approve" => Some(&super::mcp::APPROVE),
         "mcp.save_secret" => Some(&super::mcp::SAVE_SECRET),
         "mcp.forget_secret" => Some(&super::mcp::FORGET_SECRET),
+        "mcp.check" => Some(&super::mcp::CHECK),
         "message_rows.send" => Some(&super::message_rows::SEND),
         "message_rows.reply" => Some(&super::message_rows::REPLY),
         "message_rows.withdraw" => Some(&super::message_rows::WITHDRAW),

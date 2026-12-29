@@ -4,6 +4,7 @@
 
 extern crate alloc;
 
+mod checks;
 mod launch;
 mod rules;
 mod secrets;
@@ -45,6 +46,38 @@ pub fn key_stored(host: &dyn sdk::Host, id: &str, kept: &str) -> Result<(), Refu
 /// Every name a server's values may be stored under, each with whether it is saved.
 pub fn kept(host: &dyn sdk::Host, id: &str) -> Vec<(String, bool)> {
     secrets::kept(&Live(host), id)
+}
+
+/// A server waiting to be started once, as the owner approved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    pub runs: Vec<String>,
+    /// Each key's name and the name its value is stored under, none when not saved.
+    pub keys: Vec<(String, Option<String>)>,
+    pub version: u64,
+}
+
+/// The command server waiting to be started for its check. Inputs: the host bound to this
+/// plugin and the server. Output: it, or none when no check of it is waiting.
+pub fn taken(host: &dyn sdk::Host, id: &str) -> Option<Taken> {
+    checks::taken(&Live(host), id)
+}
+
+/// Records what a check found. Inputs: the host bound to this plugin, the server, the version
+/// that was started and the tools or the reason it could not start. The caller tells the
+/// screens.
+pub fn checked(
+    host: &dyn sdk::Host,
+    id: &str,
+    version: u64,
+    found: Result<Vec<String>, String>,
+) -> Result<(), Refusal> {
+    checks::finish(&mut Live(host), id, version, found)
+}
+
+/// Ends every check a stopped host left running. Input: the host bound to this plugin.
+pub fn abandon_checks(host: &dyn sdk::Host) -> Result<(), Refusal> {
+    checks::abandon(&mut Live(host))
 }
 
 struct Live<'a>(&'a dyn sdk::Host);
@@ -156,6 +189,10 @@ impl Serve for Mcp {
         )
     }
 
+    /// Serves mcp.check. The host starts the server once the mark is stored.
+    fn check(&self, host: &dyn sdk::Host, _: &'static str, id: String) -> Result<(), Refusal> {
+        told(host, checks::begin(&mut Live(host), &id))
+    }
     /// Serves mcp.save_secret. The value is the owner's paste, which the plugin never reads.
     fn save_secret(
         &self,

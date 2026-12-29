@@ -50,6 +50,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 7] = [
         &[
             "mcp.add",
             "mcp.change",
+            "mcp.check",
             "mcp.forget_secret",
             "mcp.remove",
             "mcp.save_secret",

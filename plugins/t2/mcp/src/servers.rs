@@ -3,7 +3,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sdk::Refusal;
-use sdk::generated::mcp::{Draft, Server, ServerKey, ServerState};
+use sdk::generated::mcp::{Draft, Server, ServerCheck, ServerKey, ServerState};
 use sdk::json::{self, Json};
 
 use crate::rules::{self, refused};
@@ -53,6 +53,14 @@ impl Held {
     }
 }
 
+/// What the last check of a server found, or that one is running.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Checked {
+    pub(crate) running: bool,
+    pub(crate) problem: Option<String>,
+    pub(crate) tools: Vec<String>,
+}
+
 /// One server as stored.
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
@@ -65,6 +73,8 @@ pub(crate) struct Record {
     approved: Option<Form>,
     pub(crate) version: u64,
     pub(crate) held: Vec<Held>,
+    /// The last check of the server as it is now.
+    pub(crate) check: Option<Checked>,
 }
 
 impl Record {
@@ -110,6 +120,17 @@ fn form_json(form: &Form) -> Json {
     ])
 }
 
+fn check_json(check: &Checked) -> Json {
+    Json::object([
+        ("running", Json::bool(check.running)),
+        ("problem", optional(check.problem.as_deref())),
+        (
+            "tools",
+            Json::list(check.tools.iter().map(|tool| Json::text(tool))),
+        ),
+    ])
+}
+
 fn written(record: &Record) -> Vec<u8> {
     Json::object([
         ("project", optional(record.project.as_deref())),
@@ -124,6 +145,10 @@ fn written(record: &Record) -> Vec<u8> {
             record.approved.as_ref().map_or_else(Json::null, form_json),
         ),
         ("version", number(record.version)),
+        (
+            "check",
+            record.check.as_ref().map_or_else(Json::null, check_json),
+        ),
         (
             "held",
             Json::list(record.held.iter().map(|held| {
@@ -172,6 +197,14 @@ fn held_of(value: &Json) -> Option<Held> {
     })
 }
 
+fn check_of(value: &Json) -> Option<Checked> {
+    Some(Checked {
+        running: value.field("running")?.as_bool()?,
+        problem: text_or_none(value.field("problem")?)?,
+        tools: texts(value.field("tools")?)?,
+    })
+}
+
 fn read(bytes: &[u8]) -> Option<Record> {
     let value = json::read(bytes).ok()?;
     let approved = value.field("approved")?;
@@ -188,6 +221,7 @@ fn read(bytes: &[u8]) -> Option<Record> {
         held: value.field("held").map_or(Some(Vec::new()), |held| {
             held.items()?.map(held_of).collect()
         })?,
+        check: value.field("check").and_then(check_of),
     })
 }
 
@@ -248,6 +282,11 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
             runs: record.form.runs,
             url: record.form.url,
             version: record.version,
+            check: record.check.map(|check| ServerCheck {
+                running: check.running,
+                problem: check.problem,
+                tools: check.tools,
+            }),
             keys: record
                 .form
                 .keys
@@ -292,6 +331,7 @@ pub(crate) fn add(
             keys: draft.keys,
         },
         held: Vec::new(),
+        check: None,
         on: true,
         off_in: Vec::new(),
         approved: None,
@@ -324,6 +364,7 @@ pub(crate) fn change(
     record.held.retain(|held| form.keys.contains(&held.name));
     record.form = form;
     record.approved = None;
+    record.check = None;
     record.version = record.version.saturating_add(1);
     save(store, id, &record)
 }
