@@ -381,7 +381,7 @@ fn checked_hidden(texts: &[String], project: &Path) -> Result<Vec<String>, Refus
 }
 
 /// What the owner reads in the confirmation before a project's agents get Full access.
-const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+const FULL_ACCESS_WARNING: &str = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 /// Whether a policy's JSON asks for Full access. Input: the JSON, none when nothing is
 /// saved. Output: false for a text that does not read.

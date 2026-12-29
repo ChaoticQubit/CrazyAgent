@@ -966,7 +966,7 @@ const __m7 = (() => {
 const { choices, save, saveFullAccess } = __m6;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
-const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 const LEVELS                   = [
   { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
