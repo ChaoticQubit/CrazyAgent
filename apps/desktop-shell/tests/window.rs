@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-const PERMISSIONS_ALLOWED: [&str; 12] = [
+const PERMISSIONS_ALLOWED: [&str; 13] = [
     "allow-shell-status",
     "allow-host-call",
     "allow-session-close",
@@ -11,6 +11,7 @@ const PERMISSIONS_ALLOWED: [&str; 12] = [
     "allow-owner-answer",
     "allow-owner-choose",
     "allow-terminal-open",
+    "allow-terminal-plan",
     "allow-terminal-place",
     "allow-terminal-ask",
     "allow-terminal-close",
@@ -726,6 +727,7 @@ fn only_the_terminal_script_calls_a_terminal_command() {
     for (name, text) in frontend_scripts() {
         for command in [
             "terminal_open",
+            "terminal_plan",
             "terminal_place",
             "terminal_ask",
             "terminal_close",
