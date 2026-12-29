@@ -60,8 +60,13 @@ pub(crate) enum Action {
         rows: u16,
         cols: u16,
     },
-    /// Shows the terminal of an agent that already runs on one.
-    Attach { id: String, rows: u16, cols: u16 },
+    /// Shows the terminal of an agent of the named project that already runs on one.
+    Attach {
+        id: String,
+        project: String,
+        rows: u16,
+        cols: u16,
+    },
     /// Starts a new agent of a harness in a project as an interactive session.
     Session {
         project: String,
@@ -325,7 +330,12 @@ impl AgentCaps {
             } => self
                 .project_session(project, harness, size(rows, cols))
                 .inspect_err(|refusal| start_refused("project_session", refusal)),
-            Action::Attach { id, rows, cols } => self.attach(id, size(rows, cols)),
+            Action::Attach {
+                id,
+                project,
+                rows,
+                cols,
+            } => self.attach(id, &project, size(rows, cols)),
             Action::Session {
                 project,
                 harness,
@@ -423,6 +433,9 @@ impl AgentCaps {
         }
         if record.state == State::Running {
             return Err(rejected("agents_already_running"));
+        }
+        if !super::session::has_folder(&record) {
+            return Err(rejected("agents_copy_missing"));
         }
         self.reopen(&mut held, &id, size)?;
         Ok(Answer::Opened(id))

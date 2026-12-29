@@ -313,7 +313,10 @@ fn an_opening_answers_its_id_or_the_hosts_code_and_is_sent_once() {
         let opening = open_host(&session, &action).await.unwrap();
         assert_eq!(opening.terminal, "shell-1");
         assert!(!opening.running);
-        let agent = Target::Agent { id: "a".to_owned() };
+        let agent = Target::Agent {
+            id: "a".to_owned(),
+            project: Some("p".to_owned()),
+        };
         let action = agent.action(24, 80).unwrap().unwrap();
         assert_eq!(
             open_host(&session, &action).await.unwrap_err(),
@@ -345,10 +348,11 @@ fn a_session_and_an_attach_name_no_more_than_a_project_a_harness_or_an_agent() {
         assert_eq!(named.action(1, 2).unwrap().unwrap()["harness"], "codex");
         let attach = Target::Attach {
             id: "ag-1".to_owned(),
+            project: "p1".to_owned(),
         };
         assert_eq!(
             attach.action(3, 4).unwrap().unwrap(),
-            json!({ "do": "attach", "id": "ag-1", "rows": 3, "cols": 4 })
+            json!({ "do": "attach", "id": "ag-1", "project": "p1", "rows": 3, "cols": 4 })
         );
         for more in ["folder", "command", "args"] {
             let target = json!({ "kind": "project", "project": "p", more: "/bin/sh" });
@@ -391,6 +395,7 @@ fn a_page_name_that_is_not_plain_opens_nothing() {
         },
         Target::Agent {
             id: "a\n".to_owned(),
+            project: None,
         },
         Target::Session {
             project: "p".to_owned(),
@@ -405,6 +410,11 @@ fn a_page_name_that_is_not_plain_opens_nothing() {
         },
         Target::Attach {
             id: "a\n".to_owned(),
+            project: "p".to_owned(),
+        },
+        Target::Attach {
+            id: "a".to_owned(),
+            project: "p\n".to_owned(),
         },
     ] {
         assert_eq!(
@@ -421,10 +431,15 @@ fn a_page_name_that_is_not_plain_opens_nothing() {
 #[test]
 fn the_shell_lists_what_it_opened_and_which_view_shows_it() {
     let terminals = Terminals::default();
-    terminals.keep("t", "Shell".to_owned());
+    let shell = Target::Shell {
+        project: "p1".to_owned(),
+    };
+    terminals.keep("t", "Shell".to_owned(), &shell);
+    assert_eq!(terminals.list()[0].project.as_deref(), Some("p1"));
+    assert!(terminals.list()[0].shell);
     assert_eq!(terminals.shown("t", 1), Ok(None));
     assert_eq!(terminals.shown("t", 2), Ok(Some(1)));
-    terminals.keep("t", "Shell".to_owned());
+    terminals.keep("t", "Shell".to_owned(), &shell);
     assert_eq!(terminals.list()[0].view, Some(2), "kept again, still shown");
     assert_eq!(terminals.shown("u", 3), Err("terminal_unknown"));
     terminals.view_gone(2);
@@ -467,4 +482,23 @@ fn a_lost_read_is_asked_again_and_the_view_stays() {
         assert!(matches!(run.next().await, Fed::Output { .. }));
         run.finish().await;
     });
+}
+
+/// A view that was left drops its wire, which ends the pump: the one thing that reads.
+#[tokio::test]
+async fn a_view_that_was_left_reads_no_more() {
+    let (read, mut reads) = mpsc::unbounded_channel();
+    let stub = Stub::start(move |request| {
+        let _ = read.send(());
+        let from = request["action"]["from"].as_u64().unwrap_or(0);
+        Reply::Text(output("", from, false, "null"))
+    })
+    .await;
+    let run = Run::start(&stub, true);
+    for _ in 0..3 {
+        tokio::time::timeout(Duration::from_secs(5), reads.recv())
+            .await
+            .expect("the view reads");
+    }
+    run.finish().await;
 }
