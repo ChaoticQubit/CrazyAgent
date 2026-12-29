@@ -2709,7 +2709,7 @@ const UNNAMED = "Without a goal";
 const ICONS                                      = {
   started: "zap", resumed: "refresh-cw", finished: "circle-check", failed: "circle-x", stopped: "circle-stop",
   accepted: "check", undone: "refresh-cw", discarded: "x", restored: "inbox",
-  research_started: "search", research_saved: "file-text", research_failed: "circle-x",
+  run_started: "search", run_saved: "file-text", run_failed: "circle-x",
 };
 
 let project                = null;

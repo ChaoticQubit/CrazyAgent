@@ -3,9 +3,9 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bus_gateway::Switches;
 use crazyagent_plugin_workflow::{
@@ -15,8 +15,9 @@ use rusqlite::Connection;
 use sdk::Refusal;
 use sdk::generated::agents::{self, AgentOutput};
 use sdk::generated::projects;
-use sdk::generated::workflow::{self, Outcome};
+use sdk::generated::workflow::{self, BlockDone, Outcome};
 
+use crate::agents::activity::{self, RunStage};
 use crate::serving::Serving;
 use crate::store;
 use crate::switches::HostSwitches;
@@ -57,6 +58,9 @@ const BEFORE_OVERVIEW: [&str; 2] = ["research", OVERVIEW];
 
 /// The most reads of one agent's output in one pass.
 const READS_MAX: usize = 32;
+
+/// The refusal for a run that ended and is gone.
+const RUN_UNKNOWN: &str = "workflow_run_unknown";
 
 /// What the runner needs of the agents provider.
 pub(crate) trait Agents: Send + Sync {
@@ -152,6 +156,7 @@ pub(crate) fn spawn(
 pub(crate) struct Runner {
     agents: Arc<dyn Agents>,
     bindings: Bindings,
+    state_root: PathBuf,
     readings: HashMap<Key, Reading>,
 }
 
@@ -165,6 +170,7 @@ impl Runner {
         Ok(Self {
             agents,
             bindings: Bindings::open(&state_root.join(BINDINGS_FOLDER))?,
+            state_root: state_root.to_path_buf(),
             readings: HashMap::new(),
         })
     }
@@ -246,7 +252,7 @@ impl Runner {
             return Ok(());
         }
         match store.write(&workflow::RESUME, |host| serve::status(host, binding.run)) {
-            Err(Refusal::Rejected { code }) if code == "workflow_run_unknown" => {}
+            Err(Refusal::Rejected { code }) if code == RUN_UNKNOWN => {}
             other => return other.map(drop),
         }
         store.projects(&projects::OVERVIEW_SAVE, |host| {
@@ -265,6 +271,7 @@ impl Runner {
         match started {
             Ok(agent) => {
                 binding.agent = Some(agent);
+                self.note(&step.project, step.run, &step.workflow, RunStage::Started);
                 self.keep(binding)
             }
             Err(Refusal::Failed { code }) if LATER.contains(&code.as_str()) => {
@@ -326,7 +333,9 @@ impl Runner {
                 Some(code.clone())
             }
         };
-        store.write(&workflow::BLOCK_DONE, |host| {
+        let run = binding.run;
+        let workflow = store.write(&workflow::RESUME, |host| serve::status(host, run));
+        let done = store.write(&workflow::BLOCK_DONE, |host| {
             let output = encode_delta(&Delta { sets: Vec::new() });
             let (run, step, item) = binding.key();
             let block = binding.block.clone();
@@ -346,7 +355,25 @@ impl Runner {
                 ),
             }
         })?;
+        if let (BlockDone::Accepted, Ok(view)) = (done, workflow) {
+            let after = store.write(&workflow::RESUME, |host| serve::status(host, run));
+            let gone = matches!(&after, Err(Refusal::Rejected { code }) if code == RUN_UNKNOWN);
+            if ended.is_some() {
+                self.note(&binding.project, run, &view.workflow, RunStage::Failed);
+            } else if gone {
+                self.note(&binding.project, run, &view.workflow, RunStage::Saved);
+            }
+        }
         self.release(binding)
+    }
+
+    /// Tells a project's activity how far one of its runs is.
+    fn note(&self, project: &str, run: u64, workflow: &str, stage: RunStage) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let at_ms = u64::try_from(now.as_millis()).unwrap_or(u64::MAX);
+        activity::note_run(&self.state_root, project, run, workflow, stage, at_ms);
     }
 
     /// Stops a binding's agent, drops its copy of the project and forgets the binding.
