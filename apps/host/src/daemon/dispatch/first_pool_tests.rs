@@ -5,8 +5,13 @@ use crate::model_rows::{first_pool, record_sign_in};
 use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
 use crate::store;
+use crate::workflow_host;
+use bus_gateway::AllOn;
+use crazyagent_plugin_workflow::{Delta, encode_delta, serve};
 use kernel_storage::fs_home::home;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use sdk::Refusal;
+use sdk::generated::workflow;
 use serde_json::{Value, json};
 use std::fs;
 use std::sync::{Arc, Barrier};
@@ -541,4 +546,29 @@ fn a_project_added_while_the_only_account_is_signed_out_uses_it() {
     rig.signed(account, true);
     rig.start();
     assert_eq!(rig.pools(), [first(account, &[&before, &during])]);
+}
+
+#[test]
+fn removing_a_project_ends_its_workflow_runs() {
+    let rig = Rig::new();
+    let project = rig.project("alpha");
+    let serving = Arc::new(Serving::new());
+    let mut db = rig.db();
+    let run = workflow_host::write(&mut db, &AllOn, &serving, &workflow::START, |host| {
+        let input = encode_delta(&Delta { sets: Vec::new() });
+        serve::start(host, project.clone(), "planning".to_owned(), input)
+    })
+    .unwrap();
+
+    rig.remove("projects.remove", &json!({"project": project}));
+
+    let status = workflow_host::write(&mut db, &AllOn, &serving, &workflow::RESUME, |host| {
+        serve::status(host, run)
+    });
+    assert_eq!(
+        status.map(|_| ()),
+        Err(Refusal::Rejected {
+            code: "workflow_run_unknown".to_owned()
+        })
+    );
 }

@@ -7,13 +7,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bus_gateway::listener::REPLY_BYTES_MAX;
-use bus_gateway::{Confirmed, Gateway, Grants};
+use bus_gateway::{Confirmed, Gateway, Grants, Switches};
+use crazyagent_plugin_workflow::recovery::forget_project;
 use kernel_security::net::Requests;
 use kernel_storage::fs_home::home;
 use kernel_storage::fs_home::ticket::Tickets;
 use kernel_storage::fs_home::watch::HomeWatch;
 use rusqlite::{Connection, TransactionBehavior};
 use sdk::generated::envelope::call_wire;
+use sdk::generated::workflow;
 use sdk::wire::{CALL_BYTES_MAX, refusal_to_wire};
 use sdk::{Access, CAPABILITIES, Refusal};
 use sdk_host::{Bound, Providers};
@@ -44,6 +46,7 @@ use crate::session::STORE_FAILED;
 use crate::store;
 use crate::switches::HostSwitches;
 use crate::workflow_graphs::Graphs;
+use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
@@ -448,6 +451,11 @@ impl Dispatch {
         if capability == PROJECT_REMOVE {
             let removed = project_policy::forget(&storage, input)?;
             first_pool::leave(log.tx(), &removed)?;
+            if self.switches.is_on(WORKFLOW_PLUGIN) {
+                gateway.bind_for(WORKFLOW_PLUGIN, &workflow::CANCEL, |caller| {
+                    forget_project(&Bound::new(caller, &providers), &removed)
+                })?;
+            }
         }
         if let Some(known) = known {
             let added = project_policy::start(&storage, &output)?;
