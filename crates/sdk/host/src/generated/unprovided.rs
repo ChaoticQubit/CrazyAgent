@@ -729,6 +729,14 @@ impl project_policy::Provide for Unprovided {
     ) -> Result<sdk::generated::project_policy::InstructionFile, Refusal> {
         Err(unprovided())
     }
+
+    fn readme(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::project_policy::Readme>, Refusal> {
+        Err(unprovided())
+    }
 }
 
 impl project_rows::Provide for Unprovided {

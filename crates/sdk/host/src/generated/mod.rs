@@ -5067,6 +5067,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.readme (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_readme(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<core::option::Option<sdk::generated::project_policy::Readme>, Refusal> {
+        self.caller.call(
+            &project_policy::README,
+            project,
+            |project| project_policy::check_readme_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .readme(self.caller.plugin(), project)
+            },
+            project_policy::check_readme_output,
+        )
+    }
+
     /// Calls project_rows.page (project_rows.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_rows_page(

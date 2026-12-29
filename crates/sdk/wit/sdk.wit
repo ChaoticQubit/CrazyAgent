@@ -1634,6 +1634,12 @@ interface project-policy-types {
     chunks: list<string>,
     refused: option<string>,
   }
+
+  record readme {
+    name: string,
+    text: list<u8>,
+    cut: bool,
+  }
 }
 
 interface project-policy {
@@ -1641,6 +1647,7 @@ interface project-policy {
   use project-policy-types.{
     instruction-file as project-policy-instruction-file,
     policy-choices,
+    readme as project-policy-readme,
     stored-policy,
   };
 
@@ -1669,6 +1676,8 @@ interface project-policy {
     project: string,
     name: string,
   ) -> result<project-policy-instruction-file, refusal>;
+
+  readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
 }
 
 interface project-rows-types {

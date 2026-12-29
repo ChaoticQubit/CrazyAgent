@@ -724,7 +724,7 @@ return { editor, offer, edit };
 })();
 
 const __m6 = (() => {
-const { call, decodeU64, encodeU64 } = __m1;
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeStoredPolicy(value              )       {
   return {
     policy: value.policy,
@@ -744,6 +744,26 @@ function decodeStoredPolicy(value      )               {
     read_paths: record.read_paths                     ,
     hidden_paths: record.hidden_paths                     ,
     version: decodeU64(record.version),
+  };
+}
+
+function encodeReadme(value        )       {
+  return {
+    name: value.name,
+    text: encodeBytes(value.text),
+    cut: value.cut,
+  };
+}
+
+function decodeReadme(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_readme");
+  }
+  const record = value                                    ;
+  return {
+    name: record.name          ,
+    text: decodeBytes(record.text),
+    cut: record.cut           ,
   };
 }
 
@@ -838,7 +858,17 @@ function instructionFile(
 )                                   {
   return call(host, INSTRUCTION_FILE, { project, name }, (value) => value                   );
 }
-return { encodeStoredPolicy, decodeStoredPolicy, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile };
+
+const README             = {
+  name: "project_policy.readme",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function readme(host      , project        )                                 {
+  return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
+}
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, README, readme };
 })();
 
 const __m7 = (() => {

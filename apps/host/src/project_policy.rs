@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 mod choices;
 mod files;
+mod readme;
 #[cfg(test)]
 mod tests;
 
@@ -449,6 +450,18 @@ impl project_policy::Provide for PolicyCaps<'_> {
         name: String,
     ) -> Result<project_policy::InstructionFile, Refusal> {
         files::read(&project_folder(self.storage, self.state, &project)?, &name)
+    }
+
+    fn readme(
+        &self,
+        _: &'static str,
+        project: String,
+    ) -> Result<Option<project_policy::Readme>, Refusal> {
+        Ok(readme::read(&project_folder(
+            self.storage,
+            self.state,
+            &project,
+        )?))
     }
 
     fn get(

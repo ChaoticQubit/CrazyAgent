@@ -4,6 +4,7 @@ import type { Overview, OverviewTab, OverviewTabId, SetupFields } from "../../..
 import { button, clean, el, heading, row, stack, text } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { PLATFORMS, codeOf, fromUtf8, projectName, prose, utf8 } from "./common.ts";
+import { readmePanel } from "./readme.ts";
 import { roadmapAct, roadmapSection } from "./roadmap.ts";
 
 const TABS: readonly { readonly id: OverviewTabId; readonly label: string }[] = [
@@ -24,7 +25,7 @@ const FAILURES: { readonly [code: string]: string } = {
 type Editing = { readonly tab: OverviewTabId; readonly version: bigint | null; readonly draft: string | null };
 
 let project: string | null = null;
-let selected: OverviewTabId = "quick_info";
+let selected: OverviewTabId | "readme" = "quick_info";
 let shown: OverviewTab | null = null;
 let editing: Editing | null = null;
 let reviewing = false;
@@ -123,18 +124,20 @@ export async function overviewPage(host: Host, id: string): Promise<Tree> {
   const read = await overview(host, id);
   const fields = await setup(host, id);
   const plan = await roadmapSection(host, id);
-  const tabs = TABS.map((each) => button(each.label, `tab:${each.id}`));
-  const current = TABS.find((each) => each.id === selected)?.label ?? "Overview";
+  const tabs = [...TABS, { id: "readme", label: "README" }].map((each) => button(each.label, `tab:${each.id}`));
+  const current = TABS.find((each) => each.id === selected)?.label ?? "README";
+  const file = selected === "readme" ? await readmePanel(host, id) : null;
+  if (file !== null) shown = null;
   return stack(
     heading(name === null ? "Project" : clean(name)),
     ...(read.ok ? queue(read.value, plan.waiting) : []),
     row(...tabs),
     heading(current),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read),
+    file?.tree ?? (read.ok ? panel(read.value, fields.ok ? fields.value.about : "") : refused("the Overview tabs", read)),
     plan.tree,
     fields.ok ? facts(fields.value) : refused("project details", fields),
-    ...(read.ok && fields.ok ? [] : [button("Try again", "retry")]),
+    ...(read.ok && fields.ok && file?.ok !== false ? [] : [button("Try again", "retry")]),
   );
 }
 
@@ -160,7 +163,8 @@ export async function overviewAct(host: Host, id: string, inputs: { readonly [ke
     return;
   }
   if (id.startsWith("tab:")) {
-    selected = TABS.find((each) => each.id === id.slice("tab:".length))?.id ?? selected;
+    const wanted = id.slice("tab:".length);
+    selected = wanted === "readme" ? wanted : (TABS.find((each) => each.id === wanted)?.id ?? selected);
     editing = null;
     reviewing = false;
     return;

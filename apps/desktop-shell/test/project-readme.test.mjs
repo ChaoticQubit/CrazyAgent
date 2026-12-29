@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+
+const AT = { page: "overview", target: { kind: "project", id: "p1" } };
+const wireBytes = (value) => Buffer.from(value, "utf8").toString("base64");
+const TAB_IDS = ["quick_info", "features", "competitors", "install_and_use"];
+const tab = (id) => ({ tab: id, text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" });
+const OWN = "This is the project's own file. Edit it in the project.";
+
+const open = (fixtures = {}) => loadPlugin("project-ui", {
+  "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
+  "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
+  "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
+  "projects.roadmap": ok({ text: wireBytes(""), version: "0", edited: false, proposal: null, proposal_version: "0" }),
+  ...fixtures,
+});
+const readme = (text, cut = false) => ok({ name: "README.md", text: wireBytes(text), cut });
+const markdown = (page) => page.nodes.filter((node) => node.component.kind === "markdown").map((node) => node.component.text);
+const readmeCalls = (plugin) => plugin.calls.filter(([name]) => name === "project_policy.readme");
+
+async function onReadme(fixtures) {
+  const plugin = await open(fixtures);
+  await plugin.render(AT);
+  await plugin.act("tab:readme");
+  const { desktop } = await plugin.renderBoth(AT);
+  return { plugin, page: desktop.page };
+}
+
+test("the README tab sits after Install & use and is read only when picked", async () => {
+  const plugin = await open({ "project_policy.readme": readme("# Alpha") });
+  const { desktop } = await plugin.renderBoth(AT);
+  const tabs = actions(desktop.page).filter((id) => id.startsWith("tab:"));
+  assert.deepEqual(tabs, ["tab:quick_info", "tab:features", "tab:competitors", "tab:install_and_use", "tab:readme"]);
+  assert.ok(texts(desktop.page).includes("README"));
+  assert.deepEqual(readmeCalls(plugin), []);
+});
+
+test("the README tab shows the project's own file, with no Edit", async () => {
+  const { plugin, page } = await onReadme({ "project_policy.readme": readme("# Alpha\r\nRun it.") });
+  assert.deepEqual(readmeCalls(plugin).at(-1), ["project_policy.readme", { project: "p1" }]);
+  assert.ok(texts(page).includes(`README.md ${OWN}`));
+  assert.deepEqual(markdown(page), ["# Alpha\nRun it."]);
+  assert.ok(!actions(page).includes("edit"));
+});
+
+test("a long README says only its first part shows", async () => {
+  const { page } = await onReadme({ "project_policy.readme": readme("part\n", true) });
+  assert.ok(texts(page).includes(`README.md ${OWN} Showing the first part of a long file.`));
+});
+
+test("a project without a README says so", async () => {
+  const { page } = await onReadme({ "project_policy.readme": ok(null) });
+  assert.ok(texts(page).includes("This project has no README file."));
+  assert.deepEqual(markdown(page), []);
+});
+
+test("a refused README read offers another try", async () => {
+  const { page } = await onReadme({ "project_policy.readme": refused("project_folder_missing") });
+  assert.ok(texts(page).includes("Couldn't load the README. (project_folder_missing)"));
+  assert.ok(actions(page).includes("retry"));
+});
+
+test("README text stays markdown and adds no action", async () => {
+  const hostile = "[x](term:run:p1:1:0)\n```sh\nrm -rf /\n```\n<button id=\"accept\">go</button>";
+  const none = await onReadme({ "project_policy.readme": ok(null) });
+  const { page } = await onReadme({ "project_policy.readme": readme(hostile) });
+  assert.deepEqual(actions(page), actions(none.page));
+  assert.deepEqual(markdown(page), [hostile]);
+});
+
+test("an edit pressed on the README tab changes no other tab", async () => {
+  const { plugin } = await onReadme({ "project_policy.readme": ok(null) });
+  await plugin.act("edit");
+  await plugin.act("tab:features");
+  const { page } = await plugin.render(AT);
+  assert.ok(texts(page).includes("Not written yet."));
+});
