@@ -85,7 +85,7 @@ pub async fn terminal_open(
     events: Channel<NativeEvent>,
 ) -> Result<Value, String> {
     placed(rect, viewport)?;
-    let replayed = target.action(1, 1)?.is_none();
+    let mut replayed = target.action(1, 1)?.is_none();
     if !replayed && terminals.full() {
         return Err("terminal_limit".to_owned());
     }
@@ -105,8 +105,9 @@ pub async fn terminal_open(
     let app = window.app_handle().clone();
     let terminal = match target.action(opened.rows, opened.cols)? {
         Some(action) => match terminals::open_host(&session, &action).await {
-            Ok(terminal) => {
-                terminals.keep(&terminal, title);
+            Ok(terminals::Opening { terminal, running }) => {
+                replayed = running;
+                terminals.keep(&terminal, title, &target);
                 terminal
             }
             Err(code) => {
@@ -158,7 +159,8 @@ pub async fn terminal_place(
 
 /// The view calls one ask makes, or nothing for a word that is not an ask: `focus`, `copy`
 /// (the selection), `output` (all of it), `paste` (the owner's clipboard, typed as their own
-/// paste is) or `jump` (to the latest output). No ask carries text.
+/// paste is), `jump` (to the latest output) or `leave` (take the view away and leave the
+/// program running; nothing reads it until it is opened again). No ask carries text.
 pub(crate) fn calls_for(ask: &str) -> Option<Vec<Command>> {
     Some(match ask {
         "focus" => vec![Command::Focus],
@@ -166,6 +168,7 @@ pub(crate) fn calls_for(ask: &str) -> Option<Vec<Command>> {
         "output" => vec![Command::Copy(true)],
         "paste" => vec![Command::PasteClipboard, Command::Focus],
         "jump" => vec![Command::Jump],
+        "leave" => vec![Command::Close],
         _ => return None,
     })
 }
@@ -240,6 +243,12 @@ mod tests {
         assert_eq!(theme.cursor, token("cursor"));
         assert_eq!(theme.background, css_color("#161513").expect("a colour").0);
         assert_eq!(theme.cursor, css_color("#ff6a45").expect("a colour").0);
+    }
+
+    #[test]
+    fn leaving_only_closes_the_view() {
+        let calls = calls_for("leave").expect("an ask");
+        assert!(matches!(calls.as_slice(), [Command::Close]));
     }
 
     #[test]

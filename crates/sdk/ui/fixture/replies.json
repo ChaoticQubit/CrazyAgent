@@ -22,6 +22,47 @@
       }
     },
     {
+      "name": "a dialog and its close action",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "T", "close": "keep" }, "children": [1] },
+            { "component": { "kind": "button", "label": "Cancel", "action": { "id": "keep", "inputs": [] } } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a drawer with no close action",
+      "expect": "ok",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "drawer", "title": "T" } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
+      "name": "a close action that is not an id",
+      "expect": "ui_bad_id",
+      "reply": {
+        "page": {
+          "root": 0,
+          "nodes": [
+            { "component": { "kind": "dialog", "title": "T", "close": "a b" }, "children": [1] },
+            { "component": { "kind": "button", "label": "Cancel", "action": { "id": "keep", "inputs": [] } } }
+          ]
+        },
+        "kinds": []
+      }
+    },
+    {
       "name": "a form whose action takes its inputs",
       "expect": "ok",
       "reply": {

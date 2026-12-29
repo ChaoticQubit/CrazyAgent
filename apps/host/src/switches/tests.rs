@@ -55,7 +55,7 @@ fn a_fresh_store_has_every_bundled_plugin_on() {
     let foundation = BUNDLED_GRANTS
         .iter()
         .filter(|grant| grant.tier != kernel_plugin_host::permission::Tier::T3);
-    assert_eq!(foundation.count(), 9);
+    assert_eq!(foundation.count(), 10);
     for grant in &BUNDLED_GRANTS {
         assert!(switches.is_on(grant.plugin), "{} on", grant.plugin);
     }

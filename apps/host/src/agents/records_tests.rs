@@ -1,0 +1,60 @@
+use std::fs;
+use std::path::PathBuf;
+
+use super::{Record, Records, State};
+
+fn record(id: &str, project: &str, state: State) -> Record {
+    Record {
+        id: id.to_owned(),
+        project: project.to_owned(),
+        root: PathBuf::from("/"),
+        harness: "claude-code".to_owned(),
+        task: "t".to_owned(),
+        state,
+        branch: format!("agent/{id}"),
+        base: "b".to_owned(),
+        target: "main".to_owned(),
+        account: 1,
+        terminal: false,
+        started_ms: 1,
+        own_branch: false,
+        kept: None,
+        accepted: None,
+        accepted_at_ms: 0,
+        landed_on: None,
+        started_from: None,
+    }
+}
+
+#[test]
+fn only_running_agents_are_counted_each_in_its_own_project() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let mut records = Records::open(folder.path()).expect("opens");
+    for (id, project, state) in [
+        ("ag-1", "one", State::Running),
+        ("ag-2", "one", State::Running),
+        ("ag-3", "one", State::Stopped),
+        ("ag-4", "two", State::Running),
+        ("ag-5", "three", State::Finished),
+    ] {
+        records.put(record(id, project, state)).expect("written");
+    }
+    let counted: Vec<(&str, u32)> = records.running().into_iter().collect();
+    assert_eq!(counted, [("one", 2), ("two", 1)]);
+}
+
+#[test]
+fn a_record_without_a_terminal_or_a_start_time_loads_as_headless_at_an_unknown_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    for (id, task) in [("ag-1", "fix the bug"), ("ag-2", "Interactive session")] {
+        let old = format!(
+            r#"{{"id":"{id}","project":"one","root":"/","harness":"claude-code","task":"{task}","state":"finished","branch":"agent/{id}","base":"b","target":"main","account":1}}"#
+        );
+        fs::write(folder.path().join(format!("{id}.json")), old).expect("written");
+    }
+    let records = Records::open(folder.path()).expect("opens");
+    let task = records.get("ag-1").expect("a task agent loads");
+    assert_eq!((task.terminal, task.started_ms), (false, 0));
+    let session = records.get("ag-2").expect("a session loads");
+    assert_eq!((session.terminal, session.started_ms), (true, 0));
+}

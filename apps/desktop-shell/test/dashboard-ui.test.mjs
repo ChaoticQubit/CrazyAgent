@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const HOME = { page: "home" };
-const account = (id, label, signed_in) => ({ id: String(id), provider: "openai", label, limited: false, signed_in });
+const account = (id, label, signed_in) => ({ id: String(id), provider: "openai", label, limited: false, five_hour: null, weekly: null, signed_in });
 const reads = (extra = {}) => ({
   "model.accounts": ok({ items: [account(1, "Work", true)], more: false }),
   "model.pools": ok({ pools: [{ id: "main", name: "Main", members: ["1"], projects: [], strategy: null, fallback_allowed: false }] }),

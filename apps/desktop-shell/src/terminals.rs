@@ -52,8 +52,21 @@ pub const TERMINALS_MAX: usize = 16;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Target {
-    /// A harness session in the worktree of an agent that is not running.
-    Agent { id: String },
+    /// A harness session in the worktree of an agent that is not running. The project is
+    /// kept with the listed terminal and not sent to the host.
+    Agent {
+        id: String,
+        #[serde(default)]
+        project: Option<String>,
+    },
+    /// The one session a project keeps, on the harness named when one is.
+    Project {
+        project: String,
+        #[serde(default)]
+        harness: Option<String>,
+    },
+    /// The terminal of an agent of a project that already runs on one.
+    Attach { id: String, project: String },
     /// A new agent of a harness in a project, as an interactive session.
     Session { project: String, harness: String },
     /// A login shell confined to a project.
@@ -76,8 +89,25 @@ impl Target {
     pub fn action(&self, rows: u16, cols: u16) -> Result<Option<Value>, &'static str> {
         let checked = |text: &str| plain(text, NAME_BYTES_MAX);
         let (valid, action) = match self {
-            Self::Agent { id } => (
-                checked(id),
+            Self::Project { project, harness } => {
+                let mut action =
+                    json!({ "do": "project", "project": project, "rows": rows, "cols": cols });
+                if let Some(harness) = harness {
+                    action["harness"] = json!(harness);
+                }
+                (
+                    checked(project) && harness.as_deref().is_none_or(checked),
+                    Some(action),
+                )
+            }
+            Self::Attach { id, project } => (
+                checked(id) && checked(project),
+                Some(json!({
+                    "do": "attach", "id": id, "project": project, "rows": rows, "cols": cols,
+                })),
+            ),
+            Self::Agent { id, project } => (
+                checked(id) && project.as_deref().is_none_or(checked),
                 Some(json!({ "do": "agent", "id": id, "rows": rows, "cols": cols })),
             ),
             Self::Session { project, harness } => (
@@ -97,6 +127,20 @@ impl Target {
             Ok(action)
         } else {
             Err("terminal_target_invalid")
+        }
+    }
+}
+
+impl Target {
+    /// The project a terminal opened for this target belongs to, when the target names one.
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            Self::Project { project, .. }
+            | Self::Attach { project, .. }
+            | Self::Session { project, .. }
+            | Self::Shell { project } => Some(project),
+            Self::Agent { project, .. } => project.as_deref(),
+            Self::Open { .. } => None,
         }
     }
 }
@@ -122,6 +166,10 @@ pub struct Listed {
     pub terminal: String,
     pub title: String,
     pub view: Option<u64>,
+    /// The project it was opened for, when the opening named one.
+    pub project: Option<String>,
+    /// Whether it is a shell, which the Terminals tab shows again.
+    pub shell: bool,
 }
 
 /// The terminals the shell opened, in the order of their host ids. The host lists none, so
@@ -141,14 +189,19 @@ impl Terminals {
         self.held().len() >= TERMINALS_MAX
     }
 
-    /// Keeps a terminal the host opened.
-    pub fn keep(&self, terminal: &str, title: String) {
+    /// Keeps a terminal the host opened. One already kept keeps the view that shows it,
+    /// which [`Self::shown`] then hands back to be closed.
+    pub fn keep(&self, terminal: &str, title: String, target: &Target) {
+        let mut held = self.held();
+        let view = held.get(terminal).and_then(|listed| listed.view);
         let listed = Listed {
             terminal: terminal.to_owned(),
             title,
-            view: None,
+            view,
+            project: target.project().map(str::to_owned),
+            shell: matches!(target, Target::Shell { .. }),
         };
-        self.held().insert(terminal.to_owned(), listed);
+        held.insert(terminal.to_owned(), listed);
     }
 
     /// Records the view that shows a terminal. Output: the view it had, or
@@ -209,12 +262,20 @@ fn refusal(reply: &Value) -> Option<String> {
     Some(shaped.unwrap_or("host_reply_malformed").to_owned())
 }
 
+/// What the host's opening answered: the terminal's id, and whether its program already
+/// ran, so what it has printed is shown again and not answered again.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub terminal: String,
+    pub running: bool,
+}
+
 /// Opens a terminal in the host.
 ///
 /// # Errors
 ///
 /// The host's refusal code, or the reason it could not be asked.
-pub async fn open_host(session: &Session, action: &Value) -> Result<String, String> {
+pub async fn open_host(session: &Session, action: &Value) -> Result<Opening, String> {
     let reply = ask(session, Phase::Act, action)
         .await
         .map_err(|lost| lost.code().to_owned())?;
@@ -224,7 +285,10 @@ pub async fn open_host(session: &Session, action: &Value) -> Result<String, Stri
     reply["terminal"]
         .as_str()
         .filter(|id| plain(id, NAME_BYTES_MAX))
-        .map(str::to_owned)
+        .map(|terminal| Opening {
+            terminal: terminal.to_owned(),
+            running: reply["running"] == true,
+        })
         .ok_or_else(|| "host_reply_malformed".to_owned())
 }
 
@@ -283,10 +347,15 @@ async fn read(session: &Session, terminal: &str, from: u64) -> Result<Output, En
 
 /// Types bytes, waiting while the program's input queue is full. A refused chunk was not
 /// typed; a lost one may have been, so it is never sent again.
-async fn type_bytes(session: &Session, terminal: &str, bytes: &[u8]) -> Result<(), Ending> {
+async fn type_bytes(
+    session: &Session,
+    terminal: &str,
+    verb: &str,
+    bytes: &[u8],
+) -> Result<(), Ending> {
     for chunk in bytes.chunks(INPUT_CHUNK_BYTES) {
         let hex: String = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
-        let action = json!({ "do": "input", "id": terminal, "data_hex": hex });
+        let action = json!({ "do": verb, "id": terminal, "data_hex": hex });
         let mut tries = 0;
         loop {
             let reply = ask(session, Phase::Act, &action)
@@ -335,7 +404,12 @@ pub async fn pump<F, T>(
                 Some(Wire::Input(bytes)) if !over => {
                     busy = Instant::now();
                     gap = Duration::from_millis(1);
-                    type_bytes(session, terminal, &bytes).await
+                    type_bytes(session, terminal, "input", &bytes).await
+                }
+                Some(Wire::Reply(bytes)) if !over => {
+                    busy = Instant::now();
+                    gap = Duration::from_millis(1);
+                    type_bytes(session, terminal, "reply", &bytes).await
                 }
                 Some(Wire::Resize { cols, rows }) if !over => {
                     let action =

@@ -1,5 +1,7 @@
-type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text }
+type Agent { id: text, project: text, harness: text, task: text, state: text, branch: text, base: text, target: text, terminal: bool, started_ms: u64 }
 type AgentList { items: list<Agent>, more: bool }
+type AgentCount { project: text, running: u32 }
+type AgentCounts { items: list<AgentCount>, more: bool }
 type ChangedFile { path: text, status: text }
 type ChangeList { files: list<ChangedFile>, total: u32, cut: bool }
 type Accepted { commit: text }
@@ -21,6 +23,16 @@ capability agents.start(project: text, harness: text, task: text) -> Agent
   needs: agents.manage
   access: write
   words: "Start an agent in its own copy of your project, inside the agent sandbox"
+capability agents.open(project: text, harness: text, task: text) -> Agent
+  tier: kernel
+  needs: agents.manage
+  access: write
+  words: "Start an agent on a terminal in its own copy of your project, inside the agent sandbox"
+capability agents.counts() -> AgentCounts
+  tier: kernel
+  needs: agents.read
+  access: read
+  words: "See how many agents run in each project"
 capability agents.list(project: text, after: u32) -> AgentList
   tier: kernel
   needs: agents.read

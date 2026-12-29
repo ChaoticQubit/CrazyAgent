@@ -50,7 +50,7 @@ export type Component =
       readonly change?: Action | null }
   | { readonly kind: "switch"; readonly id: string; readonly label: string;
       readonly on: boolean; readonly change?: Action | null }
-  | { readonly kind: "dialog" | "drawer"; readonly title: string }
+  | { readonly kind: "dialog" | "drawer"; readonly title: string; readonly close?: string | null }
   | { readonly kind: "tabs"; readonly id: string; readonly labels: readonly string[];
       readonly selected: number; readonly change?: Action | null }
   | { readonly kind: "status_chip" | "notice"; readonly text: string; readonly tone: Tone }

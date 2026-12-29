@@ -11,7 +11,7 @@ const CATALOG = ok({ providers: [
   { provider: "local", name: "Local models (Ollama)", methods: [entry("url", "Connect a URL", "required", "hidden", "required", "http://127.0.0.1:11434/v1")] },
 ] });
 
-const account = (id, label, more = {}) => ({ id, provider: "openai_api", label, limited: false, signed_in: false, ...more });
+const account = (id, label, more = {}) => ({ id, provider: "openai_api", label, limited: false, five_hour: null, weekly: null, signed_in: false, ...more });
 const profile = (id, more = {}) => ({
   account: id, provider: "openai_api", provider_name: "OpenAI API", method: "api_key", method_label: "Use an API key",
   name: "x", url: "https://api.openai.com/v1", model: "gpt", keyed: true, signed_in: false, ...more,
@@ -31,6 +31,7 @@ const fixtures = (extra = {}) => ({
 });
 
 const open = (extra) => loadPlugin("models-ui", fixtures(extra));
+const closing = (page, kind) => page.nodes.find((node) => node.component.kind === kind)?.component.close;
 const shown = async (plugin) => texts((await plugin.render({ page: "accounts" })).page);
 const ids = async (plugin) => actions((await plugin.render({ page: "accounts" })).page);
 const last = (plugin, name) => plugin.calls.filter(([capability]) => capability === name).at(-1)?.[1];
@@ -86,7 +87,9 @@ test("delete asks first, names the pools, and removes only on yes", async () => 
   const asked = await shown(plugin);
   assert.ok(asked.includes("It leaves pool Main. Main has no other account."));
   assert.ok(asked.includes("Remove from pools and delete"));
+  assert.equal(closing((await plugin.render({ page: "accounts" })).page, "dialog"), "delete-no");
   await plugin.act("delete-no");
+  assert.equal(closing((await plugin.render({ page: "accounts" })).page, "drawer"), "close");
   await plugin.act("delete-yes");
   assert.equal(last(plugin, "model.remove"), undefined);
   await plugin.act("delete");

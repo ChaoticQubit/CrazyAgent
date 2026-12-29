@@ -53,7 +53,7 @@ pub fn modal(
     let page = checked.page();
     assert!(usize::from(page.root) < page.nodes.len());
     let root = &page.nodes[usize::from(page.root)];
-    let Component::Dialog { title } = &root.component else {
+    let Component::Dialog { title, .. } = &root.component else {
         return None;
     };
     let room = root.width.unwrap_or(area_width).min(WIDTH_CELLS_MAX);
@@ -85,7 +85,7 @@ pub fn page(page: &Page, budget: usize, theme: &Theme, glyphs: &Glyphs) -> Vec<L
     assert!(usize::from(page.root) < page.nodes.len());
     let budget = budget.min(usize::from(WIDTH_CELLS_MAX));
     let mut out = Vec::new();
-    if let Component::Dialog { title } = &page.nodes[usize::from(page.root)].component {
+    if let Component::Dialog { title, .. } = &page.nodes[usize::from(page.root)].component {
         out.push(styled(one_line(title), Role::Heading, theme));
     }
     out.extend(lines(page, page.root, 0, budget, theme, glyphs));
@@ -120,7 +120,7 @@ fn lines(
         | Component::List { .. }
         | Component::ListRow { .. }
         | Component::Card { .. } => column(page, below, 0, depth + 1, budget, theme, glyphs),
-        Component::Drawer { title }
+        Component::Drawer { title, .. }
         | Component::Menu { label: title }
         | Component::Fold { title, .. } => {
             let mut out = vec![styled(one_line(title), Role::Heading, theme)];

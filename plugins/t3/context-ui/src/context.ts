@@ -81,7 +81,7 @@ export async function context(host: Host, project: string): Promise<Tree> {
   ));
   if (held.asked !== null) {
     tree.push(el(
-      { kind: "dialog", title: `Delete ${clean(held.asked.id)}?` },
+      { kind: "dialog", title: `Delete ${clean(held.asked.id)}?`, close: "keep" },
       text("Agents stop using it."),
       row(button("Cancel", "keep"), button("Delete", "confirm")),
     ));

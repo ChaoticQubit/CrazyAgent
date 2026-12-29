@@ -22,7 +22,10 @@ const go = async (hash) => {
   await app.page(`location.hash = ${JSON.stringify(hash)}; return null`);
   await settled(app);
 };
-const theme = (name) => app.page(`document.documentElement.setAttribute("data-theme", "${name}"); return null`);
+const theme = (name) => app.page(`
+  document.documentElement.style.setProperty("--dur-fast", "0ms");
+  document.documentElement.setAttribute("data-theme", "${name}");
+  return null`);
 const shot = async (name, themes = ["dark", "light"]) => {
   for (const each of themes) {
     await theme(each);
@@ -70,6 +73,7 @@ try {
   await shot("home-empty");
   await step("choosing the projects folder", async () => {
     await press("Choose folder", ".frame-main");
+    await shot("owner-sheet");
     await press("Choose folder", ".ask-panel");
     await press("Confirm", ".ask-panel");
   });
@@ -146,6 +150,18 @@ try {
   await measure("settings-narrow");
   await app.size(900, 640);
   await settled(app);
+  await go("#/settings/process");
+  await step("a dialog over the page", async () => {
+    await press("Use the CrazyAgent default process", ".frame-main");
+    const ring = await app.page(`
+      const panel = document.querySelector(".page-overlay [role=dialog]");
+      panel.focus({ focusVisible: true });
+      return getComputedStyle(panel).outlineStyle`);
+    assert.equal(ring, "none", "a page dialog wears no focus ring");
+    await shot("dialog");
+    await press("Cancel", ".page-overlay");
+    assert.equal(await app.page(`return document.querySelector(".page-overlay")`), null, "the dialog closed");
+  });
   await go("#/settings/accounts");
   await step("add account", async () => {
     await press("Add account", ".frame-main");

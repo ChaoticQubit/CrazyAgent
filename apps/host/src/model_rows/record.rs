@@ -45,15 +45,15 @@ struct Report {
 
 /// Which limit window of an account a reading is about.
 #[derive(Clone, Copy)]
-enum Span {
+pub(crate) enum Span {
     FiveHour,
     Week,
 }
 
-struct Reading {
-    span: Span,
-    used_percent: Option<f64>,
-    resets_at_ms: Option<u64>,
+pub(crate) struct Reading {
+    pub span: Span,
+    pub used_percent: Option<f64>,
+    pub resets_at_ms: Option<u64>,
 }
 
 /// What the lines read so far settled for a Codex record.
@@ -218,7 +218,11 @@ fn count(
 /// Stores a window reading. A reading of an earlier window than the stored one is left out,
 /// and within one window the used share never goes down. Inputs: the writer, the account
 /// and the reading.
-fn observe(db: &Connection, account: i64, reading: &Reading) -> Result<(), StorageError> {
+pub(crate) fn observe(
+    db: &Connection,
+    account: i64,
+    reading: &Reading,
+) -> Result<(), StorageError> {
     let sql = match reading.span {
         Span::FiveHour => {
             "UPDATE model_accounts SET

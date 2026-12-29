@@ -4,6 +4,7 @@
 
 pub mod confirm;
 pub mod go_to;
+mod keep;
 mod keyboard;
 pub mod places;
 pub mod route;
@@ -13,7 +14,7 @@ pub mod view;
 
 use std::time::{Duration, Instant};
 
-use ::ui::{Arrows, CheckedPage, KeyHint, PageId, Target};
+use ::ui::{Arrows, CheckedPage, Component, KeyHint, PageId, Target};
 use host_client::session::Phase;
 use serde_json::{Value, json};
 
@@ -24,6 +25,9 @@ use view::{Stop, Values};
 
 /// How long a page ignores input after an act redrew it, so one press is one action.
 pub const ACT_DWELL_MS: u64 = 300;
+
+/// The module source of a plugin by its name.
+pub type Bundles = fn(&str) -> Option<&'static str>;
 
 /// The page that lists the keys.
 const KEYS_HELP: &str = "keys-help";
@@ -95,6 +99,14 @@ pub(crate) struct Instance {
     pub(crate) uncertain: bool,
     stale: bool,
     quiet_until: Option<Instant>,
+    pressed: Option<Route>,
+}
+
+/// What a fresh draw asks of the client once every page is back in place.
+#[derive(Default)]
+struct Asked {
+    focus: Vec<Item>,
+    go: Option<Route>,
 }
 
 /// The whole client.
@@ -102,6 +114,9 @@ pub struct App {
     pub(crate) places: Places,
     pub(crate) route: Route,
     pub(crate) pages: Vec<Instance>,
+    leaving: Vec<Instance>,
+    bundles: Bundles,
+    kept: keep::Kept,
     pub(crate) overlay: bool,
     pub(crate) go_to: Option<go_to::GoTo>,
     wants_new_project: bool,
@@ -141,8 +156,17 @@ impl App {
     /// The client at home. Inputs: the placement table, the arrow glyphs and the time.
     /// Output: the client, its home pages starting.
     pub fn new(places: Places, arrows: Arrows, now: Instant) -> Self {
+        Self::with_bundles(places, places::bundle, arrows, now)
+    }
+
+    /// [`App::new`] with its pages' modules from another source. Inputs: the placement table,
+    /// the module source of a plugin by name, the arrow glyphs and the time.
+    pub fn with_bundles(places: Places, bundles: Bundles, arrows: Arrows, now: Instant) -> Self {
         let mut app = Self {
             places,
+            leaving: Vec::new(),
+            bundles,
+            kept: keep::Kept::default(),
             route: Route::Home,
             pages: Vec::new(),
             overlay: false,
@@ -228,19 +252,33 @@ impl App {
                 None => kept.push(self.open(&place, target, now)),
             }
         }
+        self.pages = kept;
         for gone in old {
-            let sibling = kept.iter().any(|page| page.plugin == gone.plugin);
-            if !sibling {
-                self.effects.push(Effect::Close {
-                    plugin: gone.plugin,
-                    release: true,
-                });
+            if gone.running == Some(Phase::Act) {
+                self.leaving.push(gone);
+            } else {
+                self.release(&gone.plugin);
             }
         }
-        self.pages = kept;
-        let pages = &self.pages;
-        self.asks
-            .keep(|serial| pages.iter().any(|page| page.serial == serial));
+        let (pages, leaving) = (&self.pages, &self.leaving);
+        self.asks.keep(|serial| {
+            pages
+                .iter()
+                .chain(leaving)
+                .any(|page| page.serial == serial)
+        });
+    }
+
+    /// Releases a plugin's session when no page of it is left.
+    fn release(&mut self, plugin: &str) {
+        let mut pages = self.pages.iter().chain(&self.leaving);
+        let close = Effect::Close {
+            plugin: plugin.to_owned(),
+            release: true,
+        };
+        if pages.all(|page| page.plugin != plugin) && !self.effects.contains(&close) {
+            self.effects.push(close);
+        }
     }
 
     fn open(&mut self, place: &Place, target: Option<String>, now: Instant) -> Instance {
@@ -264,8 +302,9 @@ impl App {
             uncertain: false,
             stale: false,
             quiet_until: None,
+            pressed: None,
         };
-        let opened = match places::bundle(&page.plugin) {
+        let opened = match (self.bundles)(&page.plugin) {
             Some(source) => JsPlugin::open(&page.plugin, source, Limits::standard()),
             None => Err(crate::js_host::Stop::Refused("ui_plugin_missing")),
         };
@@ -292,9 +331,19 @@ impl App {
             }
             None => Some(Target::None),
         };
+        let keep = self
+            .kept
+            .read(&page.plugin, &page.page, page.target.as_deref());
         let started = match (id, target) {
             (Some(id), Some(target)) => js
-                .start_render_at(id, target, self.keys.clone(), self.arrows.clone(), now)
+                .start_render_at(
+                    id,
+                    target,
+                    self.keys.clone(),
+                    self.arrows.clone(),
+                    keep,
+                    now,
+                )
                 .map(|()| true),
             _ => Err(crate::js_host::Stop::Refused("ui_page_invalid")),
         };
@@ -312,8 +361,9 @@ impl App {
     pub fn pump(&mut self, now: Instant) {
         let mut pages = std::mem::take(&mut self.pages);
         let mut stopped = Vec::new();
+        let mut asked = Asked::default();
         for page in &mut pages {
-            self.pump_page(page, now, &mut stopped);
+            self.pump_page(page, now, &mut stopped, &mut asked);
             self.render(page, now);
         }
         for plugin in stopped {
@@ -328,10 +378,54 @@ impl App {
             }
         }
         self.pages = pages;
+        self.pump_leaving(now);
+        self.obey(asked, now);
         self.start_new_project(now);
     }
 
-    fn pump_page(&mut self, page: &mut Instance, now: Instant, stopped: &mut Vec<String>) {
+    /// Runs the acts of pages the owner has left, then releases them.
+    fn pump_leaving(&mut self, now: Instant) {
+        for mut page in std::mem::take(&mut self.leaving) {
+            self.pump_page(&mut page, now, &mut Vec::new(), &mut Asked::default());
+            if page.running == Some(Phase::Act) {
+                self.leaving.push(page);
+                continue;
+            }
+            for other in &mut self.pages {
+                other.dirty |= other.plugin == page.plugin;
+            }
+            self.release(&page.plugin);
+        }
+    }
+
+    /// Gives a new field the focus unless a field is in use, then follows a `go`.
+    fn obey(&mut self, asked: Asked, now: Instant) {
+        let in_use = match &self.focus {
+            Some(Item::Page { page, stop }) => self.pages.iter().any(|held| {
+                let node = held.shown.page().nodes.get(usize::from(stop.node));
+                held.serial == *page
+                    && node.is_some_and(|node| matches!(node.component, Component::Field { .. }))
+            }),
+            _ => false,
+        };
+        let items = self.items();
+        let asking = asked.focus.into_iter().find(|item| items.contains(item));
+        if let Some(item) = asking.filter(|_| !in_use) {
+            self.focus = Some(item);
+            self.follow = true;
+        }
+        if let Some(route) = asked.go {
+            self.go(route, now);
+        }
+    }
+
+    fn pump_page(
+        &mut self,
+        page: &mut Instance,
+        now: Instant,
+        stopped: &mut Vec<String>,
+        asked: &mut Asked,
+    ) {
         if self.asks.holds(page.serial) {
             return;
         }
@@ -355,11 +449,23 @@ impl App {
                 }
             }
             Pump::Drawn(reply) => {
+                let before = page.values.ids();
                 page.values.settle(reply.page.page());
+                if let Some(stop) = page.values.asking(reply.page.page(), &before) {
+                    let serial = page.serial;
+                    asked.focus.push(Item::Page { page: serial, stop });
+                }
+                let target = page.target.as_deref();
+                self.kept
+                    .write(&page.plugin, &page.page, target, reply.keep);
                 page.shown = reply.page;
                 page.kinds = reply.kinds;
                 page.running = None;
                 if std::mem::take(&mut page.acted) {
+                    let from = page.pressed.take();
+                    if from.as_ref() == Some(&self.route) {
+                        asked.go = reply.go.as_deref().and_then(Route::of_action);
+                    }
                     page.quiet_until = Some(now + Duration::from_millis(ACT_DWELL_MS));
                 }
             }
@@ -382,10 +488,12 @@ impl App {
     /// The host's answer to one call. Inputs: the page and call of the effect, the reply for
     /// the plugin and whether a write may have happened unseen.
     pub fn reply(&mut self, serial: u64, call: u64, reply: &Value, uncertain: bool) {
-        let Some(page) = self.pages.iter_mut().find(|page| page.serial == serial) else {
+        let mut pages = self.pages.iter_mut().chain(&mut self.leaving);
+        let Some(page) = pages.find(|page| page.serial == serial) else {
             return;
         };
         if uncertain {
+            page.pressed = None;
             page.uncertain = true;
             page.stale = true;
         }
@@ -441,8 +549,10 @@ impl App {
 
     /// Whether any page's plugin is still running. Output: the answer.
     pub fn busy(&self) -> bool {
-        self.pages
-            .iter()
-            .any(|page| page.running.is_some() || page.dirty && page.js.is_some())
+        !self.leaving.is_empty()
+            || self
+                .pages
+                .iter()
+                .any(|page| page.running.is_some() || page.dirty && page.js.is_some())
     }
 }

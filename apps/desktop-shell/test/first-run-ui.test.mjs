@@ -5,7 +5,7 @@ import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 const PAGE = { page: "setup" };
 const harness = (id, name, path = null) => ({ id, name, path, version: null, chosen: false });
 const tool = (id, path = null) => ({ id, path, version: null, installable: id !== "git" });
-const account = (signed_in) => ({ items: [{ id: "1", provider: "openai", label: "Main", limited: false, signed_in }], more: false });
+const account = (signed_in) => ({ items: [{ id: "1", provider: "openai", label: "Main", limited: false, five_hour: null, weekly: null, signed_in }], more: false });
 
 async function open(change = {}) {
   const state = {

@@ -61,6 +61,26 @@ try {
   await until("a shell's prompt on a terminal the owner sees", async () =>
     (await views()).some((view) => !view.hidden && view.text.trim() !== ""))
     .catch(async (error) => { console.error(JSON.stringify(await views())); throw error; });
+  const seen = async () => (await views()).some((view) => !view.hidden);
+  await app.page(`
+    const [{ createMount }, { view }] = [await import("./mount.js"), await import("./view.js")];
+    const at = document.querySelector(".frame-main").appendChild(document.createElement("div"));
+    const page = (nodes) => view({ root: 0, nodes }, "probe");
+    const empty = [{ component: { kind: "stack", direction: "column", gap: 2 } }];
+    const mount = createMount(document, at, { act: () => { mount.update(page(empty)); return true; }, retry() {} });
+    mount.update(page(empty));
+    mount.update(page([
+      { component: { kind: "drawer", title: "Probe drawer", close: "keep" }, children: [1] },
+      { component: { kind: "button", label: "Cancel", action: { id: "keep", inputs: [] } } },
+    ]));
+    return null`);
+  await until("the terminal hidden under a dialog", async () => !await seen());
+  assert.equal(await app.page(`return document.activeElement.getAttribute("role")`), "dialog", "the focus moved in");
+  await app.snapshot("drawer-over-terminal");
+  await app.send("key", "\u001b");
+  await until("Esc to close the dialog", () => app.page(`return document.querySelector(".page-overlay") === null`));
+  await until("the terminal back once the dialog closed", seen);
+  console.log("a dialog hid the native terminal and Esc brought it back");
   await close(app);
   app = null;
   console.log("live run passed: start, read, write, close, reopen, quit with a terminal");

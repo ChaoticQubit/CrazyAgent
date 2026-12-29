@@ -79,9 +79,9 @@ test("hidden words stay inside the scrolling page, so they cannot make the windo
   assert.match(css, /\.frame-main \{[^}]*position: relative/u, "the page holds what is placed inside it");
 });
 
-test("a narrow window wraps the tab bar and the settings areas instead of cutting them off", () => {
+test("the tab bar and a narrow window's settings areas wrap instead of cutting them off", () => {
   const narrow = css.slice(css.indexOf("@media (max-width: 760px)"), css.indexOf(".settings-theme, .settings-later"));
-  assert.match(narrow, /\.frame-tabs \{ flex-wrap: wrap; \}/u);
+  assert.match(css, /\.frame-tabs \{[^}]*flex-wrap: wrap;/u, "the tabs wrap at every width");
   assert.match(narrow, /\.settings-nav \{[^}]*flex-wrap: wrap;/u);
   assert.match(narrow, /\.settings-nav > div \{[^}]*flex-wrap: wrap;/u);
 });
@@ -98,4 +98,29 @@ test("buttons weigh as in 2.4.4, and menus, segmented choices and filled splits 
   assert.match(css, /\.menu-list \{[^}]*position: absolute;[^}]*z-index: var\(--z-menu\);/u);
   assert.match(css, /\.segmented button\[aria-checked="true"\] \{ background: var\(--accent-soft\); color: var\(--accent-text\);/u);
   assert.match(css, /@media \(max-width: 1100px\) \{[^@]*\.ui-split\.ui-fill[^@]*flex-basis: auto !important;/u);
+});
+
+const rule = (selector) => new RegExp(`(?:^|\\n)${selector.replace(/[.[\]]/gu, "\\$&")} \\{([^}]*)\\}`, "u").exec(css)?.[1] ?? "";
+const layer = (name) => Number(new RegExp(`--z-${name}:\\s*(\\d+);`, "u").exec(css)?.[1]);
+
+test("nothing a page draws can cover the frame's overlays or the owner's sheet", () => {
+  assert.match(rule(".frame"), /isolation: isolate;/u);
+  assert.match(rule(".ask-backdrop"), /z-index: var\(--z-ask\);/u);
+  assert.ok(["sticky", "drawer", "dialog", "menu"].every((name) => layer(name) < layer("ask")));
+  assert.match(rule(".ask-panel"), /border: 2px solid var\(--primary\);/u);
+});
+
+test("a focused page dialog wears no ring, so only the owner's sheet has a vermilion edge", () => {
+  assert.match(rule(".dialog:focus, .drawer:focus"), /outline: none;/u);
+});
+
+test("a state is a filled pill in every tone, its dot kept only while it is working", () => {
+  assert.match(rule(".badge"), /background: var\(--surface-2\);.*color: var\(--text-2\);/u);
+  assert.match(rule(".badge"), /padding: 0 8px; border-radius: var\(--radius-control\);/u);
+  for (const [tone, ink] of [["ok", "ok"], ["warn", "warn"], ["danger", "danger"], ["info", "running"]]) {
+    assert.match(rule(`.badge.tone-${tone}`), new RegExp(`background: var\\(--${ink}-soft\\);`, "u"));
+    assert.match(rule(`.tone-${tone}`), new RegExp(`color: var\\(--${ink}\\);`, "u"));
+  }
+  assert.equal(rule(".badge::before"), "");
+  assert.match(rule(".badge[data-working]::before"), /background: currentColor;/u);
 });

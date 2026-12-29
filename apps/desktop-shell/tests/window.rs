@@ -337,6 +337,14 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             &["./view-chart.js", "./view-inputs.js", "./view-rich.js"]
         } else if name == "view-chart.js" {
             &["./icons.js", "./view-inputs.js"]
+        } else if name == "sections.js" {
+            &[
+                "./icons.js",
+                "./places.js",
+                "./route.js",
+                "./settings.js",
+                "./theme.js",
+            ]
         } else if name == "go.js" {
             &["./route.js"]
         } else if name == "mount.js" {
@@ -352,6 +360,7 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
         } else if name == "view-inputs.js"
             || name == "session.js"
             || name == "icons.js"
+            || name == "keep.js"
             || name == "url.js"
             || name == "places.js"
             || name == "route.js"
@@ -368,11 +377,13 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
                 "./ask.js",
                 "./go.js",
                 "./goto.js",
+                "./keep.js",
                 "./keys.js",
                 "./mount.js",
                 "./plugin.js",
                 "./places.js",
                 "./route.js",
+                "./sections.js",
                 "./settings.js",
                 "./theme.js",
                 "./terminals.js",

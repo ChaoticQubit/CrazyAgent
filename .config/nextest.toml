@@ -11,3 +11,8 @@ archive.include = [
 
 [profile.farm.junit]
 path = "junit.xml"
+
+[[profile.default.overrides]]
+filter = 'package(crazyagent-kernel-storage) and test(=fs_home::watch::tests::an_os_folder_event_wakes_a_waiter_with_no_refresh)'
+priority = 100
+threads-required = "num-test-threads"
