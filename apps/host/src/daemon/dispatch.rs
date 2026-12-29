@@ -68,8 +68,10 @@ mod workflow_tests;
 pub const CALL_IN_RENDER: &str = "plugin_call_in_render";
 
 /// The namespaces and capabilities whose write calls touch programs, the credential store or the
-/// network and never the host's store, so their calls run outside its write lock.
-const OUTSIDE_THE_STORE: [&str; 8] = [
+/// network and never write the host's store through the call, so they run outside its write
+/// lock.
+const OUTSIDE_THE_STORE: [&str; 9] = [
+    "agent_desk.",
     "app_settings.check_update",
     "agents.",
     "exec.",

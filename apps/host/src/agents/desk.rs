@@ -132,7 +132,7 @@ fn unreadable() -> Refusal {
 
 impl Desk for HostDesk {
     fn briefing(&self, project: &str) -> Result<Briefing, Refusal> {
-        let mut db = store::open(&self.state_root).map_err(|_| unreadable())?;
+        let mut db = store::reader(&self.state_root).map_err(|_| unreadable())?;
         let switches = HostSwitches::load(&db);
         let tx = db.transaction().map_err(|_| unreadable())?;
         let log = HostLog::reading(&tx);

@@ -52,9 +52,15 @@ const pressAttrs = (action) => (action.id.startsWith("go:")
   ? { type: "button", "data-go": action.id }
   : { type: "button" });
 
-/** A button that runs an action. Inputs: its key and the component. */
+const LOOKS = Object.freeze({ primary: "btn primary", quiet: "btn quiet", danger: "btn danger" });
+
+/** The handler data of an input, with the action a pick of the owner's runs when the page
+ * names one. Inputs: the data and the component. */
+const saving = (arg, component) => (component.change ? { ...arg, change: actionArg(component.change) } : arg);
+
+/** A button that runs an action, weighed by its look. Inputs: its key and the component. */
 export function button(key, component) {
-  return h("button", key, "btn", {
+  return h("button", key, Object.hasOwn(LOOKS, component.look ?? "") ? LOOKS[component.look] : "btn", {
     attrs: { type: "button" },
     text: component.label,
     on: "act",
@@ -101,7 +107,7 @@ export function field(key, component, scope) {
   const control = h(multiline ? "textarea" : "input", "control", multiline ? "textarea" : "input", {
     attrs: multiline ? { id, rows: "3" } : { id, type: "text" },
     on: "type",
-    arg: { id: component.id },
+    arg: component.focus === true ? { id: component.id, focus: true } : { id: component.id },
     input: { id: component.id, kind: "field", first: component.value },
     value: component.value,
   });
@@ -115,7 +121,7 @@ export function select(key, component, scope) {
   const control = h("select", "control", "select", {
     attrs: { id: domId(scope, "select", component.id) },
     on: "menu",
-    arg: { id: component.id, values },
+    arg: saving({ id: component.id, values }, component),
     input: choiceInput(component, first),
     value: first,
     kids: component.choices.map((choice, at) => h("option", `o${at}`, "", {
@@ -128,7 +134,7 @@ export function select(key, component, scope) {
 
 function choiceInput(component, first) {
   const { id, kind, choices, selected } = component;
-  return { id, kind, first, choices, selected };
+  return { id, kind, first, choices, selected, saves: Boolean(component.change) };
 }
 
 function markChoices(node, value) {
@@ -151,13 +157,13 @@ export function segmented(key, component) {
   const group = h("div", key, "segmented", {
     attrs: { role: "radiogroup", "aria-label": component.label },
     on: "arrows",
-    arg: { id: component.id, values },
+    arg: saving({ id: component.id, values }, component),
     input: choiceInput(component, first),
     kids: component.choices.map((choice, at) => h("button", `b${at}`, "", {
       attrs: { type: "button", role: "radio" },
       text: choice.label,
       on: "pick",
-      arg: { id: component.id, value: choice.value },
+      arg: saving({ id: component.id, value: choice.value }, component),
     })),
   });
   return markChoices(group, first);
@@ -172,8 +178,8 @@ export function toggle(key, component, scope) {
       id, type: "button", role: "switch", "aria-checked": String(component.on), "aria-labelledby": labelId,
     },
     on: "flip",
-    arg: { id: component.id },
-    input: { id: component.id, kind: "switch", first: firstValue(component) },
+    arg: saving({ id: component.id }, component),
+    input: { id: component.id, kind: "switch", first: firstValue(component), saves: Boolean(component.change) },
   });
   const label = h("span", "label", "", { attrs: { id: labelId }, text: component.label });
   return h("span", key, "switch-label", { kids: [control, label] });
@@ -199,18 +205,20 @@ export function tabs(key, component, kids) {
   const strip = h("div", "strip", "tabs", {
     attrs: { role: "tablist" },
     on: "arrows",
-    arg: { id: component.id, values: component.labels.map((_, index) => String(index)) },
+    arg: saving({ id: component.id, values: component.labels.map((_, index) => String(index)) }, component),
     kids: component.labels.map((label, index) => h("button", `t${index}`, "tab", {
       attrs: { type: "button", role: "tab" },
       text: label,
       on: "tab",
-      arg: { id: component.id, index },
+      arg: saving({ id: component.id, index }, component),
     })),
   });
   const panels = kids.map((kid, at) => h("div", `p${at}`, "", { attrs: { role: "tabpanel" }, kids: [kid] }));
   const node = h("div", key, "ui-tabs", {
     kids: [strip, ...panels],
-    input: { id: component.id, kind: "tabs", first: firstValue(component), count: kids.length },
+    input: {
+      id: component.id, kind: "tabs", first: firstValue(component), count: kids.length, saves: Boolean(component.change),
+    },
   });
   return markTabs(node, component.selected);
 }
@@ -234,11 +242,12 @@ function inputsOf(node, found) {
 
 function settled(input, old, typing) {
   if (input.kind === "tabs") {
-    const at = old === undefined ? Number(input.first) : Number(old.value);
+    const at = old === undefined || input.saves === true ? Number(input.first) : Number(old.value);
     return at < input.count ? String(at) : input.first;
   }
   const drafted = input.kind === "field" && input.id === typing && old?.value !== old?.first;
-  const kept = old !== undefined && (old.first === input.first || drafted) ? old.value : input.first;
+  const same = old !== undefined && old.first === input.first && input.saves !== true;
+  const kept = same || drafted ? old.value : input.first;
   const choice = input.kind === "select" || input.kind === "segmented";
   return choice ? offeredValue(input, kept) : kept;
 }
@@ -258,6 +267,17 @@ export function settle(tree, held, typing) {
   for (const [id, entry] of next) held.set(id, entry);
 }
 
+/** A fold or a menu as the owner left it. An open menu names its list a menu, so a native
+ * view under it hides. Inputs: the node and whether it is open. */
+function opened(node, open) {
+  const { open: _, ...attrs } = node.attrs;
+  const drawn = { ...node, attrs: open ? { ...attrs, open: "" } : attrs };
+  if (node.input.kind === "fold") return drawn;
+  const [summary, list] = node.kids;
+  const marked = { ...list, attrs: open ? { role: "menu", "aria-label": summary.attrs["aria-label"] } : {} };
+  return { ...drawn, kids: [{ ...summary, attrs: { ...summary.attrs, "aria-expanded": String(open) } }, marked] };
+}
+
 function liveNode(node, held) {
   const input = node.input;
   const entry = held.get(input.id);
@@ -266,6 +286,7 @@ function liveNode(node, held) {
     case "field": case "select": return { ...node, value: entry.value };
     case "switch": return { ...node, attrs: { ...node.attrs, "aria-checked": entry.value } };
     case "segmented": return markChoices(node, entry.value);
+    case "fold": case "menu": return opened(node, entry.value === "true");
     default: return markTabs(node, Number(entry.value));
   }
 }
