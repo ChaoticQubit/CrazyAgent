@@ -3470,8 +3470,10 @@ async function runsSection(host      , project        )                {
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
-  const section = lines.length === 0 && note.length === 0 ? [] : [heading("Research and planning"), ...note, ...lines];
-  return stack(...git, ...section);
+  if (lines.length === 0 && note.length === 0) return stack(...git);
+  const idle = known && rows.length === 0 && note.length === 0 && block === null;
+  if (idle) return stack(...git, el({ kind: "fold", title: "Research and planning", open: false }, ...lines));
+  return stack(...git, heading("Research and planning"), ...note, ...lines);
 }
 
 function said(what        , refusal         )         {
@@ -4719,7 +4721,6 @@ const { createAct, createPage, creating } = __m19;
 const { adding, existingAct, existingPage } = __m20;
 const { gotoPage, search } = __m22;
 const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m24;
-const { sentence } = __m13;
 const { runAct, runsSection, title } = __m15;
 
 const KINDS = ["projects.ProjectsChanged"];
@@ -4762,7 +4763,7 @@ async function folderless(host      , cards                 )                   
 async function failures(host      , project        )                  {
   const read = await recovery(host, project);
   if (!read.ok) return [];
-  return read.value.runs.map((run) => text(`${title(run.workflow)} failed. ${sentence(run.reason)}`, "warning"));
+  return read.value.runs.map((run) => el({ kind: "status_chip", tone: "warning", text: `${title(run.workflow)} failed` }));
 }
 
 function card(project      , agents               , asked        , gone         , stuck                 )       {
@@ -4776,7 +4777,7 @@ function card(project      , agents               , asked        , gone         
     { kind: "card", action },
     row(icon("folder"), heading(clean(project.name))),
     ...lost,
-    ...stuck,
+    ...(stuck.length === 0 ? [] : [row(...stuck)]),
     ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
     ...live.map((parts) => row(...parts)),
     row(text("Open project", "muted"), icon("chevron-right")),

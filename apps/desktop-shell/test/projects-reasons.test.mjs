@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
+const { PLACES } = await import(new URL("../frontend/places.js", import.meta.url).href);
 const RUNS = { page: "runs", target: { kind: "project", id: "p1" } };
 const claude = (path) => ok([{ id: "claude-code", path }]);
 const PICKED = ok({ account: "1" });
@@ -69,7 +70,20 @@ test("a read that cannot answer leaves the start buttons", async () => {
   assert.deepEqual(actions(drawn), ["run:planning:p1"]);
 });
 
-test("Home names a project's failed run and why", async () => {
+test("Research and planning is folded while it only offers a start, and open with a run or a missing step", async () => {
+  const folds = (drawn) => drawn.nodes.map(({ component }) => component).filter(({ kind }) => kind === "fold").map(({ title, open }) => [title, open]);
+  assert.deepEqual(folds(await page(await open())), [["Research and planning", false]]);
+  const failed = await page(await open({ "workflow.recovery": stuck("workflow_run_failed") }));
+  assert.deepEqual(folds(failed), []);
+  assert.ok(texts(failed).includes("Research and planning"));
+  assert.deepEqual(folds(await page(await open({ "harness.list": claude(null) }))), []);
+});
+
+test("Overview starts with research and planning, where a failed run is said", () => {
+  assert.equal(PLACES.find((row) => row.route === "project/overview" && row.slot === "main").page, "runs");
+});
+
+test("Home names a project's failed run, and its Overview says why", async () => {
   const plugin = await open({
     "projects.cards": ok({ cards: [{ id: "p1", name: "Alpha", folder: "Alpha" }], more: false }),
     "projects.found": refused(),
@@ -78,7 +92,7 @@ test("Home names a project's failed run and why", async () => {
     "workflow.recovery": stuck("agents_project_no_pool"),
   });
   const { page: drawn, kinds } = await plugin.render({ page: "home", target: { kind: "none" } });
-  assert.ok(texts(drawn).includes(`Roadmap planning failed. ${POOL}`), texts(drawn).join("|"));
+  assert.ok(texts(drawn).includes("Roadmap planning failed") && !texts(drawn).join().includes(POOL), texts(drawn).join("|"));
   assert.ok(kinds.includes("workflow.WorkflowRunEnded"), kinds.join());
 });
 

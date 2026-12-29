@@ -53,7 +53,8 @@ const line = (name: string, state: string, tone: "accent" | "warning", why: Tree
  * with Cancel, the failed ones with their reason in words and the button that fixes it, Retry
  * where it can be and Dismiss, and the buttons that start the kinds with no run open, saying
  * that picked research is not running. While no agent could start, what is missing stands in
- * place of Start and Retry. A project with no commit gets that step first. Inputs: the bound host and the project id.
+ * place of Start and Retry. A project with no commit gets that step first. With nothing but
+ * starts to offer the section is a closed fold. Inputs: the bound host and the project id.
  * Output: the section. */
 export async function runsSection(host: Host, project: string): Promise<Tree> {
   shown = project;
@@ -104,8 +105,10 @@ export async function runsSection(host: Host, project: string): Promise<Tree> {
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
-  const section = lines.length === 0 && note.length === 0 ? [] : [heading("Research and planning"), ...note, ...lines];
-  return stack(...git, ...section);
+  if (lines.length === 0 && note.length === 0) return stack(...git);
+  const idle = known && rows.length === 0 && note.length === 0 && block === null;
+  if (idle) return stack(...git, el({ kind: "fold", title: "Research and planning", open: false }, ...lines));
+  return stack(...git, heading("Research and planning"), ...note, ...lines);
 }
 
 function said(what: string, refusal: Refusal): string {
