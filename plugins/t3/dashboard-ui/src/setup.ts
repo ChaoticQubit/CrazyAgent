@@ -79,11 +79,12 @@ export function setupPanel(setup: Setup, linked: boolean): Tree[] {
   const accountsDone = setup.accounts.some((account) => account.signed_in);
   const poolsDone = setup.pools > 0;
   const toolsDone = setup.tools === null ? null : !setup.tools.some((one) => one.installable && one.path === null);
+  const harnessesDone = setup.harnesses !== null && setup.harnesses.length > 0 && setup.harnesses.every((one) => one.path !== null);
   if (accountsDone && poolsDone && toolsDone !== false) return [];
   const steps: { done: boolean; card: Tree }[] = [
     { done: accountsDone, card: step("Add an account", accountsDone, accountBody(setup.accounts), setup.accounts.length === 0 ? "Add account" : "Open accounts", linked ? null : "go:settings:accounts") },
     { done: poolsDone, card: step("Create a pool", poolsDone, "Group up to 15 accounts for your projects to use.", "Create pool", "go:settings:pools") },
-    ...(setup.harnesses === null ? [] : [{ done: false, card: step("Check your harnesses", false, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
+    ...(setup.harnesses === null ? [] : [{ done: harnessesDone, card: step("Check your harnesses", harnessesDone, harnessBody(setup.harnesses), "View harnesses", toolsDone === false ? null : "go:settings:harnesses") }]),
     ...(setup.tools === null ? [] : [{ done: toolsDone === true, card: step("Install tools", toolsDone === true, toolBody(setup.tools), "Set up tools", toolsDone === false ? "go:settings:harnesses" : null) }]),
   ];
   return [stack(

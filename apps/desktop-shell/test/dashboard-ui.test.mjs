@@ -60,6 +60,16 @@ test("setup steps show until an account is ready and a pool exists", async () =>
   assert.ok(!texts(await drawn(done, SETUP)).includes("Get set up"));
 });
 
+test("the harness step is done only when every harness is on this computer", async () => {
+  const codex = { id: "codex", name: "Codex", version: null, chosen: false };
+  const claude = { ...codex, id: "claude-code", name: "Claude Code", path: "/bin/claude" };
+  for (const [path, counted] of [["/bin/codex", "2 of 4 done"], [null, "1 of 4 done"]]) {
+    const plugin = await loadPlugin("dashboard-ui", reads({ "model.pools": ok({ pools: [] }), "model.accounts": ok({ items: [account(1, "Work", false)], more: false }), "harness.list": ok([{ ...codex, path }, claude]) }));
+    const seen = texts(await drawn(plugin, SETUP));
+    assert.ok(seen.includes(counted), `${path}: ${seen.filter((one) => / done$/.test(one))}`);
+  }
+});
+
 test("a missing tool keeps the panel up and a refused tool read hides only that step", async () => {
   const missing = await loadPlugin("dashboard-ui", reads({
     "setup.status": ok([{ id: "node", path: null, version: null, installable: true }]),
