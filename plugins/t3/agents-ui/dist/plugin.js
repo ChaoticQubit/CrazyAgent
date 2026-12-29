@@ -587,6 +587,11 @@ const WORDS                                      = {
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_account_choice_refused: "The project's pool couldn't be read, so the agent didn't start. Try again.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
   agents_account_key_missing: "This account has no saved key. Add it again on Models.",
   agents_account_key_refused: "The saved key can't be sent to this account's address. Add the account again.",
   agents_key_relay_unavailable: "A saved key can't be used on this computer right now, so the agent didn't start.",
@@ -814,6 +819,7 @@ const page = {
   project: "",
   open: null                 ,
   problem: "",
+  poolless: false,
   turn: 0,
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set        (),
@@ -930,6 +936,8 @@ async function agentsPage(host      , project        )                {
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
+    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
+      ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
     ...(git.length > 0 ? git : [startForm(), ...sessions(project)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
@@ -958,6 +966,7 @@ async function render(host      , input             )                       {
 function settled(result                 , harness = "")          {
   const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
   page.problem = result.ok || declined ? "" : words(result.refusal);
+  page.poolless = !result.ok && "code" in result.refusal && result.refusal.code === "agents_project_no_pool";
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }
@@ -968,12 +977,14 @@ async function commitFirst(host      )                {
   const refusal = await makeCommit(host, page.project);
   const declined = refusal !== null && "code" in refusal && refusal.code === "owner_declined";
   page.problem = refusal === null || declined ? "" : words(refusal);
+  page.poolless = false;
 }
 
 async function startAgent(host      , inputs                                   )                {
   const harness = inputs["harness"] ?? "";
   const task = inputs[`task.${page.turn}`] ?? "";
   if (task.trim() === "") {
+    page.poolless = false;
     page.problem = "Write what the agent should do.";
     return;
   }

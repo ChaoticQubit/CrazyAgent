@@ -28,6 +28,7 @@ const page = {
   project: "",
   open: null as string | null,
   problem: "",
+  poolless: false,
   turn: 0,
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set<string>(),
@@ -149,6 +150,8 @@ async function agentsPage(host: Host, project: string): Promise<Tree> {
     row(button("Refresh", "refresh"),
       ...(actionable(project) ? [button("Review changes", `go:project:changes:${project}`)] : [])),
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
+    ...(page.problem === "" || !page.poolless ? [] : [row(button("Open pools", "go:settings:pools"),
+      ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
     ...(git.length > 0 ? git : [startForm(), ...sessions(project)]),
     ...(page.desktop ? [el({ kind: "desktop_only", feature: "terminal", title: "Terminal" })] : []),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
@@ -183,6 +186,7 @@ export async function render(host: Host, input: RenderInput): Promise<RenderRepl
 function settled(result: Result<unknown>, harness = ""): boolean {
   const declined = !result.ok && "code" in result.refusal && result.refusal.code === "owner_declined";
   page.problem = result.ok || declined ? "" : words(result.refusal);
+  page.poolless = !result.ok && "code" in result.refusal && result.refusal.code === "agents_project_no_pool";
   if (!result.ok && "code" in result.refusal && result.refusal.code === "agents_harness_unserved") {
     page.unserved.add(harness);
   }
@@ -193,12 +197,14 @@ async function commitFirst(host: Host): Promise<void> {
   const refusal = await makeCommit(host, page.project);
   const declined = refusal !== null && "code" in refusal && refusal.code === "owner_declined";
   page.problem = refusal === null || declined ? "" : words(refusal);
+  page.poolless = false;
 }
 
 async function startAgent(host: Host, inputs: { readonly [id: string]: string }): Promise<void> {
   const harness = inputs["harness"] ?? "";
   const task = inputs[`task.${page.turn}`] ?? "";
   if (task.trim() === "") {
+    page.poolless = false;
     page.problem = "Write what the agent should do.";
     return;
   }

@@ -277,3 +277,14 @@ test("a declined removal is not reported as a problem", async () => {
   assert.deepEqual(plugin.calls.at(-1), ["agent_desk.remove", { id: "ag-3" }]);
   assert.ok(!texts(await draw(plugin)).some((line) => line.includes("owner_declined")));
 });
+
+test("a start refused for a missing pool says so and leads to the pools and the project", async () => {
+  const plugin = await loadPlugin("agents-ui", fixtures({ "agent_desk.start": refused("agents_project_no_pool") }));
+  await draw(plugin);
+  await plugin.act("start", { harness: "claude-code", "task.0": "Fix it" });
+  const page = await draw(plugin);
+  assert.ok(texts(page).some((text) => text.startsWith("This project has no account pool")));
+  assert.ok(actions(page).includes("go:settings:pools") && actions(page).includes("go:project:settings:p1"));
+  await plugin.act("start", { harness: "claude-code", "task.0": " " });
+  assert.ok(!actions(await draw(plugin)).includes("go:settings:pools"));
+});
