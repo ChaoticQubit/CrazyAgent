@@ -42,8 +42,8 @@ const FULL_RETRIES: u32 = 500;
 const FULL_WAIT: Duration = Duration::from_millis(10);
 
 /// The rest between a message's paste and its Enter, so a program does not read the Enter as
-/// part of the paste. The host rests as long before the Enter of a task it types.
-const ENTER_REST: Duration = Duration::from_millis(500);
+/// part of the paste. It is the rest CrazyAgent 2.4.4 gave.
+const ENTER_REST: Duration = Duration::from_millis(200);
 
 /// The most bytes of an id, a project or a harness name, and of a terminal's title.
 const NAME_BYTES_MAX: usize = 128;
