@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -135,12 +136,11 @@ impl Channel {
 impl Drop for Channel {
     fn drop(&mut self) {
         self.run.stop.store(true, Ordering::SeqCst);
-        if let Some(accept) = self.accept.take() {
-            let _ = accept.join();
-        }
-        if let Err(refusal) = self.run.desk.end(Some(&self.run.agent)) {
-            report("agents_questions_unclosed", &refusal);
-        }
+        self.accept.take().into_iter().for_each(|listening| {
+            let _ = listening.join();
+        });
+        let ended = self.run.desk.end(Some(&self.run.agent));
+        let _ = ended.inspect_err(|refusal| report("agents_questions_unclosed", refusal));
         let _ = std::fs::remove_file(self.socket());
         let _ = std::fs::remove_dir(&self.folder);
     }
@@ -149,9 +149,13 @@ impl Drop for Channel {
 /// A run's own token: 32 bytes of the OS's randomness in hex. It has no relay token's
 /// shape, so neither is ever taken for the other. Output: it, or the error.
 fn minted() -> io::Result<String> {
-    let mut bytes = [0_u8; 32];
-    getrandom::fill(&mut bytes).map_err(|_| io::ErrorKind::Other)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    let mut random = [0_u8; 32];
+    getrandom::fill(&mut random).map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+    let mut token = String::with_capacity(2 * random.len());
+    for byte in random {
+        write!(token, "{byte:02x}").map_err(io::Error::other)?;
+    }
+    Ok(token)
 }
 
 fn claude_server(socket: &str) -> Value {

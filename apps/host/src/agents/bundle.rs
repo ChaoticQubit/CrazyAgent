@@ -622,16 +622,23 @@ fn carries(url: &str, choice: AgentNetwork) -> bool {
 /// `localhost`, `127.0.0.1` or `::1`. Never a port [`reserved_port`] keeps, none on Windows, whose sandbox reaches nothing on this computer, and on Linux only a port
 /// a bridge carries.
 fn local_port(url: &str) -> Option<u16> {
-    let url = url::Url::parse(url).ok()?;
-    let named = match url.host()? {
+    if cfg!(windows) {
+        return None;
+    }
+    let address = url::Url::parse(url).ok()?;
+    let here = match address.host()? {
         url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
-        url::Host::Ipv4(address) => address == std::net::Ipv4Addr::LOCALHOST,
-        url::Host::Ipv6(address) => address.is_loopback(),
+        url::Host::Ipv4(v4) => v4 == std::net::Ipv4Addr::LOCALHOST,
+        url::Host::Ipv6(v6) => v6.is_loopback(),
     };
-    let port = url.port_or_known_default()?;
-    let kept = reserved_port(port);
-    let carried = !cfg!(target_os = "linux") || port >= BRIDGE_PORT_MIN;
-    (named && !kept && carried && !cfg!(windows)).then_some(port)
+    let lowest = if cfg!(target_os = "linux") {
+        BRIDGE_PORT_MIN
+    } else {
+        0
+    };
+    address
+        .port_or_known_default()
+        .filter(|&port| here && port >= lowest && !reserved_port(port))
 }
 
 /// A tool's name as Claude Code writes it in a rule: one `_` for each UTF-16 unit of any
@@ -649,13 +656,14 @@ fn claude_tool(tool: &str) -> String {
 
 /// Writes a new file that only the owner's account reads, in place of any there.
 fn private(file: &Path, text: impl AsRef<[u8]>) -> io::Result<()> {
-    match std::fs::remove_file(file) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    if let Err(refused) = std::fs::remove_file(file)
+        && refused.kind() != io::ErrorKind::NotFound
+    {
+        return Err(refused);
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
+    let mut fresh = std::fs::OpenOptions::new();
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(file)?.write_all(text.as_ref())
+    std::os::unix::fs::OpenOptionsExt::mode(&mut fresh, 0o600);
+    let mut made = fresh.create_new(true).write(true).open(file)?;
+    made.write_all(text.as_ref())
 }

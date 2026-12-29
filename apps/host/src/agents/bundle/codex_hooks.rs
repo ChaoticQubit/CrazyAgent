@@ -8,20 +8,39 @@ use sha2::{Digest, Sha256};
 
 use super::super::briefed::toml_text;
 
-/// Each event Codex has, with the label its trust key uses.
-const EVENTS: [(&str, &str); 12] = [
-    ("PreToolUse", "pre_tool_use"),
-    ("PermissionRequest", "permission_request"),
-    ("PostToolUse", "post_tool_use"),
-    ("PreCompact", "pre_compact"),
-    ("PostCompact", "post_compact"),
-    ("SessionStart", "session_start"),
-    ("SessionEnd", "session_end"),
-    ("UserPromptSubmit", "user_prompt_submit"),
-    ("SubagentStart", "subagent_start"),
-    ("SubagentStop", "subagent_stop"),
-    ("Stop", "stop"),
-    ("Interrupt", "interrupt"),
+/// One event Codex has: the label its trust key uses, whether it takes a matcher and whether
+/// its hooks get only a few seconds, as the two that end a run do.
+struct Event {
+    name: &'static str,
+    label: &'static str,
+    matched: bool,
+    brief: bool,
+}
+
+impl Event {
+    const fn new(name: &'static str, label: &'static str, matched: bool, brief: bool) -> Self {
+        Self {
+            name,
+            label,
+            matched,
+            brief,
+        }
+    }
+}
+
+const EVENTS: [Event; 12] = [
+    Event::new("PreToolUse", "pre_tool_use", true, false),
+    Event::new("PermissionRequest", "permission_request", true, false),
+    Event::new("PostToolUse", "post_tool_use", true, false),
+    Event::new("PreCompact", "pre_compact", true, false),
+    Event::new("PostCompact", "post_compact", true, false),
+    Event::new("SessionStart", "session_start", true, false),
+    Event::new("SessionEnd", "session_end", true, true),
+    Event::new("UserPromptSubmit", "user_prompt_submit", false, false),
+    Event::new("SubagentStart", "subagent_start", true, false),
+    Event::new("SubagentStop", "subagent_stop", true, false),
+    Event::new("Stop", "stop", false, false),
+    Event::new("Interrupt", "interrupt", false, true),
 ];
 
 /// What Codex calls the file a `-c` setting comes from.
@@ -45,21 +64,14 @@ pub(super) fn hook(
     command: String,
     timeout: Option<u32>,
 ) -> Option<CodexHook> {
-    let &(event, label) = EVENTS.iter().find(|(name, _)| *name == event)?;
-    let matcher = match event {
-        "UserPromptSubmit" | "Stop" | "Interrupt" => None,
-        _ => matcher.map(str::to_owned),
-    };
-    let timeout = match event {
-        "SessionEnd" | "Interrupt" => timeout.unwrap_or(1).clamp(1, 3),
-        _ => timeout.unwrap_or(600).max(1),
-    };
+    let known = EVENTS.iter().find(|known| known.name == event)?;
+    let (unset, longest) = if known.brief { (1, 3) } else { (600, u32::MAX) };
     Some(CodexHook {
-        event,
-        label,
-        matcher,
+        event: known.name,
+        label: known.label,
+        matcher: matcher.filter(|_| known.matched).map(str::to_owned),
         command,
-        timeout,
+        timeout: timeout.unwrap_or(unset).clamp(1, longest),
     })
 }
 
