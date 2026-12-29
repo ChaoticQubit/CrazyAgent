@@ -58,10 +58,10 @@ pub fn initialize(db: &Connection) -> Result<(), StorageError> {
              folders TEXT NOT NULL CHECK (length(CAST(folders AS BLOB)) BETWEEN 2 AND 1048576)
          );
          CREATE TABLE IF NOT EXISTS fs_home_project_pending (
-             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             exchange INTEGER PRIMARY KEY CHECK (exchange > 0),
              request TEXT NOT NULL CHECK (length(CAST(request AS BLOB)) BETWEEN 1 AND 128),
-             exchange INTEGER NOT NULL CHECK (exchange > 0),
-             project TEXT NOT NULL CHECK (length(CAST(project AS BLOB)) BETWEEN 1 AND 128),
+             project TEXT NOT NULL UNIQUE
+                 CHECK (length(CAST(project AS BLOB)) BETWEEN 1 AND 128),
              origin TEXT NOT NULL CHECK (length(CAST(origin AS BLOB)) BETWEEN 1 AND 1024),
              target TEXT NOT NULL CHECK (length(CAST(target AS BLOB)) BETWEEN 1 AND 1024),
              mode TEXT NOT NULL CHECK (mode IN ('move', 'copy'))
@@ -185,28 +185,45 @@ pub fn clear_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool, Storag
     Ok(rows == 1)
 }
 
-/// Reads the project move in flight, each field checked as a record checks it. Input: the
-/// store. Output: the pending, None, or the code of the first field out of bounds.
+/// Reads the oldest project move on record. Input: the store. Output: it, None, or the code
+/// of the first field out of bounds in any record.
 pub fn project_pending(db: &Connection) -> Result<Option<ProjectPending>, StorageError> {
-    let row: Option<(String, i64, String, String, String, String)> = db
-        .query_row(
+    Ok(project_pendings(db)?.into_iter().next())
+}
+
+/// Reads the project move on record for one project. Inputs: the store and the project id.
+/// Output: as [`project_pending`].
+pub fn project_pending_of(
+    db: &Connection,
+    project: &str,
+) -> Result<Option<ProjectPending>, StorageError> {
+    let held = project_pendings(db)?;
+    Ok(held.into_iter().find(|pending| pending.project == project))
+}
+
+/// Reads every project move on record, oldest first, each field checked as a record checks
+/// it. Input: the store. Output: the records, or the code of the first field out of bounds.
+pub fn project_pendings(db: &Connection) -> Result<Vec<ProjectPending>, StorageError> {
+    let mut statement = db
+        .prepare(
             "SELECT request, exchange, project, origin, target, mode
-             FROM fs_home_project_pending WHERE singleton = 1",
-            [],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                ))
-            },
+             FROM fs_home_project_pending ORDER BY exchange",
         )
-        .optional()
         .map_err(error)?;
-    row.map(|(request, exchange, project, origin, target, mode)| {
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(error)?;
+    rows.map(|row| {
+        let (request, exchange, project, origin, target, mode) = row.map_err(error)?;
         check_request(&request)?;
         let exchange = u64::try_from(exchange)
             .ok()
@@ -231,10 +248,10 @@ pub fn project_pending(db: &Connection) -> Result<Option<ProjectPending>, Storag
             mode,
         })
     })
-    .transpose()
+    .collect()
 }
 
-/// Records the project move in flight, one at a time. Inputs: the open transaction and the
+/// Records a project move in flight, one for each project. Inputs: the open transaction and the
 /// pending. Output: Ok, the code of the first field out of bounds, or
 /// `move_project_in_progress` while another is recorded.
 pub fn record_project_pending(
@@ -253,8 +270,8 @@ pub fn record_project_pending(
     let rows = tx
         .execute(
             "INSERT INTO fs_home_project_pending
-             (singleton, request, exchange, project, origin, target, mode)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (singleton) DO NOTHING",
+             (request, exchange, project, origin, target, mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT DO NOTHING",
             params![
                 pending.request,
                 exchange,
@@ -271,7 +288,7 @@ pub fn record_project_pending(
     Ok(())
 }
 
-/// Clears the project move in flight and the folder on record for it when its exchange asks.
+/// Clears the project move of an exchange and the folder on record for it when its exchange asks.
 /// Inputs: the open transaction and the exchange. Output: whether a pending was cleared.
 pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool, StorageError> {
     let Some(exchange) = sqlite_exchange(exchange) else {
@@ -279,7 +296,7 @@ pub fn clear_project_pending(tx: &Transaction<'_>, exchange: u64) -> Result<bool
     };
     let rows = tx
         .execute(
-            "DELETE FROM fs_home_project_pending WHERE singleton = 1 AND exchange = ?1",
+            "DELETE FROM fs_home_project_pending WHERE exchange = ?1",
             [exchange],
         )
         .map_err(error)?;
