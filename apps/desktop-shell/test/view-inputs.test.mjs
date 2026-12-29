@@ -434,3 +434,22 @@ test("an unsaved value of one account is still kept after another account's is t
   Object.assign(held.get("rank-7"), { value: "3", typed: true });
   assert.deepEqual(typedIn(held, first).map((entry) => [entry.id, entry.value]), [["rank-5", "2"], ["rank-7", "3"]]);
 });
+
+test("only a field drops its turn counter, and a kept entry of the same id comes first", () => {
+  for (const kind of ["switch", "select", "segmented"]) {
+    const held = new Map();
+    const tree = (id) => h("form", "f", "", {
+      arg: { id: "go", inputs: [id] },
+      kids: [h("div", id, "", { input: { id, kind, first: "a", choices: [{ value: "a" }, { value: "b" }], selected: 0 } })],
+    });
+    settle(tree("on.turn1"), held, "");
+    Object.assign(held.get("on.turn1"), { value: "b", typed: true });
+    const next = new Map();
+    settle(tree("on.turn0"), next, "", typedIn(held, []));
+    assert.equal(next.get("on.turn0").value, "a", kind);
+  }
+  const entry = (id, value) => ({ id, value, first: "", kind: "field", takers: ["go"], typed: true });
+  const next = new Map();
+  settle(restartForm(["x.turn2", "field"]), next, "", [entry("x.turn1", "older"), entry("x.turn2", "its own")]);
+  assert.equal(next.get("x.turn2").value, "its own");
+});
