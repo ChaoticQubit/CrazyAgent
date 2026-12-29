@@ -16,13 +16,14 @@ export const CARDS_PER_PAGE = 32;
 const NAV_PAGES = 2;
 const COUNT_PAGES = 4;
 
-export type Card = { readonly id: string; readonly name: string };
+export type Card = { readonly id: string; readonly name: string; readonly folder: string };
 type Cards = { readonly cards: readonly Card[]; readonly more: boolean };
 export type Counts = ReadonlyMap<string, number>;
 
 function isCard(value: Wire): value is Card {
   return value !== null && typeof value === "object" && !Array.isArray(value)
-    && typeof (value as { id?: Wire }).id === "string" && typeof (value as { name?: Wire }).name === "string";
+    && typeof (value as { id?: Wire }).id === "string" && typeof (value as { name?: Wire }).name === "string"
+    && typeof (value as { folder?: Wire }).folder === "string";
 }
 
 /** The projects as Home shows them, from `projects.cards` when the bus serves it and from
@@ -37,7 +38,7 @@ export async function read(host: Host, from: string | null, limit: number): Prom
     return null;
   }
   const listed = await list(host, from, limit);
-  return listed.ok ? { cards: listed.value.items, more: listed.value.more } : null;
+  return listed.ok ? { cards: listed.value.items.map((item) => ({ ...item, folder: item.name })), more: listed.value.more } : null;
 }
 
 export const opens = (id: string): string => `go:project:overview:${id}`;

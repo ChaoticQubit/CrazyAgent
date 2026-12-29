@@ -35,7 +35,7 @@ fn answer(capability: &str) -> Value {
     match capability {
         "questions.list" => json!({ "ok": { "items": [item], "next": null } }),
         "projects.cards" => json!({ "ok": { "cards": [
-            { "id": "p1", "name": "Ledger", "path": "/tmp/ledger", "added": "1000" }
+            { "id": "p1", "name": "Ledger", "folder": "ledger", "path": "/tmp/ledger", "added": "1000" }
         ], "more": false } }),
         "projects.setup" => json!({ "ok": { "about": "", "tech_stack": [], "platforms": ["cli"],
             "research": [], "pool": null } }),

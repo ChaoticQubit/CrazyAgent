@@ -936,6 +936,14 @@ impl project_policy::Provide for Unprovided {
         Err(unprovided())
     }
 
+    fn placed_outside(
+        &self,
+        _caller: &'static str,
+        _project: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        Err(unprovided())
+    }
+
     fn readme(
         &self,
         _caller: &'static str,

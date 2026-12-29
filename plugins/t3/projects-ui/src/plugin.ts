@@ -31,9 +31,9 @@ const FOLDERS_LISTED_MAX = 512;
 let after: string | null = null;
 let cloning = false;
 
-/** The names of the cards' projects whose folder is not there. Nothing is claimed unless the
+/** The folder names of the cards' projects whose folder is not there. Nothing is claimed unless the
  * whole folder list was read from a saved, readable folder with no move left unfinished.
- * Inputs: the host and the cards. Output: the names. */
+ * Inputs: the host and the cards. Output: the folder names. */
 async function folderless(host: Host, cards: readonly Card[]): Promise<ReadonlySet<string>> {
   const folders = new Set<string>();
   let from: string | null = null;
@@ -46,7 +46,7 @@ async function folderless(host: Host, cards: readonly Card[]): Promise<ReadonlyS
     more = listed.value.more && from !== null;
   }
   if (more || folders.size >= FOLDERS_LISTED_MAX) return new Set();
-  const absent = cards.filter((card) => !folders.has(card.name)).map((card) => card.name);
+  const absent = cards.filter((card) => !folders.has(card.folder)).map((card) => card.folder);
   if (absent.length === 0) return new Set();
   const saved = await home(host);
   return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
@@ -107,7 +107,7 @@ async function grid(host: Host): Promise<Tree> {
   const cards: Tree[] = [];
   for (const project of page.cards) {
     const stuck = await failures(host, project.id);
-    cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name), stuck));
+    cards.push(card(project, agents, questions.get(project.id) ?? 0, gone.has(project.folder), stuck));
   }
   return stack(row(heading("Projects"), ...create), el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
 }

@@ -92,6 +92,7 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 8] = [
             "projects.overview_accept",
             "projects.overview_reject",
             "projects.overview_save",
+            "projects.rename",
             "projects.roadmap_accept",
             "projects.roadmap_reject",
             "projects.save_command_mode",

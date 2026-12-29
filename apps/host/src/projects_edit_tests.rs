@@ -758,3 +758,77 @@ fn a_roadmap_check_is_wished_run_once_stored_and_goes_with_the_project() {
         "{keys:?}"
     );
 }
+
+#[test]
+fn a_rename_changes_the_listed_name_and_leaves_the_folder() {
+    let case = Case::with_home();
+    let added = case.adopt("alpha").unwrap();
+    let rename = |name: &str| {
+        let (id, name) = (added.id.clone(), name.to_owned());
+        case.call(READER, |host| projects::rename(host, id, name))
+    };
+    rename("  Web shop  ").unwrap();
+    let item = |case: &Case| {
+        case.call(READER, |host| projects::list(host, None, 32))
+            .unwrap()
+            .items
+            .into_iter()
+            .find(|item| item.id == added.id)
+            .unwrap()
+    };
+    assert_eq!(item(&case).name, "Web shop");
+    let card = case
+        .call(READER, |host| projects::cards(host, None, 32))
+        .unwrap()
+        .cards
+        .remove(0);
+    assert_eq!(
+        (card.name.as_str(), card.folder.as_str()),
+        ("Web shop", "alpha")
+    );
+    assert_eq!(
+        crate::project_policy::project_folder(&case.store, &case.state, &added.id),
+        Ok(case.home.join("alpha"))
+    );
+    assert_eq!(case.adopt("alpha").unwrap().name, "Web shop");
+    assert!(case.home.join("alpha").is_dir());
+}
+
+#[test]
+fn a_rename_is_bounded_and_goes_with_the_project() {
+    let case = Case::with_home();
+    let id = case.adopt("alpha").unwrap().id;
+    let rename = |id: &str, name: String| {
+        let id = id.to_owned();
+        case.call(READER, |host| projects::rename(host, id, name))
+    };
+    let long = "a".repeat(101);
+    for name in [
+        "",
+        "   ",
+        "two\nlines",
+        "tab\there",
+        "back\u{202e}wards",
+        "no\u{200b}ne",
+        &long,
+    ] {
+        assert_eq!(
+            rename(&id, name.to_owned()),
+            Err(rejected("projects_name_invalid")),
+            "{name:?}"
+        );
+    }
+    rename(&id, "é".repeat(100)).unwrap();
+    assert_eq!(
+        rename("Nope", "x".into()),
+        Err(rejected("projects_id_invalid"))
+    );
+    assert_eq!(
+        rename("gone-1", "x".into()),
+        Err(rejected("projects_unknown"))
+    );
+    case.owner_call("projects.remove", |host| projects::remove(host, id.clone()))
+        .unwrap();
+    case.adopt("alpha").unwrap();
+    assert_eq!(case.listed(), ["alpha"]);
+}

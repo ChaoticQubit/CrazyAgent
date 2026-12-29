@@ -8,7 +8,7 @@ capability projects.list(after: option<text>, limit: u16) -> ProjectPage
   needs: projects.read
   access: read
   words: "See the list of your projects"
-type ProjectCard { id: text, name: text }
+type ProjectCard { id: text, name: text, folder: text }
 type CardPage { cards: list<ProjectCard>, more: bool }
 capability projects.cards(after: option<text>, limit: u16) -> CardPage
   tier: t1
@@ -52,6 +52,12 @@ capability projects.remove(project: text) -> bool
   access: write
   confirm: owner
   words: "Remove a project from CrazyAgent"
+  emits: ProjectsChanged { changed: bool }
+capability projects.rename(project: text, name: text) -> unit
+  tier: t1
+  needs: projects.write
+  access: write
+  words: "Add your projects and change how they are set up"
   emits: ProjectsChanged { changed: bool }
 type ProjectMoved { name: text }
 capability projects.move_project(project: text, name: text) -> ProjectMoved

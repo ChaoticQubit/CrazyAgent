@@ -1676,6 +1676,18 @@ impl projects::Serve for Unserved {
         })
     }
 
+    fn rename(
+        &self,
+        _host: &dyn sdk::Host,
+        _caller: &'static str,
+        _project: alloc::string::String,
+        _name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        Err(Refusal::Failed {
+            code: "capability_unserved".into(),
+        })
+    }
+
     fn move_project(
         &self,
         _host: &dyn sdk::Host,
@@ -7473,6 +7485,25 @@ impl sdk::Host for Bound<'_, '_> {
         )
     }
 
+    /// Calls project_policy.placed_outside (project_policy.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_placed_outside(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<bool, Refusal> {
+        self.caller.call(
+            &project_policy::PLACED_OUTSIDE,
+            project,
+            |project| project_policy::check_placed_outside_input(project),
+            |project| {
+                self.providers
+                    .project_policy
+                    .placed_outside(self.caller.plugin(), project)
+            },
+            project_policy::check_placed_outside_output,
+        )
+    }
+
     /// Calls project_policy.readme (project_policy.cap) through the gateway.
     /// Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(
@@ -7728,6 +7759,31 @@ impl sdk::Host for Bound<'_, '_> {
                     .remove(&host, self.caller.plugin(), project)
             },
             projects::check_remove_output,
+        )
+    }
+
+    /// Calls projects.rename (projects.cap) through the gateway.
+    /// Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_rename(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal> {
+        self.caller.serve(
+            &projects::RENAME,
+            (project, name),
+            |(project, name)| projects::check_rename_input(project, name),
+            |provider, (project, name)| {
+                let host = Bound {
+                    caller: provider,
+                    providers: self.providers,
+                    served: self.served,
+                };
+                self.served
+                    .projects
+                    .rename(&host, self.caller.plugin(), project, name)
+            },
+            projects::check_rename_output,
         )
     }
 

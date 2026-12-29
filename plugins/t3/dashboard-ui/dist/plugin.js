@@ -872,6 +872,16 @@ function remove(host      , project        )                           {
   return call(host, REMOVE, { project }, (value) => value           );
 }
 
+const RENAME             = {
+  name: "projects.rename",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function rename(host      , project        , name        )                        {
+  return call(host, RENAME, { project, name }, () => null);
+}
+
 const MOVE_PROJECT             = {
   name: "projects.move_project",
   tier: "t1",
@@ -1104,12 +1114,12 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, SAVE_COMMAND_MODE, saveCommandMode, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, RENAME, rename, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, SAVE_COMMAND_MODE, saveCommandMode, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m4 = (() => {
 const { promptLoad } = __m2;
-const { adopt, found, home, list: projects } = __m3;
+const { adopt, cards, found, home, list: projects } = __m3;
 const { button, clean, heading, list, listRow, row, stack, text } = __m0;
 const NAMES_PAGE = 32;
 const NAME_PAGES_MAX = 8;
@@ -1130,16 +1140,29 @@ async function readNames(host      )                                            
   return names;
 }
 
+async function takenFolders(host      )                                      {
+  const taken = new Set        ();
+  let after                = null;
+  for (let page = 0; page < NAME_PAGES_MAX; page += 1) {
+    const read = await cards(host, after, NAMES_PAGE);
+    if (!read.ok) return null;
+    for (const card of read.value.cards) taken.add(card.folder);
+    after = read.value.cards.at(-1)?.id ?? null;
+    if (!read.value.more || after === null) break;
+  }
+  return taken;
+}
+
 async function foundSection(host      , names                                    )                  {
   folders.shown = [];
   const saved = await home(host);
   if (!saved.ok || !saved.value.set) return [];
   const note = folders.note === "" ? [] : [text(folders.note, "accent")];
+  const taken = await takenFolders(host);
   const read = await found(host, folders.after, FOUND_PAGE);
-  if (!read.ok || !read.value.readable || names === null) {
+  if (!read.ok || !read.value.readable || names === null || taken === null) {
     return [stack(heading("In your projects folder"), ...note, text("Couldn't read your projects folder.", "warning"), button("Try again", "retry"))];
   }
-  const taken = new Set(names.values());
   folders.shown = read.value.folders.filter((folder) => !taken.has(folder));
   const last = read.value.folders.at(-1);
   const pager         = [];

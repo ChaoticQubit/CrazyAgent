@@ -1357,6 +1357,12 @@ pub trait Host {
         project: alloc::string::String,
     ) -> Result<core::option::Option<alloc::string::String>, Refusal>;
 
+    /// Calls project_policy.placed_outside (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn project_policy_placed_outside(
+        &self,
+        project: alloc::string::String,
+    ) -> Result<bool, Refusal>;
+
     /// Calls project_policy.readme (project_policy.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn project_policy_readme(
         &self,
@@ -1426,6 +1432,13 @@ pub trait Host {
 
     /// Calls projects.remove (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_remove(&self, project: alloc::string::String) -> Result<bool, Refusal>;
+
+    /// Calls projects.rename (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
+    fn projects_rename(
+        &self,
+        project: alloc::string::String,
+        name: alloc::string::String,
+    ) -> Result<(), Refusal>;
 
     /// Calls projects.move_project (projects.cap). Inputs: the call's inputs. Output: its result or the refusal.
     fn projects_move_project(

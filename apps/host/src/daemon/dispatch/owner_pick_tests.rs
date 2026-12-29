@@ -118,6 +118,36 @@ fn a_new_folder_is_one_name_inside_the_projects_folder() {
 }
 
 #[test]
+fn a_folder_this_call_made_starts_with_one_empty_commit_and_an_older_one_gets_none() {
+    let rig = rig();
+    rig.pick(Picking::SetHome, &rig.folder("home"));
+    assert_eq!(rig.pick(Picking::NewFolder, "fresh"), json!({"done": true}));
+    let fresh = rig.base.join("home/fresh");
+    let head = fresh.join(".git");
+    let branch = std::fs::read_to_string(head.join("HEAD")).unwrap();
+    let branch = branch.trim_end().strip_prefix("ref: ").unwrap();
+    assert!(head.join(branch).is_file(), "{branch} has a commit");
+    let listed = std::process::Command::new("/usr/bin/git")
+        .args(["log", "--format=%H", "--name-only"])
+        .current_dir(&fresh)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(listed.stdout).unwrap().lines().count(),
+        1,
+        "one commit holding no file"
+    );
+    let old = rig.base.join("home/old");
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("notes.txt"), "mine").unwrap();
+    assert_eq!(
+        rig.pick(Picking::NewFolder, "old"),
+        json!({"refused": "home_folder_exists"})
+    );
+    assert!(!old.join(".git").exists());
+}
+
+#[test]
 fn a_planned_move_runs_only_confirmed_and_only_to_its_pick() {
     let rig = rig();
     rig.pick(Picking::SetHome, &rig.folder("home"));

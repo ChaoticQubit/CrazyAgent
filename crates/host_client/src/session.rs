@@ -585,6 +585,9 @@ impl Session {
         if let (None, Phase::Act, Some(folder)) = (confirm, phase, owner::Folder::of(capability)) {
             return match folder {
                 owner::Folder::Trash => self.ask_trash(plugin, input).await,
+                owner::Folder::MoveProject | owner::Folder::CopyProject => {
+                    self.ask_move(plugin, folder, input).await
+                }
                 _ => self.ask_folder(plugin, folder, capability, input),
             };
         }

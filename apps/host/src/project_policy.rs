@@ -376,6 +376,46 @@ pub(crate) fn forget(storage: &dyn storage::Provide, input: &[u8]) -> Result<Str
     Ok(removed.project)
 }
 
+/// Points the shared and hidden folders a project's policy names inside its old folder at
+/// the same places inside its new one, so agents stay out of what was hidden. A second run
+/// changes nothing. Inputs: the storage, the project and both folders.
+///
+/// # Errors
+///
+/// The storage's refusal, or `RECORD_INVALID` for a record that does not read.
+#[cfg(unix)]
+pub(crate) fn repoint(
+    storage: &dyn storage::Provide,
+    project: &str,
+    from: &Path,
+    to: &Path,
+) -> Result<(), Refusal> {
+    let Some(bytes) = storage.get(OWNER, project.to_owned())? else {
+        return Ok(());
+    };
+    let mut held: Record = serde_json::from_slice(&bytes).map_err(|_| failed(RECORD_INVALID))?;
+    let mut changed = false;
+    for text in held.read_paths.iter_mut().chain(&mut held.hidden_paths) {
+        let moved = Path::new(text.as_str())
+            .strip_prefix(from)
+            .ok()
+            .and_then(|below| to.join(below).to_str().map(str::to_owned));
+        if let Some(moved) = moved {
+            *text = moved;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(());
+    }
+    held.version = held
+        .version
+        .checked_add(1)
+        .ok_or_else(|| failed(RECORD_INVALID))?;
+    let bytes = serde_json::to_vec(&held).map_err(|_| failed(RECORD_INVALID))?;
+    storage.put(OWNER, project.to_owned(), bytes)
+}
+
 /// Saves a new project's policy for a project that has no record. Inputs: the storage and
 /// the output of the call that added it. Output: the project's id, or the refusal.
 pub(crate) fn start(storage: &dyn storage::Provide, output: &[u8]) -> Result<String, Refusal> {
@@ -434,6 +474,12 @@ pub(crate) fn project_folder(
     project: &str,
 ) -> Result<PathBuf, Refusal> {
     let name = project_name(storage, project)?;
+    if home::project_pending(state)
+        .map_err(|_| failed("fs_home_unreadable"))?
+        .is_some_and(|pending| pending.project == project)
+    {
+        return Err(rejected("projects_moving"));
+    }
     if !watch::plain_name(&name) {
         return Err(failed(RECORD_INVALID));
     }
@@ -564,6 +610,15 @@ impl project_policy::Provide for PolicyCaps<'_> {
             self.state,
             &project,
         )?))
+    }
+
+    fn placed_outside(&self, _: &'static str, project: String) -> Result<bool, Refusal> {
+        let folder = project_folder(self.storage, self.state, &project)?;
+        let home = home::home(self.state)
+            .map_err(|_| failed("fs_home_unreadable"))?
+            .ok_or_else(|| rejected("fs_home_unset"))?;
+        let home = paths::canonical(&home).map_err(|_| rejected("fs_home_unset"))?;
+        Ok(!folder.starts_with(home))
     }
 
     fn shell(&self, _: &'static str, project: String) -> Result<Option<String>, Refusal> {

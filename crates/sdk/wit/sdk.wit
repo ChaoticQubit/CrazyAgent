@@ -2325,6 +2325,8 @@ interface project-policy {
 
   shell: func(project: string) -> result<option<string>, refusal>;
 
+  placed-outside: func(project: string) -> result<bool, refusal>;
+
   readme: func(project: string) -> result<option<project-policy-readme>, refusal>;
 }
 
@@ -2426,6 +2428,7 @@ interface projects-types {
   record project-card {
     id: string,
     name: string,
+    folder: string,
   }
 
   record card-page {
@@ -2561,6 +2564,8 @@ interface projects {
   adopt: func(folder: string) -> result<project-view, refusal>;
 
   remove: func(project: string) -> result<bool, refusal>;
+
+  rename: func(project: string, name: string) -> result<_, refusal>;
 
   move-project: func(project: string, name: string) -> result<project-moved, refusal>;
 

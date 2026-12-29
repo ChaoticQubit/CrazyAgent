@@ -53,6 +53,8 @@ pub(super) enum Folder {
     KeepPlace,
     Trash,
     KeepCopy,
+    MoveProject,
+    CopyProject,
 }
 
 /// The move capability, whose target only the owner's dialog fills in.
@@ -68,6 +70,8 @@ impl Folder {
             "owner.add_folder_in_place" => Some(Self::KeepPlace),
             "owner.trash_project" => Some(Self::Trash),
             "owner.keep_folder" => Some(Self::KeepCopy),
+            "owner.move_project" => Some(Self::MoveProject),
+            "owner.copy_project" => Some(Self::CopyProject),
             MOVE_HOME => Some(Self::MoveHome),
             _ => None,
         }
@@ -80,7 +84,7 @@ impl Folder {
             Self::CopyIn => Some(Title::CopyIn),
             Self::KeepPlace => Some(Title::KeepPlace),
             Self::KeepCopy => Some(Title::KeepCopy),
-            Self::New | Self::Trash => None,
+            Self::New | Self::Trash | Self::MoveProject | Self::CopyProject => None,
         }
     }
 }
@@ -267,7 +271,9 @@ impl Session {
             | Folder::CopyIn
             | Folder::KeepPlace
             | Folder::KeepCopy => String::new(),
-            Folder::Trash => return answered(failed("sdk_input_invalid")),
+            Folder::Trash | Folder::MoveProject | Folder::CopyProject => {
+                return answered(failed("sdk_input_invalid"));
+            }
         };
         let mut asks = lock(&self.asks);
         if asks.held.len() >= ASKS_MAX {
@@ -338,7 +344,119 @@ impl Session {
         let Some(path) = planned["path"].as_str() else {
             return answered(failed(code_of(&planned["refused"]).code()));
         };
-        let Some(action) = words::action_of("owner.trash_project") else {
+        self.hold_planned(
+            plugin,
+            generation,
+            slot,
+            (Folder::Trash, "owner.trash_project"),
+            json!([["Folder", path]]),
+            (path, json!([project, path]).to_string()),
+        )
+    }
+
+    /// Asks the owner to move or copy a project the host planned, with both folders as the
+    /// host names them. Inputs: the plugin, which of the two calls, and the page's input,
+    /// which names the project and nothing else. Output: the page's answer.
+    pub(super) async fn ask_move(&self, plugin: &str, folder: Folder, input: &Value) -> Value {
+        let only_project = input.as_object().is_some_and(|fields| fields.len() == 1);
+        let (Some(project), true) = (input["project"].as_str(), only_project) else {
+            return answered(failed("sdk_input_invalid"));
+        };
+        let Ok(slot) = self.slot(plugin) else {
+            return answered(failed("sdk_input_invalid"));
+        };
+        let generation = slot.generation.load(Ordering::SeqCst);
+        let named = Value::from(project).to_string();
+        let planned = self
+            .on_session(plugin, Phase::Act, |id| {
+                Zeroizing::new(format!(
+                    r#"{{"op":"pick","session":"{id}","picking":"plan_project_move","value":{named}}}"#
+                ))
+            })
+            .await;
+        let planned = match planned {
+            Ok(planned) => planned,
+            Err(lost) => return answered(failed(lost.code())),
+        };
+        let (Some(source), Some(target)) = (planned["source"].as_str(), planned["target"].as_str())
+        else {
+            return answered(failed(code_of(&planned["refused"]).code()));
+        };
+        let moving = folder == Folder::MoveProject;
+        let (capability, way, allowed, refusal) = if moving {
+            (
+                "owner.move_project",
+                "move",
+                "can_move",
+                "projects_move_cross_volume",
+            )
+        } else {
+            (
+                "owner.copy_project",
+                "copy",
+                "can_copy",
+                "home_copy_linked_checkout",
+            )
+        };
+        if planned[allowed] != true {
+            return answered(failed(refusal));
+        }
+        let mut rows = vec![json!(["From", source]), json!(["To", target])];
+        rows.push(if moving {
+            json!(["Old place", "Anything that points at the old place (terminals, editors, scripts, shortcuts) stops working."])
+        } else {
+            json!(["Old folder", "The copy becomes the project. The old folder stays where it is."])
+        });
+        if moving && planned["linked"] == true {
+            rows.push(json!(["Linked worktree", "This folder is a git worktree of another repository. After the move, run git worktree repair there with the new path."]));
+        }
+        if let Some(count @ 1..) = planned["worktrees"].as_u64() {
+            let (noun, verb, its) = match count {
+                1 => (
+                    "worktree",
+                    "stops working until you run git worktree repair in it",
+                    "stays",
+                ),
+                _ => (
+                    "worktrees",
+                    "stop working until you run git worktree repair in each",
+                    "stay",
+                ),
+            };
+            let after = if moving {
+                format!("{verb}.")
+            } else {
+                format!("{its} linked to the old folder.")
+            };
+            rows.push(json!([
+                "Worktrees",
+                format!("{count} git {noun} of this project outside its folder {after}")
+            ]));
+        }
+        let chosen = json!([project, source, target, way]).to_string();
+        self.hold_planned(
+            plugin,
+            generation,
+            slot,
+            (folder, capability),
+            Value::from(rows),
+            (source, chosen),
+        )
+    }
+
+    /// Holds a folder call the host planned until the owner answers. Inputs: the plugin, its
+    /// release count and slot, the call, the sheet's rows, and the path the sheet names with
+    /// what an approval sends to the host. Output: the page's answer with the sheet.
+    fn hold_planned(
+        &self,
+        plugin: &str,
+        generation: u64,
+        slot: Arc<Slot>,
+        (folder, capability): (Folder, &str),
+        rows: Value,
+        (detail, chosen): (&str, String),
+    ) -> Value {
+        let Some(action) = words::action_of(capability) else {
             return answered(failed("sdk_input_invalid"));
         };
         let mut asks = lock(&self.asks);
@@ -351,22 +469,22 @@ impl Session {
             "ticket": ticket,
             "kind": "confirm",
             "plugin": plugin,
-            "capability": "owner.trash_project",
+            "capability": capability,
             "action": action.action,
             "words": action.change,
-            "rows": [["Folder", path]],
-            "detail": path,
+            "rows": rows,
+            "detail": detail,
         });
         let held = Held {
             plugin: plugin.to_owned(),
             generation,
             slot,
             session: Zeroizing::default(),
-            capability: "owner.trash_project".to_owned(),
+            capability: capability.to_owned(),
             input: String::new(),
             want: Want::Folder {
-                folder: Folder::Trash,
-                chosen: Some(json!([project, path]).to_string()),
+                folder,
+                chosen: Some(chosen),
             },
         };
         asks.held.insert(ticket, held);
@@ -462,7 +580,9 @@ impl Session {
                     | Folder::CopyIn
                     | Folder::KeepPlace
                     | Folder::KeepCopy
-                    | Folder::Trash => chosen,
+                    | Folder::Trash
+                    | Folder::MoveProject
+                    | Folder::CopyProject => chosen,
                 };
                 match value {
                     Some(value) => {
@@ -493,6 +613,7 @@ impl Session {
             Folder::KeepPlace => "keep_place",
             Folder::Trash => "trash",
             Folder::KeepCopy => "keep_folder",
+            Folder::MoveProject | Folder::CopyProject => "move_project",
         };
         let value = Value::from(value).to_string();
         let used = Mutex::new(Zeroizing::new(String::new()));

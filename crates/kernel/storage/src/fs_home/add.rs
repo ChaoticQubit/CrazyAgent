@@ -325,6 +325,22 @@ pub fn keep(db: &Connection, source: &Source) -> Result<(), StorageError> {
     Ok(())
 }
 
+/// Stops keeping the folder kept at a path, once its project is somewhere else. Nothing on
+/// disk changes.
+///
+/// # Errors
+///
+/// `home_places_unreadable`.
+pub fn drop_place(db: &Connection, path: &Path) -> Result<(), StorageError> {
+    let Some(kept) = path.to_str() else {
+        return Err(refused("home_source_name"));
+    };
+    db.prepare("DELETE FROM fs_home_places WHERE path = ?1")
+        .and_then(|mut forgotten| forgotten.execute([kept]))
+        .map(drop)
+        .map_err(unread)
+}
+
 /// The folder kept under a name, checked again as it stands now; none when the name is not
 /// one kept where it is.
 ///

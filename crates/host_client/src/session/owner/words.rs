@@ -155,7 +155,7 @@ pub(super) const ACTIONS: &[Action] = actions![
     "owner.set_projects_folder" "Choose your projects folder"
         "The folder you pick holds your projects from now on." [];
     "owner.new_project_folder" "Make a new project folder"
-        "An empty folder with this name is made in your projects folder." [];
+        "An empty folder with this name is made in your projects folder, with an empty first commit so agents can work in it." [];
     "owner.copy_folder_in" "Copy a folder into your projects folder"
         "The folder you pick is copied into your projects folder." [];
     "owner.add_folder_in_place" "Add a folder as a project"
@@ -164,6 +164,10 @@ pub(super) const ACTIONS: &[Action] = actions![
         "The app keeps its own copy of the folder you pick." [];
     "owner.trash_project" "Move a project's folder to the Trash"
         "The folder below and everything in it goes to the Trash." [];
+    "owner.move_project" "Move this project into your projects folder"
+        "The project's folder moves. Nothing in it is deleted." [];
+    "owner.copy_project" "Copy this project into your projects folder"
+        "The project's folder is copied, checked against the original." [];
 ];
 
 /// The sheet's words for a capability. Input: its name. Output: its row, none when the shell

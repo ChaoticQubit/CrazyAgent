@@ -3,7 +3,7 @@ import test from "node:test";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const READY = { "harness.list": ok([{ id: "claude-code", path: "/bin/claude" }]), "model.pick": ok({ account: "1" }) };
-const projects = (count) => Array.from({ length: count }, (_, at) => ({ id: `p${at + 1}`, name: `Project ${at + 1}` }));
+const projects = (count) => Array.from({ length: count }, (_, at) => ({ id: `p${at + 1}`, name: `Project ${at + 1}`, folder: `Project ${at + 1}` }));
 const served = (all) => ({
   "projects.cards": ({ after, limit }) => {
     const from = after === null ? 0 : all.findIndex((card) => card.id === after) + 1;
@@ -91,7 +91,7 @@ test("a project with running agents and waiting questions says both after its na
 
 test("refused counts still list the projects, with names kept as text", async () => {
   const plugin = await loadPlugin("projects-ui", {
-    ...served([{ id: "p1", name: "<b>x</b>" }]),
+    ...served([{ id: "p1", name: "<b>x</b>", folder: "<b>x</b>" }]),
     "agent_desk.counts": refused("offline"),
     "questions.counts": refused("offline"),
   });
@@ -404,7 +404,7 @@ test("an opened project with no commit says so, offers it and says research is n
 });
 
 const home = (extra = {}) => ({
-  "projects.cards": ok({ cards: [{ id: "p1", name: "atlas" }, { id: "p2", name: "beta" }], more: false }),
+  "projects.cards": ok({ cards: [{ id: "p1", name: "atlas", folder: "atlas" }, { id: "p2", name: "beta", folder: "beta" }], more: false }),
   "agent_desk.counts": ok({ items: [{ project: "p1", running: 2 }] }),
   "questions.counts": ok({ counts: [{ project: "p2", pending: 1 }], next: null }),
   "projects.found": ok({ folders: ["atlas", "beta"], more: false, readable: true }),

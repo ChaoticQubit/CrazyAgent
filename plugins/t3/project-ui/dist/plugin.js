@@ -1543,6 +1543,16 @@ function shell(host      , project        )                                 {
   return call(host, SHELL, { project }, (value) => value                 );
 }
 
+const PLACED_OUTSIDE             = {
+  name: "project_policy.placed_outside",
+  tier: "kernel",
+  needs: "project_policy.read",
+};
+
+function placedOutside(host      , project        )                           {
+  return call(host, PLACED_OUTSIDE, { project }, (value) => value           );
+}
+
 const README             = {
   name: "project_policy.readme",
   tier: "kernel",
@@ -1552,7 +1562,7 @@ const README             = {
 function readme(host      , project        )                                 {
   return call(host, README, { project }, (value) => value === null ? null : decodeReadme(value));
 }
-return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, README, readme };
+return { encodeStoredPolicy, decodeStoredPolicy, encodeReadme, decodeReadme, CHOICES, choices, GET, get, SAVE, save, SAVE_FULL_ACCESS, saveFullAccess, INSTRUCTION_FILE, instructionFile, SHELL, shell, PLACED_OUTSIDE, placedOutside, README, readme };
 })();
 
 const __m5 = (() => {
@@ -1753,6 +1763,16 @@ const REMOVE             = {
 
 function remove(host      , project        )                           {
   return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const RENAME             = {
+  name: "projects.rename",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function rename(host      , project        , name        )                        {
+  return call(host, RENAME, { project, name }, () => null);
 }
 
 const MOVE_PROJECT             = {
@@ -1987,7 +2007,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, SAVE_COMMAND_MODE, saveCommandMode, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, RENAME, rename, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, SAVE_COMMAND_MODE, saveCommandMode, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m6 = (() => {
@@ -3838,6 +3858,92 @@ return { generalSection, generalAct };
 })();
 
 const __m23 = (() => {
+const { placedOutside } = __m4;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf } = __m8;
+const HOLDING                                   = {
+  projects_move_agents: "An agent works in this project, or its work isn't accepted yet. Accept or discard it first.",
+  projects_move_agents_unknown: "CrazyAgent can't tell whether agents are working, so nothing was moved.",
+  projects_move_terminals: "Close this project's terminals first.",
+  projects_move_exists: "Your projects folder already has a folder with this name. Nothing was moved.",
+  projects_move_cross_volume: "This folder is on another disk, so it can't be moved. Use Copy.",
+  home_copy_linked_checkout: "This folder is a git worktree of another repository, so a copy would still share it. Use Move.",
+  projects_move_changed: "The folders changed since you were asked. Nothing was moved.",
+  projects_move_busy: "Another project is being moved. Try again when it has finished.",
+  projects_move_missing: "The project's folder isn't there anymore.",
+  projects_move_owner: "This folder belongs to another user, so it stays where it is.",
+  projects_move_link: "This folder is a link, so it stays where it is.",
+};
+
+let note                                                                                                    = null;
+
+async function moveSection(host      , project        )                {
+  const placed = await placedOutside(host, project);
+  const outside = placed.ok && placed.value;
+  const said = note?.project === project && note.words !== "" ? note : null;
+  if (!outside && said === null) return stack();
+  return stack(
+    heading("Move into your projects folder"),
+    ...(said === null ? [] : [el({ kind: "notice", text: said.words, tone: said.tone })]),
+    ...(outside
+      ? [
+          text("This project's folder is outside your projects folder. Copy leaves it where it is.", "muted"),
+          row(button("Move", "move-project"), button("Copy", "copy-project")),
+        ]
+      : []),
+  );
+}
+
+async function moveAct(host      , project        , id        )                {
+  const copy = id === "copy-project";
+  const answer = await host.call(copy ? "owner.copy_project" : "owner.move_project", { project });
+  if ("ok" in answer) {
+    const done = answer.ok                                         ;
+    note = done?.copying === true
+      ? { project, tone: "warning", words: "Still copying. The project switches to the copy once it has been checked." }
+      : { project, tone: "success", words: copy ? "Copied into your projects folder." : "Moved into your projects folder." };
+    return;
+  }
+  const code = codeOf(answer.refused);
+  const words = code === "owner_declined" ? ""
+    : Object.hasOwn(HOLDING, code) ? HOLDING[code]  : `The folder wasn't moved (${clean(code)}).`;
+  note = { project, tone: "warning", words };
+}
+return { moveSection, moveAct };
+})();
+
+const __m24 = (() => {
+const { rename } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
+const { codeOf, projectName } = __m8;
+const FIELD = "project-name";
+
+let note = { project: "", words: "" };
+
+async function nameSection(host      , project        )                {
+  const name = await projectName(host, project);
+  if (name === null) return stack();
+  return stack(
+    heading("Name"),
+    ...(note.project !== project || note.words === "" ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
+    el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),
+    text("The project's folder keeps its name.", "muted"),
+    row(button("Rename", "rename", [FIELD])),
+  );
+}
+
+async function renameAct(host      , project        , inputs                                    )                {
+  const done = await rename(host, project, (inputs[FIELD] ?? "").trim());
+  const code = done.ok ? "" : codeOf(done.refusal);
+  const words = done.ok ? "" : code === "projects_name_invalid"
+    ? "A name is 1 to 100 characters on one line."
+    : `The name wasn't changed (${clean(code)}).`;
+  note = { project, words };
+}
+return { nameSection, renameAct };
+})();
+
+const __m25 = (() => {
 const { pools, savePool } = __m3;
 const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -3888,7 +3994,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m24 = (() => {
+const __m26 = (() => {
 const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
 
 const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
@@ -3910,10 +4016,10 @@ function picks() {
 return { ELSEWHERE, UNWRITTEN, picks };
 })();
 
-const __m25 = (() => {
+const __m27 = (() => {
 const { commands, overview, saveCommandMode, saveRefresh } = __m5;
 const { el, heading, stack, text } = __m0;
-const { ELSEWHERE, UNWRITTEN, picks } = __m24;
+const { ELSEWHERE, UNWRITTEN, picks } = __m26;
 const { titled, unread } = __m8;
 const WRITTEN                                                                     = [
   { value: "after_landing", label: "After each landed change set and Refresh" },
@@ -4022,7 +4128,7 @@ async function refreshAct(host      , project        , id        , inputs       
 return { refreshSection, refreshAct };
 })();
 
-const __m26 = (() => {
+const __m28 = (() => {
 const { remove } = __m5;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m8;
@@ -4087,18 +4193,28 @@ async function removeAct(host      , project        , id        )               
 return { removeSection, removeAct };
 })();
 
-const __m27 = (() => {
+const __m29 = (() => {
 const { actionable, button, el, row, stack, text } = __m0;
 const { accessAct, accessSection } = __m18;
 const { foldersAct, foldersSection } = __m19;
 const { generalAct, generalSection } = __m22;
-const { poolSection, savePoolChoice } = __m23;
-const { refreshAct, refreshSection } = __m25;
-const { removeAct, removeSection } = __m26;
+const { moveAct, moveSection } = __m23;
+const { nameSection, renameAct } = __m24;
+const { poolSection, savePoolChoice } = __m25;
+const { refreshAct, refreshSection } = __m27;
+const { removeAct, removeSection } = __m28;
 let poolNote = "";
 
 const SECTIONS                     = [
-  { page: "settings", label: "General", draw: generalSection, act: generalAct },
+  {
+    page: "settings",
+    label: "General",
+    draw: async (host, project) =>
+      stack(await nameSection(host, project), await generalSection(host, project), await moveSection(host, project)),
+    act: (host, project, id, inputs) => id === "rename" ? renameAct(host, project, inputs)
+      : id === "move-project" || id === "copy-project" ? moveAct(host, project, id)
+      : generalAct(host, project, id, inputs),
+  },
   { page: "settings-overview", label: "Overview", draw: refreshSection, act: refreshAct },
   {
     page: "settings-pool",
@@ -4139,7 +4255,7 @@ return { isSettings, settingsPage, settingsAct };
 const { el, reply } = __m0;
 const { HEAD_KINDS, headAct, headPage } = __m9;
 const { overviewAct, overviewPage, pickedTab } = __m17;
-const { isSettings, settingsAct, settingsPage } = __m27;
+const { isSettings, settingsAct, settingsPage } = __m29;
 
 const KINDS = ["agent_desk.AgentsChanged", "projects.ProjectsChanged", "model.ModelChanged"];
 

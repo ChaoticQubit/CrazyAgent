@@ -16,6 +16,7 @@ use sdk::generated::projects::{
 
 mod commands;
 mod edit;
+mod name;
 mod overview;
 mod page;
 mod plan;
@@ -24,6 +25,7 @@ mod roadmap_status;
 
 pub use crate::commands::{commands, save_command_mode};
 pub use crate::edit::{adopt, home, remove, save_setup, setup};
+pub use crate::name::rename;
 pub use crate::overview::overview_propose;
 pub use crate::overview::{
     overview, overview_accept, overview_reject, overview_save, save_refresh,
@@ -182,15 +184,14 @@ impl Serve for Projects {
         limit: u16,
     ) -> Result<ProjectPage, Refusal> {
         let page = page(host, after, limit)?;
-        let items: alloc::vec::Vec<ProjectView> = page
-            .rows
-            .into_iter()
-            .map(|row| ProjectView {
+        let mut items = Vec::with_capacity(page.rows.len());
+        for row in page.rows {
+            items.push(ProjectView {
+                name: name::shown(host, &row.id, &row.name)?,
                 id: row.id,
-                name: row.name,
                 repository_count: row.repository_count,
-            })
-            .collect();
+            });
+        }
         assert!(items.len() <= usize::from(limit));
         Ok(ProjectPage {
             items,
@@ -208,14 +209,14 @@ impl Serve for Projects {
         limit: u16,
     ) -> Result<CardPage, Refusal> {
         let page = page(host, after, limit)?;
-        let cards: Vec<ProjectCard> = page
-            .rows
-            .into_iter()
-            .map(|row| ProjectCard {
+        let mut cards = Vec::with_capacity(page.rows.len());
+        for row in page.rows {
+            cards.push(ProjectCard {
+                name: name::shown(host, &row.id, &row.name)?,
+                folder: row.name,
                 id: row.id,
-                name: row.name,
-            })
-            .collect();
+            });
+        }
         assert!(cards.len() <= usize::from(limit));
         Ok(CardPage {
             cards,
@@ -285,6 +286,17 @@ impl Serve for Projects {
         project: String,
     ) -> Result<bool, Refusal> {
         told(host, remove(host, project))
+    }
+
+    /// Serves `rename`.
+    fn rename(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        project: String,
+        name: String,
+    ) -> Result<(), Refusal> {
+        told(host, rename(host, project, name))
     }
 
     /// Serves `move_project`: the kernel carries out only the move it holds as pending.

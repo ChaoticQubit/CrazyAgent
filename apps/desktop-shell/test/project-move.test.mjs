@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
+
+const AT = { page: "settings", target: { kind: "project", id: "p1" } };
+const open = (fixtures = {}) => loadPlugin("project-ui", {
+  "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
+  "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
+  "agent_desk.landing": ok({ branch: null, mode: "squash" }),
+  "project_policy.placed_outside": ok(true),
+  "owner.move_project": ok({}),
+  "owner.copy_project": ok({}),
+  ...fixtures,
+});
+const page = async (plugin) => (await plugin.renderBoth(AT)).desktop.page;
+const owner = (plugin) => plugin.calls.filter(([name]) => name.startsWith("owner."));
+
+test("a project outside the projects folder offers Move and Copy", async () => {
+  const drawn = await page(await open());
+  assert.ok(actions(drawn).includes("move-project"));
+  assert.ok(actions(drawn).includes("copy-project"));
+  assert.ok(texts(drawn).includes("Move into your projects folder"));
+});
+
+test("a project inside it offers neither", async () => {
+  for (const placed of [ok(false), refused("fs_home_unset")]) {
+    const drawn = await page(await open({ "project_policy.placed_outside": placed }));
+    assert.ok(!actions(drawn).includes("move-project"));
+    assert.ok(!actions(drawn).includes("copy-project"));
+  }
+});
+
+test("Move and Copy name the project and no path", async () => {
+  const plugin = await open();
+  await page(plugin);
+  await plugin.act("move-project");
+  await plugin.act("copy-project");
+  assert.deepEqual(owner(plugin), [["owner.move_project", { project: "p1" }], ["owner.copy_project", { project: "p1" }]]);
+});
+
+test("a refused move says why, and a declined one says nothing", async () => {
+  const busy = await open({ "owner.move_project": refused("projects_move_terminals") });
+  await page(busy);
+  await busy.act("move-project");
+  assert.ok(texts(await page(busy)).includes("Close this project's terminals first."));
+  const declined = await open({ "owner.move_project": refused("owner_declined") });
+  await page(declined);
+  const before = texts(await page(declined));
+  await declined.act("move-project");
+  assert.deepEqual(texts(await page(declined)), before);
+});
+
+test("a copy that goes on says so", async () => {
+  const plugin = await open({ "owner.copy_project": ok({ copying: true }) });
+  await page(plugin);
+  await plugin.act("copy-project");
+  assert.ok(texts(await page(plugin)).includes("Still copying. The project switches to the copy once it has been checked."));
+});
+
+test("what a move said stays with its project, and a done one is no warning", async () => {
+  const plugin = await open({
+    "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }, { id: "p2", name: "Beta", repository_count: 1 }], more: false }),
+  });
+  await page(plugin);
+  await plugin.act("move-project");
+  const said = "Moved into your projects folder.";
+  assert.match(JSON.stringify(await page(plugin)), /"text":"Moved into your projects folder\.","tone":"success"/u);
+  const other = (await plugin.renderBoth({ page: "settings", target: { kind: "project", id: "p2" } })).desktop.page;
+  assert.ok(!texts(other).includes(said));
+});

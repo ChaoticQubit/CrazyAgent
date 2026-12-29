@@ -305,6 +305,31 @@ impl AgentCaps {
         })
     }
 
+    /// Makes a folder that holds nothing yet a repository with one empty commit, so agents
+    /// can work in it at once. A folder that already is or lies in a repository is left as
+    /// it is, and a repository made here is removed again when the commit fails.
+    ///
+    /// # Errors
+    ///
+    /// The code of what failed.
+    pub(crate) fn start_repository(&self, root: &Path) -> Result<(), Refusal> {
+        let _held = self.held();
+        let git = self.git(root);
+        if !matches!(found(&git, root)?, Found::None) {
+            return Ok(());
+        }
+        let plan = plan(&git, root)?;
+        if !plan.commit_lines().is_empty() {
+            return Ok(());
+        }
+        init(root).map_err(failed)?;
+        let done = commit(&git, root, &plan);
+        if done.is_err() {
+            let _ = fs::remove_dir_all(root.join(".git"));
+        }
+        done.map(drop)
+    }
+
     /// Makes the folder a repository with its first commit, as the owner confirmed it: the
     /// lists and the digest must still be those of the folder. A repository made here is
     /// removed again when the commit fails.
