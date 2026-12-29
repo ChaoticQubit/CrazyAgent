@@ -93,6 +93,18 @@ pub(crate) struct Record {
     /// The commit the agent first started from, which an update leaves as it is.
     #[serde(default)]
     pub(crate) started_from: Option<String>,
+    /// Whether the run is the project's own session and no agent at a task; none in a record
+    /// written before the role was kept.
+    #[serde(default)]
+    pub(crate) session: Option<bool>,
+}
+
+impl Record {
+    /// Whether the run is the project's own session. A record that kept no role is read by
+    /// its task. Output: the answer.
+    pub(crate) fn is_session(&self) -> bool {
+        self.session.unwrap_or(self.task == SESSION_TASK)
+    }
 }
 
 /// The records of one host, one file each, in a folder only the host's user can read.
@@ -137,7 +149,7 @@ impl Records {
                 record.state = State::Stopped;
                 cut_off.push(record.id.clone());
             }
-            record.terminal |= record.task == SESSION_TASK;
+            record.terminal |= record.is_session();
             if folder.join(marker(&record.id)).is_file() {
                 untouched.insert(record.id.clone());
             }
@@ -249,7 +261,7 @@ impl Records {
         let mut counted = BTreeMap::new();
         let work = self
             .all()
-            .filter(|record| record.state == State::Running && record.task != SESSION_TASK);
+            .filter(|record| record.state == State::Running && !record.is_session());
         for record in work {
             *counted.entry(record.project.as_str()).or_insert(0) += 1;
         }

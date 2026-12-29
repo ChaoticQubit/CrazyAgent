@@ -47,7 +47,7 @@ impl AgentCaps {
             .records
             .all()
             .filter(|record| record.project == project && record.root == root)
-            .filter(|record| record.task == SESSION_TASK)
+            .filter(|record| record.is_session())
             .filter(|record| !matches!(record.state, State::Accepted | State::Discarded))
             .filter(|record| {
                 let asked = harness
@@ -176,6 +176,7 @@ impl AgentCaps {
             harness,
             task: SESSION_TASK.to_owned(),
             role: Role::Agent,
+            session: true,
         };
         let agent = self.started(held, asked, &picked, Some(size))?;
         held.records

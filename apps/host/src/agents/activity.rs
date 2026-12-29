@@ -7,7 +7,6 @@ use sdk::generated::agents::{Activity, ActivityList};
 use serde::{Deserialize, Serialize};
 
 use super::records::{Record, State};
-use super::terminal::SESSION_TASK;
 
 const FOLDER: &str = "activity";
 const ROWS_MAX: usize = 10_000;
@@ -102,7 +101,7 @@ pub(super) fn change(before: &Record, after: &Record, stop: Option<Stop>) -> Opt
             if before.started_ms != after.started_ms {
                 Some(Event::Resumed)
             } else {
-                (after.task != SESSION_TASK).then_some(Event::Started)
+                (!after.is_session()).then_some(Event::Started)
             }
         }
         _ => None,

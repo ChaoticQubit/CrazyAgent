@@ -1127,3 +1127,31 @@ fn a_headless_run_opened_on_a_terminal_later_is_not_given_its_task() {
 
 #[cfg(target_os = "macos")]
 mod project_command;
+
+#[test]
+fn a_task_worded_like_the_session_is_still_an_agents_task() {
+    let case = Case::new();
+    case.fake("claude", LATE);
+    let agent = on_screen(&case, "Interactive session");
+    let typed = "\x1b[200~Interactive session\x1b[201~\r";
+    arrived(&case, &agent, "typed-new", typed);
+    let counts = case.caps.counts(PLUGIN).expect("counts").items;
+    assert_eq!(
+        counts.iter().map(|each| each.running).collect::<Vec<_>>(),
+        [1]
+    );
+    let opened = case
+        .caps
+        .terminal(crate::agents::terminal::Action::Project {
+            project: "p1".into(),
+            harness: None,
+            rows: 24,
+            cols: 80,
+        })
+        .expect("opened");
+    assert!(
+        !matches!(&opened, crate::agents::terminal::Answer::Running(id) if *id == agent.id),
+        "it is not taken for the project's terminal"
+    );
+    case.caps.close(true).expect("closed");
+}
