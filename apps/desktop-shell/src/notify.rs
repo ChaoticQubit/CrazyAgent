@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Runtime};
 
 /// How often the host is asked what changed.
 const EVERY: Duration = Duration::from_secs(5);
@@ -231,6 +231,15 @@ async fn choice(session: &Session) -> Option<Choice> {
     })
 }
 
+/// Whether the main window has the focus; none when there is none or it does not say.
+pub(crate) fn focused<R: Runtime>(app: &AppHandle<R>) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    let window = app.get_window("main");
+    #[cfg(not(target_os = "macos"))]
+    let window = app.get_webview_window("main");
+    window?.is_focused().ok()
+}
+
 /// Follows the host from a thread of its own for as long as the app runs, and notifies of
 /// what is new while the main window is not focused. Input: the app. Output: none.
 pub fn follow(app: AppHandle) {
@@ -246,10 +255,7 @@ pub fn follow(app: AppHandle) {
                 continue;
             };
             let lines = news(&mut seen, &now, choice);
-            let focused = app
-                .get_webview_window("main")
-                .is_none_or(|window| window.is_focused().unwrap_or(true));
-            if !focused {
+            if !focused(&app).unwrap_or(true) {
                 lines.iter().for_each(|line| send(line));
             }
         }

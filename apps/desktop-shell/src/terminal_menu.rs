@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use native_terminal::host::Command;
 use tauri::menu::{ContextMenu, Menu, MenuEvent, MenuItem};
-use tauri::{AppHandle, LogicalPosition, Manager, Runtime, State, WebviewWindow};
+use tauri::{AppHandle, LogicalPosition, Manager, Runtime, State, Webview};
 
 use crate::terminal_commands::{apply, calls_for};
 use crate::terminal_look::Look;
@@ -75,7 +75,7 @@ fn point(x: f64, y: f64) -> Result<LogicalPosition<f64>, &'static str> {
 /// `terminal_menu_point_invalid`, or `terminal_menu_failed` when the system refuses a menu.
 #[tauri::command]
 pub async fn terminal_menu<R: Runtime>(
-    window: WebviewWindow<R>,
+    window: Webview<R>,
     target: State<'_, MenuTarget>,
     view: u64,
     x: f64,
@@ -90,7 +90,7 @@ pub async fn terminal_menu<R: Runtime>(
         menu.append(&item).map_err(failed)?;
     }
     target.keep(window.label(), view);
-    menu.popup_at(window.as_ref().window(), at).map_err(failed)
+    menu.popup_at(window.window(), at).map_err(failed)
 }
 
 /// Does what was picked in a terminal's menu. Inputs: the app and the menu event.

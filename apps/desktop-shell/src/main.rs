@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+#[cfg_attr(not(test), expect(dead_code, reason = "the editor commands call it"))]
+mod editor_view;
 mod link;
 mod notify;
 mod terminal_commands;

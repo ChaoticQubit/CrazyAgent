@@ -372,10 +372,7 @@ pub fn open(
 /// # Errors
 ///
 /// A plain code; `native_terminal_unsupported` on a system with no native view.
-pub async fn open_over(
-    window: &tauri::WebviewWindow,
-    opening: Open,
-) -> Result<Opened, &'static str> {
+pub async fn open_over(window: &tauri::Webview, opening: Open) -> Result<Opened, &'static str> {
     #[cfg(any(target_os = "macos", windows))]
     {
         let (sender, receiver) = tokio::sync::oneshot::channel();
