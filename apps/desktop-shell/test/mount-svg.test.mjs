@@ -4,6 +4,7 @@ import test from "node:test";
 const FRONTEND = new URL("../frontend/", import.meta.url);
 const { createMount } = await import(new URL("mount.js", FRONTEND).href);
 const { h } = await import(new URL("view-inputs.js", FRONTEND).href);
+const { ICON_NAMES } = await import(new URL("../frontend/sdk/ui_shape.js", import.meta.url).href);
 const { ICONS, SVG_NS, SVG_TAGS, iconShapes } = await import(new URL("icons.js", FRONTEND).href);
 
 class Node {
@@ -120,8 +121,8 @@ const raw = (parts) => ({
 
 const tags = (nodes) => nodes.map((node) => node.tag);
 
-test("the icon table names the 6 icons the shell draws, frozen, and reads only its own keys", () => {
-  assert.deepEqual(Object.keys(ICONS).sort(), ["circle-alert", "circle-check", "file", "inbox", "info", "triangle-alert"]);
+test("the icon table names the icons a page may name, frozen, and reads only its own keys", () => {
+  assert.deepEqual(Object.keys(ICONS).sort(), [...ICON_NAMES].sort());
   assert.ok(Object.isFrozen(ICONS));
   for (const name of Object.keys(ICONS)) {
     assert.ok(Object.isFrozen(ICONS[name]), name);

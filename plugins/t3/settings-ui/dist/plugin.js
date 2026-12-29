@@ -235,6 +235,32 @@ function decodeOverview(value      )           {
   };
 }
 
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
 function encodeRoadmap(value         )       {
   return {
     text: encodeBytes(value.text),
@@ -421,6 +447,26 @@ function roadmapReject(host      , project        )                        {
   return call(host, ROADMAP_REJECT, { project }, () => null);
 }
 
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
 const OVERVIEW_REFRESH             = {
   name: "projects.overview_refresh",
   tier: "t1",
@@ -531,7 +577,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m3 = (() => {
@@ -638,7 +684,65 @@ return { chooseFolder, draw, change, end, forget };
 })();
 
 const __m5 = (() => {
-const { call } = __m1;
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeReviewFile(value            )       {
+  return {
+    path: value.path,
+    bytes: encodeU64(value.bytes),
+    sha256: value.sha256,
+    change: value.change,
+  };
+}
+
+function decodeReviewFile(value      )             {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_review_file");
+  }
+  const record = value                                    ;
+  return {
+    path: record.path          ,
+    bytes: decodeU64(record.bytes),
+    sha256: record.sha256          ,
+    change: record.change              ,
+  };
+}
+
+function encodeReview(value        )       {
+  return {
+    id: value.id,
+    name: value.name,
+    kind: value.kind,
+    tier: value.tier,
+    version: encodeU64(value.version),
+    source: value.source,
+    sha256: value.sha256,
+    replaces: value.replaces,
+    files: value.files.map(encodeReviewFile),
+    removed_files: value.removed_files,
+    permissions: value.permissions,
+  };
+}
+
+function decodeReview(value      )         {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_review");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    name: record.name          ,
+    kind: record.kind          ,
+    tier: record.tier          ,
+    version: decodeU64(record.version),
+    source: record.source          ,
+    sha256: record.sha256          ,
+    replaces: record.replaces           ,
+    files: (record.files                   ).map(decodeReviewFile),
+    removed_files: record.removed_files                     ,
+    permissions: record.permissions                               ,
+  };
+}
+
 const SAVE_NOTIFY             = {
   name: "settings.save_notify",
   tier: "kernel",
@@ -679,6 +783,131 @@ function quit(host      )                                {
   return call(host, QUIT, {}, (value) => value                );
 }
 
+const PROFILE             = {
+  name: "settings.profile",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function profile(host      )                           {
+  return call(host, PROFILE, {}, (value) => value           );
+}
+
+const SAVE_PROFILE             = {
+  name: "settings.save_profile",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveProfile(host      , profile         )                        {
+  return call(host, SAVE_PROFILE, { profile }, () => null);
+}
+
+const GUIDE             = {
+  name: "settings.guide",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function guide(host      )                         {
+  return call(host, GUIDE, {}, (value) => value         );
+}
+
+const HIDE_GUIDE             = {
+  name: "settings.hide_guide",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function hideGuide(host      , hide         )                        {
+  return call(host, HIDE_GUIDE, { hide }, () => null);
+}
+
+const PLUGINS             = {
+  name: "settings.plugins",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function plugins(host      , after               )                              {
+  return call(host, PLUGINS, { after }, (value) => value              );
+}
+
+const SWITCH_PLUGIN             = {
+  name: "settings.switch_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function switchPlugin(
+  host      ,
+  id        ,
+  on         ,
+  stop_runs         ,
+)                        {
+  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
+}
+
+const SAVE_WHEN_OFF             = {
+  name: "settings.save_when_off",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function saveWhenOff(host      , when_off         )                        {
+  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
+}
+
+const PLUGIN_REVIEW             = {
+  name: "settings.plugin_review",
+  tier: "kernel",
+  needs: "settings.read",
+};
+
+function pluginReview(host      )                                 {
+  return call(host, PLUGIN_REVIEW, {}, (value) => value === null ? null : decodeReview(value));
+}
+
+const TRUST_PLUGIN             = {
+  name: "settings.trust_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function trustPlugin(host      , id        , sha256        )                        {
+  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
+}
+
+const REMOVE_PLUGIN             = {
+  name: "settings.remove_plugin",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function removePlugin(host      , id        )                        {
+  return call(host, REMOVE_PLUGIN, { id }, () => null);
+}
+
+const LOCK_ADVANCED             = {
+  name: "settings.lock_advanced",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function lockAdvanced(host      )                        {
+  return call(host, LOCK_ADVANCED, {}, () => null);
+}
+
+const UNLOCK_ESSENTIAL             = {
+  name: "settings.unlock_essential",
+  tier: "kernel",
+  needs: "settings.write",
+};
+
+function unlockEssential(host      , on         )                        {
+  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
+}
+
 const SETTINGS_EVENT_KINDS = ["AgentQuitSaved"]         ;
 
 function decodeSettingsEvent(kind        , body      )                       {
@@ -689,7 +918,7 @@ function decodeSettingsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { SAVE_NOTIFY, saveNotify, NOTIFY, notify, SAVE_QUIT, saveQuit, QUIT, quit, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
+return { encodeReviewFile, decodeReviewFile, encodeReview, decodeReview, SAVE_NOTIFY, saveNotify, NOTIFY, notify, SAVE_QUIT, saveQuit, QUIT, quit, PROFILE, profile, SAVE_PROFILE, saveProfile, GUIDE, guide, HIDE_GUIDE, hideGuide, PLUGINS, plugins, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, PLUGIN_REVIEW, pluginReview, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential, SETTINGS_EVENT_KINDS, decodeSettingsEvent };
 })();
 
 const __m6 = (() => {
@@ -733,7 +962,92 @@ const SET_CHANNEL             = {
 function setChannel(host      , channel               )                        {
   return call(host, SET_CHANNEL, { channel }, () => null);
 }
-return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel };
+
+const SAVE_PROFILE             = {
+  name: "app_settings.save_profile",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveProfile(host      , profile         )                        {
+  return call(host, SAVE_PROFILE, { profile }, () => null);
+}
+
+const HIDE_GUIDE             = {
+  name: "app_settings.hide_guide",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function hideGuide(host      , hide         )                        {
+  return call(host, HIDE_GUIDE, { hide }, () => null);
+}
+
+const SWITCH_PLUGIN             = {
+  name: "app_settings.switch_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function switchPlugin(
+  host      ,
+  id        ,
+  on         ,
+  stop_runs         ,
+)                        {
+  return call(host, SWITCH_PLUGIN, { id, on, stop_runs }, () => null);
+}
+
+const SAVE_WHEN_OFF             = {
+  name: "app_settings.save_when_off",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function saveWhenOff(host      , when_off         )                        {
+  return call(host, SAVE_WHEN_OFF, { when_off }, () => null);
+}
+
+const TRUST_PLUGIN             = {
+  name: "app_settings.trust_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function trustPlugin(host      , id        , sha256        )                        {
+  return call(host, TRUST_PLUGIN, { id, sha256 }, () => null);
+}
+
+const REMOVE_PLUGIN             = {
+  name: "app_settings.remove_plugin",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function removePlugin(host      , id        )                        {
+  return call(host, REMOVE_PLUGIN, { id }, () => null);
+}
+
+const LOCK_ADVANCED             = {
+  name: "app_settings.lock_advanced",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function lockAdvanced(host      )                        {
+  return call(host, LOCK_ADVANCED, {}, () => null);
+}
+
+const UNLOCK_ESSENTIAL             = {
+  name: "app_settings.unlock_essential",
+  tier: "t2",
+  needs: "app_settings.write",
+};
+
+function unlockEssential(host      , on         )                        {
+  return call(host, UNLOCK_ESSENTIAL, { on }, () => null);
+}
+return { SAVE_NOTIFY, saveNotify, SAVE_QUIT, saveQuit, CHECK_UPDATE, checkUpdate, SET_CHANNEL, setChannel, SAVE_PROFILE, saveProfile, HIDE_GUIDE, hideGuide, SWITCH_PLUGIN, switchPlugin, SAVE_WHEN_OFF, saveWhenOff, TRUST_PLUGIN, trustPlugin, REMOVE_PLUGIN, removePlugin, LOCK_ADVANCED, lockAdvanced, UNLOCK_ESSENTIAL, unlockEssential };
 })();
 
 const __m7 = (() => {
@@ -1173,7 +1487,17 @@ const LINK_CLI             = {
 function linkCli(host      )                          {
   return call(host, LINK_CLI, {}, (value) => value          );
 }
-return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel, PROGRESS, progress, INSTALL, install, RESTART, restart, LINK_CLI, linkCli };
+
+const RESTART_ENGINE             = {
+  name: "update.restart_engine",
+  tier: "kernel",
+  needs: "update.apply",
+};
+
+function restartEngine(host      )                        {
+  return call(host, RESTART_ENGINE, {}, () => null);
+}
+return { encodeUpdateProgress, decodeUpdateProgress, SETTINGS, settings, CHECK, check, SET_CHANNEL, setChannel, PROGRESS, progress, INSTALL, install, RESTART, restart, LINK_CLI, linkCli, RESTART_ENGINE, restartEngine };
 })();
 
 const __m14 = (() => {

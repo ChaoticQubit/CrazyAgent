@@ -30,3 +30,9 @@ capability project_policy.instruction_file(project: text, name: text) -> Instruc
   needs: project_policy.read
   access: read
   words: "Read an instruction file in your project's folder"
+type Readme { name: text, text: bytes, cut: bool }
+capability project_policy.readme(project: text) -> option<Readme>
+  tier: kernel
+  needs: project_policy.read
+  access: read
+  words: "Read your project's README"

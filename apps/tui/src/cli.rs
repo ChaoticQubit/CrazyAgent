@@ -3,10 +3,13 @@ use std::future::Future;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use bus_gateway::listener;
-use host_client::session::{Session, Timing};
+use host_client::host_version;
+use host_client::session::{Session, TERMINAL_SLOT, Timing};
+use host_client::sidecar::{self, Sidecar};
 use kernel_processes::host_root;
 
 /// What the client prints for its help form and for any other argument.
@@ -15,8 +18,9 @@ const USAGE: &str = "usage: crazyagent-tui [SOCKET]\n";
 const HELP: &str = "usage: crazyagent-tui [SOCKET]\n\
 \n\
 Opens the app's screens in this terminal. SOCKET is the background service's socket;\n\
-without it the one of this user is used. Outside a terminal it reports whether the\n\
-service answers and leaves. Press ? inside for the keys, Ctrl-Q to quit.\n";
+without it the one of this user is used, and the service beside this program is started\n\
+when none runs. Outside a terminal it reports whether the service answers and leaves.\n\
+Press ? inside for the keys, Ctrl-Q to quit.\n";
 
 const USAGE_CODE: u8 = 2;
 
@@ -100,14 +104,24 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
             return ExitCode::from(USAGE_CODE);
         }
     };
-    let default = || host_root::host_data_root().map(|root| listener::host_endpoint(&root));
-    let Some(endpoint) = named.or_else(default) else {
-        eprintln!("{}", Link::Failed("no_state_root".to_owned()).status_line());
-        return ExitCode::FAILURE;
+    let (host, started) = match named {
+        Some(endpoint) => (None, sidecar::Link::Serving(endpoint)),
+        None => match host_root::host_data_root() {
+            Some(root) => own_host(&listener::host_endpoint(&root)),
+            None => (None, sidecar::Link::Failed("no_state_root".to_owned())),
+        },
     };
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        return screens(endpoint);
+        return screens(host, started);
     }
+    let endpoint = match started {
+        sidecar::Link::Serving(endpoint) => endpoint,
+        sidecar::Link::Failed(reason) => {
+            let reason = reason.replace(['\r', '\n'], " ");
+            eprintln!("{}", Link::Failed(reason).status_line());
+            return ExitCode::FAILURE;
+        }
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -133,9 +147,43 @@ pub fn run(args: impl Iterator<Item = OsString>) -> ExitCode {
     }
 }
 
-/// Runs the screens over one host endpoint. Input: the endpoint. Output: the exit code.
-fn screens(endpoint: PathBuf) -> ExitCode {
-    let session = Session::new(Ok(endpoint), Box::new(|| false), Timing::default());
+/// The link to this user's host, started from beside this program when none answers, and
+/// held to this build by the rule the desktop follows. Input: the user's host endpoint.
+/// Output: the started sidecar, if any, and the link.
+fn own_host(endpoint: &Path) -> (Option<Sidecar>, sidecar::Link) {
+    let start = || sidecar::reach(endpoint, std::env::current_exe());
+    host_version::settle(start(), TERMINAL_SLOT, stop_work, start)
+}
+
+/// Asks the owner whether an older service's running work may be stopped. No terminal to ask
+/// on is a no. Input: the count of running work. Output: the answer.
+fn stop_work(running: u64) -> bool {
+    if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+        return false;
+    }
+    eprint!(
+        "An older CrazyAgent service is running {running} piece(s) of work. \
+         Stop them and start this version? [y/N] "
+    );
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).is_ok() && matches!(answer.trim(), "y" | "Y" | "yes")
+}
+
+/// Runs the screens over a started link. Input: the sidecar, held until the screens close, and
+/// the link. Output: the exit code.
+fn screens(host: Option<Sidecar>, started: sidecar::Link) -> ExitCode {
+    let endpoint = match started {
+        sidecar::Link::Serving(endpoint) => Ok(endpoint),
+        sidecar::Link::Failed(reason) => Err(reason),
+    };
+    let host = Mutex::new(host);
+    let exited = move || {
+        host.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+            .is_some_and(Sidecar::exited)
+    };
+    let session = Session::new(endpoint, Box::new(exited), Timing::default());
     match crate::app::run::run(session.for_terminal()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

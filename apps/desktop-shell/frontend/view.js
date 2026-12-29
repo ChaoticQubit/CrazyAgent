@@ -17,6 +17,7 @@ export const DRAWN_KINDS = Object.freeze([
 const NOTICE_ICONS = Object.freeze({ warn: "triangle-alert", info: "info", ok: "circle-check", danger: "circle-alert" });
 const GAP_CLASS_MAX = 6;
 const DEPTH_GUARD = 64;
+const BUTTON_ICON = 15;
 const WORKING = /^(Running|Signing in\.\.\.|Starting|Thinking\.\.\.|Writing|Working|Installing|Reading|Downloading|Adding|Checking|Finishing|Deleting|Agent is updating|Agent is fixing conflicts with main)$/u;
 const NOT_READY_BODY = "This part of CrazyAgent's engine isn't in this build yet. Nothing here is saved or shown until it is.";
 
@@ -97,17 +98,55 @@ function overlay(key, kind, title, kids) {
   });
 }
 
-function folded(key, component, kids) {
-  const title = component.kind === "menu" ? component.label : component.title;
-  return h("details", key, `ui-${component.kind}`, {
-    attrs: component.open === true ? { open: "" } : {},
-    kids: [h("summary", "title", "", { text: title }), ...kids],
+function iconButton(key, component) {
+  const drawn = button(key, component);
+  if (!component.icon) return drawn;
+  const words = h("span", "label", "", { text: drawn.text });
+  return { ...drawn, text: null, kids: [icon("icon", component.icon, BUTTON_ICON), words] };
+}
+
+function iconRow(key, component, kids) {
+  const drawn = pressable("list_row", key, component, kids);
+  if (!component.icon) return drawn;
+  const mark = icon("icon", component.icon);
+  const spanned = { ...mark, style: { "grid-row": `1 / span ${Math.max(1, kids.length)}` } };
+  return { ...drawn, cls: `${drawn.cls} ui-has-icon`, kids: [spanned, ...drawn.kids] };
+}
+
+/** A name for a fold or menu that survives its moving in the page: its kind, its title and
+ * how many of that title came before. A leading space keeps it apart from every input id. */
+function openName(kind, title, seen) {
+  const base = ` ${kind} ${title}`;
+  const at = seen.get(base) ?? 0;
+  seen.set(base, at + 1);
+  return `${base} ${at}`;
+}
+
+function folded(component, kids, seen) {
+  const menu = component.kind === "menu";
+  const title = menu ? component.label : component.title;
+  const id = openName(component.kind, title, seen);
+  const parts = { on: "popup", arg: { id }, input: { id, kind: component.kind, first: String(component.open === true) } };
+  const attrs = component.open === true ? { open: "" } : {};
+  if (!menu) {
+    const summary = h("summary", "title", "", { text: title });
+    return h("details", id, "ui-fold", { ...parts, attrs, kids: [summary, ...kids] });
+  }
+  const summary = h("summary", "title", "btn icon-only", {
+    attrs: { "aria-label": title, title, "aria-haspopup": "menu", "aria-expanded": "false" },
+    kids: [icon("icon", "ellipsis")],
   });
+  const items = kids.map((kid) => ({
+    ...kid,
+    cls: kid.cls.replace(/^btn/u, "menu-item"),
+    attrs: { ...kid.attrs, role: "menuitem" },
+  }));
+  return h("details", id, "ui-menu", { ...parts, attrs, kids: [summary, h("div", "list", "menu-list", { kids: items })] });
 }
 
 function split(key, component, kids) {
   invariant(kids.length === 2, "a split holds two children");
-  return h("div", key, `ui-split ui-${component.direction}`, {
+  return h("div", key, `ui-split ui-${component.direction}${component.fill === true ? " ui-fill" : ""}`, {
     kids: [
       h("div", "side0", "ui-split-side", {
         style: { "flex-basis": `${component.ratio}%` },
@@ -134,8 +173,9 @@ function drawComponent(component, key, kids, scope, budget) {
       return h("ul", key, "ui-list", {
         kids: kids.map((kid) => h("li", `li:${kid.key}`, "", { kids: [kid] })),
       });
-    case "list_row": case "card": return pressable(component.kind, key, component, kids);
-    case "button": return button(key, component);
+    case "list_row": return iconRow(key, component, kids);
+    case "card": return pressable(component.kind, key, component, kids);
+    case "button": return iconButton(key, component);
     case "field": return field(key, component, scope);
     case "select": return select(key, component, scope);
     case "segmented": return segmented(key, component);
@@ -143,7 +183,7 @@ function drawComponent(component, key, kids, scope, budget) {
     case "tabs": return tabs(key, component, kids);
     case "form": return form(key, component, kids);
     case "dialog": case "drawer": return overlay(key, component.kind, component.title, kids);
-    case "menu": case "fold": return folded(key, component, kids);
+    case "menu": case "fold": return folded(component, kids, budget.folds);
     case "heading": return h("h3", key, "ui-heading", { text: component.text });
     case "text": return h("p", key, textClass(component.tone), { text: component.text });
     case "status_chip": {
@@ -254,7 +294,7 @@ function build(page, at, depth, scope, budget) {
  * every DOM id. Output: the root view node. */
 export function view(page, scope = "ui") {
   invariant(page.root < page.nodes.length, "the root is in the page");
-  const budget = { ...newBudget(), charged: new WeakSet() };
+  const budget = { ...newBudget(), charged: new WeakSet(), folds: new Map() };
   const root = build(page, page.root, 0, scope, budget);
   if (!budget.exhausted) return root;
   const kids = root === null ? [] : [root];

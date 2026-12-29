@@ -487,6 +487,69 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(app_settings::SetChannelOutput::from),
             )
         }
+        "app_settings.save_profile" => {
+            let (p0,) =
+                crate::wire::call_input::<app_settings::SaveProfileInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_save_profile(p0)
+                    .map(app_settings::SaveProfileOutput::from),
+            )
+        }
+        "app_settings.hide_guide" => {
+            let (p0,) =
+                crate::wire::call_input::<app_settings::HideGuideInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_hide_guide(p0)
+                    .map(app_settings::HideGuideOutput::from),
+            )
+        }
+        "app_settings.switch_plugin" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<app_settings::SwitchPluginInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_switch_plugin(p0, p1, p2)
+                    .map(app_settings::SwitchPluginOutput::from),
+            )
+        }
+        "app_settings.save_when_off" => {
+            let (p0,) =
+                crate::wire::call_input::<app_settings::SaveWhenOffInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_save_when_off(p0)
+                    .map(app_settings::SaveWhenOffOutput::from),
+            )
+        }
+        "app_settings.trust_plugin" => {
+            let (p0, p1) =
+                crate::wire::call_input::<app_settings::TrustPluginInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_trust_plugin(p0, p1)
+                    .map(app_settings::TrustPluginOutput::from),
+            )
+        }
+        "app_settings.remove_plugin" => {
+            let (p0,) =
+                crate::wire::call_input::<app_settings::RemovePluginInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_remove_plugin(p0)
+                    .map(app_settings::RemovePluginOutput::from),
+            )
+        }
+        "app_settings.lock_advanced" => {
+            crate::wire::call_input::<app_settings::LockAdvancedInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_lock_advanced()
+                    .map(app_settings::LockAdvancedOutput::from),
+            )
+        }
+        "app_settings.unlock_essential" => {
+            let (p0,) =
+                crate::wire::call_input::<app_settings::UnlockEssentialInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.app_settings_unlock_essential(p0)
+                    .map(app_settings::UnlockEssentialOutput::from),
+            )
+        }
         "context.bundle" => {
             let (p0, p1, p2) = crate::wire::call_input::<context::BundleInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -959,6 +1022,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model::UsageTableOutput::from),
             )
         }
+        "model.project_usage" => {
+            let (p0, p1) = crate::wire::call_input::<model::ProjectUsageInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_project_usage(p0, p1)
+                    .map(model::ProjectUsageOutput::from),
+            )
+        }
         "model.set_reset" => {
             let (p0, p1, p2) = crate::wire::call_input::<model::SetResetInput>(input)?.into_parts();
             crate::wire::call_output(
@@ -1077,6 +1147,14 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
                     .map(model_store::UsageTableOutput::from),
             )
         }
+        "model_store.project_usage" => {
+            let (p0, p1) =
+                crate::wire::call_input::<model_store::ProjectUsageInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.model_store_project_usage(p0, p1)
+                    .map(model_store::ProjectUsageOutput::from),
+            )
+        }
         "model_store.set_reset" => {
             let (p0, p1, p2) =
                 crate::wire::call_input::<model_store::SetResetInput>(input)?.into_parts();
@@ -1138,6 +1216,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.project_policy_instruction_file(p0, p1)
                     .map(project_policy::InstructionFileOutput::from),
+            )
+        }
+        "project_policy.readme" => {
+            let (p0,) = crate::wire::call_input::<project_policy::ReadmeInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.project_policy_readme(p0)
+                    .map(project_policy::ReadmeOutput::from),
             )
         }
         "project_rows.page" => {
@@ -1222,6 +1307,22 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_output(
                 host.projects_roadmap_reject(p0)
                     .map(projects::RoadmapRejectOutput::from),
+            )
+        }
+        "projects.roadmap_status" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::RoadmapStatusInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_status(p0)
+                    .map(projects::RoadmapStatusOutput::from),
+            )
+        }
+        "projects.roadmap_status_refresh" => {
+            let (p0,) =
+                crate::wire::call_input::<projects::RoadmapStatusRefreshInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.projects_roadmap_status_refresh(p0)
+                    .map(projects::RoadmapStatusRefreshOutput::from),
             )
         }
         "projects.overview_refresh" => {
@@ -1377,6 +1478,84 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
             crate::wire::call_input::<settings::QuitInput>(input)?.into_parts();
             crate::wire::call_output(host.settings_quit().map(settings::QuitOutput::from))
         }
+        "settings.profile" => {
+            crate::wire::call_input::<settings::ProfileInput>(input)?.into_parts();
+            crate::wire::call_output(host.settings_profile().map(settings::ProfileOutput::from))
+        }
+        "settings.save_profile" => {
+            let (p0,) = crate::wire::call_input::<settings::SaveProfileInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_save_profile(p0)
+                    .map(settings::SaveProfileOutput::from),
+            )
+        }
+        "settings.guide" => {
+            crate::wire::call_input::<settings::GuideInput>(input)?.into_parts();
+            crate::wire::call_output(host.settings_guide().map(settings::GuideOutput::from))
+        }
+        "settings.hide_guide" => {
+            let (p0,) = crate::wire::call_input::<settings::HideGuideInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_hide_guide(p0)
+                    .map(settings::HideGuideOutput::from),
+            )
+        }
+        "settings.plugins" => {
+            let (p0,) = crate::wire::call_input::<settings::PluginsInput>(input)?.into_parts();
+            crate::wire::call_output(host.settings_plugins(p0).map(settings::PluginsOutput::from))
+        }
+        "settings.switch_plugin" => {
+            let (p0, p1, p2) =
+                crate::wire::call_input::<settings::SwitchPluginInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_switch_plugin(p0, p1, p2)
+                    .map(settings::SwitchPluginOutput::from),
+            )
+        }
+        "settings.save_when_off" => {
+            let (p0,) = crate::wire::call_input::<settings::SaveWhenOffInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_save_when_off(p0)
+                    .map(settings::SaveWhenOffOutput::from),
+            )
+        }
+        "settings.plugin_review" => {
+            crate::wire::call_input::<settings::PluginReviewInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_plugin_review()
+                    .map(settings::PluginReviewOutput::from),
+            )
+        }
+        "settings.trust_plugin" => {
+            let (p0, p1) =
+                crate::wire::call_input::<settings::TrustPluginInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_trust_plugin(p0, p1)
+                    .map(settings::TrustPluginOutput::from),
+            )
+        }
+        "settings.remove_plugin" => {
+            let (p0,) = crate::wire::call_input::<settings::RemovePluginInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_remove_plugin(p0)
+                    .map(settings::RemovePluginOutput::from),
+            )
+        }
+        "settings.lock_advanced" => {
+            crate::wire::call_input::<settings::LockAdvancedInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_lock_advanced()
+                    .map(settings::LockAdvancedOutput::from),
+            )
+        }
+        "settings.unlock_essential" => {
+            let (p0,) =
+                crate::wire::call_input::<settings::UnlockEssentialInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.settings_unlock_essential(p0)
+                    .map(settings::UnlockEssentialOutput::from),
+            )
+        }
         "setup.status" => {
             crate::wire::call_input::<setup::StatusInput>(input)?.into_parts();
             crate::wire::call_output(host.setup_status().map(setup::StatusOutput::from))
@@ -1439,6 +1618,13 @@ pub fn call_wire<H: super::host::Host + ?Sized>(
         "update.link_cli" => {
             crate::wire::call_input::<update::LinkCliInput>(input)?.into_parts();
             crate::wire::call_output(host.update_link_cli().map(update::LinkCliOutput::from))
+        }
+        "update.restart_engine" => {
+            crate::wire::call_input::<update::RestartEngineInput>(input)?.into_parts();
+            crate::wire::call_output(
+                host.update_restart_engine()
+                    .map(update::RestartEngineOutput::from),
+            )
         }
         "workflow.start" => {
             let (p0, p1, p2) = crate::wire::call_input::<workflow::StartInput>(input)?.into_parts();
@@ -1568,6 +1754,14 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "app_settings.save_quit" => Some(&super::app_settings::SAVE_QUIT),
         "app_settings.check_update" => Some(&super::app_settings::CHECK_UPDATE),
         "app_settings.set_channel" => Some(&super::app_settings::SET_CHANNEL),
+        "app_settings.save_profile" => Some(&super::app_settings::SAVE_PROFILE),
+        "app_settings.hide_guide" => Some(&super::app_settings::HIDE_GUIDE),
+        "app_settings.switch_plugin" => Some(&super::app_settings::SWITCH_PLUGIN),
+        "app_settings.save_when_off" => Some(&super::app_settings::SAVE_WHEN_OFF),
+        "app_settings.trust_plugin" => Some(&super::app_settings::TRUST_PLUGIN),
+        "app_settings.remove_plugin" => Some(&super::app_settings::REMOVE_PLUGIN),
+        "app_settings.lock_advanced" => Some(&super::app_settings::LOCK_ADVANCED),
+        "app_settings.unlock_essential" => Some(&super::app_settings::UNLOCK_ESSENTIAL),
         "context.bundle" => Some(&super::context::BUNDLE),
         "context.save_settings" => Some(&super::context::SAVE_SETTINGS),
         "context.register_source" => Some(&super::context::REGISTER_SOURCE),
@@ -1647,6 +1841,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model.money" => Some(&super::model::MONEY),
         "model.set_money" => Some(&super::model::SET_MONEY),
         "model.usage_table" => Some(&super::model::USAGE_TABLE),
+        "model.project_usage" => Some(&super::model::PROJECT_USAGE),
         "model.set_reset" => Some(&super::model::SET_RESET),
         "model_rows.accounts" => Some(&super::model_rows::ACCOUNTS),
         "model_rows.choice" => Some(&super::model_rows::CHOICE),
@@ -1664,6 +1859,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "model_store.set_plan" => Some(&super::model_store::SET_PLAN),
         "model_store.plans" => Some(&super::model_store::PLANS),
         "model_store.usage_table" => Some(&super::model_store::USAGE_TABLE),
+        "model_store.project_usage" => Some(&super::model_store::PROJECT_USAGE),
         "model_store.set_reset" => Some(&super::model_store::SET_RESET),
         "net.request" => Some(&super::net::REQUEST),
         "process.install" => Some(&super::process::INSTALL),
@@ -1674,6 +1870,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "project_policy.save" => Some(&super::project_policy::SAVE),
         "project_policy.save_full_access" => Some(&super::project_policy::SAVE_FULL_ACCESS),
         "project_policy.instruction_file" => Some(&super::project_policy::INSTRUCTION_FILE),
+        "project_policy.readme" => Some(&super::project_policy::README),
         "project_rows.page" => Some(&super::project_rows::PAGE),
         "projects.list" => Some(&super::projects::LIST),
         "projects.cards" => Some(&super::projects::CARDS),
@@ -1689,6 +1886,8 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "projects.roadmap" => Some(&super::projects::ROADMAP),
         "projects.roadmap_accept" => Some(&super::projects::ROADMAP_ACCEPT),
         "projects.roadmap_reject" => Some(&super::projects::ROADMAP_REJECT),
+        "projects.roadmap_status" => Some(&super::projects::ROADMAP_STATUS),
+        "projects.roadmap_status_refresh" => Some(&super::projects::ROADMAP_STATUS_REFRESH),
         "projects.overview_refresh" => Some(&super::projects::OVERVIEW_REFRESH),
         "projects.overview" => Some(&super::projects::OVERVIEW),
         "projects.overview_save" => Some(&super::projects::OVERVIEW_SAVE),
@@ -1715,6 +1914,18 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "settings.notify" => Some(&super::settings::NOTIFY),
         "settings.save_quit" => Some(&super::settings::SAVE_QUIT),
         "settings.quit" => Some(&super::settings::QUIT),
+        "settings.profile" => Some(&super::settings::PROFILE),
+        "settings.save_profile" => Some(&super::settings::SAVE_PROFILE),
+        "settings.guide" => Some(&super::settings::GUIDE),
+        "settings.hide_guide" => Some(&super::settings::HIDE_GUIDE),
+        "settings.plugins" => Some(&super::settings::PLUGINS),
+        "settings.switch_plugin" => Some(&super::settings::SWITCH_PLUGIN),
+        "settings.save_when_off" => Some(&super::settings::SAVE_WHEN_OFF),
+        "settings.plugin_review" => Some(&super::settings::PLUGIN_REVIEW),
+        "settings.trust_plugin" => Some(&super::settings::TRUST_PLUGIN),
+        "settings.remove_plugin" => Some(&super::settings::REMOVE_PLUGIN),
+        "settings.lock_advanced" => Some(&super::settings::LOCK_ADVANCED),
+        "settings.unlock_essential" => Some(&super::settings::UNLOCK_ESSENTIAL),
         "setup.status" => Some(&super::setup::STATUS),
         "setup.run" => Some(&super::setup::RUN),
         "setup.skipped" => Some(&super::setup::SKIPPED),
@@ -1730,6 +1941,7 @@ pub fn capability(capability: &str) -> Option<&'static crate::Capability> {
         "update.install" => Some(&super::update::INSTALL),
         "update.restart" => Some(&super::update::RESTART),
         "update.link_cli" => Some(&super::update::LINK_CLI),
+        "update.restart_engine" => Some(&super::update::RESTART_ENGINE),
         "workflow.start" => Some(&super::workflow::START),
         "workflow.status" => Some(&super::workflow::STATUS),
         "workflow.runs" => Some(&super::workflow::RUNS),

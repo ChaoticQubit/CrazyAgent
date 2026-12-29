@@ -4,15 +4,17 @@
 #![forbid(unsafe_code)]
 
 pub mod feed;
+pub mod host_version;
 pub mod picker;
 pub mod session;
+pub mod sidecar;
 
-/// Runs one future to its end on a runtime of its own. Input: the future. Output: its value.
-#[cfg(all(test, unix))]
+/// Runs one future to its end on a runtime of its own, so not from inside one. Input: the
+/// future. Output: its value.
 pub(crate) fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("a test runtime builds")
+        .expect("a runtime builds")
         .block_on(work)
 }

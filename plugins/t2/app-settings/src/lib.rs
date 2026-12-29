@@ -3,9 +3,11 @@
 
 extern crate alloc;
 
+use alloc::string::String;
 use sdk::Refusal;
 use sdk::generated::app_settings::{
-    FoundUpdate, LeftRunning, NotifyChoice, OnQuit, QuitChoice, Serve, UpdateChannel,
+    AnswerDetail, FoundUpdate, Initiative, LeftRunning, NotifyChoice, OnQuit, Profile, QuitChoice,
+    Serve, TurnOff, UpdateChannel,
 };
 use sdk::generated::{settings, update};
 
@@ -88,5 +90,114 @@ impl Serve for AppSettings {
             UpdateChannel::Dev => update::UpdateChannel::Dev,
         };
         update::set_channel(host, channel)
+    }
+
+    /// Saves the owner's profile. Inputs: the host bound to this plugin, the calling
+    /// plugin's id and the profile. Output: nothing, or the kernel's refusal.
+    fn save_profile(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        profile: Profile,
+    ) -> Result<(), Refusal> {
+        settings::save_profile(
+            host,
+            settings::Profile {
+                name: profile.name,
+                role: profile.role,
+                bio: profile.bio,
+                preferred_stack: profile.preferred_stack,
+                detail: match profile.detail {
+                    AnswerDetail::Terse => settings::AnswerDetail::Terse,
+                    AnswerDetail::Detailed => settings::AnswerDetail::Detailed,
+                },
+                initiative: match profile.initiative {
+                    Initiative::AskFirst => settings::Initiative::AskFirst,
+                    Initiative::ActFirst => settings::Initiative::ActFirst,
+                },
+            },
+        )
+    }
+
+    /// Hides or shows the learning guide. Inputs: the host bound to this plugin, the calling
+    /// plugin's id and the choice. Output: nothing, or the kernel's refusal.
+    fn hide_guide(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        hide: bool,
+    ) -> Result<(), Refusal> {
+        settings::hide_guide(host, hide)
+    }
+
+    /// Turns a plugin on or off; the served verb is confirmed by the owner. Inputs: the host
+    /// bound to this plugin, the caller's id, the plugin, the state and whether its runs stop.
+    /// Output: nothing, or the kernel's refusal.
+    fn switch_plugin(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+        on: bool,
+        stop_runs: bool,
+    ) -> Result<(), Refusal> {
+        settings::switch_plugin(host, id, on, stop_runs)
+    }
+
+    /// Saves what happens to runs when a plugin is turned off. Inputs: the host bound to this
+    /// plugin, the calling plugin's id and the choice. Output: nothing, or the refusal.
+    fn save_when_off(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        when_off: TurnOff,
+    ) -> Result<(), Refusal> {
+        let when_off = match when_off {
+            TurnOff::RefuseCalls => settings::TurnOff::RefuseCalls,
+            TurnOff::StopRuns => settings::TurnOff::StopRuns,
+        };
+        settings::save_when_off(host, when_off)
+    }
+
+    /// Trusts an outside plugin by its content; the served verb is confirmed by the owner.
+    /// Inputs: the host bound to this plugin, the caller's id, the plugin and its SHA-256.
+    /// Output: nothing, or the kernel's refusal.
+    fn trust_plugin(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+        sha256: String,
+    ) -> Result<(), Refusal> {
+        settings::trust_plugin(host, id, sha256)
+    }
+
+    /// Removes an outside plugin; the served verb is confirmed by the owner. Inputs: the host
+    /// bound to this plugin, the caller's id and the plugin. Output: nothing, or the refusal.
+    fn remove_plugin(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        id: String,
+    ) -> Result<(), Refusal> {
+        settings::remove_plugin(host, id)
+    }
+
+    /// Turns Advanced off. Inputs: the host bound to this plugin and the calling plugin's id.
+    /// Output: nothing, or the kernel's refusal.
+    fn lock_advanced(&self, host: &dyn sdk::Host, _caller: &'static str) -> Result<(), Refusal> {
+        settings::lock_advanced(host)
+    }
+
+    /// Allows or stops turning essential plugins off; the served verb is confirmed by the
+    /// owner. Inputs: the host bound to this plugin, the caller's id and the choice. Output:
+    /// nothing, or the kernel's refusal.
+    fn unlock_essential(
+        &self,
+        host: &dyn sdk::Host,
+        _caller: &'static str,
+        on: bool,
+    ) -> Result<(), Refusal> {
+        settings::unlock_essential(host, on)
     }
 }

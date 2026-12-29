@@ -121,6 +121,37 @@ fn only_the_listed_program_names_are_searched() {
     }
 }
 
+/// A tool the app installs with uv is found only where the app links it, so the copies this
+/// computer's owner has on a search path are never listed, and its pin carries no hash.
+#[test]
+fn a_uv_tool_is_looked_for_only_where_the_app_links_it() {
+    let case = Case::new();
+    let host = HostPrograms::new(case.layout.clone());
+    let find = || {
+        host.find("installers", "graphify".to_owned())
+            .expect("a listed name")
+    };
+    assert_eq!(find(), Vec::new());
+
+    let setup = case.layout.setup();
+    setup.prepare().expect("the setup folders");
+    let environment = setup.uv.join("tools/graphifyy/env/venv/bin");
+    fs::create_dir_all(&environment).expect("an environment");
+    fs::create_dir_all(setup.setup.join("bin")).expect("the links folder");
+    let program = environment.join("graphify");
+    fs::write(&program, "#!/bin/sh\necho 0.9.9\n").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("executable");
+    let link = setup.setup.join("bin/graphify");
+    symlink(&program, &link).expect("a link");
+    assert_eq!(paths(&find()), [link.to_str().expect("a UTF-8 path")]);
+
+    let pin = host
+        .pin("installers", "graphify".to_owned())
+        .expect("a listed name")
+        .expect("a pinned tool");
+    assert_eq!((pin.version.as_str(), pin.sha256.as_str()), ("0.9.9", ""));
+}
+
 /// Through the bundled grant table the harnesses plugin lists what this search finds in a
 /// temp folder, and holds `programs.find` to do it.
 #[test]

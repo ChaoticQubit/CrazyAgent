@@ -25,10 +25,15 @@ const UNCONFIRMED_WRITES: [(&str, &[&str], &str); 4] = [
         "app_settings.write",
         &[
             "app_settings.check_update",
+            "app_settings.hide_guide",
+            "app_settings.lock_advanced",
             "app_settings.save_notify",
+            "app_settings.save_profile",
             "app_settings.save_quit",
+            "app_settings.save_when_off",
         ],
-        "two preferences and a read of the newest version; changing the channel asks",
+        "preferences, a read of the newest version and turning Advanced off; what widens \
+         access or changes which code runs asks",
     ),
     (
         "harness.write",

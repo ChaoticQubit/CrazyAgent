@@ -64,9 +64,18 @@ export function createTerminals({ invoke, channel, measure, draw }) {
     return name;
   }
 
+  /** Asks the shell for its menu on the view in front, at the point the view was
+   * right-clicked. Inputs: the item, the view that said so and its event. */
+  function menu(item, view, { x, y }) {
+    if (view === null || item.view !== view || item.terminal !== selected) return;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    invoke("terminal_menu", { view, x, y }).catch(() => {});
+  }
+
   function hear(item, view) {
     const events = channel();
     events.onmessage = (event) => {
+      if (event?.type === "menu") return menu(item, view(), event);
       if (event?.type !== "ended") return;
       item.note = sentence(event.code);
       if (event.closed === true && item.view === view()) item.view = null;
@@ -172,7 +181,8 @@ export function createTerminals({ invoke, channel, measure, draw }) {
         changed();
       });
     },
-    /** Copies the selection, or jumps to the latest output, of the terminal in front. */
+    /** Copies the selection or the whole output, pastes the clipboard, or jumps to the
+     * latest output, in the terminal in front. Input: `copy`, `output`, `paste` or `jump`. */
     async ask(what) {
       const item = items.get(selected);
       if (item === undefined || item.view === null) return;

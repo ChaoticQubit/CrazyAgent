@@ -45,9 +45,7 @@ fn every_installer() -> Vec<InstallRecipe> {
         download(Installer::NodeArchive),
         InstallRecipe {
             name: "graphifyy".to_owned(),
-            version: some("0.4.21"),
-            python: some("3.12"),
-            lock: some("graphifyy==0.4.21 --hash=sha256:00"),
+            version: some("0.9.9"),
             ..empty(Installer::UvTool)
         },
         InstallRecipe {
@@ -190,6 +188,23 @@ fn a_used_field_left_unset_is_refused() {
             );
         }
     }
+}
+
+/// A uv tool takes the app's own Python and lock, and a package the app does not pin has
+/// none to take.
+#[test]
+fn a_uv_tool_takes_the_apps_lock_and_an_unpinned_package_is_refused() {
+    let tool = |name: &str| InstallRecipe {
+        name: name.to_owned(),
+        version: some("0.9.9"),
+        ..empty(Installer::UvTool)
+    };
+    let pin = installers::tool_pin("graphifyy").expect("the graphify pin");
+    let Ok(Recipe::UvTool { python, lock, .. }) = kernel_recipe(&tool("graphifyy")) else {
+        panic!("the pinned package maps");
+    };
+    assert_eq!((python.as_str(), lock.as_str()), (pin.python, pin.lock));
+    assert_eq!(kernel_recipe(&tool("requests")), Err("installer_unpinned"));
 }
 
 /// An npm recipe with no version is the bare spec, the only used field left unset that
