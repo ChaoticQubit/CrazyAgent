@@ -1,3 +1,4 @@
+import { SVG_NS, iconShapes } from "./icons.js";
 import { projectTabs } from "./places.js";
 import { formatRoute, withSegment } from "./route.js";
 import { LATER_AREA, LATER_TITLE, laterNames, shownGroups } from "./settings.js";
@@ -39,6 +40,21 @@ export function createSections({ document: doc, storage, mac, places, settings }
     return anchor;
   }
 
+  function shape(tag, attrs) {
+    const node = doc.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+    return node;
+  }
+
+  function glyph(name) {
+    const svg = shape("svg", {
+      class: "icon", width: "16", height: "16", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+      "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", focusable: "false", "aria-hidden": "true",
+    });
+    svg.append(...iconShapes(name).map((part) => shape(part.tag, part.attrs)));
+    return svg;
+  }
+
   function drawLinks(route) {
     links.textContent = "";
     for (const entry of LINKS) links.append(link(entry.label, entry.route, entry.route.name === route.name));
@@ -47,9 +63,10 @@ export function createSections({ document: doc, storage, mac, places, settings }
   function drawTabs(route) {
     tabs.textContent = "";
     if (route.name !== "project") return;
-    for (const { segment, label } of projectTabs(places)) {
+    for (const { segment, label, icon } of projectTabs(places)) {
       const tab = link(label, withSegment(route, segment), route.tab === segment);
       tab.className = "tab";
+      tab.insertBefore(glyph(icon), tab.firstChild ?? null);
       tabs.append(tab);
     }
   }

@@ -2,6 +2,7 @@ import { createAsk } from "./ask.js";
 import { dispatch, keyHints, keyTable } from "./keys.js";
 import { hashForAction } from "./go.js";
 import { createGoTo, goToTargets, listedProjects } from "./goto.js";
+import { createKeep } from "./keep.js";
 import { createMount } from "./mount.js";
 import { openPlugin } from "./plugin.js";
 import { KEYS_HELP, PLACES, checkPlaces, projectTabs } from "./places.js";
@@ -24,7 +25,7 @@ function invariant(condition, message) {
 }
 
 /** Builds the app frame in a root element and runs it: hash routes, the placement table's
- * pages in the nav, tab strip, main column and overlay layer, the key table, and the redraw
+ * pages in the nav, head, tab strip, main column and overlay layer, the key table, and the redraw
  * feed. Text goes by textContent only. Only trusted events act. Input: the environment
  * (document, root, target, location, history, storage, start, timers, modifier, places,
  * session, onLink).
@@ -36,6 +37,7 @@ export function createFrame(env) {
   const mac = env.modifier === "Cmd";
   const table = keyTable(mac);
   const keys = keyHints(table, env.modifier);
+  const memory = createKeep(env.storage);
   const placed = new Map();
   const plugins = new Map();
   const overlays = [];
@@ -54,13 +56,14 @@ export function createFrame(env) {
   nav.setAttribute("aria-label", "App");
   const navPages = el("div", "frame-nav-pages");
   const body = el("div", "frame-body");
+  const head = el("div", "frame-head");
   const sections = createSections({ document: doc, storage: env.storage, mac, places, settings });
   const { links, tabs, areas } = sections;
   const main = el("main", "frame-main");
   main.setAttribute("tabindex", "-1");
   const layer = el("div", "overlay-layer");
   nav.append(links, navPages);
-  body.append(tabs, areas, main);
+  body.append(head, tabs, areas, main);
   shell.append(nav, body);
   env.root.append(shell, layer);
   const ask = createAsk({ document: doc, root: env.root, timers: env.timers, changed: () => refreshInert() });
@@ -127,6 +130,7 @@ export function createFrame(env) {
    * once the host answers, since only the host knows whether the change landed. */
   function unconfirmed(plugin) {
     plugin.stale = true;
+    plugin.pressed = null;
     doubt(plugin, true);
   }
 
@@ -149,9 +153,27 @@ export function createFrame(env) {
     if (state.kind === "drawn") plugin.kinds = [...state.reply.kinds];
     for (const entry of plugin.users) drawEntry(entry, state);
     if (state.kind !== "drawn") return;
-    if (plugin.acted) dwell(plugin);
+    const from = plugin.acted ? plugin.pressed : null;
+    if (plugin.acted) {
+      plugin.pressed = null;
+      dwell(plugin);
+    }
+    memory.write(plugin.key, state.reply.keep);
     flush(plugin);
     startNewProject();
+    if (from !== null) follow(state.reply.go, from);
+  }
+
+  function goHash(hash) {
+    while (closeTop());
+    env.location.hash = hash;
+  }
+
+  /** Obeys a reply's `go` as a press on a `go:` button would, unless the owner has left the
+   * route the press was made on. Inputs: the id, if any, and that route's hash. */
+  function follow(id, from) {
+    const hash = hashForAction(id);
+    if (hash !== null && from === formatRoute(route)) goHash(hash);
   }
 
   /** Drops acts for a moment after the draw that follows a plugin's own act, so a second
@@ -171,6 +193,7 @@ export function createFrame(env) {
     plugin.kinds = [];
     plugin.dirty = false;
     plugin.acted = false;
+    plugin.pressed = null;
     plugin.quiet = false;
     plugin.frozen = false;
     plugin.handle = openPlugin({
@@ -179,6 +202,7 @@ export function createFrame(env) {
       name: plugin.name,
       page: plugin.page,
       target: plugin.target,
+      keep: () => memory.read(plugin.key),
       start: env.start,
       timers: env.timers,
       show: (state) => show(plugin, state),
@@ -263,13 +287,13 @@ export function createFrame(env) {
         if (entry.plugin.quiet) return false;
         const hash = hashForAction(id);
         if (hash !== null) {
-          while (closeTop());
-          env.location.hash = hash;
+          goHash(hash);
           return true;
         }
         if (TERMINAL_PLUGINS.includes(place.plugin) && env.terminals?.open(id) === true) return true;
         const started = entry.plugin.handle?.act(id, inputs) ?? false;
-        if (!started) flush(entry.plugin);
+        if (started) entry.plugin.pressed = formatRoute(route);
+        else flush(entry.plugin);
         return started;
       },
     });
@@ -347,6 +371,7 @@ export function createFrame(env) {
     sections.draw(route, body);
     syncRegion("nav", navPages);
     sections.clearMain(main);
+    syncRegion("head", head);
     syncRegion("main", main);
     sections.drawMain(route, main);
     if (route.name !== "home") wantsNewProject = false;
