@@ -9,6 +9,12 @@ const tab = (id) => ({ tab: id, text: wireBytes(""), version: "0", edited: false
 const OWN = "This is the project's own file. Edit it in the project.";
 
 const open = (fixtures = {}) => loadPlugin("project-ui", {
+  "model.money": ok({
+    main_number: "dollars", prices: "bundled", project_limits: "hidden",
+    spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off",
+  }),
+  "model.accounts": ok({ items: [], more: false }),
+  "model.project_usage": ok({ rows: [], more: false }),
   "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }], more: false }),
   "projects.setup": ok({ about: "", tech_stack: [], platforms: [], research: [], pool: null }),
   "projects.overview": ok({ tabs: TAB_IDS.map(tab), refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } }),
