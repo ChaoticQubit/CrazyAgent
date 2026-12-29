@@ -167,7 +167,7 @@ fn check_component(component: &Component, at: u16) -> Result<(), UiRefusal> {
             check_icon(icon.as_deref(), at)?;
             check_action(action, at)
         }
-        Component::ListRow { action, icon } => {
+        Component::ListRow { action, icon, .. } => {
             check_icon(icon.as_deref(), at)?;
             check_change(action.as_ref(), at)
         }

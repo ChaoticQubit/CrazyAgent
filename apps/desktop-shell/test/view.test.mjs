@@ -87,6 +87,13 @@ test("list wraps each child in a list item and list_row and card draw their clas
   assert.equal(card.on, "act");
 });
 
+test("the open row of a list says so to a screen reader, pressable or not, and no other row does", () => {
+  const row = (id, more) => ({ kind: "list_row", action: id === null ? null : { id }, ...more });
+  const list = drawn({ kind: "list", selectable: true },
+    [row("a", { current: true }), row("b", { current: false }), row("c", { current: null }), row("d"), row(null, { current: true })]);
+  assert.deepEqual(list.kids.map((item) => item.kids[0].attrs["aria-current"]), ["true", undefined, undefined, undefined, "true"]);
+});
+
 test("dialog and drawer draw a modal over the page with the children in its body", () => {
   for (const kind of ["dialog", "drawer"]) {
     const over = drawn({ kind, title: "Keys", close: "go" }, [text()]);

@@ -38,7 +38,7 @@ const SPECS: { readonly [kind: string]: { readonly [field: string]: Spec } } = {
   text: { text: "text", tone: TONES },
   button: { label: "text", action: "action", key: "text?", look: "look?", icon: "text?" },
   list: { selectable: "bool" },
-  list_row: { action: "action?", icon: "text?" },
+  list_row: { action: "action?", icon: "text?", current: "bool?" },
   card: { action: "action?" },
   key_list: { title: "text", rows: "rows", key_width: "u8?" },
   field: { id: "text", label: "text", value: "text", multiline: "bool", focus: "bool?" },

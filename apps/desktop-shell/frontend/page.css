@@ -507,6 +507,8 @@ button.ui-card:hover, button.ui-list-row:hover { background: var(--surface-2); b
 .frame-main li:last-child > button.ui-list-row { border-radius: 0 0 var(--radius-panel) var(--radius-panel); }
 .frame-main li:only-child > button.ui-list-row { border-radius: var(--radius-panel); }
 .frame-main button.ui-list-row:focus-visible { outline-offset: -2px; }
+.frame-main .ui-list-row[aria-current], .frame-main button.ui-list-row[aria-current]:hover { background: var(--accent-soft); }
+.frame-main .ui-list-row[aria-current] > .ui-text:not(.ui-tone-muted) { color: var(--accent-text); font-weight: 600; }
 .frame-main .ui-list-row > :not(.icon) { grid-column: 1; }
 .frame-main .ui-list-row > .icon { color: var(--text-2); }
 .frame-main .ui-has-icon > :not(.icon) { grid-column: 2; }

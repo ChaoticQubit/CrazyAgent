@@ -40,7 +40,8 @@ export type Component =
   | { readonly kind: "button"; readonly label: string; readonly action: Action;
       readonly key?: string | null; readonly look?: Look | null; readonly icon?: string | null }
   | { readonly kind: "list"; readonly selectable: boolean }
-  | { readonly kind: "list_row"; readonly action?: Action | null; readonly icon?: string | null }
+  | { readonly kind: "list_row"; readonly action?: Action | null; readonly icon?: string | null;
+      readonly current?: boolean | null }
   | { readonly kind: "card"; readonly action?: Action | null }
   | { readonly kind: "key_list"; readonly title: string; readonly rows: readonly KeyHint[];
       readonly key_width?: number | null }

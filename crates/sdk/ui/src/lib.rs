@@ -437,6 +437,9 @@ pub enum Component {
         /// One of [`ICON_NAMES`].
         #[serde(default, skip_serializing_if = "Option::is_none")]
         icon: Option<String>,
+        /// Whether this is the row whose content is open beside or below the list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        current: Option<bool>,
     },
     Card {
         action: Option<Action>,
