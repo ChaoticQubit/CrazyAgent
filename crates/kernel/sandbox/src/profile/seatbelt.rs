@@ -17,6 +17,27 @@ use std::io;
 use std::path::Component;
 use std::path::{Path, PathBuf};
 
+/// Writes text as one Seatbelt string that reads back as the same text: quotes and
+/// backslashes escaped, and line breaks and tabs written as escapes, so no name ends its
+/// string or starts a rule. Input: the text, with no NUL. Output: the string, quotes included.
+pub fn seatbelt_string(text: &str) -> String {
+    assert!(!text.contains('\0'));
+    let mut string = String::with_capacity(text.len() + 2);
+    string.push('"');
+    for character in text.chars() {
+        match character {
+            '"' => string.push_str("\\x22"),
+            '\\' => string.push_str("\\\\"),
+            '\n' => string.push_str("\\n"),
+            '\r' => string.push_str("\\r"),
+            '\t' => string.push_str("\\t"),
+            other => string.push(other),
+        }
+    }
+    string.push('"');
+    string
+}
+
 /// Escapes a plain absolute path for a Seatbelt regex, so every character matches itself.
 /// Input: a path that passes `clean_absolute`, so it holds no quote or backslash.
 /// Output: the pattern text, without anchors.
@@ -24,6 +45,31 @@ pub fn seatbelt_pattern(path: &Path) -> String {
     let text = path.display().to_string();
     assert!(text.starts_with('/'));
     regex_escape(&text)
+}
+
+fn app_bundle_pattern() -> String {
+    format!(
+        ".+{}/{}/{}/",
+        any_case(".app"),
+        any_case("Contents"),
+        any_case("MacOS")
+    )
+}
+
+/// The pattern [`app_exec_denies`] writes for one writable root, the longest a root's path
+/// takes in a profile. Input: the root. Output: the pattern.
+pub fn app_root_pattern(root: &Path) -> String {
+    let data = format!(
+        "/{}/{}/{}",
+        any_case("System"),
+        any_case("Volumes"),
+        any_case("Data")
+    );
+    format!(
+        "^({data})?{}/{}",
+        any_case(&root.display().to_string()),
+        app_bundle_pattern()
+    )
 }
 
 /// The Seatbelt rules that keep an agent from starting a macOS app: no exec of a main executable in
@@ -40,27 +86,12 @@ pub fn app_exec_denies<'a>(
     writable: impl Iterator<Item = &'a PathBuf>,
     launched: impl Iterator<Item = &'a PathBuf>,
 ) -> String {
-    let data = format!(
-        "/{}/{}/{}",
-        any_case("System"),
-        any_case("Volumes"),
-        any_case("Data")
-    );
-    let app = format!(
-        ".+{}/{}/{}/",
-        any_case(".app"),
-        any_case("Contents"),
-        any_case("MacOS")
-    );
+    let app = app_bundle_pattern();
     let mut rule = format!(
         "(deny process-exec\n  (regex #\"^/{app}\"))\n(allow process-exec\n  (regex #\"^/.+\\.framework/Versions/[^/]+/Resources/Python\\.app/Contents/MacOS/Python$\"))\n(deny process-exec"
     );
     for root in writable {
-        let root = root.display().to_string();
-        rule.push_str(&format!(
-            "\n  (regex #\"^({data})?{}/{app}\")",
-            any_case(&root)
-        ));
+        rule.push_str(&format!("\n  (regex #\"{}\")", app_root_pattern(root)));
     }
     rule.push_str(")\n");
     let launched: Vec<&PathBuf> = launched.collect();

@@ -1,4 +1,45 @@
 const __m0 = (() => {
+const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
+const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
+const TEXT_MAX = 256;
+
+function el(component           , ...kids                 )       {
+  return { component, kids };
+}
+
+const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
+const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
+const heading = (text        )       => el({ kind: "heading", text });
+const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
+const button = (
+  label        , id        , inputs                    = [],
+  drawn                                                   = {},
+)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
+
+function clean(value        )         {
+  const drawn = value.replace(UNDRAWABLE, " ");
+  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
+}
+
+function actionable(value        )          {
+  return ACTION_PART.test(value);
+}
+
+function reply(root      , kinds                    = [], asks       = {})              {
+  const nodes         = [];
+  const place = (tree      )         => {
+    const at = nodes.length;
+    nodes.push({ component: tree.component });
+    const children = tree.kids.map(place);
+    if (children.length > 0) nodes[at] = { component: tree.component, children };
+    return at;
+  };
+  return { page: { root: place(root), nodes }, kinds, ...asks };
+}
+return { el, stack, row, heading, text, button, clean, actionable, reply };
+})();
+
+const __m1 = (() => {
 const TEXT_BYTES_MAX = 8_192;
 const BYTES_MAX = 4_194_304;
 const LIST_ITEMS_MAX = 64;
@@ -148,440 +189,8 @@ function decodeBytes(value      )             {
 return { TEXT_BYTES_MAX, BYTES_MAX, LIST_ITEMS_MAX, call, subscribe, encodeU64, decodeU64, encodeBytes, decodeBytes };
 })();
 
-const __m1 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
-function encodeOverviewTab(value             )       {
-  return {
-    tab: value.tab,
-    text: encodeBytes(value.text),
-    version: encodeU64(value.version),
-    edited: value.edited,
-    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
-    proposal_version: encodeU64(value.proposal_version),
-  };
-}
-
-function decodeOverviewTab(value      )              {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_overview_tab");
-  }
-  const record = value                                    ;
-  return {
-    tab: record.tab                 ,
-    text: decodeBytes(record.text),
-    version: decodeU64(record.version),
-    edited: record.edited           ,
-    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
-    proposal_version: decodeU64(record.proposal_version),
-  };
-}
-
-function encodeOverview(value          )       {
-  return {
-    tabs: value.tabs.map(encodeOverviewTab),
-    refresh: value.refresh,
-  };
-}
-
-function decodeOverview(value      )           {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_overview");
-  }
-  const record = value                                    ;
-  return {
-    tabs: (record.tabs                   ).map(decodeOverviewTab),
-    refresh: record.refresh                   ,
-  };
-}
-
-function encodeRoadmapStatus(value               )       {
-  return {
-    pages: value.pages,
-    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
-    running: value.running,
-    stale: value.stale,
-    refresh: value.refresh,
-    problem: value.problem,
-  };
-}
-
-function decodeRoadmapStatus(value      )                {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_roadmap_status");
-  }
-  const record = value                                    ;
-  return {
-    pages: record.pages                              ,
-    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
-    running: record.running           ,
-    stale: record.stale           ,
-    refresh: record.refresh               ,
-    problem: record.problem                 ,
-  };
-}
-
-function encodeRoadmap(value         )       {
-  return {
-    text: encodeBytes(value.text),
-    version: encodeU64(value.version),
-    edited: value.edited,
-    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
-    proposal_version: encodeU64(value.proposal_version),
-  };
-}
-
-function decodeRoadmap(value      )          {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_roadmap");
-  }
-  const record = value                                    ;
-  return {
-    text: decodeBytes(record.text),
-    version: decodeU64(record.version),
-    edited: record.edited           ,
-    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
-    proposal_version: decodeU64(record.proposal_version),
-  };
-}
-
-const LIST             = {
-  name: "projects.list",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function list(
-  host      ,
-  after               ,
-  limit        ,
-)                               {
-  return call(host, LIST, { after, limit }, (value) => value               );
-}
-
-const CARDS             = {
-  name: "projects.cards",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function cards(host      , after               , limit        )                            {
-  return call(host, CARDS, { after, limit }, (value) => value            );
-}
-
-const FOUND             = {
-  name: "projects.found",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function found(host      , after               , limit        )                             {
-  return call(host, FOUND, { after, limit }, (value) => value             );
-}
-
-const HOME             = {
-  name: "projects.home",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function home(host      )                              {
-  return call(host, HOME, {}, (value) => value              );
-}
-
-const SETUP             = {
-  name: "projects.setup",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function setup(host      , project        )                               {
-  return call(host, SETUP, { project }, (value) => value               );
-}
-
-const SAVE_SETUP             = {
-  name: "projects.save_setup",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function saveSetup(host      , project        , setup             )                        {
-  return call(host, SAVE_SETUP, { project, setup }, () => null);
-}
-
-const ADOPT             = {
-  name: "projects.adopt",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function adopt(host      , folder        )                               {
-  return call(host, ADOPT, { folder }, (value) => value               );
-}
-
-const REMOVE             = {
-  name: "projects.remove",
-  tier: "t1",
-  needs: "projects.remove",
-};
-
-function remove(host      , project        )                           {
-  return call(host, REMOVE, { project }, (value) => value           );
-}
-
-const MOVE_PROJECT             = {
-  name: "projects.move_project",
-  tier: "t1",
-  needs: "projects.move",
-};
-
-function moveProject(
-  host      ,
-  project        ,
-  name        ,
-)                                {
-  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
-}
-
-const END_MOVE             = {
-  name: "projects.end_move",
-  tier: "t1",
-  needs: "projects.move",
-};
-
-function endMove(host      , finish         )                        {
-  return call(host, END_MOVE, { finish }, () => null);
-}
-
-const MOVE_HOME             = {
-  name: "projects.move_home",
-  tier: "t1",
-  needs: "projects.move",
-};
-
-function moveHome(host      , target          )                                     {
-  return call(host, MOVE_HOME, { target }, (value) => value                     );
-}
-
-const ROADMAP             = {
-  name: "projects.roadmap",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function roadmap(host      , project        )                           {
-  return call(host, ROADMAP, { project }, decodeRoadmap);
-}
-
-const ROADMAP_ACCEPT             = {
-  name: "projects.roadmap_accept",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapAccept(
-  host      ,
-  project        ,
-  version        ,
-  proposal_version        ,
-)                          {
-  return call(
-    host,
-    ROADMAP_ACCEPT,
-    {
-      project,
-      version: encodeU64(version),
-      proposal_version: encodeU64(proposal_version),
-    },
-    decodeU64,
-  );
-}
-
-const ROADMAP_REJECT             = {
-  name: "projects.roadmap_reject",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapReject(host      , project        )                        {
-  return call(host, ROADMAP_REJECT, { project }, () => null);
-}
-
-const ROADMAP_STATUS             = {
-  name: "projects.roadmap_status",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function roadmapStatus(host      , project        )                                 {
-  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
-}
-
-const ROADMAP_STATUS_REFRESH             = {
-  name: "projects.roadmap_status_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function roadmapStatusRefresh(host      , project        )                        {
-  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
-}
-
-const OVERVIEW_REFRESH             = {
-  name: "projects.overview_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewRefresh(host      , project        )                        {
-  return call(host, OVERVIEW_REFRESH, { project }, () => null);
-}
-
-const OVERVIEW             = {
-  name: "projects.overview",
-  tier: "t1",
-  needs: "projects.read",
-};
-
-function overview(host      , project        )                            {
-  return call(host, OVERVIEW, { project }, decodeOverview);
-}
-
-const OVERVIEW_SAVE             = {
-  name: "projects.overview_save",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewSave(
-  host      ,
-  project        ,
-  tab               ,
-  text            ,
-  version        ,
-)                          {
-  return call(
-    host,
-    OVERVIEW_SAVE,
-    {
-      project,
-      tab,
-      text: encodeBytes(text),
-      version: encodeU64(version),
-    },
-    decodeU64,
-  );
-}
-
-const OVERVIEW_ACCEPT             = {
-  name: "projects.overview_accept",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewAccept(
-  host      ,
-  project        ,
-  tab               ,
-  version        ,
-  proposal_version        ,
-)                          {
-  return call(
-    host,
-    OVERVIEW_ACCEPT,
-    {
-      project,
-      tab,
-      version: encodeU64(version),
-      proposal_version: encodeU64(proposal_version),
-    },
-    decodeU64,
-  );
-}
-
-const OVERVIEW_REJECT             = {
-  name: "projects.overview_reject",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function overviewReject(
-  host      ,
-  project        ,
-  tab               ,
-)                        {
-  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
-}
-
-const SAVE_REFRESH             = {
-  name: "projects.save_refresh",
-  tier: "t1",
-  needs: "projects.write",
-};
-
-function saveRefresh(
-  host      ,
-  project        ,
-  settings                 ,
-)                        {
-  return call(host, SAVE_REFRESH, { project, settings }, () => null);
-}
-
-const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
-
-function decodeProjectsEvent(kind        , body      )                       {
-  switch (kind) {
-    case "ProjectsChanged":
-      return { kind: "ProjectsChanged", body: body                    };
-    default:
-      return null;
-  }
-}
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
-})();
-
 const __m2 = (() => {
-const UNDRAWABLE = /[\p{Cc}\p{Cf}]/gu;
-const ACTION_PART = /^[A-Za-z0-9_.-]{1,128}$/u;
-const TEXT_MAX = 256;
-
-function el(component           , ...kids                 )       {
-  return { component, kids };
-}
-
-const stack = (...kids                 )       => el({ kind: "stack", direction: "column", gap: 3 }, ...kids);
-const row = (...kids                 )       => el({ kind: "stack", direction: "row", gap: 2 }, ...kids);
-const heading = (text        )       => el({ kind: "heading", text });
-const text = (value        , tone       = "normal")       => el({ kind: "text", text: value, tone });
-const button = (
-  label        , id        , inputs                    = [],
-  drawn                                                   = {},
-)       => el({ kind: "button", label, action: { id, inputs }, ...drawn });
-
-function clean(value        )         {
-  const drawn = value.replace(UNDRAWABLE, " ");
-  return [...drawn].length > TEXT_MAX ? `${[...drawn].slice(0, TEXT_MAX - 1).join("")}…` : drawn;
-}
-
-function actionable(value        )          {
-  return ACTION_PART.test(value);
-}
-
-function reply(root      , kinds                    = [], asks       = {})              {
-  const nodes         = [];
-  const place = (tree      )         => {
-    const at = nodes.length;
-    nodes.push({ component: tree.component });
-    const children = tree.kids.map(place);
-    if (children.length > 0) nodes[at] = { component: tree.component, children };
-    return at;
-  };
-  return { page: { root: place(root), nodes }, kinds, ...asks };
-}
-return { el, stack, row, heading, text, button, clean, actionable, reply };
-})();
-
-const __m3 = (() => {
-const { call, decodeU64, encodeU64 } = __m0;
+const { call, decodeU64, encodeU64 } = __m1;
 function encodeWindowUse(value           )       {
   return {
     percent: value.percent,
@@ -1219,8 +828,8 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m4 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+const __m3 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeAgent(value       )       {
   return {
     id: value.id,
@@ -1660,9 +1269,9 @@ function decodeAgentDeskEvent(kind        , body      )                        {
 return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
 })();
 
-const __m5 = (() => {
-const { createRepository, repository } = __m4;
-const { button, clean, heading, row, text } = __m2;
+const __m4 = (() => {
+const { createRepository, repository } = __m3;
+const { button, clean, heading, row, text } = __m0;
 let drawn                                                                 = null;
 
 const listed = (title        , lines                   )         =>
@@ -1702,8 +1311,399 @@ async function makeCommit(host      , project        )                          
 return { gitStep, makeCommit };
 })();
 
+const __m5 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
+function encodeOverviewTab(value             )       {
+  return {
+    tab: value.tab,
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeOverviewTab(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview_tab");
+  }
+  const record = value                                    ;
+  return {
+    tab: record.tab                 ,
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+function encodeOverview(value          )       {
+  return {
+    tabs: value.tabs.map(encodeOverviewTab),
+    refresh: value.refresh,
+  };
+}
+
+function decodeOverview(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_overview");
+  }
+  const record = value                                    ;
+  return {
+    tabs: (record.tabs                   ).map(decodeOverviewTab),
+    refresh: record.refresh                   ,
+  };
+}
+
+function encodeRoadmapStatus(value               )       {
+  return {
+    pages: value.pages,
+    checked_ms: value.checked_ms === null ? null : encodeU64(value.checked_ms),
+    running: value.running,
+    stale: value.stale,
+    refresh: value.refresh,
+    problem: value.problem,
+  };
+}
+
+function decodeRoadmapStatus(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap_status");
+  }
+  const record = value                                    ;
+  return {
+    pages: record.pages                              ,
+    checked_ms: record.checked_ms === null ? null : decodeU64(record.checked_ms),
+    running: record.running           ,
+    stale: record.stale           ,
+    refresh: record.refresh               ,
+    problem: record.problem                 ,
+  };
+}
+
+function encodeRoadmap(value         )       {
+  return {
+    text: encodeBytes(value.text),
+    version: encodeU64(value.version),
+    edited: value.edited,
+    proposal: value.proposal === null ? null : encodeBytes(value.proposal),
+    proposal_version: encodeU64(value.proposal_version),
+  };
+}
+
+function decodeRoadmap(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_roadmap");
+  }
+  const record = value                                    ;
+  return {
+    text: decodeBytes(record.text),
+    version: decodeU64(record.version),
+    edited: record.edited           ,
+    proposal: record.proposal === null ? null : decodeBytes(record.proposal),
+    proposal_version: decodeU64(record.proposal_version),
+  };
+}
+
+const LIST             = {
+  name: "projects.list",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function list(
+  host      ,
+  after               ,
+  limit        ,
+)                               {
+  return call(host, LIST, { after, limit }, (value) => value               );
+}
+
+const CARDS             = {
+  name: "projects.cards",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function cards(host      , after               , limit        )                            {
+  return call(host, CARDS, { after, limit }, (value) => value            );
+}
+
+const FOUND             = {
+  name: "projects.found",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function found(host      , after               , limit        )                             {
+  return call(host, FOUND, { after, limit }, (value) => value             );
+}
+
+const HOME             = {
+  name: "projects.home",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function home(host      )                              {
+  return call(host, HOME, {}, (value) => value              );
+}
+
+const SETUP             = {
+  name: "projects.setup",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function setup(host      , project        )                               {
+  return call(host, SETUP, { project }, (value) => value               );
+}
+
+const SAVE_SETUP             = {
+  name: "projects.save_setup",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveSetup(host      , project        , setup             )                        {
+  return call(host, SAVE_SETUP, { project, setup }, () => null);
+}
+
+const ADOPT             = {
+  name: "projects.adopt",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function adopt(host      , folder        )                               {
+  return call(host, ADOPT, { folder }, (value) => value               );
+}
+
+const REMOVE             = {
+  name: "projects.remove",
+  tier: "t1",
+  needs: "projects.remove",
+};
+
+function remove(host      , project        )                           {
+  return call(host, REMOVE, { project }, (value) => value           );
+}
+
+const MOVE_PROJECT             = {
+  name: "projects.move_project",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveProject(
+  host      ,
+  project        ,
+  name        ,
+)                                {
+  return call(host, MOVE_PROJECT, { project, name }, (value) => value                );
+}
+
+const END_MOVE             = {
+  name: "projects.end_move",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function endMove(host      , finish         )                        {
+  return call(host, END_MOVE, { finish }, () => null);
+}
+
+const MOVE_HOME             = {
+  name: "projects.move_home",
+  tier: "t1",
+  needs: "projects.move",
+};
+
+function moveHome(host      , target          )                                     {
+  return call(host, MOVE_HOME, { target }, (value) => value                     );
+}
+
+const ROADMAP             = {
+  name: "projects.roadmap",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmap(host      , project        )                           {
+  return call(host, ROADMAP, { project }, decodeRoadmap);
+}
+
+const ROADMAP_ACCEPT             = {
+  name: "projects.roadmap_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapAccept(
+  host      ,
+  project        ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    ROADMAP_ACCEPT,
+    {
+      project,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const ROADMAP_REJECT             = {
+  name: "projects.roadmap_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapReject(host      , project        )                        {
+  return call(host, ROADMAP_REJECT, { project }, () => null);
+}
+
+const ROADMAP_STATUS             = {
+  name: "projects.roadmap_status",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function roadmapStatus(host      , project        )                                 {
+  return call(host, ROADMAP_STATUS, { project }, decodeRoadmapStatus);
+}
+
+const ROADMAP_STATUS_REFRESH             = {
+  name: "projects.roadmap_status_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function roadmapStatusRefresh(host      , project        )                        {
+  return call(host, ROADMAP_STATUS_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW_REFRESH             = {
+  name: "projects.overview_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewRefresh(host      , project        )                        {
+  return call(host, OVERVIEW_REFRESH, { project }, () => null);
+}
+
+const OVERVIEW             = {
+  name: "projects.overview",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function overview(host      , project        )                            {
+  return call(host, OVERVIEW, { project }, decodeOverview);
+}
+
+const OVERVIEW_SAVE             = {
+  name: "projects.overview_save",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewSave(
+  host      ,
+  project        ,
+  tab               ,
+  text            ,
+  version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_SAVE,
+    {
+      project,
+      tab,
+      text: encodeBytes(text),
+      version: encodeU64(version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_ACCEPT             = {
+  name: "projects.overview_accept",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewAccept(
+  host      ,
+  project        ,
+  tab               ,
+  version        ,
+  proposal_version        ,
+)                          {
+  return call(
+    host,
+    OVERVIEW_ACCEPT,
+    {
+      project,
+      tab,
+      version: encodeU64(version),
+      proposal_version: encodeU64(proposal_version),
+    },
+    decodeU64,
+  );
+}
+
+const OVERVIEW_REJECT             = {
+  name: "projects.overview_reject",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function overviewReject(
+  host      ,
+  project        ,
+  tab               ,
+)                        {
+  return call(host, OVERVIEW_REJECT, { project, tab }, () => null);
+}
+
+const SAVE_REFRESH             = {
+  name: "projects.save_refresh",
+  tier: "t1",
+  needs: "projects.write",
+};
+
+function saveRefresh(
+  host      ,
+  project        ,
+  settings                 ,
+)                        {
+  return call(host, SAVE_REFRESH, { project, settings }, () => null);
+}
+
+const PROJECTS_EVENT_KINDS = ["ProjectsChanged"]         ;
+
+function decodeProjectsEvent(kind        , body      )                       {
+  switch (kind) {
+    case "ProjectsChanged":
+      return { kind: "ProjectsChanged", body: body                    };
+    default:
+      return null;
+  }
+}
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+})();
+
 const __m6 = (() => {
-const { list } = __m1;
+const { list } = __m5;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
 const HIDDEN = /(?![\n\t])[\p{Cc}\p{Cf}]/gu;
@@ -1760,8 +1760,8 @@ return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
 const __m7 = (() => {
-const { pools, savePool } = __m3;
-const { actionable, button, clean, el, heading, stack, text } = __m2;
+const { pools, savePool } = __m2;
+const { actionable, button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m6;
 const NONE = ":none";
 
@@ -1811,7 +1811,7 @@ return { poolSection, assignPool, savePoolChoice };
 })();
 
 const __m8 = (() => {
-const { button, clean, el, heading, stack, text } = __m2;
+const { button, clean, el, heading, stack, text } = __m0;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
 }
@@ -1831,8 +1831,8 @@ return { codeOf, failed, top, noted, unread };
 })();
 
 const __m9 = (() => {
-const { home } = __m1;
-const { button, stack, text } = __m2;
+const { home } = __m5;
+const { button, stack, text } = __m0;
 const { codeOf, failed, noted, top, unread } = __m8;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
@@ -1914,7 +1914,7 @@ return { chooseFolder, draw, change, end, forget };
 })();
 
 const __m10 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m1;
 function encodeRunView(value         )       {
   return {
     run: encodeU64(value.run),
@@ -2225,9 +2225,9 @@ return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPa
 })();
 
 const __m11 = (() => {
-const { setup } = __m1;
+const { setup } = __m5;
 const { cancel, dismiss, recovery, retry, runs, start, status } = __m10;
-const { actionable, button, clean, el, heading, row, stack, text } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, utf8 } = __m6;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
@@ -2342,11 +2342,11 @@ return { startInput, runsSection, runAct };
 })();
 
 const __m12 = (() => {
-const { pools } = __m3;
-const { gitStep, makeCommit } = __m5;
-const { adopt, home, saveSetup } = __m1;
+const { pools } = __m2;
+const { gitStep, makeCommit } = __m4;
+const { adopt, home, saveSetup } = __m5;
 const { assignPool } = __m7;
-const { actionable, button, clean, el, heading, row, stack, text } = __m2;
+const { actionable, button, clean, el, heading, row, stack, text } = __m0;
 const { PLATFORMS, codeOf, prose } = __m6;
 const { chooseFolder } = __m9;
 const { runsSection } = __m11;
@@ -2496,8 +2496,8 @@ return { creating, createPage, createAct };
 })();
 
 const __m13 = (() => {
-const { adopt } = __m1;
-const { button, clean, el, heading, row, stack, text } = __m2;
+const { adopt } = __m5;
+const { button, clean, el, heading, row, stack, text } = __m0;
 const SENTENCES                                   = {
   projects_home_unset: "Choose your projects folder first, on Home.",
   home_source_missing: "That folder isn't there anymore. Choose it again.",
@@ -2576,25 +2576,323 @@ async function existingAct(host      , id        )                {
 return { adding, existingPage, existingAct };
 })();
 
-const { list } = __m1;
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { createAct, createPage, creating } = __m12;
-const { adding, existingAct, existingPage } = __m13;
-const { runAct, runsSection } = __m11;
+const __m14 = (() => {
+const { call, decodeU64, encodeU64 } = __m1;
+function encodeNewQuestion(value             )       {
+  return {
+    project: value.project,
+    key: value.key,
+    run: encodeU64(value.run),
+    workflow: value.workflow,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+  };
+}
 
-const KINDS = ["projects.ProjectsChanged"];
-const RUN_KINDS = [
-  "workflow.WorkflowRunStarted",
-  "workflow.WorkflowBlockStarted",
-  "workflow.WorkflowStepped",
-  "workflow.WorkflowRunEnded",
+function decodeNewQuestion(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_new_question");
+  }
+  const record = value                                    ;
+  return {
+    project: record.project          ,
+    key: record.key          ,
+    run: decodeU64(record.run),
+    workflow: record.workflow          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+  };
+}
+
+function encodeQuestion(value          )       {
+  return {
+    id: encodeU64(value.id),
+    project: value.project,
+    asker: value.asker,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+    status: value.status,
+    version: encodeU64(value.version),
+    answer: value.answer,
+    created: encodeU64(value.created),
+    settled: value.settled === null ? null : encodeU64(value.settled),
+    closed_by: value.closed_by,
+  };
+}
+
+function decodeQuestion(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    asker: record.asker          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+    status: record.status                  ,
+    version: decodeU64(record.version),
+    answer: record.answer                 ,
+    created: decodeU64(record.created),
+    settled: record.settled === null ? null : decodeU64(record.settled),
+    closed_by: record.closed_by                   ,
+  };
+}
+
+function encodeQuestionPage(value              )       {
+  return {
+    items: value.items.map(encodeQuestion),
+    next: value.next === null ? null : encodeU64(value.next),
+  };
+}
+
+function decodeQuestionPage(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeQuestion),
+    next: record.next === null ? null : decodeU64(record.next),
+  };
+}
+
+function encodeRead(value      )       {
+  return {
+    id: encodeU64(value.id),
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeRead(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_read");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeRefused(value         )       {
+  return {
+    id: encodeU64(value.id),
+    code: value.code,
+  };
+}
+
+function decodeRefused(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_refused");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    code: record.code          ,
+  };
+}
+
+function encodeDismissed(value           )       {
+  return {
+    settled: value.settled.map(encodeU64),
+    stale: value.stale.map(encodeU64),
+    refused: value.refused.map(encodeRefused),
+  };
+}
+
+function decodeDismissed(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_dismissed");
+  }
+  const record = value                                    ;
+  return {
+    settled: (record.settled                   ).map(decodeU64),
+    stale: (record.stale                   ).map(decodeU64),
+    refused: (record.refused                   ).map(decodeRefused),
+  };
+}
+
+const ASK             = {
+  name: "questions.ask",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function ask(host      , question             )                          {
+  return call(host, ASK, { question: encodeNewQuestion(question) }, decodeU64);
+}
+
+const WITHDRAW             = {
+  name: "questions.withdraw",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function withdraw(host      , id        , version        )                              {
+  return call(
+    host,
+    WITHDRAW,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const LIST             = {
+  name: "questions.list",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function list(
+  host      ,
+  project        ,
+  after               ,
+)                                {
+  return call(
+    host,
+    LIST,
+    {
+      project,
+      after: after === null ? null : encodeU64(after),
+    },
+    decodeQuestionPage,
+  );
+}
+
+const COUNTS             = {
+  name: "questions.counts",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function counts(host      , after               )                             {
+  return call(host, COUNTS, { after }, (value) => value             );
+}
+
+const ANSWER             = {
+  name: "questions.answer",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function answer(
+  host      ,
+  id        ,
+  version        ,
+  picks                   ,
+  comment               ,
+)                              {
+  return call(
+    host,
+    ANSWER,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+      picks,
+      comment,
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS             = {
+  name: "questions.dismiss",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismiss(host      , id        , version        )                              {
+  return call(
+    host,
+    DISMISS,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS_MANY             = {
+  name: "questions.dismiss_many",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismissMany(host      , items                 )                             {
+  return call(host, DISMISS_MANY, { items: items.map(encodeRead) }, decodeDismissed);
+}
+
+function decodeQuestionAsked(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_asked");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+  };
+}
+
+function decodeQuestionSettled(value      )                  {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_settled");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    status: record.status                  ,
+  };
+}
+
+const QUESTIONS_EVENT_KINDS = ["QuestionAsked", "QuestionSettled"]         ;
+
+function decodeQuestionsEvent(kind        , body      )                        {
+  switch (kind) {
+    case "QuestionAsked":
+      return { kind: "QuestionAsked", body: decodeQuestionAsked(body) };
+    case "QuestionSettled":
+      return { kind: "QuestionSettled", body: decodeQuestionSettled(body) };
+    default:
+      return null;
+  }
+}
+return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
+})();
+
+const __m15 = (() => {
+const { counts: running } = __m3;
+const { list } = __m5;
+const { counts: waiting } = __m14;
+const { actionable, clean, el, stack, text } = __m0;
+const NAV_KINDS = [
+  "projects.ProjectsChanged",
+  "agent_desk.AgentsChanged",
+  "questions.QuestionAsked",
+  "questions.QuestionSettled",
 ];
 
 const CARDS_PER_PAGE = 32;
 const NAV_PAGES = 2;
-const COLUMNS = 3;
-
-let after                = null;
+const COUNT_PAGES = 4;
 
 function isCard(value      )                {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -2614,6 +2912,84 @@ async function read(host      , from               , limit        )             
 }
 
 const opens = (id        )         => `go:project:overview:${id}`;
+
+async function listed(host      )                        {
+  const cards         = [];
+  let from                = null;
+  for (let at = 0; at < NAV_PAGES; at += 1) {
+    const page               = await read(host, from, CARDS_PER_PAGE);
+    if (page === null) return null;
+    cards.push(...page.cards);
+    const last = page.cards.at(-1);
+    if (!page.more || last === undefined) return { cards, more: false };
+    from = last.id;
+  }
+  return { cards, more: true };
+}
+
+async function agentsRunning(host      )                  {
+  const found = await running(host);
+  return new Map(found.ok ? found.value.items.map((item) => [item.project, item.running]) : []);
+}
+
+async function questionsWaiting(host      )                  {
+  const found = new Map                ();
+  let after                = null;
+  for (let page = 0; page < COUNT_PAGES; page += 1) {
+    const read                                      = await waiting(host, after);
+    if (!read.ok) break;
+    for (const item of read.value.counts) found.set(item.project, item.pending);
+    after = read.value.next;
+    if (after === null) break;
+  }
+  return found;
+}
+
+function counted(count        , tone                       , words        )         {
+  return count > 0 ? [el({ kind: "status_chip", tone, text: `${count}` }), text(words, "muted")] : [];
+}
+
+async function navPage(host      )                {
+  const page = await listed(host);
+  if (page === null) return text("Projects unavailable", "muted");
+  const agents = await agentsRunning(host);
+  const questions = await questionsWaiting(host);
+  const rows = page.cards.map((project) => {
+    const working = agents.get(project.id) ?? 0;
+    const asked = questions.get(project.id) ?? 0;
+    return el(
+      { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null, icon: "folder" },
+      text(clean(project.name)),
+      ...counted(working, "success", working === 1 ? "agent working" : "agents working"),
+      ...counted(asked, "warning", asked === 1 ? "question" : "questions"),
+    );
+  });
+  return stack(
+    text("Projects", "muted"),
+    el({ kind: "list", selectable: false }, ...rows),
+    ...(page.more ? [text("More projects are on Home", "muted")] : []),
+  );
+}
+return { NAV_KINDS, CARDS_PER_PAGE, read, opens, navPage };
+})();
+
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m0;
+const { createAct, createPage, creating } = __m12;
+const { adding, existingAct, existingPage } = __m13;
+const { CARDS_PER_PAGE, NAV_KINDS, navPage, opens, read } = __m15;
+const { runAct, runsSection } = __m11;
+
+const KINDS = ["projects.ProjectsChanged"];
+const RUN_KINDS = [
+  "workflow.WorkflowRunStarted",
+  "workflow.WorkflowBlockStarted",
+  "workflow.WorkflowStepped",
+  "workflow.WorkflowRunEnded",
+];
+
+const COLUMNS = 3;
+
+let after                = null;
 
 function card(project      )       {
   const name = clean(project.name);
@@ -2643,36 +3019,8 @@ async function grid(host      )                {
   return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
 }
 
-async function sidebar(host      )                        {
-  const cards         = [];
-  let from                = null;
-  for (let at = 0; at < NAV_PAGES; at += 1) {
-    const page               = await read(host, from, CARDS_PER_PAGE);
-    if (page === null) return null;
-    cards.push(...page.cards);
-    const last = page.cards.at(-1);
-    if (!page.more || last === undefined) return { cards, more: false };
-    from = last.id;
-  }
-  return { cards, more: true };
-}
-
-async function nav(host      )                {
-  const page = await sidebar(host);
-  if (page === null) return text("Projects unavailable", "muted");
-  const rows = page.cards.map((project) => el(
-    { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null },
-    text(clean(project.name)),
-  ));
-  return stack(
-    text("Projects", "muted"),
-    el({ kind: "list", selectable: false }, ...rows),
-    ...(page.more ? [text("More projects are on Home", "muted")] : []),
-  );
-}
-
 async function render(host      , input             )                       {
-  if (input.page === "nav") return reply(await nav(host), KINDS);
+  if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
   if (creating()) return reply(await createPage(host), [...KINDS, ...RUN_KINDS]);
   return reply(adding() ? existingPage() : await grid(host), KINDS);

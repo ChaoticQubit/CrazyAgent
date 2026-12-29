@@ -18,7 +18,7 @@ pub struct AccessHooks {
     /// itself, as for a project made before the projects home.
     pub state_folder: fn(&Path) -> PathBuf,
     /// Every path below a project folder git does not track, a wholly untracked folder once
-    /// with a closing `/`. Input: the project folder. Output: the paths, or `None` when git
-    /// cannot list them or the system has no such list.
+    /// with a closing `/`, and each submodule's folder without one. Input: the project folder.
+    /// Output: the paths, or `None` when git cannot list them or the system has no such list.
     pub untracked: fn(&Path) -> Option<Vec<String>>,
 }

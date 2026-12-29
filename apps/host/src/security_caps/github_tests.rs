@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bus_gateway::{Gateway, Refusals};
@@ -35,7 +36,17 @@ const DEVICE: &str = "3584d83530557fdd1f46af8289938c8ef79f9dc5";
 
 /// The secret store double.
 #[derive(Default)]
-struct Items(Mutex<BTreeMap<SecretRef, Vec<u8>>>);
+struct Items(Mutex<BTreeMap<SecretRef, Vec<u8>>>, AtomicBool);
+
+impl Items {
+    /// Fails a call made while a write holds the store's lock.
+    fn reached(&self) {
+        assert!(
+            !self.1.load(Ordering::SeqCst),
+            "the secret store under the write lock"
+        );
+    }
+}
 
 impl Store for Items {
     fn put(
@@ -44,6 +55,7 @@ impl Store for Items {
         name: &str,
         secret: &SecretString,
     ) -> Result<SecretRef, StoreError> {
+        self.reached();
         let found = reference(service, name)?;
         let bytes = secret.expose().as_bytes().to_vec();
         self.0.lock().unwrap().insert(found.clone(), bytes);
@@ -51,6 +63,7 @@ impl Store for Items {
     }
 
     fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        self.reached();
         let bytes = self.0.lock().unwrap().get(found).cloned();
         bytes.map_or_else(
             || Err(StoreError::code("credential_missing")),
@@ -59,6 +72,7 @@ impl Store for Items {
     }
 
     fn delete(&self, found: &SecretRef) -> Result<(), StoreError> {
+        self.reached();
         self.0.lock().unwrap().remove(found);
         Ok(())
     }
@@ -187,6 +201,7 @@ impl Rig {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .expect("a transaction");
         let at_ms = Clock::System.now_ms();
+        self.items.1.store(commit, Ordering::SeqCst);
         let log = match commit {
             true => serving::writing(&tx, &self.serving),
             false => HostLog::reading(&tx),
@@ -212,6 +227,7 @@ impl Rig {
             .bind_for("github", capability, |caller| {
                 call(&self.plugin, &Bound::new(caller, &providers))
             });
+        self.items.1.store(false, Ordering::SeqCst);
         log.healthy().expect("a healthy log");
         drop(log);
         if commit && answered.is_ok() {
@@ -294,6 +310,7 @@ fn signing_in_and_out_leaves_the_secrets_in_the_secret_store_alone() {
         plugin.sign_out(host, "host")
     });
     assert_eq!(rig.status().state, SignInState::SignedOut);
+    rig.job(12_000);
     assert_eq!(rig.items.holds(TOKEN), 0);
 
     for secret in [TOKEN, DEVICE] {
@@ -354,6 +371,7 @@ fn the_github_plugin_holds_only_what_signing_in_uses() {
             "net.request",
             "secrets.find",
             "secrets.forget",
+            "secrets.put",
             "storage.read",
             "storage.write"
         ]

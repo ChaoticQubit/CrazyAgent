@@ -1,6 +1,7 @@
 use kernel_storage::StorageError;
 use kernel_storage::state_log::FenceCheck;
 use rusqlite::Transaction;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -22,6 +23,7 @@ const CLIENT: &str = "host";
 pub struct Serving {
     on: Mutex<bool>,
     changed: Condvar,
+    pastes_held: AtomicBool,
 }
 
 impl Serving {
@@ -30,6 +32,7 @@ impl Serving {
         Self {
             on: Mutex::new(true),
             changed: Condvar::new(),
+            pastes_held: AtomicBool::new(false),
         }
     }
 
@@ -46,6 +49,16 @@ impl Serving {
 
     /// Waits until the time passes or the host stops, whichever is first. Input: the time.
     /// Output: whether the host still serves.
+    /// Holds or releases the calls that store a pasted secret. Input: whether to hold them.
+    pub(crate) fn hold_pastes(&self, held: bool) {
+        self.pastes_held.store(held, Ordering::SeqCst);
+    }
+
+    /// Whether a call that stores a pasted secret is to be refused for now.
+    pub(crate) fn pastes_held(&self) -> bool {
+        self.pastes_held.load(Ordering::SeqCst)
+    }
+
     pub fn wait(&self, every: Duration) -> bool {
         let on = self.on.lock().unwrap_or_else(PoisonError::into_inner);
         let (on, _) = self

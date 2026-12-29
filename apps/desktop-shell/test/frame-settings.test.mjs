@@ -10,7 +10,7 @@ test("Settings lists the placed areas and names every other one as coming later"
   assert.deepEqual(shownGroups(places).map((group) => [group.title, group.areas.map((area) => area.label)]),
     [["Access", ["Pools"]], ["Agents", ["Quitting"]]]);
   const later = laterNames(places);
-  for (const name of ["Plugins and skills", "Pack", "Memory", "Master", "Restore 2.4", "App plugins", "GitHub", "Profile", "Conversation"]) {
+  for (const name of ["Plugins and skills", "Pack", "Memory", "Master", "Restore 2.4", "App plugins", "Profile", "Conversation"]) {
     assert.ok(later.includes(name), name);
   }
   assert.ok(!later.includes("Pools") && !later.includes("Quitting") && !later.includes("IDE"));

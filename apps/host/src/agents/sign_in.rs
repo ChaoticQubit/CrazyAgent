@@ -220,12 +220,12 @@ impl Drop for Flow {
 
 /// Opens an address in the owner's browser. It is only ever given an address this host has
 /// checked against the maker's own sign-in origin, never one a caller named.
-pub(super) type Browser = Arc<dyn Fn(&str) + Send + Sync>;
+pub(crate) type Browser = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// The system's own opener, with no shell. A failure is not reported, as the page draws the
 /// address as well.
 #[cfg(not(test))]
-fn system_browser() -> Browser {
+pub(crate) fn system_browser() -> Browser {
     Arc::new(|url| {
         let opener = if cfg!(target_os = "macos") {
             "/usr/bin/open"
@@ -248,7 +248,7 @@ fn system_browser() -> Browser {
 
 /// No test opens a real browser.
 #[cfg(test)]
-fn system_browser() -> Browser {
+pub(crate) fn system_browser() -> Browser {
     Arc::new(|_| {})
 }
 

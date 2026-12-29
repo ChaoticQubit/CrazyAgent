@@ -585,3 +585,97 @@ fn a_git_helper_is_built_for_a_kept_token_and_its_own_hosts_alone() {
         );
     }
 }
+
+/// A store whose writes each wait for the test's answer: `true` keeps the item, `false`
+/// fails the write.
+struct Prompting {
+    inner: FakeStore,
+    entered: Mutex<std::sync::mpsc::Sender<()>>,
+    answers: Mutex<Vec<std::sync::mpsc::Receiver<bool>>>,
+}
+
+impl Store for Prompting {
+    fn put(
+        &self,
+        service: &str,
+        account: &str,
+        secret: &SecretString,
+    ) -> Result<SecretRef, StoreError> {
+        let answer = self.answers.lock().unwrap().remove(0);
+        self.entered.lock().unwrap().send(()).unwrap();
+        match answer.recv().unwrap() {
+            true => self.inner.put(service, account, secret),
+            false => Err(StoreError::code("credential_store_unavailable")),
+        }
+    }
+
+    fn get(&self, found: &SecretRef) -> Result<SecretString, StoreError> {
+        self.inner.get(found)
+    }
+
+    fn delete(&self, found: &SecretRef) -> Result<(), StoreError> {
+        self.inner.delete(found)
+    }
+
+    fn git_credential_helper(&self, _: &SecretRef, _: &str) -> Result<String, StoreError> {
+        unreachable!("no row builds a git helper")
+    }
+}
+
+/// Runs two pastes of one name that are both in the store at once, the first answered
+/// before the second. Input: the two answers. Output: what each paste got.
+fn overlapping(first: bool, second: bool) -> [Result<u64, StoreError>; 2] {
+    let (entered_to, entered) = std::sync::mpsc::channel();
+    let (answer_one, one) = std::sync::mpsc::channel();
+    let (answer_two, two) = std::sync::mpsc::channel();
+    let store = Prompting {
+        inner: FakeStore::default(),
+        entered: Mutex::new(entered_to),
+        answers: Mutex::new(vec![one, two]),
+    };
+    let (scopes, handles) = (scopes(), Mutex::new(Handles::new()));
+    let paste = || {
+        Secrets::for_request(&store, NAMESPACE, &scopes, &handles, Some(owner("github")))
+            .put_from_owner("github", "token")
+    };
+    let results = std::thread::scope(|threads| {
+        let a = threads.spawn(paste);
+        entered.recv().unwrap();
+        let b = threads.spawn(paste);
+        entered.recv().unwrap();
+        answer_one.send(first).unwrap();
+        let a = a.join();
+        answer_two.send(second).unwrap();
+        [a, b.join()].map(|joined| joined.expect("no paste panics"))
+    });
+    let after = Secrets::for_request(&store.inner, NAMESPACE, &scopes, &handles, None);
+    assert!(after.find("github", "token").is_ok(), "later calls work");
+    results
+}
+
+#[test]
+fn a_paste_whose_handle_an_earlier_failure_dropped_is_refused_without_a_panic() {
+    let [first, second] = overlapping(false, true);
+    assert_eq!(first, Err(StoreError::code("credential_store_unavailable")));
+    assert_eq!(second, Err(StoreError::code("secret_handle_refused")));
+}
+
+#[test]
+fn two_pastes_of_one_name_that_both_fail_report_the_store_without_a_panic() {
+    let failed = Err(StoreError::code("credential_store_unavailable"));
+    assert_eq!(overlapping(false, false), [failed.clone(), failed]);
+}
+
+#[test]
+fn a_panic_while_the_handle_table_is_held_disables_no_later_call() {
+    let (store, scopes, handles) = (FakeStore::default(), scopes(), Mutex::new(Handles::new()));
+    let id = put(&store, &scopes, &handles, "github", "token");
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = handles.lock().unwrap();
+        panic!("a holder fails");
+    }));
+    assert!(held.is_err() && handles.is_poisoned());
+    let secrets = Secrets::for_request(&store, NAMESPACE, &scopes, &handles, None);
+    assert_eq!(secrets.find("github", "token"), Ok(Some(id)));
+    assert!(secrets.value("github", id, "api.github.com").is_ok());
+}

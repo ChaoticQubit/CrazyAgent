@@ -5,16 +5,37 @@ import { LATER_AREA, LATER_TITLE, laterNames, shownGroups } from "./settings.js"
 import { THEME_AREA, applyTheme, readTheme, themeSection } from "./theme.js";
 
 const LINKS = Object.freeze([
-  { label: "Home", route: { name: "home" } },
-  { label: "Metrics", route: { name: "metrics" } },
-  { label: "Settings", route: { name: "settings", area: "accounts" } },
+  { label: "Home", icon: "house", route: { name: "home" } },
+  { label: "New project", icon: "folder-plus", route: null },
+  { label: "Settings", icon: "settings", route: { name: "settings", area: "accounts" } },
+  { label: "Metrics", icon: "trending-up", route: { name: "metrics" } },
 ]);
 
-/** Builds the frame's own sections, the ones no plugin draws: the sidebar links, the project
- * tabs, the settings areas, the later list and the theme choice, and applies the kept theme.
- * Input: the document, the storage, whether this is a Mac, the placement table and the table
- * with the theme area. Output: the section nodes and draw, clearMain and drawMain. */
-export function createSections({ document: doc, storage, mac, places, settings }) {
+const COIL = "M59 5H5V59H59V15H15V49H49V22";
+const SQUARES = Object.freeze([
+  ["21.85", "25.05", "9.5", "rotate(24 26.6 29.8)"],
+  ["33.75", "21.05", "6.5", "rotate(-16 37 24.3)"],
+  ["32.8", "31.1", "7", "rotate(39 36.3 34.6)"],
+  ["26.55", "37.75", "5.5", "rotate(-11 29.3 40.5)"],
+]);
+
+const UNSTARTED = Object.freeze(["wifi-off", "Background service not running"]);
+const SERVICE = Object.freeze({
+  starting: ["loader-circle", "Connecting to the background service"],
+  connected: ["server", "Background service running"],
+  host_failed: UNSTARTED,
+  host_stopped: UNSTARTED,
+  host_silent: ["wifi-off", "Background service not answering"],
+  refused: ["wifi-off", "Background service refused this window"],
+  wire_mismatch: ["wifi-off", "Background service is from another build"],
+});
+
+/** Builds the frame's own sections, the ones no plugin draws: the brand, the sidebar links, the
+ * line about the background service, the project tabs, the settings areas, the later list and
+ * the theme choice, and applies the kept theme. Input: the document, the storage, whether this
+ * is a Mac, the placement table, the table with the theme area and what New project does.
+ * Output: the section nodes and draw, link, clearMain and drawMain. */
+export function createSections({ document: doc, storage, mac, places, settings, newProject }) {
   applyTheme(doc, readTheme(storage));
   let theme = null;
 
@@ -32,6 +53,39 @@ export function createSections({ document: doc, storage, mac, places, settings }
   areas.setAttribute("aria-label", "Settings sections");
   const later = el("section", "settings-later");
   later.setAttribute("aria-label", LATER_TITLE);
+
+  function brandMark() {
+    const mark = el("div", "frame-brand");
+    const svg = shape("svg", { width: "24", height: "24", viewBox: "0 0 64 64", focusable: "false", "aria-hidden": "true" });
+    svg.append(shape("path", { d: COIL, fill: "none", stroke: "currentColor", "stroke-width": "6" }));
+    svg.append(...SQUARES.map(([x, y, side, transform]) =>
+      shape("rect", { class: "brand-square", x, y, width: side, height: side, transform })));
+    mark.append(svg, el("span", "", "CrazyAgent"));
+    return mark;
+  }
+
+  const brand = brandMark();
+  const foot = el("div", "frame-foot");
+  foot.setAttribute("role", "status");
+  let service = null;
+
+  /** Says in the sidebar's foot how the background service is. Input: the link's state. */
+  function sayService(state) {
+    if (state === service) return;
+    service = state;
+    const [icon, words] = SERVICE[state] ?? UNSTARTED;
+    foot.textContent = "";
+    foot.append(glyph(icon), el("span", "", words));
+  }
+
+  function newProjectButton(label) {
+    const button = el("button", "frame-link", label);
+    button.setAttribute("type", "button");
+    button.addEventListener("click", (event) => {
+      if (event.isTrusted === true) newProject();
+    });
+    return button;
+  }
 
   function link(label, target, current) {
     const anchor = el("a", "frame-link", label);
@@ -57,7 +111,11 @@ export function createSections({ document: doc, storage, mac, places, settings }
 
   function drawLinks(route) {
     links.textContent = "";
-    for (const entry of LINKS) links.append(link(entry.label, entry.route, entry.route.name === route.name));
+    for (const { label, icon, route: target } of LINKS) {
+      const node = target === null ? newProjectButton(label) : link(label, target, target.name === route.name);
+      node.insertBefore(glyph(icon), node.firstChild ?? null);
+      links.append(node);
+    }
   }
 
   function drawTabs(route) {
@@ -107,7 +165,12 @@ export function createSections({ document: doc, storage, mac, places, settings }
     main.append(theme);
   }
 
+  sayService("starting");
+
   return {
+    brand,
+    foot,
+    link: sayService,
     links,
     tabs,
     areas,

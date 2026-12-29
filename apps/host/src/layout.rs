@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::project_policy::LaunchPaths;
+use crate::project_policy::{LaunchPaths, Reader};
 use kernel_common::names::ENGINE_DATABASE;
 use kernel_processes::finding::{FindingHooks, FindingSeed};
 use kernel_processes::host_root::{
@@ -637,7 +637,10 @@ pub(crate) fn project_shell(
             agent_files: Default::default(),
         },
         network,
-        |sandbox| paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root),
+        |sandbox| {
+            let reader = Reader::ProjectShell;
+            paths.applied(&HOST_ACCESS, sandbox, root, &layout.state_root, reader)
+        },
     )
 }
 
@@ -695,8 +698,13 @@ pub(crate) fn agent_sandbox_running(
         }
         None => sandbox,
     };
-    let sandbox = paths.applied(&HOST_ACCESS, sandbox, project_root, &layout.state_root)?;
-    let sandbox = paths.secrets_closed(sandbox, project_root)?;
+    let sandbox = paths.applied(
+        &HOST_ACCESS,
+        sandbox,
+        project_root,
+        &layout.state_root,
+        Reader::Agent,
+    )?;
     let sandbox = match paths.asking() {
         Some(socket) => sandbox.reach_unix_socket(socket)?,
         None => sandbox,
@@ -1058,7 +1066,7 @@ pub(crate) static HOST_ACCESS: AccessHooks = AccessHooks {
     owner_git: crate::project_policy::tracked_git,
     harness_folders,
     state_folder,
-    untracked: |_| None,
+    untracked: crate::project_policy::untracked,
 };
 
 /// The host's agent toolchain hooks.

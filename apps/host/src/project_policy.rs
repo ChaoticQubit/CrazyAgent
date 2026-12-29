@@ -8,6 +8,7 @@ use kernel_sandbox::error::{SandboxError, invalid};
 use kernel_sandbox::policy::{AgentAccess, AgentNetwork, AgentPolicy};
 use kernel_sandbox::profile::ProjectSandbox;
 use kernel_sandbox::profile::consts::HIDDEN_UNHELD;
+use kernel_sandbox::shared_folders::SharedScope;
 use kernel_sandbox::toolchains::{ToolHomes, Toolchains};
 use kernel_sandbox::{extra_paths, hidden_paths, paths};
 use kernel_storage::fs_home::add;
@@ -19,6 +20,8 @@ use serde::{Deserialize, Serialize};
 
 mod choices;
 mod files;
+#[cfg(all(test, target_os = "macos"))]
+mod reach_tests;
 mod readme;
 mod shared;
 #[cfg(all(test, target_os = "macos"))]
@@ -27,6 +30,7 @@ mod shared_tests;
 mod tests;
 
 pub use self::files::{NAME_REFUSED, PROJECT_FILES};
+pub(crate) use self::shared::{Reader, refusal, untracked};
 
 /// The namespace of the saved policies. A plugin id cannot hold `_`, so no plugin's
 /// `storage.*` calls reach it.
@@ -122,17 +126,18 @@ impl LaunchPaths {
         }
     }
 
-    /// Puts the toolchains the project may use and the folders into a sandbox. A read folder that no longer passes its checks is
-    /// left out. A hidden folder that is gone, sits outside the project, holds tracked
+    /// Puts the toolchains the project may use and the folders into a sandbox, then the shared
+    /// folders choice. A read folder that no longer passes its checks is left out. A hidden folder that is gone, sits outside the project, holds tracked
     /// files or cannot be hidden refuses the launch. Hidden folders are added last, so no
-    /// read folder reopens one. Inputs: the hooks, the sandbox, the project root and the
-    /// host's state root. Output: the sandbox, or the refusal.
+    /// read folder reopens one. Inputs: the hooks, the sandbox, the project root, the
+    /// host's state root and who it is for. Output: the sandbox, or the refusal.
     pub(crate) fn applied(
         &self,
         hooks: &AccessHooks,
         sandbox: ProjectSandbox,
         project_root: &Path,
         data_root: &Path,
+        reader: Reader,
     ) -> Result<ProjectSandbox, SandboxError> {
         let reads: Vec<PathBuf> = self
             .reads
@@ -141,7 +146,8 @@ impl LaunchPaths {
             .collect();
         let homes = ToolHomes::owner()?;
         let tools = Toolchains::grant(&homes, &self.policy.allowed(project_root));
-        let (mut sandbox, _) = sandbox.allow_tools(&tools)?.allow_extra_reads(&reads)?;
+        let (sandbox, _) = sandbox.allow_tools(&tools)?.allow_extra_reads(&reads)?;
+        let mut sandbox = self.shared(hooks, sandbox, project_root, reader)?;
         let hidden = hidden_paths::checked_all(&self.hidden, project_root).map_err(invalid)?;
         hidden_paths::none_tracked(hooks, project_root, &hidden).map_err(invalid)?;
         for folder in &hidden {
@@ -250,14 +256,20 @@ pub(crate) fn new_project_policy() -> AgentPolicy {
 }
 
 /// The policy a record holds, checked again. Input: its JSON, none when nothing was saved,
-/// which is the most limited level.
+/// which is the most limited level with every folder shared read-only. A saved shared folders
+/// choice that names no scope shares none.
 /// Output: the policy, or the refusal of one that does not read or that this system cannot
 /// run.
 fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
     let policy = match saved {
         None => AgentPolicy::default(),
         Some(text) => {
-            serde_json::from_str::<AgentPolicy>(text).map_err(|_| failed(POLICY_INVALID))?
+            let mut policy =
+                serde_json::from_str::<AgentPolicy>(text).map_err(|_| failed(POLICY_INVALID))?;
+            if unscoped(text) {
+                policy.shared_folders.scope = SharedScope::None;
+            }
+            policy
         }
     };
     policy.validate().map_err(failed)?;
@@ -265,6 +277,16 @@ fn launch_policy(saved: Option<&str>) -> Result<AgentPolicy, Refusal> {
         return Err(failed(code));
     }
     Ok(policy)
+}
+
+/// Whether a saved policy holds a shared folders choice with no scope. Input: its JSON.
+/// Output: the answer.
+fn unscoped(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text).is_ok_and(|saved| {
+        saved
+            .get("shared_folders")
+            .is_some_and(|shared| shared.get("scope").is_none())
+    })
 }
 
 /// What a launch in a project takes into its sandbox. Inputs: the storage and the project.

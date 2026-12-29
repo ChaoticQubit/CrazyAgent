@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use kernel_sandbox::policy::AgentAccess;
+use kernel_sandbox::policy::AgentPolicy;
 use sdk::Refusal;
 use sdk::generated::context_rows::Edits;
 
@@ -24,17 +24,17 @@ pub(super) struct Given {
 }
 
 impl Given {
-    /// Reads what an agent of a project is given. Inputs: the desk, the project, its folder
-    /// and the asking rule. Output: it, or the refusal.
+    /// Reads what an agent of a project is given. Inputs: the desk, the project, its folder,
+    /// the launch's policy and the asking rule. Output: it, or the refusal.
     pub(super) fn read(
         desk: &dyn Desk,
         project: &str,
         root: &Path,
-        access: AgentAccess,
+        policy: &AgentPolicy,
         ask_rule: &str,
     ) -> Result<Self, Refusal> {
         Ok(Self {
-            set: brief::instruction_set(root, access, ask_rule),
+            set: brief::instruction_set(root, policy.access, &policy.shared_folders, ask_rule),
             owner: desk.briefing(project)?.owner,
         })
     }

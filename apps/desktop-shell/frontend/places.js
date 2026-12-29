@@ -87,6 +87,7 @@ export const PLACES = Object.freeze(checkPlaces([
   Object.freeze({ route: "project/process", slot: "tabs", plugin: "context-ui", page: "process", label: "Process", target: null }),
   Object.freeze({ route: "project/process", slot: "main", plugin: "context-ui", page: "process", label: "Process", target: "id" }),
   Object.freeze({ route: "settings/process", slot: "main", plugin: "context-ui", page: "settings", label: "Process", target: null }),
+  Object.freeze({ route: "settings/github", slot: "main", plugin: "github-ui", page: "account", label: "GitHub", target: null }),
   Object.freeze({ route: "settings/home", slot: "main", plugin: "settings-ui", page: "home", label: "Projects folder", target: null }),
   Object.freeze({ route: "settings/notifications", slot: "main", plugin: "settings-ui", page: "notify", label: "Notifications", target: null }),
   Object.freeze({ route: "settings/quit", slot: "main", plugin: "settings-ui", page: "quit", label: "Quitting", target: null }),

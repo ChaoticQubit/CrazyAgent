@@ -1,5 +1,7 @@
 use crate::access::AccessHooks;
 use crate::paths::names_one_of;
+use crate::profile::consts::SBPL_STRING_MAX;
+use crate::profile::seatbelt::app_root_pattern;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
@@ -20,7 +22,8 @@ pub const SECRET_PATH_BYTES_MAX: usize = 512;
 /// The refusal code for a policy whose shared folders choice is out of shape.
 pub const INVALID: &str = "agent_policy_invalid";
 
-/// Which of the project folder's local folders a project's agents see: All, the default, shares
+/// Which of the project folder's local folders a project's agents see, among what is there when
+/// the agent starts: All, the default, shares
 /// every one, gitignored ones included; Chosen folders shares only the top-level folders the owner
 /// named; None shares none, so an agent works in its worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash, Serialize, Deserialize)]
@@ -101,7 +104,7 @@ impl SharedAccess {
         match self {
             Self::ReadOnly => "Agents read shared folders and never change them.",
             Self::ReadWrite => {
-                "Agents may also change files in shared top-level folders git does not track, but not in hidden folders such as .venv or .vscode. Folders such as node_modules, target and venv stay writable, and your own tools run what is in them outside the sandbox. Folders inside stay in place: agents can't move or delete them. Tracked files change only in their worktree."
+                "Agents may also change files in shared top-level folders git does not track. They cannot change what the hidden folders there at the start hold, such as .venv or .vscode, nor make one in place, but they can move in a folder they built elsewhere with hidden folders inside, which your own tools then load. Folders such as node_modules, target and venv stay writable, hidden folders inside them included, and your own tools run what is in them outside the sandbox. Folders inside stay in place: agents can't move or delete them. A folder that holds another git checkout or a bare repository, or too many files to search for one, stays read-only, as do folders past the first 128. Tracked files change only in their worktree."
             }
         }
     }
@@ -199,15 +202,39 @@ fn repeats(items: &[String]) -> bool {
 }
 
 /// The most top-level names a Chosen folders or None launch keeps open in the project
-/// folder: every present entry, the engine's names and the picked ones.
-pub const OPEN_TOPS_MAX: usize = 512;
+/// folder: the engine's names and each present one that is picked or holds what git tracks.
+pub const OPEN_TOPS_MAX: usize = 2048;
 
-/// The most paths git leaves untracked that one launch keeps out under Chosen folders or
-/// None; a project with more refuses the launch with [`TOO_MANY`] instead of sharing them.
-pub const LOCAL_PATHS_MAX: usize = 256;
+/// The most entries directly in a project folder a Chosen folders or None launch reads.
+pub const TOP_ENTRIES_MAX: usize = 16384;
 
-/// The most untracked top-level folders one launch makes writable under Read-write.
-pub const SHARED_WRITES_MAX: usize = 32;
+/// The most paths below the open top-level folders that one launch keeps out under Chosen
+/// folders or None; a project with more refuses the launch with [`TOO_MANY`] instead of
+/// sharing them.
+pub const LOCAL_PATHS_MAX: usize = 1024;
+
+/// The most bytes of names one launch puts in its rules, each name counted with
+/// [`NAME_OVERHEAD`] more. Seatbelt loads no profile whose compiled names pass 65535 bytes,
+/// and names that share nothing reach that near 57000. Past it the names to keep out or open
+/// refuse with [`TOO_MANY`] and further folders stay read-only.
+pub const NAME_BYTES_BUDGET: usize = 48 * 1024;
+
+const NAME_OVERHEAD: usize = 16;
+
+/// The most untracked top-level folders one launch makes writable under Read-write; those
+/// past it stay read-only.
+pub const SHARED_WRITES_MAX: usize = 128;
+
+/// The most entries one launch reads to find git checkouts in the folders Read-write opens.
+pub const SEARCH_ENTRIES_MAX: usize = 400_000;
+
+/// The most of [`SEARCH_ENTRIES_MAX`] one folder takes, so a large one leaves entries for
+/// the folders after it.
+pub const FOLDER_ENTRIES_MAX: usize = 100_000;
+
+const SEARCH_DEPTH_MAX: usize = 64;
+
+const BARE_NAMES: [&str; 3] = ["head", "objects", "refs"];
 
 /// The most top-level folders a project's view offers for Chosen folders.
 pub const LOCAL_FOLDERS_MAX: usize = 64;
@@ -222,8 +249,8 @@ const CONTEXT_NAME: &str = "context";
 /// The refusal code for a launch whose untracked paths git could not list.
 pub const UNLISTED: &str = "shared_folders_unlisted";
 
-/// The refusal code for a launch with more untracked paths than [`LOCAL_PATHS_MAX`] or more
-/// untracked top-level folders than [`SHARED_WRITES_MAX`].
+/// The refusal code for a launch past [`LOCAL_PATHS_MAX`], [`OPEN_TOPS_MAX`],
+/// [`TOP_ENTRIES_MAX`] or [`NAME_BYTES_BUDGET`].
 pub const TOO_MANY: &str = "shared_folders_too_many";
 
 /// The refusal code for a shared folder the sandbox would not grant.
@@ -288,12 +315,13 @@ pub struct Plan {
     pub open_tops: Option<Vec<String>>,
 }
 
-/// Works out what a launch's sandbox gets from `shared` in the project folder `root`: the
+/// Works out what a launch's sandbox gets from `shared` in the project folder `root`, for
+/// what is there now; a file made later inside a folder git tracks is not covered. It gets the
 /// shared-back secrets always, and, unless the choice is All with Read-only, every untracked
 /// path git lists (outside `.git` and `.crazyagent`) whose top-level folder is not shared to
 /// keep out, and under Read-write every shared top-level folder git does not track at all to
-/// write. Chosen folders and None also keep open only [`open_tops`], so an entry made after
-/// launch stays closed; an empty folder needs no git. Takes the hooks, the project folder, canonical,
+/// write, but one [`holds_checkout`] cannot clear. Chosen folders and None also keep open only [`open_tops`], so a top-level entry made after
+/// launch stays closed, and keep out by path only what lies below an open one; an empty folder needs no git. Takes the hooks, the project folder, canonical,
 /// and the choice. Returns the plan, or [`UNLISTED`] when git cannot list the paths and
 /// [`TOO_MANY`] past the bounds.
 pub fn plan(
@@ -332,15 +360,33 @@ pub fn plan(
         (hooks.untracked)(root).ok_or(UNLISTED)?
     };
     let engine = engine_names(hooks, root);
+    let open_tops = present.map(|present| open_tops(hooks, root, shared, &present, &listed));
+    if open_tops
+        .as_ref()
+        .is_some_and(|open| open.len() > OPEN_TOPS_MAX)
+    {
+        return Err(TOO_MANY);
+    }
     let mut kept_out = Vec::new();
     let mut writes = Vec::new();
+    let mut unsearched = SEARCH_ENTRIES_MAX;
+    let mut budget = NAME_BYTES_BUDGET;
+    for name in open_tops.iter().flatten() {
+        budget = budget.checked_sub(cost(name)).ok_or(TOO_MANY)?;
+    }
     for path in &listed {
         let top = path.split('/').next().unwrap_or_default();
         if top.is_empty() || engine.contains(&top) {
             continue;
         }
         if !shared.shares(top) {
-            kept_out.push(root.join(path.trim_end_matches('/')));
+            let closed = open_tops
+                .as_ref()
+                .is_some_and(|open| !open.iter().any(|name| name == top));
+            if !closed {
+                budget = budget.checked_sub(cost(path)).ok_or(TOO_MANY)?;
+                kept_out.push(root.join(path.trim_end_matches('/')));
+            }
             continue;
         }
         let whole_folder = path.strip_suffix('/') == Some(top);
@@ -351,20 +397,19 @@ pub fn plan(
             && whole_folder
             && plain_folder
             && !never_written(hooks, root, top)
+            && writes.len() < SHARED_WRITES_MAX
+            && cost(top) <= budget
+            && writable_name(&folder)
+            && !holds_checkout(&folder, &mut unsearched)
         {
+            budget -= cost(top);
             writes.push(folder);
         }
     }
-    if kept_out.len() > LOCAL_PATHS_MAX || writes.len() > SHARED_WRITES_MAX {
+    if kept_out.len() > LOCAL_PATHS_MAX {
         return Err(TOO_MANY);
     }
     assert!(writes.iter().all(|folder| folder.parent() == Some(root)));
-    let open_tops = present.map(|present| open_tops(hooks, root, shared, &present, &listed));
-    assert!(
-        open_tops
-            .as_ref()
-            .is_none_or(|open| open.len() <= OPEN_TOPS_MAX)
-    );
     Ok(Plan {
         kept_out,
         writes,
@@ -373,14 +418,72 @@ pub fn plan(
     })
 }
 
+/// Tells whether `folder` is, or holds below it, a git checkout as it is when this looks:
+/// any entry named `.git`, or a folder holding `HEAD`, `objects` and `refs`, as a bare
+/// repository does. A name counts as a file, folder or link, in any spelling a
+/// case-insensitive volume opens as it. Follows no link; one made later is not found.
+/// Inputs: the folder and the entries the launch may still read, which this takes from.
+/// Output: true for a checkout, and on any doubt: a folder that cannot be read, more than
+/// [`SEARCH_DEPTH_MAX`] folders deep or no entries left.
+fn holds_checkout(folder: &Path, unsearched: &mut usize) -> bool {
+    let share = (*unsearched).min(FOLDER_ENTRIES_MAX);
+    let mut left = share;
+    let found = searched_checkout(folder, &mut left);
+    *unsearched -= share - left;
+    found
+}
+
+fn searched_checkout(folder: &Path, unsearched: &mut usize) -> bool {
+    let mut folders = vec![(folder.to_path_buf(), 0)];
+    while let Some((at, depth)) = folders.pop() {
+        let Ok(entries) = std::fs::read_dir(&at) else {
+            return true;
+        };
+        let mut bare = [false; BARE_NAMES.len()];
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            let Some(left) = unsearched.checked_sub(1) else {
+                return true;
+            };
+            *unsearched = left;
+            if let Some(name) = entry.file_name().to_str().map(crate::paths::folded) {
+                for (seen, part) in bare.iter_mut().zip(BARE_NAMES) {
+                    *seen |= name == part;
+                }
+                if name == ".git" || bare == [true; BARE_NAMES.len()] {
+                    return true;
+                }
+            }
+            match entry.file_type() {
+                Ok(kind) if !kind.is_dir() => {}
+                Ok(_) if depth < SEARCH_DEPTH_MAX => folders.push((entry.path(), depth + 1)),
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+fn cost(name: &str) -> usize {
+    name.len() + NAME_OVERHEAD
+}
+
+/// Whether the rules of a writable folder can name `folder`: a plain path short enough for
+/// Seatbelt to read in every spelling.
+fn writable_name(folder: &Path) -> bool {
+    crate::paths::clean_absolute(folder) && app_root_pattern(folder).len() <= SBPL_STRING_MAX
+}
+
 /// The names of the entries directly in the project folder `root` now, read before git
 /// lists its untracked paths, so an entry made in between stays closed. Takes the folder.
 /// Returns the names, a name that is not UTF-8 left out and so closed, or [`UNLISTED`] when
-/// the folder cannot be read and [`TOO_MANY`] past [`LOCAL_PATHS_MAX`] entries.
+/// the folder cannot be read and [`TOO_MANY`] past [`TOP_ENTRIES_MAX`] entries.
 fn top_names(root: &Path) -> Result<Vec<String>, &'static str> {
     let mut names = Vec::new();
     for (seen, entry) in std::fs::read_dir(root).map_err(|_| UNLISTED)?.enumerate() {
-        if seen == LOCAL_PATHS_MAX {
+        if seen == TOP_ENTRIES_MAX {
             return Err(TOO_MANY);
         }
         let entry = entry.map_err(|_| UNLISTED)?;
@@ -388,13 +491,13 @@ fn top_names(root: &Path) -> Result<Vec<String>, &'static str> {
             names.push(name);
         }
     }
-    assert!(names.len() <= LOCAL_PATHS_MAX);
+    assert!(names.len() <= TOP_ENTRIES_MAX);
     Ok(names)
 }
 
 /// The top-level names a Chosen folders or None launch keeps open in `root`: the engine's, the
-/// picked ones and each present one git tracks something in, so any other entry stays closed, one
-/// made later included. Takes the hooks, the folder, the choice, the present names and git's
+/// present picked ones and each present one git tracks something in, so any other entry stays
+/// closed, one made later included. Takes the hooks, the folder, the choice, the present names and git's
 /// untracked paths. Returns the names, sorted, each [`crate::paths::plain_top`].
 fn open_tops(
     hooks: &AccessHooks,
@@ -408,10 +511,6 @@ fn open_tops(
         .map(|path| path.trim_end_matches('/'))
         .filter(|path| !path.contains('/'))
         .collect();
-    let picked = shared
-        .chosen
-        .iter()
-        .filter(|_| shared.scope == SharedScope::Chosen);
     let mut open: Vec<String> = engine_names(hooks, root)
         .into_iter()
         .map(str::to_owned)
@@ -421,7 +520,6 @@ fn open_tops(
                 .filter(|name| shared.shares(name) || !whole.contains(&name.as_str()))
                 .cloned(),
         )
-        .chain(picked.cloned())
         .filter(|name| crate::paths::plain_top(name))
         .collect();
     open.sort();
@@ -498,10 +596,11 @@ pub fn context_section(
                 "The folders in {place} that your worktree does not have are not shared with you. Work in your worktree.\n"
             )),
         }
+        text.push_str("This choice covers what is in the project folder when you start; a file made later inside a folder git tracks is not covered by it.\n");
         if shared.scope != SharedScope::None {
             text.push_str(match shared.access {
                 SharedAccess::ReadOnly => "They are read-only to you.\n",
-                SharedAccess::ReadWrite => "You may change files in the shared top-level folders git does not track, never in hidden ones (.venv, .vscode) or graphify-out, and you can't move or delete folders there; tracked files change only in your worktree.\n",
+                SharedAccess::ReadWrite => "You may change files in the shared top-level folders git does not track, but not in graphify-out or in the hidden folders there when you start (.venv, .vscode), nested ones included outside node_modules, target and venv, and you can't move or delete folders there; a folder that holds another git checkout or a bare repository, or too many files to search for one, stays read-only; tracked files change only in your worktree.\n",
             });
         }
         text.push_str("Secret files there (.env files, keys, certificates, credential files) stay closed unless the owner shared them.\n");
