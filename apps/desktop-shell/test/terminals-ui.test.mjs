@@ -25,6 +25,7 @@ test("only a plain terminal action id opens anything", () => {
     assert.equal(targetForAction(id), null, String(id));
   }
   assert.equal(sentence("terminal_unserved"), "Terminals are not available on this system yet.");
+  assert.match(sentence("agents_project_no_pool"), /has no account pool/u);
   assert.equal(sentence("odd_code"), "The terminal stopped (odd_code).");
 });
 

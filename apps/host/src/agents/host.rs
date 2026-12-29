@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crazyagent_plugin_harnesses::launch::Account;
+use crazyagent_plugin_model_access::catalog::NATIVE_MODEL;
 use crazyagent_plugin_model_access::order;
 use crazyagent_plugin_model_access::serve::{first, strategy};
 use rusqlite::{Connection, Transaction};
@@ -10,7 +11,7 @@ use sdk::generated::model_rows::Provide as _;
 use sdk::generated::model_store::Provide as _;
 
 use super::{Accounts, Keys, Picked, Projects, SavedKey};
-use crate::model_rows::ModelRows;
+use crate::model_rows::{ModelRows, NO_POOL};
 use crate::project_policy::{LaunchPaths, launch_paths};
 use crate::sdk_storage::{HostLog, StorageCaps};
 use crate::store;
@@ -114,7 +115,10 @@ impl Accounts for HostAccounts {
             let rows = ModelRows::new(tx, now_ms);
             let choice = rows
                 .choice(MODELS, harness.to_owned(), Some(project.to_owned()))
-                .map_err(|_| "agents_account_choice_refused")?;
+                .map_err(|refusal| match refusal {
+                    Refusal::Rejected { code } if code == NO_POOL => "agents_project_no_pool",
+                    _ => "agents_account_choice_refused",
+                })?;
             let order: order::Strategy = strategy(choice.strategy);
             let chosen = first(order, now_ms as i64, &choice.candidates)
                 .and_then(|at| choice.candidates.into_iter().nth(at))
@@ -141,7 +145,8 @@ impl Accounts for HostAccounts {
             Ok(Picked {
                 id: chosen.seq,
                 account,
-                model: Some(chosen.model).filter(|model| !model.is_empty()),
+                model: Some(chosen.model)
+                    .filter(|model| !model.is_empty() && model != NATIVE_MODEL),
                 key,
             })
         })

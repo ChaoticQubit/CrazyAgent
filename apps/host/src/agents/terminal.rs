@@ -7,7 +7,9 @@ use kernel_processes::exec::{Owner, READ_BYTES_MAX, RunId, Size, TERMINAL_SHIM};
 use sdk::Refusal;
 use serde::Deserialize;
 
-use super::{AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected};
+use super::{
+    AgentCaps, Asked, Driver, Held, SEQ, State, failed, known_harness, rejected, start_refused,
+};
 use crate::layout::project_shell;
 use kernel_sandbox::model_proxy::{self, ModelProxy};
 use kernel_sandbox::policy::AgentAccess;
@@ -272,18 +274,24 @@ impl AgentCaps {
     /// A refusal with a fixed code.
     pub(crate) fn terminal(&self, action: Action) -> Result<Answer, Refusal> {
         match action {
-            Action::Agent { id, rows, cols } => self.agent_terminal(id, size(rows, cols)),
+            Action::Agent { id, rows, cols } => self
+                .agent_terminal(id, size(rows, cols))
+                .inspect_err(|refusal| start_refused("agent_terminal", refusal)),
             Action::Session {
                 project,
                 harness,
                 rows,
                 cols,
-            } => self.new_terminal(project, harness, size(rows, cols)),
+            } => self
+                .new_terminal(project, harness, size(rows, cols))
+                .inspect_err(|refusal| start_refused("session", refusal)),
             Action::Shell {
                 project,
                 rows,
                 cols,
-            } => self.shell(&project, size(rows, cols)),
+            } => self
+                .shell(&project, size(rows, cols))
+                .inspect_err(|refusal| start_refused("shell", refusal)),
             Action::Read { id, from } => {
                 let (owner, run) = self.opened(&self.held(), &id)?;
                 let read = self.runs.read(owner, run, from).map_err(failed)?;

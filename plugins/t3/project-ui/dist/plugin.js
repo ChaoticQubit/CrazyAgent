@@ -968,7 +968,7 @@ const __m7 = (() => {
 const { choices, save, saveFullAccess } = __m6;
 const { button, clean, el, heading, stack, text } = __m0;
 const { codeOf } = __m3;
-const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops.";
+const FULL_ACCESS_WARNING = "Agents run with your user's permissions: they can read your keys and change any file. Processes an agent starts outside its terminal can keep running after it stops. They can also act as you in CrazyAgent, such as asking or answering questions in another agent's name.";
 
 const LEVELS                   = [
   { value: "sandboxed", label: "Sandboxed", means: "Sandboxed: edits only its own worktree; no git commits; your keys and other folders stay out of reach." },
@@ -1576,6 +1576,11 @@ const WORDS                                      = {
   agents_own_branch_failed: "The agent's own branch couldn't be set up.",
   agents_proxy_unavailable: "The agent's network couldn't be set up, so it didn't start.",
   agents_network_unavailable: "Agents can't run with a network choice on this computer yet.",
+  agents_project_no_pool: "This project has no account pool, so agents and their terminals can't start. Make a pool with your account, then pick it in the project's Settings.",
+  agents_no_account: "No account in this project's pool is signed in for this harness. Check the pool's accounts.",
+  agents_account_choice_refused: "The project's pool couldn't be read, so the agent didn't start. Try again.",
+  agents_sign_in_missing: "The account is signed out. Sign it in again under Settings, Accounts.",
+  agents_sign_in_expired: "The account's sign-in has expired. Sign it in again under Settings, Accounts.",
   agents_account_key_missing: "This account has no saved key. Add it again on Models.",
   agents_account_key_refused: "The saved key can't be sent to this account's address. Add the account again.",
   agents_key_relay_unavailable: "A saved key can't be used on this computer right now, so the agent didn't start.",
@@ -1611,7 +1616,8 @@ const WORDS                                      = {
   agents_accept_conflict: "These changes conflict with your branch. Update from your branch first.",
   agents_update_conflict: "Your branch and the agent's changes conflict. The agent's copy is unchanged.",
   agents_target_not_checked_out: "Check out the branch these changes go to, then try again.",
-  agents_your_files_in_the_way: "Your uncommitted files are in the way. Commit them first.",
+  agents_landing_unreadable: "CrazyAgent can't read where you chose to put accepted work, so nothing was changed. Move the file named landing out of the agent-records folder in CrazyAgent's data folder, then choose again.",
+  agents_your_files_in_the_way: "Your files are in the way. Commit them, or move the ones Git ignores out of the folder, then try again.",
   agents_branch_moved: "Your branch moved since then, so nothing changed.",
   agents_changes_lost: "These changes can no longer be read.",
   agents_changes_moved: "The agent's files changed since you read them. Read the new diff, then accept.",

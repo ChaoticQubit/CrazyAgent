@@ -241,3 +241,33 @@ fn a_malformed_object_of_an_agent_never_enters_the_project() {
     assert_eq!(tip(&case, "main"), before);
     git(&case.project, &["fsck", "--full"]);
 }
+
+#[test]
+fn an_unreadable_landing_file_refuses_accept_and_save_and_is_kept() {
+    let case = Case::new();
+    git(&case.project, &["branch", "release"]);
+    let agent = finished(&case);
+    save(&case, Some("release"), LandingMode::Squash).expect("saved");
+    let file = case.records_folder().join("landing");
+    let whole = fs::read(&file).expect("the file");
+    let half = &whole[..whole.len() / 2];
+    fs::write(&file, half).expect("cut short");
+    let tips = || git(&case.project, &["rev-parse", "HEAD", "release"]);
+    let before = tips();
+    let unreadable = sdk::Refusal::Failed {
+        code: "agents_landing_unreadable".into(),
+    };
+    assert_eq!(accept(&case, &agent), Err(unreadable.clone()));
+    assert_eq!(tips(), before);
+    assert_eq!(
+        save(&case, None, LandingMode::Merge),
+        Err(unreadable.clone())
+    );
+    assert_eq!(case.caps.landing(PLUGIN, "p1".into()), Err(unreadable));
+    assert_eq!(fs::read(&file).expect("kept"), half);
+    let listed = case
+        .caps
+        .list(PLUGIN, "p1".into(), 0)
+        .expect("still listed");
+    assert_eq!(listed.items.len(), 1);
+}

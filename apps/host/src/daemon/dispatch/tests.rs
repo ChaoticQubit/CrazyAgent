@@ -636,6 +636,29 @@ fn model_check_answers_while_another_write_holds_the_lock() {
     serving.join().unwrap();
 }
 
+/// Starting an agent copies a project and launches a program, which reads the owner's
+/// instructions over a store connection of its own, so no agent call holds the write lock.
+#[test]
+fn an_agent_call_answers_while_another_write_holds_the_lock() {
+    static GRANTS: OnceLock<Grants> = OnceLock::new();
+    let grants = GRANTS.get_or_init(|| {
+        Grants::new_serving(
+            &[
+                ("agents", Tier::T2, &["agents.manage", "agents.read"]),
+                ("viewer", Tier::T3, &["agent_desk.read", "agent_desk.write"]),
+            ],
+            &[("agent_desk", "agents")],
+            &PERMISSIONS,
+        )
+        .unwrap()
+    });
+    let root = tempfile::tempdir().unwrap();
+    let dispatch = over(root.path(), grants, &Arc::new(Serving::new()));
+    let input = r#"{"project":"one","harness":"claude-code","task":"say hi"}"#;
+    let reply = call_during_a_write(&dispatch, "agent_desk.start", input);
+    assert_eq!(reply["refusal"]["code"], "cap_provider_absent", "{reply}");
+}
+
 /// The installer and setup reads are served to a plugin that holds them, and the program
 /// search is absent while no host layout is recorded.
 #[test]

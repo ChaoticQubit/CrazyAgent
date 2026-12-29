@@ -253,6 +253,11 @@ impl Dispatch {
         if picking == Picking::Trash {
             return self.trash(value);
         }
+        if picking == Picking::MoveHome
+            && let Err(code) = self.agents_closed()
+        {
+            return refused(code);
+        }
         let mut db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
         let mut moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         let done = match picking {
@@ -302,6 +307,11 @@ impl Dispatch {
         confirmed: Option<Confirmed>,
     ) -> Vec<u8> {
         let db = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let still = (capability == MOVE_HOME).then(|| self.agents_closed());
+        if let Some(Err(code)) = still {
+            let code = code.to_owned();
+            return super::reply(Err::<Vec<u8>, _>(Refusal::Rejected { code }), true);
+        }
         let fs = FsCaps::new(&db, None, &super::TICKETS).with_home_move(&PICKS, &self.state_root);
         let providers = Providers {
             fs: &fs,
@@ -319,6 +329,21 @@ impl Dispatch {
             *moving = None;
         }
         super::reply(result, true)
+    }
+
+    /// Keeps the agents still for a move of the projects folder, which would leave an open
+    /// agent's folder behind. Output: the hold, `home_move_agents_open`, or
+    /// `home_move_agents_unknown` when the agents cannot be asked.
+    #[cfg(unix)]
+    fn agents_closed(&self) -> Result<impl Sized + '_, &'static str> {
+        let agents = self.agents.as_deref().ok_or("home_move_agents_unknown")?;
+        agents.all_closed().ok_or("home_move_agents_open")
+    }
+
+    /// No agent runs on this system, so none holds a move back.
+    #[cfg(not(unix))]
+    fn agents_closed(&self) -> Result<(), &'static str> {
+        Ok(())
     }
 
     /// Whether a call is the home move or its end, which [`Dispatch::move_home`] runs.

@@ -112,6 +112,9 @@ fn pin(word: Option<String>) -> Option<Pin> {
     }
 }
 
+/// The refusal of a choice for a project in no pool.
+pub(crate) const NO_POOL: &str = "model_rows_pool";
+
 /// The strategy a stored word names, use-it-or-lose-it for any other. Input: the word.
 /// Output: the strategy.
 fn strategy(word: Option<&str>) -> Strategy {
@@ -283,7 +286,7 @@ impl model_rows::Provide for ModelRows<'_> {
             )
             .optional()
             .map_err(failed)?;
-        let pool_strategy = pooled.ok_or_else(|| rejected("model_rows_pool"))?;
+        let pool_strategy = pooled.ok_or_else(|| rejected(NO_POOL))?;
         let own = self.setting(&format!("project_strategy:{project}"))?;
         let chosen = match own.or(pool_strategy) {
             Some(word) => Some(word),
