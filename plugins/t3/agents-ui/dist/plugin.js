@@ -2065,6 +2065,7 @@ const signIn = ()       =>
 
 let installed                    = [];
 let lost                  = [];
+const searched = new Map                 ();
 
 async function refusals(host      , harnesses                   , project        )                              {
   const codes = new Set        ();
@@ -2099,9 +2100,19 @@ const lostNow = ()                  => lost;
 function forget()       {
   installed = [];
   lost = [];
+  searched.clear();
 }
 
 const toHarnesses = ()       => button("Open Harnesses", "go:settings:harnesses");
+
+async function otherCopy(host      , id        )                          {
+  const known = searched.get(id);
+  if (known !== undefined) return known;
+  const other = await find(host, id);
+  if (!other.ok) return null;
+  searched.set(id, other.value.candidates.length > 0);
+  return other.value.candidates.length > 0;
+}
 
 async function readHarnesses(host      )                                                                                  {
   const listed = await list(host);
@@ -2111,14 +2122,14 @@ async function readHarnesses(host      )                                        
   const gone           = [];
   let unknown = false;
   for (const harness of listed.value) {
-    if (harness.path !== null) {
-      usable.push(harness.id);
+    if (harness.path !== null || !harness.chosen) {
+      searched.delete(harness.id);
+      if (harness.path !== null) usable.push(harness.id);
       continue;
     }
-    if (!harness.chosen) continue;
-    const other = await find(host, harness.id);
-    if (!other.ok) unknown = true;
-    else if (other.value.candidates.length === 0) gone.push(`The ${harness.name} file you chose is gone.`);
+    const other = await otherCopy(host, harness.id);
+    if (other === null) unknown = true;
+    else if (!other) gone.push(`The ${harness.name} file you chose is gone.`);
     else {
       usable.push(harness.id);
       warnings.push(blocked(`The file you chose for ${harness.name} is gone, so agents run another copy.`, toHarnesses()));

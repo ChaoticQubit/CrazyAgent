@@ -448,6 +448,28 @@ test("a chosen file that is gone is said, and holds a start back only when no ot
   assert.deepEqual(fieldIds(unread), ["task.0"], "a read that cannot say stops nothing");
 });
 
+test("a gone file's other copy is searched for once per change of the choice", async () => {
+  let listed = ok([chosen("claude-code", null)]);
+  let searches = 0;
+  for (const answer of [found("/bin/claude"), found()]) {
+    searches = 0;
+    listed = ok([chosen("claude-code", null)]);
+    const plugin = await loadPlugin("agents-ui", fixtures({
+      "harness.list": () => listed,
+      "harness.find": () => (searches += 1, answer),
+    }));
+    const first = texts(await draw(plugin));
+    assert.deepEqual(texts(await draw(plugin)), first);
+    await draw(plugin);
+    assert.equal(searches, 1);
+    listed = ok([{ ...chosen("claude-code", null), chosen: false }]);
+    await draw(plugin);
+    listed = ok([chosen("claude-code", null)]);
+    await draw(plugin);
+    assert.equal(searches, 2);
+  }
+});
+
 test("a chosen file that is gone is read again until it is fixed", async () => {
   let listed = ok([chosen("claude-code", null)]);
   const plugin = await loadPlugin("agents-ui", fixtures({ "harness.list": () => listed, "harness.find": found("/bin/claude") }));
