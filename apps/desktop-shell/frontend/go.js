@@ -23,12 +23,13 @@ export function copyForAction(id, doc, note) {
 }
 
 /** The route an action id asks the frame to open, without calling the plugin: "go:home",
- * "go:clone", "go:settings:<area>" or "go:project:<tab>:<id>". Input: the action id. Output: the hash, or
+ * "go:clone", "go:metrics", "go:settings:<area>" or "go:project:<tab>:<id>". Input: the action id.
+ * Output: the hash, or
  * null when the id is no navigation or names no route. */
 export function hashForAction(id) {
   if (typeof id !== "string" || !id.startsWith(PREFIX)) return null;
   const [name, segment = "", ...rest] = id.slice(PREFIX.length).split(":");
-  if (name === "home" || name === "clone") return segment === "" ? formatRoute({ name }) : null;
+  if (name === "home" || name === "clone" || name === "metrics") return segment === "" ? formatRoute({ name }) : null;
   if (!SEGMENT.test(segment)) return null;
   if (name === "settings") return rest.length === 0 ? formatRoute({ name, area: segment }) : null;
   const project = rest.join(":");

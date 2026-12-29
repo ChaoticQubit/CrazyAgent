@@ -1,4 +1,4 @@
-//! Where the terminal client is: home, the clone page, one project's tab or a Settings area. The rules of
+//! Where the terminal client is: home, the clone or metrics page, one project's tab or a Settings area. The rules of
 //! the desktop shell's `route.js` and `go.js`.
 
 const ID_BYTES_MAX: usize = 256;
@@ -12,6 +12,7 @@ pub const DEFAULT_AREA: &str = "accounts";
 pub enum Route {
     Home,
     Clone,
+    Metrics,
     Project { id: String, tab: String },
     Settings { area: String },
 }
@@ -25,7 +26,7 @@ fn is_segment(word: &str) -> bool {
 
 impl Route {
     /// The route an action id asks for. Input: the id. Output: the route of a `go:home`,
-    /// `go:clone`, `go:settings:<area>` or `go:project:<tab>:<id>` id, none for any other id.
+    /// `go:clone`, `go:metrics`, `go:settings:<area>` or `go:project:<tab>:<id>` id, none for any other id.
     pub fn of_action(id: &str) -> Option<Self> {
         let asked = id.strip_prefix("go:")?;
         let mut parts = asked.splitn(3, ':');
@@ -35,6 +36,7 @@ impl Route {
         match (name, segment, rest) {
             ("home", None, None) => Some(Self::Home),
             ("clone", None, None) => Some(Self::Clone),
+            ("metrics", None, None) => Some(Self::Metrics),
             ("settings", Some(area), None) if is_segment(area) => {
                 Some(Self::Settings { area: area.into() })
             }
@@ -55,6 +57,7 @@ impl Route {
         match self {
             Self::Home => "home".into(),
             Self::Clone => "clone".into(),
+            Self::Metrics => "metrics".into(),
             Self::Project { tab, .. } => format!("project/{tab}"),
             Self::Settings { area } => format!("settings/{area}"),
         }
@@ -75,6 +78,10 @@ mod tests {
     fn a_go_action_names_its_route_and_anything_else_names_none() {
         assert_eq!(Route::of_action("go:home"), Some(Route::Home));
         assert_eq!(Route::of_action("go:clone"), Some(Route::Clone));
+        assert_eq!(
+            Route::of_action("go:metrics").map(|route| route.key()),
+            Some("metrics".to_owned())
+        );
         assert!(Route::Clone.matches("clone") && !Route::Clone.matches("home"));
         assert_eq!(
             Route::of_action("go:settings:github"),
@@ -92,6 +99,7 @@ mod tests {
         for refused in [
             "go:home:x",
             "go:clone:x",
+            "go:metrics:x",
             "go:settings",
             "go:settings:Bad",
             "go:settings:-a",

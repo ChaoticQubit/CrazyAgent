@@ -52,7 +52,7 @@ function line(step: Step, project: string | null, done: boolean): Tree {
     done ? "circle-check" : step.icon,
     row(heading(step.title), ...(done ? [el({ kind: "status_chip", text: "Done", tone: "success" })] : [])),
     text(step.body, "muted"),
-    ...(open ? [button(step.action, `go:project:${step.tab}:${project}`)] : []),
+    ...(open ? [button(step.action, step.tab === "metrics" ? "go:metrics" : `go:project:${step.tab}:${project}`)] : []),
   );
 }
 

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { hashForAction } from "../frontend/go.js";
+import { PLACES } from "../frontend/places.js";
+import { parseRoute } from "../frontend/route.js";
 import { actions, loadPlugin, ok, refused, texts } from "./fake-host.mjs";
 
 const PAGE = { page: "home" };
@@ -16,7 +19,7 @@ test("two ticks show 2 of 4 done, and each open step opens its page of the first
   assert.ok(texts(page).includes("More to look at"));
   assert.deepEqual(actions(page), [
     "go:project:questions:p1", "go:project:changes:p1",
-    "go:project:terminals:p1", "go:project:context:p1", "go:project:metrics:p1", "guide:hide",
+    "go:project:terminals:p1", "go:project:context:p1", "go:metrics", "guide:hide",
   ]);
 });
 
@@ -41,4 +44,15 @@ test("Hide guide saves the choice", async () => {
   await plugin.render(PAGE);
   await plugin.act("guide:hide");
   assert.deepEqual(plugin.calls.at(-1), ["app_settings.hide_guide", { hide: true }]);
+});
+
+test("every link of the guide opens a page that exists", async () => {
+  const plugin = await open({ "settings.guide": guide() });
+  const links = actions(await drawn(plugin)).filter((id) => id.startsWith("go:"));
+  assert.equal(links.length, 6);
+  for (const id of links) {
+    const { name, tab, area } = parseRoute(hashForAction(id));
+    const key = [name, tab ?? area].filter(Boolean).join("/");
+    assert.ok(PLACES.some((place) => place.slot === "main" && place.route === key), `${id} opens ${key}`);
+  }
 });

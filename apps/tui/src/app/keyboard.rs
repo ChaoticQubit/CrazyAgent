@@ -43,7 +43,7 @@ impl App {
     /// and whether it is open.
     pub(crate) fn sections(&self) -> Vec<(Item, String, bool)> {
         match &self.route {
-            Route::Home | Route::Clone => Vec::new(),
+            Route::Home | Route::Clone | Route::Metrics => Vec::new(),
             Route::Project { tab: open, .. } => self.project_sections(open),
             Route::Settings { area: open } => {
                 let areas = self.places.groups.iter().flat_map(|group| &group.areas);

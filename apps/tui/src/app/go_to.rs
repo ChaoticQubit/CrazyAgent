@@ -111,6 +111,10 @@ impl App {
             label: "Home".into(),
             pick: Pick::Open(Route::Home),
         });
+        all.push(Target {
+            label: "Metrics".into(),
+            pick: Pick::Open(Route::Metrics),
+        });
         for area in self.places.groups.iter().flat_map(|group| &group.areas) {
             all.push(Target {
                 label: format!("Settings / {}", area.label),
