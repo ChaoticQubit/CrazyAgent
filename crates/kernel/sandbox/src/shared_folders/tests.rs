@@ -1,5 +1,6 @@
 use super::*;
 use crate::policy::{AgentAccess, AgentPolicy};
+use crate::test_hooks::ACCESS;
 fn chosen(names: &[&str]) -> SharedFolders {
     SharedFolders {
         scope: SharedScope::Chosen,
@@ -286,6 +287,8 @@ fn a_joined_secret_path_stays_under_the_project_folder_on_windows() {
         harness_folders,
         state_folder,
         untracked,
+        tracked: untracked,
+        led_to: |_| Some(Vec::new()),
     };
     let root = tempfile::tempdir().unwrap();
     for path in ["keys/.env", "C:/secret", "keys/C:secret", "D:"] {
@@ -306,5 +309,89 @@ fn a_joined_secret_path_stays_under_the_project_folder_on_windows() {
                 "{path}"
             );
         }
+    }
+}
+
+/// A search that runs out of entries, depth or reading answers as if it found a checkout.
+#[test]
+fn a_search_for_a_checkout_that_cannot_finish_counts_as_one_found() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("a/b")).unwrap();
+    std::fs::write(root.path().join("a/b/file"), "value").unwrap();
+
+    assert!(!holds_checkout(root.path(), &mut 3));
+    assert!(holds_checkout(root.path(), &mut 2));
+    assert!(holds_checkout(&root.path().join("gone"), &mut 3));
+    std::fs::create_dir_all(root.path().join("d/".repeat(SEARCH_DEPTH_MAX + 1))).unwrap();
+    assert!(holds_checkout(root.path(), &mut 1000));
+}
+
+/// A build that removes an untracked folder before git lists it and makes it again after
+/// leaves it out of the listing.
+#[test]
+fn a_folder_missing_from_the_listing_opens_only_when_git_tracks_it_or_it_is_picked() {
+    fn missed(_root: &Path) -> Option<Vec<String>> {
+        Some(Vec::new())
+    }
+    fn source(_root: &Path) -> Option<Vec<String>> {
+        Some(vec!["src".to_owned()])
+    }
+    let hooks = crate::access::AccessHooks {
+        untracked: missed,
+        tracked: source,
+        ..ACCESS
+    };
+    let root = tempfile::tempdir().unwrap();
+    for folder in ["src", "build", "picked"] {
+        std::fs::create_dir(root.path().join(folder)).unwrap();
+    }
+    let open = |scope, chosen: &[&str]| {
+        let shared = SharedFolders {
+            scope,
+            chosen: chosen.iter().map(|name| (*name).to_owned()).collect(),
+            ..SharedFolders::default()
+        };
+        let made = plan(&hooks, root.path(), &shared).unwrap();
+        let mut open = made.open_tops.unwrap();
+        open.retain(|name| !ENGINE_NAMES.contains(&name.as_str()));
+        open
+    };
+
+    assert_eq!(open(SharedScope::None, &[]), ["src"]);
+    assert_eq!(open(SharedScope::Chosen, &["picked"]), ["picked", "src"]);
+}
+
+/// With no answer about what git tracks or where the repositories lead, nothing starts.
+#[test]
+fn a_launch_that_cannot_ask_what_is_tracked_or_led_to_is_refused_as_unlisted() {
+    fn unknown(_root: &Path) -> Option<Vec<String>> {
+        None
+    }
+    fn local(_root: &Path) -> Option<Vec<String>> {
+        Some(vec!["data/".to_owned()])
+    }
+    let root = tempfile::tempdir().unwrap();
+    let root = crate::paths::canonical(root.path()).unwrap();
+    std::fs::create_dir(root.join("data")).unwrap();
+    let asked = |hooks: &crate::access::AccessHooks, scope, access| {
+        let shared = SharedFolders {
+            scope,
+            access,
+            ..SharedFolders::default()
+        };
+        plan(hooks, &root, &shared).map(drop)
+    };
+    let hooks = crate::access::AccessHooks {
+        untracked: local,
+        tracked: unknown,
+        led_to: |_| None,
+        ..ACCESS
+    };
+
+    let tracked = asked(&hooks, SharedScope::None, SharedAccess::ReadOnly);
+    assert_eq!(tracked, Err(UNLISTED));
+    if cfg!(unix) {
+        let led = asked(&hooks, SharedScope::All, SharedAccess::ReadWrite);
+        assert_eq!(led, Err(UNLISTED));
     }
 }

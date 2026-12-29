@@ -107,9 +107,11 @@ function tree(root) {
   return found;
 }
 
+/** Whether a process still runs. One that ended and waits for its parent to take note does
+ * not. Input: its pid. */
 const alive = (pid) => {
   try {
-    return process.kill(pid, 0);
+    return !run("ps", ["-o", "stat=", "-p", String(pid)]).trim().startsWith("Z");
   } catch {
     return false;
   }

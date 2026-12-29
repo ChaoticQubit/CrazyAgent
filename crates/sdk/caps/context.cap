@@ -59,3 +59,9 @@ capability context.delete_item(project: text, from: text, id: text) -> bool
   needs: context.edit
   access: write
   words: "Delete a context item of your project"
+type ItemText { chunks: list<text>, cut: bool }
+capability context.item(project: text, from: text, id: text) -> ItemText
+  tier: t1
+  needs: context.read
+  access: read
+  words: "Read a context item of your project"

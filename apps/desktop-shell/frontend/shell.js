@@ -4,6 +4,21 @@ import { createTerminalBox } from "./terminal-box.js";
 
 const modifier = navigator.platform.startsWith("Mac") ? "Cmd" : "Ctrl";
 
+export const FOCUSED = "window.Focused";
+const FOCUS_GAP_MS = 2000;
+
+/** Feeds the focus kind when the window gets the focus, at most once in two seconds. Inputs:
+ * the window, a millisecond clock and the frame's feed. Output: none. */
+export function watchFocus(target, now, feed) {
+  let last = -Infinity;
+  target.addEventListener("focus", () => {
+    const at = now();
+    if (at - last < FOCUS_GAP_MS) return;
+    last = at;
+    feed([FOCUSED]);
+  });
+}
+
 function startWorker(name) {
   return new Worker("plugin.worker.js", { type: "module", name });
 }
@@ -28,7 +43,7 @@ async function main() {
   bar.update({ state: "starting", failure: null });
   const { invoke, Channel } = window.__TAURI__.core;
   const terminals = createTerminalBox({ window, document, invoke, Channel });
-  createFrame({
+  const frame = createFrame({
     terminals,
     document,
     root: stage,
@@ -42,7 +57,8 @@ async function main() {
     session,
     onLink: bar.update,
   });
+  watchFocus(window, () => performance.now(), frame.feed);
   bar.update(await session.status());
 }
 
-main().catch(fail);
+if (typeof window !== "undefined") main().catch(fail);

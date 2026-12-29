@@ -4,13 +4,14 @@ import { button, el, row, stack, text } from "../../../../crates/sdk/ts/src/page
 import type { Tree } from "../../../../crates/sdk/ts/src/page_kit.ts";
 import { bytes, failure, parts, shown, TEXT_BYTES_MAX } from "./text.ts";
 
-/** A text offered to the editor: its dialog's words, and whether it goes after the editor's
- * text or replaces it. */
+/** A text offered to the editor: its dialog's words, whether it goes after the editor's text
+ * or replaces it, and whether the dialog draws it as a document. */
 export type Preview = {
   readonly title: string;
   readonly about: string;
   readonly text: string;
   readonly append: boolean;
+  readonly formatted?: boolean;
 };
 
 /** What the editor of one scope holds between draws. `draft` is the owner's text once an
@@ -97,7 +98,7 @@ export async function editor(host: Host, project: string | null, extra: (ids: re
     tree.push(el(
       { kind: "dialog", title: held.preview.title, close: "cancel" },
       text(held.preview.about, "muted"),
-      ...read(held.preview.text),
+      ...(held.preview.formatted ? [el({ kind: "markdown", text: shown(held.preview.text) })] : read(held.preview.text)),
       row(button("Cancel", "cancel"), button(held.preview.append ? "Add to the editor" : "Put in the editor", "use", ids)),
     ));
   }
@@ -154,6 +155,7 @@ export async function edit(host: Host, id: string, inputs: Readonly<Record<strin
         about: "It replaces the editor's text; nothing is saved until you click Save.",
         text: found.value.join(""),
         append: false,
+        formatted: true,
       }, "");
     }
   } else if (id === "use" && held.preview !== null) take(inputs, held.preview);

@@ -20,7 +20,8 @@ pub use self::bundle::{
 pub use self::chunks::{CHUNK_BYTES_MAX, CHUNKS_MAX, chunks};
 pub use self::default_process::DEFAULT_PROCESS;
 pub use self::edit::{
-    ITEM_ID, ITEM_ID_BYTES_MAX, ITEMS_FULL, ITEMS_PER_PROJECT_MAX, add_item, delete_item, items,
+    ITEM_ID, ITEM_ID_BYTES_MAX, ITEM_MISSING, ITEM_READ_BYTES_MAX, ITEMS_FULL,
+    ITEMS_PER_PROJECT_MAX, add_item, delete_item, item, items,
 };
 pub use self::repeats::{
     JOINED_BYTES_MAX, Repeated, TEXT_BYTES_MAX, render, repeated_line_numbers, repeated_lines,

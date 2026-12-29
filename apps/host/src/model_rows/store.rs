@@ -1,4 +1,4 @@
-use super::{ModelRows, failed, rejected, signed, unsigned};
+use super::{ModelRows, SETTLED, failed, rejected, signed, unsigned};
 use rusqlite::{OptionalExtension, params};
 use sdk::Refusal;
 use sdk::generated::model_store::{
@@ -27,8 +27,10 @@ impl model_store::Provide for ModelRows<'_> {
         Self::admit(caller)?;
         self.db
             .query_row(
-                "SELECT seq, provider, method, name, url, model, keyed, signed_in
-                 FROM model_accounts WHERE seq=?1",
+                &format!(
+                    "SELECT seq, provider, method, name, url, model, keyed, signed_in
+                     FROM model_accounts a WHERE seq=?1 AND {SETTLED}"
+                ),
                 [signed(account)?],
                 |row| {
                     Ok(StoredAccount {
@@ -78,7 +80,7 @@ impl model_store::Provide for ModelRows<'_> {
         Self::admit(caller)?;
         self.db
             .execute(
-                "UPDATE model_accounts SET name=?2 WHERE seq=?1",
+                &format!("UPDATE model_accounts AS a SET name=?2 WHERE seq=?1 AND {SETTLED}"),
                 params![signed(account)?, name],
             )
             .map(|changed| changed == 1)
@@ -143,10 +145,10 @@ impl model_store::Provide for ModelRows<'_> {
         Self::admit(caller)?;
         let mut statement = self
             .db
-            .prepare(
-                "SELECT seq, rank, reserve_percent, pin FROM model_accounts
-                 ORDER BY seq LIMIT 64",
-            )
+            .prepare(&format!(
+                "SELECT seq, rank, reserve_percent, pin FROM model_accounts a
+                 WHERE {SETTLED} ORDER BY seq LIMIT 64"
+            ))
             .map_err(failed)?;
         let plans = statement
             .query_map([], |row| {
@@ -186,14 +188,15 @@ impl model_store::Provide for ModelRows<'_> {
         at_ms: Option<u64>,
     ) -> Result<bool, Refusal> {
         Self::admit(caller)?;
-        let sql = match window.as_str() {
-            "five_hour" => "UPDATE model_accounts SET five_reset_override=?2 WHERE seq=?1",
-            "weekly" => "UPDATE model_accounts SET week_reset_override=?2 WHERE seq=?1",
+        let column = match window.as_str() {
+            "five_hour" => "five_reset_override",
+            "weekly" => "week_reset_override",
             _ => return Err(rejected("model_rows_reading")),
         };
+        let sql = format!("UPDATE model_accounts AS a SET {column}=?2 WHERE seq=?1 AND {SETTLED}");
         let at = at_ms.map(signed).transpose()?;
         self.db
-            .execute(sql, params![signed(account)?, at])
+            .execute(&sql, params![signed(account)?, at])
             .map(|changed| changed == 1)
             .map_err(failed)
     }
@@ -346,7 +349,7 @@ impl ModelRows<'_> {
         for member in &pool.members {
             self.db
                 .query_row(
-                    "SELECT 1 FROM model_accounts WHERE seq=?1",
+                    &format!("SELECT 1 FROM model_accounts a WHERE seq=?1 AND {SETTLED}"),
                     [signed(*member)?],
                     |_| Ok(()),
                 )
@@ -482,7 +485,10 @@ impl ModelRows<'_> {
     pub(super) fn store_plan(&self, plan: &PlanRow) -> Result<bool, Refusal> {
         self.db
             .execute(
-                "UPDATE model_accounts SET rank=?2, reserve_percent=?3, pin=?4 WHERE seq=?1",
+                &format!(
+                    "UPDATE model_accounts AS a SET rank=?2, reserve_percent=?3, pin=?4
+                     WHERE seq=?1 AND {SETTLED}"
+                ),
                 params![
                     signed(plan.account)?,
                     plan.rank,

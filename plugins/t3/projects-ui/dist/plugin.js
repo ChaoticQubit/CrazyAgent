@@ -244,6 +244,26 @@ function decodeRoadmap(value      )          {
   };
 }
 
+function encodeCommandList(value             )       {
+  return {
+    items: value.items,
+    mode: value.mode,
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeCommandList(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_command_list");
+  }
+  const record = value                                    ;
+  return {
+    items: record.items                             ,
+    mode: record.mode               ,
+    version: decodeU64(record.version),
+  };
+}
+
 const LIST             = {
   name: "projects.list",
   tier: "t1",
@@ -446,6 +466,16 @@ function overview(host      , project        )                            {
   return call(host, OVERVIEW, { project }, decodeOverview);
 }
 
+const COMMANDS             = {
+  name: "projects.commands",
+  tier: "t1",
+  needs: "projects.read",
+};
+
+function commands(host      , project        )                               {
+  return call(host, COMMANDS, { project }, decodeCommandList);
+}
+
 const OVERVIEW_SAVE             = {
   name: "projects.overview_save",
   tier: "t1",
@@ -536,7 +566,7 @@ function decodeProjectsEvent(kind        , body      )                       {
       return null;
   }
 }
-return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
+return { encodeOverviewTab, decodeOverviewTab, encodeOverview, decodeOverview, encodeRoadmapStatus, decodeRoadmapStatus, encodeRoadmap, decodeRoadmap, encodeCommandList, decodeCommandList, LIST, list, CARDS, cards, FOUND, found, HOME, home, SETUP, setup, SAVE_SETUP, saveSetup, ADOPT, adopt, REMOVE, remove, MOVE_PROJECT, moveProject, END_MOVE, endMove, MOVE_HOME, moveHome, ROADMAP, roadmap, ROADMAP_ACCEPT, roadmapAccept, ROADMAP_REJECT, roadmapReject, ROADMAP_STATUS, roadmapStatus, ROADMAP_STATUS_REFRESH, roadmapStatusRefresh, OVERVIEW_REFRESH, overviewRefresh, OVERVIEW, overview, COMMANDS, commands, OVERVIEW_SAVE, overviewSave, OVERVIEW_ACCEPT, overviewAccept, OVERVIEW_REJECT, overviewReject, SAVE_REFRESH, saveRefresh, PROJECTS_EVENT_KINDS, decodeProjectsEvent };
 })();
 
 const __m2 = (() => {
@@ -581,6 +611,452 @@ return { el, stack, row, heading, text, button, clean, actionable, reply };
 })();
 
 const __m3 = (() => {
+const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
+function encodeAgent(value       )       {
+  return {
+    id: value.id,
+    project: value.project,
+    harness: value.harness,
+    task: value.task,
+    state: value.state,
+    branch: value.branch,
+    base: value.base,
+    target: value.target,
+    terminal: value.terminal,
+    started_ms: encodeU64(value.started_ms),
+  };
+}
+
+function decodeAgent(value      )        {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent");
+  }
+  const record = value                                    ;
+  return {
+    id: record.id          ,
+    project: record.project          ,
+    harness: record.harness          ,
+    task: record.task          ,
+    state: record.state          ,
+    branch: record.branch          ,
+    base: record.base          ,
+    target: record.target          ,
+    terminal: record.terminal           ,
+    started_ms: decodeU64(record.started_ms),
+  };
+}
+
+function encodeAgentList(value           )       {
+  return {
+    items: value.items.map(encodeAgent),
+    more: value.more,
+  };
+}
+
+function decodeAgentList(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_list");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeAgent),
+    more: record.more           ,
+  };
+}
+
+function encodeAgentOutput(value             )       {
+  return {
+    data: encodeBytes(value.data),
+    next: encodeU64(value.next),
+    ended: value.ended,
+    dropped: encodeU64(value.dropped),
+  };
+}
+
+function decodeAgentOutput(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_agent_output");
+  }
+  const record = value                                    ;
+  return {
+    data: decodeBytes(record.data),
+    next: decodeU64(record.next),
+    ended: record.ended           ,
+    dropped: decodeU64(record.dropped),
+  };
+}
+
+function encodeDiff(value      )       {
+  return {
+    files: value.files,
+    total: value.total,
+    cut: value.cut,
+    tree: value.tree,
+    pages: value.pages,
+    continued: value.continued,
+    lines: encodeBytes(value.lines),
+  };
+}
+
+function decodeDiff(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_diff");
+  }
+  const record = value                                    ;
+  return {
+    files: record.files                       ,
+    total: record.total          ,
+    cut: record.cut           ,
+    tree: record.tree          ,
+    pages: record.pages          ,
+    continued: record.continued           ,
+    lines: decodeBytes(record.lines),
+  };
+}
+
+const START             = {
+  name: "agent_desk.start",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function start(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, START, { project, harness, task }, decodeAgent);
+}
+
+const OPEN             = {
+  name: "agent_desk.open",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function open(
+  host      ,
+  project        ,
+  harness        ,
+  task        ,
+)                         {
+  return call(host, OPEN, { project, harness, task }, decodeAgent);
+}
+
+const COUNTS             = {
+  name: "agent_desk.counts",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function counts(host      )                               {
+  return call(host, COUNTS, {}, (value) => value               );
+}
+
+const LIST             = {
+  name: "agent_desk.list",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function list(host      , project        , after        )                             {
+  return call(host, LIST, { project, after }, decodeAgentList);
+}
+
+const GIVEN             = {
+  name: "agent_desk.given",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function given(host      , id        )                             {
+  return call(host, GIVEN, { id }, (value) => value             );
+}
+
+const OUTPUT             = {
+  name: "agent_desk.output",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function output(host      , id        , from        )                               {
+  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
+}
+
+const SEND             = {
+  name: "agent_desk.send",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function send(host      , id        , text        )                        {
+  return call(host, SEND, { id, text }, () => null);
+}
+
+const STOP             = {
+  name: "agent_desk.stop",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function stop(host      , id        )                        {
+  return call(host, STOP, { id }, () => null);
+}
+
+const INTERRUPT             = {
+  name: "agent_desk.interrupt",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function interrupt(host      , id        )                        {
+  return call(host, INTERRUPT, { id }, () => null);
+}
+
+const RESTART             = {
+  name: "agent_desk.restart",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restart(host      , id        )                        {
+  return call(host, RESTART, { id }, () => null);
+}
+
+const CHANGES             = {
+  name: "agent_desk.changes",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function changes(host      , id        , after        )                              {
+  return call(host, CHANGES, { id, after }, (value) => value              );
+}
+
+const DIFF             = {
+  name: "agent_desk.diff",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function diff(host      , id        , after        )                        {
+  return call(host, DIFF, { id, after }, decodeDiff);
+}
+
+const ACCEPT             = {
+  name: "agent_desk.accept",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function accept(
+  host      ,
+  id        ,
+  tree        ,
+  message        ,
+)                            {
+  return call(host, ACCEPT, { id, tree, message }, (value) => value            );
+}
+
+const DISCARD             = {
+  name: "agent_desk.discard",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function discard(host      , id        , tree        )                        {
+  return call(host, DISCARD, { id, tree }, () => null);
+}
+
+const RESTORE             = {
+  name: "agent_desk.restore",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function restore(host      , id        )                        {
+  return call(host, RESTORE, { id }, () => null);
+}
+
+const UNDO             = {
+  name: "agent_desk.undo",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function undo(host      , id        )                        {
+  return call(host, UNDO, { id }, () => null);
+}
+
+const UPDATE             = {
+  name: "agent_desk.update",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function update(host      , id        )                        {
+  return call(host, UPDATE, { id }, () => null);
+}
+
+const BRANCHES             = {
+  name: "agent_desk.branches",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function branches(host      , project        )                              {
+  return call(host, BRANCHES, { project }, (value) => value              );
+}
+
+const REPOSITORY             = {
+  name: "agent_desk.repository",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function repository(host      , project        )                              {
+  return call(host, REPOSITORY, { project }, (value) => value              );
+}
+
+const CREATE_REPOSITORY             = {
+  name: "agent_desk.create_repository",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function createRepository(
+  host      ,
+  project        ,
+  commit                   ,
+  left_out                   ,
+  digest        ,
+)                            {
+  return call(
+    host,
+    CREATE_REPOSITORY,
+    {
+      project,
+      commit,
+      left_out,
+      digest,
+    },
+    (value) => value            ,
+  );
+}
+
+const COMMIT_OWNER_FILES             = {
+  name: "agent_desk.commit_owner_files",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function commitOwnerFiles(
+  host      ,
+  project        ,
+  message        ,
+)                            {
+  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
+}
+
+const FINISHED             = {
+  name: "agent_desk.finished",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function finished(host      , project        , after        )                             {
+  return call(host, FINISHED, { project, after }, decodeAgentList);
+}
+
+const REMOVE             = {
+  name: "agent_desk.remove",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function remove(host      , id        )                        {
+  return call(host, REMOVE, { id }, () => null);
+}
+
+const LANDING             = {
+  name: "agent_desk.landing",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function landing(host      , project        )                           {
+  return call(host, LANDING, { project }, (value) => value           );
+}
+
+const SAVE_LANDING             = {
+  name: "agent_desk.save_landing",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function saveLanding(host      , project        , landing         )                        {
+  return call(host, SAVE_LANDING, { project, landing }, () => null);
+}
+
+const CLEANUP             = {
+  name: "agent_desk.cleanup",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function cleanup(host      )                                   {
+  return call(host, CLEANUP, {}, (value) => value                   );
+}
+
+const SAVE_CLEANUP             = {
+  name: "agent_desk.save_cleanup",
+  tier: "t2",
+  needs: "agent_desk.write",
+};
+
+function saveCleanup(host      , settings                 )                        {
+  return call(host, SAVE_CLEANUP, { settings }, () => null);
+}
+
+const LEFTOVERS             = {
+  name: "agent_desk.leftovers",
+  tier: "t2",
+  needs: "agent_desk.read",
+};
+
+function leftovers(
+  host      ,
+  project        ,
+  after        ,
+)                                {
+  return call(host, LEFTOVERS, { project, after }, (value) => value                );
+}
+
+const REMOVE_LEFTOVER             = {
+  name: "agent_desk.remove_leftover",
+  tier: "t2",
+  needs: "agent_desk.confirm",
+};
+
+function removeLeftover(host      , project        , name        )                        {
+  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
+}
+
+const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
+
+function decodeAgentDeskEvent(kind        , body      )                        {
+  switch (kind) {
+    case "AgentsChanged":
+      return { kind: "AgentsChanged", body: body                  };
+    default:
+      return null;
+  }
+}
+return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
+})();
+
+const __m4 = (() => {
 const { call, decodeU64, encodeU64 } = __m0;
 function encodeWindowUse(value           )       {
   return {
@@ -1219,490 +1695,7 @@ function decodeModelEvent(kind        , body      )                    {
 return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeAccountPage, decodeAccountPage, encodePick, decodePick, encodeUsage, decodeUsage, encodeAccountProfile, decodeAccountProfile, encodePool, decodePool, encodePoolList, decodePoolList, encodeAccountPlan, decodeAccountPlan, encodeScheduleView, decodeScheduleView, encodeHeld, decodeHeld, encodePoolRanking, decodePoolRanking, encodeRankings, decodeRankings, encodeModelUsage, decodeModelUsage, encodeUsageTable, decodeUsageTable, ACCOUNTS, accounts, PICK, pick, USAGE, usage, CATALOG, catalog, PROFILE, profile, ADD, add, RENAME, rename, REMOVE, remove, CHECK, check, LOCAL_MODELS, localModels, POOLS, pools, SAVE_POOL, savePool, REMOVE_POOL, removePool, SCHEDULE, schedule, SET_STRATEGY, setStrategy, SET_LIVE_MASTER, setLiveMaster, SET_PLAN, setPlan, RANKING, ranking, PROVIDER_RETRY, providerRetry, SET_PROVIDER_RETRY, setProviderRetry, MONEY, money, SET_MONEY, setMoney, USAGE_TABLE, usageTable, PROJECT_USAGE, projectUsage, SET_RESET, setReset, MODEL_EVENT_KINDS, decodeModelEvent };
 })();
 
-const __m4 = (() => {
-const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
-function encodeAgent(value       )       {
-  return {
-    id: value.id,
-    project: value.project,
-    harness: value.harness,
-    task: value.task,
-    state: value.state,
-    branch: value.branch,
-    base: value.base,
-    target: value.target,
-    terminal: value.terminal,
-    started_ms: encodeU64(value.started_ms),
-  };
-}
-
-function decodeAgent(value      )        {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_agent");
-  }
-  const record = value                                    ;
-  return {
-    id: record.id          ,
-    project: record.project          ,
-    harness: record.harness          ,
-    task: record.task          ,
-    state: record.state          ,
-    branch: record.branch          ,
-    base: record.base          ,
-    target: record.target          ,
-    terminal: record.terminal           ,
-    started_ms: decodeU64(record.started_ms),
-  };
-}
-
-function encodeAgentList(value           )       {
-  return {
-    items: value.items.map(encodeAgent),
-    more: value.more,
-  };
-}
-
-function decodeAgentList(value      )            {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_agent_list");
-  }
-  const record = value                                    ;
-  return {
-    items: (record.items                   ).map(decodeAgent),
-    more: record.more           ,
-  };
-}
-
-function encodeAgentOutput(value             )       {
-  return {
-    data: encodeBytes(value.data),
-    next: encodeU64(value.next),
-    ended: value.ended,
-    dropped: encodeU64(value.dropped),
-  };
-}
-
-function decodeAgentOutput(value      )              {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_agent_output");
-  }
-  const record = value                                    ;
-  return {
-    data: decodeBytes(record.data),
-    next: decodeU64(record.next),
-    ended: record.ended           ,
-    dropped: decodeU64(record.dropped),
-  };
-}
-
-function encodeDiff(value      )       {
-  return {
-    files: value.files,
-    total: value.total,
-    cut: value.cut,
-    tree: value.tree,
-    pages: value.pages,
-    continued: value.continued,
-    lines: encodeBytes(value.lines),
-  };
-}
-
-function decodeDiff(value      )       {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError("sdk_wire_diff");
-  }
-  const record = value                                    ;
-  return {
-    files: record.files                       ,
-    total: record.total          ,
-    cut: record.cut           ,
-    tree: record.tree          ,
-    pages: record.pages          ,
-    continued: record.continued           ,
-    lines: decodeBytes(record.lines),
-  };
-}
-
-const START             = {
-  name: "agent_desk.start",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function start(
-  host      ,
-  project        ,
-  harness        ,
-  task        ,
-)                         {
-  return call(host, START, { project, harness, task }, decodeAgent);
-}
-
-const OPEN             = {
-  name: "agent_desk.open",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function open(
-  host      ,
-  project        ,
-  harness        ,
-  task        ,
-)                         {
-  return call(host, OPEN, { project, harness, task }, decodeAgent);
-}
-
-const COUNTS             = {
-  name: "agent_desk.counts",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function counts(host      )                               {
-  return call(host, COUNTS, {}, (value) => value               );
-}
-
-const LIST             = {
-  name: "agent_desk.list",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function list(host      , project        , after        )                             {
-  return call(host, LIST, { project, after }, decodeAgentList);
-}
-
-const GIVEN             = {
-  name: "agent_desk.given",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function given(host      , id        )                             {
-  return call(host, GIVEN, { id }, (value) => value             );
-}
-
-const OUTPUT             = {
-  name: "agent_desk.output",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function output(host      , id        , from        )                               {
-  return call(host, OUTPUT, { id, from: encodeU64(from) }, decodeAgentOutput);
-}
-
-const SEND             = {
-  name: "agent_desk.send",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function send(host      , id        , text        )                        {
-  return call(host, SEND, { id, text }, () => null);
-}
-
-const STOP             = {
-  name: "agent_desk.stop",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function stop(host      , id        )                        {
-  return call(host, STOP, { id }, () => null);
-}
-
-const INTERRUPT             = {
-  name: "agent_desk.interrupt",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function interrupt(host      , id        )                        {
-  return call(host, INTERRUPT, { id }, () => null);
-}
-
-const RESTART             = {
-  name: "agent_desk.restart",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function restart(host      , id        )                        {
-  return call(host, RESTART, { id }, () => null);
-}
-
-const CHANGES             = {
-  name: "agent_desk.changes",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function changes(host      , id        , after        )                              {
-  return call(host, CHANGES, { id, after }, (value) => value              );
-}
-
-const DIFF             = {
-  name: "agent_desk.diff",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function diff(host      , id        , after        )                        {
-  return call(host, DIFF, { id, after }, decodeDiff);
-}
-
-const ACCEPT             = {
-  name: "agent_desk.accept",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function accept(host      , id        , tree        )                            {
-  return call(host, ACCEPT, { id, tree }, (value) => value            );
-}
-
-const DISCARD             = {
-  name: "agent_desk.discard",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function discard(host      , id        )                        {
-  return call(host, DISCARD, { id }, () => null);
-}
-
-const RESTORE             = {
-  name: "agent_desk.restore",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function restore(host      , id        )                        {
-  return call(host, RESTORE, { id }, () => null);
-}
-
-const UNDO             = {
-  name: "agent_desk.undo",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function undo(host      , id        )                        {
-  return call(host, UNDO, { id }, () => null);
-}
-
-const UPDATE             = {
-  name: "agent_desk.update",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function update(host      , id        )                        {
-  return call(host, UPDATE, { id }, () => null);
-}
-
-const BRANCHES             = {
-  name: "agent_desk.branches",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function branches(host      , project        )                              {
-  return call(host, BRANCHES, { project }, (value) => value              );
-}
-
-const REPOSITORY             = {
-  name: "agent_desk.repository",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function repository(host      , project        )                              {
-  return call(host, REPOSITORY, { project }, (value) => value              );
-}
-
-const CREATE_REPOSITORY             = {
-  name: "agent_desk.create_repository",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function createRepository(
-  host      ,
-  project        ,
-  commit                   ,
-  left_out                   ,
-  digest        ,
-)                            {
-  return call(
-    host,
-    CREATE_REPOSITORY,
-    {
-      project,
-      commit,
-      left_out,
-      digest,
-    },
-    (value) => value            ,
-  );
-}
-
-const COMMIT_OWNER_FILES             = {
-  name: "agent_desk.commit_owner_files",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function commitOwnerFiles(
-  host      ,
-  project        ,
-  message        ,
-)                            {
-  return call(host, COMMIT_OWNER_FILES, { project, message }, (value) => value            );
-}
-
-const FINISHED             = {
-  name: "agent_desk.finished",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function finished(host      , project        , after        )                             {
-  return call(host, FINISHED, { project, after }, decodeAgentList);
-}
-
-const REMOVE             = {
-  name: "agent_desk.remove",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function remove(host      , id        )                        {
-  return call(host, REMOVE, { id }, () => null);
-}
-
-const LANDING             = {
-  name: "agent_desk.landing",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function landing(host      , project        )                           {
-  return call(host, LANDING, { project }, (value) => value           );
-}
-
-const SAVE_LANDING             = {
-  name: "agent_desk.save_landing",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function saveLanding(host      , project        , landing         )                        {
-  return call(host, SAVE_LANDING, { project, landing }, () => null);
-}
-
-const CLEANUP             = {
-  name: "agent_desk.cleanup",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function cleanup(host      )                                   {
-  return call(host, CLEANUP, {}, (value) => value                   );
-}
-
-const SAVE_CLEANUP             = {
-  name: "agent_desk.save_cleanup",
-  tier: "t2",
-  needs: "agent_desk.write",
-};
-
-function saveCleanup(host      , settings                 )                        {
-  return call(host, SAVE_CLEANUP, { settings }, () => null);
-}
-
-const LEFTOVERS             = {
-  name: "agent_desk.leftovers",
-  tier: "t2",
-  needs: "agent_desk.read",
-};
-
-function leftovers(
-  host      ,
-  project        ,
-  after        ,
-)                                {
-  return call(host, LEFTOVERS, { project, after }, (value) => value                );
-}
-
-const REMOVE_LEFTOVER             = {
-  name: "agent_desk.remove_leftover",
-  tier: "t2",
-  needs: "agent_desk.confirm",
-};
-
-function removeLeftover(host      , project        , name        )                        {
-  return call(host, REMOVE_LEFTOVER, { project, name }, () => null);
-}
-
-const AGENT_DESK_EVENT_KINDS = ["AgentsChanged"]         ;
-
-function decodeAgentDeskEvent(kind        , body      )                        {
-  switch (kind) {
-    case "AgentsChanged":
-      return { kind: "AgentsChanged", body: body                  };
-    default:
-      return null;
-  }
-}
-return { encodeAgent, decodeAgent, encodeAgentList, decodeAgentList, encodeAgentOutput, decodeAgentOutput, encodeDiff, decodeDiff, START, start, OPEN, open, COUNTS, counts, LIST, list, GIVEN, given, OUTPUT, output, SEND, send, STOP, stop, INTERRUPT, interrupt, RESTART, restart, CHANGES, changes, DIFF, diff, ACCEPT, accept, DISCARD, discard, RESTORE, restore, UNDO, undo, UPDATE, update, BRANCHES, branches, REPOSITORY, repository, CREATE_REPOSITORY, createRepository, COMMIT_OWNER_FILES, commitOwnerFiles, FINISHED, finished, REMOVE, remove, LANDING, landing, SAVE_LANDING, saveLanding, CLEANUP, cleanup, SAVE_CLEANUP, saveCleanup, LEFTOVERS, leftovers, REMOVE_LEFTOVER, removeLeftover, AGENT_DESK_EVENT_KINDS, decodeAgentDeskEvent };
-})();
-
 const __m5 = (() => {
-const { createRepository, repository } = __m4;
-const { button, clean, heading, row, text } = __m2;
-let drawn                                                                 = null;
-
-const listed = (title        , lines                   )         =>
-  lines.length === 0 ? [] : [text(title, "muted"), ...lines.map((line) => text(clean(line)))];
-
-const why = (path        )         => {
-  if (path.startsWith("and ")) return path;
-  return path.endsWith("/")
-    ? `${path} (a git repository of its own)`
-    : `${path} (looks like it holds a secret)`;
-};
-
-async function gitStep(host      , project        , action        )                  {
-  drawn = null;
-  const read = await repository(host, project);
-  if (!read.ok || read.value.state === "ready") return [];
-  const held = read.value;
-  drawn = { project, held };
-  const missing = held.state === "no_repository" ? "a git repository" : "a first commit";
-  return [
-    heading("Before agents can start"),
-    text(`Agents work from a git commit, and this project needs ${missing}. Nothing in your folder changes until you confirm.`),
-    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")]
-      : [text(`A first commit would hold ${held.files === 1 ? "1 file" : `${held.files} files`}.`), ...listed("Goes into the first commit", held.commit)]),
-    ...listed("Stays out", held.left_out.map(why)),
-    text("Files your .gitignore lists stay out too.", "muted"),
-    row(button("Make the first commit", action)),
-  ];
-}
-
-async function makeCommit(host      , project        )                          {
-  if (drawn === null || drawn.project !== project) return null;
-  const { commit, left_out, digest } = drawn.held;
-  const made = await createRepository(host, project, commit, left_out, digest);
-  return made.ok ? null : made.refusal;
-}
-return { gitStep, makeCommit };
-})();
-
-const __m6 = (() => {
 const { list } = __m1;
 const NAME_PAGE = 32;
 const NAME_PAGES = 16;
@@ -1759,10 +1752,10 @@ function fromUtf8(bytes            )         {
 return { PLATFORMS, projectName, prose, codeOf, utf8, fromUtf8 };
 })();
 
-const __m7 = (() => {
-const { pools, savePool } = __m3;
+const __m6 = (() => {
+const { pools, savePool } = __m4;
 const { actionable, button, clean, el, heading, stack, text } = __m2;
-const { codeOf } = __m6;
+const { codeOf } = __m5;
 const NONE = ":none";
 
 async function poolSection(host      , project        )                {
@@ -1810,7 +1803,7 @@ async function savePoolChoice(host      , project        , inputs               
 return { poolSection, assignPool, savePoolChoice };
 })();
 
-const __m8 = (() => {
+const __m7 = (() => {
 const { button, clean, el, heading, stack, text } = __m2;
 function codeOf(refusal         )         {
   return "code" in refusal ? refusal.code : refusal.kind;
@@ -1830,10 +1823,10 @@ const unread = (sentence        )       =>
 return { codeOf, failed, top, noted, unread };
 })();
 
-const __m9 = (() => {
+const __m8 = (() => {
 const { home } = __m1;
 const { button, stack, text } = __m2;
-const { codeOf, failed, noted, top, unread } = __m8;
+const { codeOf, failed, noted, top, unread } = __m7;
 const SENTENCES                                   = {
   projects_home_set: "Your projects folder is already set. Use Move projects folder to change it.",
   projects_home_unset: "Choose your projects folder first.",
@@ -1913,7 +1906,7 @@ function forget()       {
 return { chooseFolder, draw, change, end, forget };
 })();
 
-const __m10 = (() => {
+const __m9 = (() => {
 const { call, decodeBytes, decodeU64, encodeBytes, encodeU64 } = __m0;
 function encodeRunView(value         )       {
   return {
@@ -2224,11 +2217,54 @@ function decodeWorkflowEvent(kind        , body      )                       {
 return { encodeRunView, decodeRunView, encodeRunItem, decodeRunItem, encodeRunPage, decodeRunPage, encodeRecoveryItem, decodeRecoveryItem, encodeRecoveryBanner, decodeRecoveryBanner, START, start, STATUS, status, RUNS, runs, BLOCK_DONE, blockDone, CANCEL, cancel, RESUME, resume, RECOVERY, recovery, RETRY, retry, DISMISS, dismiss, decodeWorkflowRunStarted, decodeWorkflowBlockStarted, decodeWorkflowStepped, decodeWorkflowRunEnded, WORKFLOW_EVENT_KINDS, decodeWorkflowEvent };
 })();
 
+const __m10 = (() => {
+const { createRepository, repository } = __m3;
+const { button, clean, heading, row, text } = __m2;
+let drawn                                                                 = null;
+
+const listed = (title        , lines                   )         =>
+  lines.length === 0 ? [] : [text(title, "muted"), ...lines.map((line) => text(clean(line)))];
+
+const why = (path        )         => {
+  if (path.startsWith("and ")) return path;
+  return path.endsWith("/")
+    ? `${path} (a git repository of its own)`
+    : `${path} (looks like it holds a secret)`;
+};
+
+async function gitStep(host      , project        , action        )                  {
+  drawn = null;
+  const read = await repository(host, project);
+  if (!read.ok || read.value.state === "ready") return [];
+  const held = read.value;
+  drawn = { project, held };
+  const missing = held.state === "no_repository" ? "a git repository" : "a first commit";
+  return [
+    heading("Before agents can start"),
+    text(`Agents work from a git commit, and this project needs ${missing}. Nothing in your folder changes until you confirm.`),
+    ...(held.commit.length === 0 ? [text("The first commit will be empty.", "muted")]
+      : [text(`A first commit would hold ${held.files === 1 ? "1 file" : `${held.files} files`}.`), ...listed("Goes into the first commit", held.commit)]),
+    ...listed("Stays out", held.left_out.map(why)),
+    text("Files your .gitignore lists stay out too.", "muted"),
+    row(button("Make the first commit", action)),
+  ];
+}
+
+async function makeCommit(host      , project        )                          {
+  if (drawn === null || drawn.project !== project) return null;
+  const { commit, left_out, digest } = drawn.held;
+  const made = await createRepository(host, project, commit, left_out, digest);
+  return made.ok ? null : made.refusal;
+}
+return { gitStep, makeCommit };
+})();
+
 const __m11 = (() => {
 const { setup } = __m1;
-const { cancel, dismiss, recovery, retry, runs, start, status } = __m10;
+const { cancel, dismiss, recovery, retry, runs, start, status } = __m9;
+const { gitStep, makeCommit } = __m10;
 const { actionable, button, clean, el, heading, row, stack, text } = __m2;
-const { codeOf, utf8 } = __m6;
+const { codeOf, utf8 } = __m5;
 const RUNS_PAGE = 64;
 const TITLES                                   = {
   research: "Research",
@@ -2243,7 +2279,7 @@ const SENTENCES                                   = {
 };
 const RESEARCH_FIELD = 0;
 const LIST_VALUE = 3;
-const ACT = /^run:(research|planning|cancel|retry|dismiss):(.+)$/u;
+const ACT = /^run:(git|research|planning|cancel|retry|dismiss):(.+)$/u;
 
 let problem                                                             = null;
 let shown = "";
@@ -2276,6 +2312,7 @@ async function runsSection(host      , project        )                {
   const picked = await setup(host, project);
   const stuck = failed.ok ? failed.value.runs : [];
   const lines         = [];
+  const git = actionable(project) ? await gitStep(host, project, `run:git:${project}`) : [];
   const open = new Set(stuck.map((each) => each.workflow));
   for (const item of listed.ok ? listed.value.runs : []) {
     if (stuck.some((each) => each.run === item.run)) continue;
@@ -2298,6 +2335,7 @@ async function runsSection(host      , project        )                {
   const starts         = [];
   if (known && actionable(project)) {
     if (!open.has("research") && picked.ok && picked.value.research.length > 0) {
+      lines.push(text("Research is not running.", "muted"));
       starts.push(button("Start research", `run:research:${project}`));
     }
     if (!open.has("planning")) starts.push(button("Plan roadmap now", `run:planning:${project}`));
@@ -2306,7 +2344,8 @@ async function runsSection(host      , project        )                {
   const note = problem !== null && problem.project === project
     ? [el({ kind: "notice", text: problem.text, tone: "warning" })]
     : [];
-  return lines.length === 0 && note.length === 0 ? stack() : stack(heading("Research and planning"), ...note, ...lines);
+  const section = lines.length === 0 && note.length === 0 ? [] : [heading("Research and planning"), ...note, ...lines];
+  return stack(...git, ...section);
 }
 
 function said(what        , refusal         )         {
@@ -2323,6 +2362,12 @@ async function started(host      , project        , workflow                    
 async function runAct(host      , id        )                {
   const [, verb, rest] = ACT.exec(id) ?? [];
   if (verb === undefined || rest === undefined) return;
+  if (verb === "git") {
+    const refusal = await makeCommit(host, rest);
+    problem = refusal === null || codeOf(refusal) === "owner_declined" ? null
+      : { project: rest, text: said("Couldn't make the first commit.", refusal) };
+    return;
+  }
   let done;
   let what = "Couldn't start it.";
   if (verb === "research" || verb === "planning") {
@@ -2342,14 +2387,15 @@ return { startInput, runsSection, runAct };
 })();
 
 const __m12 = (() => {
-const { pools } = __m3;
-const { gitStep, makeCommit } = __m5;
+const { createRepository, repository } = __m3;
+const { pools } = __m4;
 const { adopt, home, saveSetup } = __m1;
-const { assignPool } = __m7;
+const { assignPool } = __m6;
 const { actionable, button, clean, el, heading, row, stack, text } = __m2;
-const { PLATFORMS, codeOf, prose } = __m6;
-const { chooseFolder } = __m9;
-const { runsSection } = __m11;
+const { PLATFORMS, codeOf, prose } = __m5;
+const { chooseFolder } = __m8;
+const { startInput } = __m11;
+const { start } = __m9;
 const RESEARCH                                                                = [
   { value: "market_research", label: "Market research" },
   { value: "competitor_research", label: "Competitor research" },
@@ -2357,7 +2403,8 @@ const RESEARCH                                                                = 
   { value: "front_end_design", label: "Front-end design" },
   { value: "tech_stack_research", label: "Tech stack research" },
 ];
-const NO_POOL = ":default";
+const POOL_LATER = ":default";
+const RESEARCH_ON                    = ["market_research", "competitor_research", "design_research"];
 const INPUTS                    = [
   "name", "about", "tech",
   ...PLATFORMS.map((each) => `platform-${each.value}`),
@@ -2374,39 +2421,55 @@ const SENTENCES                                   = {
   tech_stack_entry_invalid: "Each tech stack item must be unique and at most 64 characters.",
 };
 
-const EMPTY        = { name: "", about: "", tech: "", platforms: [], research: [], pool: "" };
+const EMPTY        = { name: "", about: "", tech: "", platforms: [], research: RESEARCH_ON, pool: "" };
 
 let flow       = { step: "closed" };
 
 const creating = ()          => flow.step !== "closed";
 
-async function poolChoice(host      , chosen        )                  {
+const openAction = (id        )         => `go:project:overview:${id}`;
+
+async function poolFields(host      , chosen        )                                                               {
   const listed = await pools(host);
-  if (!listed.ok || listed.value.pools.length === 0) return [];
-  const choices = [
-    { value: NO_POOL, label: "Default" },
-    ...listed.value.pools.filter((pool) => actionable(pool.id)).map((pool) => ({ value: pool.id, label: clean(pool.name) })),
-  ];
+  if (!listed.ok) return { above: [text("Couldn't read your pools, so research won't start.", "warning")], within: [] };
+  const offered = listed.value.pools.filter((pool) => actionable(pool.id));
+  if (offered.length === 0) {
+    return {
+      above: [
+        text("Create a pool first: agents and research can't start without one.", "warning"),
+        row(button("Create a pool", "go:settings:pools")),
+      ],
+      within: [],
+    };
+  }
+  const choices = [...offered.map((pool) => ({ value: pool.id, label: clean(pool.name) })), { value: POOL_LATER, label: "Choose later" }];
   const selected = Math.max(0, choices.findIndex((each) => each.value === chosen));
-  return [
-    heading("Which accounts should this project use?"),
-    el({ kind: "select", id: "pool", label: "Account pool", choices, selected }),
-  ];
+  return {
+    above: [],
+    within: [heading("Which accounts should this project use?"), el({ kind: "select", id: "pool", label: "Account pool", choices, selected })],
+  };
 }
 
-async function createPage(host      )                {
+const sentence = (missed                   )         => `Did not run: ${missed.join(" and ")}.`;
+
+async function createPage(host      )                                                               {
   if (flow.step === "created") {
-    return stack(
-      heading(clean(`Created ${flow.name}`)),
-      ...(flow.note === "" ? [] : [el({ kind: "notice", text: flow.note, tone: "warning" })]),
-      ...await gitStep(host, flow.id, "new:git"),
-      await runsSection(host, flow.id),
-      row(
-        ...(actionable(flow.id) ? [button("Open project", `go:project:overview:${flow.id}`)] : []),
-        button("Back to projects", "new:cancel"),
-      ),
+    const { id, name, missed, note, open } = flow;
+    flow = { ...flow, open: false };
+    const tree = stack(
+      heading(clean(`Created ${name}`)),
+      ...[note, missed.length === 0 ? "" : sentence(missed)].filter((each) => each !== "")
+        .map((each) => el({ kind: "notice", text: each, tone: "warning" })),
+      row(...(actionable(id) ? [button("Open project", openAction(id))] : []), button("Back to projects", "new:cancel")),
     );
+    return { tree, go: open && actionable(id) ? openAction(id) : null };
   }
+  return { tree: await formPage(host), go: null };
+}
+
+async function formPage(host      )                {
+  if (flow.step !== "form") return stack(heading("New project"), text("Creating your project.", "muted"));
+  const { draft, note, added } = flow;
   const status = await home(host);
   const cancel = button("Cancel", "new:cancel");
   if (!status.ok) return stack(el({ kind: "load_error", text: "Couldn't read your projects folder." }), button("Try again", "retry"), cancel);
@@ -2414,26 +2477,30 @@ async function createPage(host      )                {
     return stack(
       heading("New project"),
       text("Choose your projects folder first."),
-      ...(flow.step === "form" && flow.note !== "" ? [el({ kind: "notice", text: flow.note, tone: "warning" })] : []),
+      ...(note !== "" ? [el({ kind: "notice", text: note, tone: "warning" })] : []),
       row(button("Choose folder", "new:folder"), cancel),
     );
   }
-  if (flow.step !== "form") return stack(cancel);
-  const { draft, note } = flow;
-  const pool = await poolChoice(host, draft.pool);
+  const pool = await poolFields(host, draft.pool);
+  const inputs = pool.within.length > 0 ? [...INPUTS, "pool"] : INPUTS;
   return stack(
     heading("New project"),
     ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
-    el({ kind: "field", id: "name", label: "Name", value: clean(draft.name), multiline: false }),
-    el({ kind: "field", id: "about", label: "What is it about?", value: prose(draft.about), multiline: true }),
-    el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(draft.tech), multiline: true }),
-    text("Platforms", "muted"),
-    ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
-    heading("What should agents start on?"),
-    text("Your picks are saved with the project. You can start research once it is created.", "muted"),
-    ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
-    ...pool,
-    row(button("Create project", "new:create", pool.length > 0 ? [...INPUTS, "pool"] : INPUTS), cancel),
+    ...pool.above,
+    el(
+      { kind: "form", id: "new-project", label: "Create project", submit: { id: "new:create", inputs: [...inputs] } },
+      heading("Basics"),
+      el({ kind: "field", id: "name", label: "Name", value: clean(draft.name), multiline: false, focus: true }),
+      el({ kind: "field", id: "about", label: "What is it about?", value: prose(draft.about), multiline: true }),
+      el({ kind: "field", id: "tech", label: "Tech stack, one item per line", value: prose(draft.tech), multiline: true }),
+      text("Platforms", "muted"),
+      ...PLATFORMS.map((each) => el({ kind: "switch", id: `platform-${each.value}`, label: each.label, on: draft.platforms.includes(each.value) })),
+      heading("What should agents start on?"),
+      text("Research left on starts when you press Create project and spends your accounts' tokens.", "muted"),
+      ...RESEARCH.map((each) => el({ kind: "switch", id: `research-${each.value}`, label: each.label, on: draft.research.includes(each.value) })),
+      ...pool.within,
+    ),
+    row(cancel, ...(added !== null && actionable(added.id) ? [button("Open project", openAction(added.id))] : [])),
   );
 }
 
@@ -2445,9 +2512,11 @@ function drafted(inputs                                  )        {
     tech: inputs.tech ?? "",
     platforms: PLATFORMS.filter((each) => on("platform", each)).map((each) => each.value),
     research: RESEARCH.filter((each) => on("research", each)).map((each) => each.value),
-    pool: inputs.pool === undefined || inputs.pool === NO_POOL ? "" : inputs.pool,
+    pool: inputs.pool ?? "",
   };
 }
+
+const chosenPool = (draft       )                => (draft.pool === "" || draft.pool === POOL_LATER ? null : draft.pool);
 
 function fields(draft       )              {
   return {
@@ -2455,7 +2524,7 @@ function fields(draft       )              {
     tech_stack: draft.tech.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
     platforms: PLATFORMS.filter((each) => draft.platforms.includes(each.value)).map((each) => each.value),
     research: [...draft.research],
-    pool: draft.pool === "" ? null : draft.pool,
+    pool: chosenPool(draft),
   };
 }
 
@@ -2465,32 +2534,56 @@ function problem(what        , refusal         )         {
   return Object.hasOwn(SENTENCES, code) ? SENTENCES[code]  : clean(`${what} (${code})`);
 }
 
-async function create(host      , draft       , made               )                {
-  const back = (note        , folder               )       => ({ step: "form", draft, made: folder, note });
-  if (draft.name === "") return back("Give the project a name.", made);
-  if (made !== draft.name) {
-    const folder = await host.call("owner.new_project_folder", { name: draft.name });
-    if (!("ok" in folder)) return back(problem("Couldn't make the project's folder.", folder.refused), made);
+async function firstCommit(host      , project        )                   {
+  const read = await repository(host, project);
+  if (!read.ok) return false;
+  const { state, commit, left_out, digest } = read.value;
+  return state === "ready" || (await createRepository(host, project, commit, left_out, digest)).ok;
+}
+
+async function finish(host      , draft       , project       )                {
+  const pool = chosenPool(draft);
+  const pooled = pool === null ? null : await assignPool(host, project.id, pool);
+  const note = pooled === null || pooled.ok ? "" : problem("The project was added, but its pool wasn't saved.", pooled.refusal);
+  const committed = await firstCommit(host, project.id);
+  const wanted = draft.research.length > 0;
+  const researched = wanted && committed && pooled !== null && pooled.ok
+    && (await start(host, project.id, "research", startInput(draft.research))).ok;
+  const missed = [...(committed ? [] : ["the first commit"]), ...(wanted && !researched ? ["research"] : [])];
+  return { step: "created", id: project.id, name: project.name, missed, note, open: true };
+}
+
+async function create(host      , draft       , made               , added              )                {
+  const back = (note        , folder               , held              )       =>
+    ({ step: "form", draft, made: folder, added: held, note });
+  let project = added;
+  if (project === null) {
+    if (draft.name === "") return back("Give the project a name.", made, null);
+    if (made !== draft.name) {
+      const folder = await host.call("owner.new_project_folder", { name: draft.name });
+      if (!("ok" in folder)) return back(problem("Couldn't make the project's folder.", folder.refused), made, null);
+    }
+    const adopted = await adopt(host, draft.name);
+    if (!adopted.ok) return back(problem("Couldn't add the project.", adopted.refusal), draft.name, null);
+    project = { id: adopted.value.id, name: adopted.value.name };
   }
-  const added = await adopt(host, draft.name);
-  if (!added.ok) return back(problem("Couldn't add the project.", added.refusal), draft.name);
-  const saved = await saveSetup(host, added.value.id, fields(draft));
-  if (!saved.ok) return back(problem("The project was added, but its details weren't saved.", saved.refusal), draft.name);
-  if (draft.pool !== "") {
-    const pooled = await assignPool(host, added.value.id, draft.pool);
-    if (!pooled.ok) return back(problem("The project was added, but its pool wasn't saved.", pooled.refusal), draft.name);
+  const saved = await saveSetup(host, project.id, fields(draft));
+  if (!saved.ok) {
+    const why = problem("", saved.refusal);
+    return back(clean(`${project.name} was added, but its details weren't saved. ${why}`.trim()), made, project);
   }
-  return { step: "created", id: added.value.id, name: added.value.name, note: "" };
+  return finish(host, draft, project);
 }
 
 async function createAct(host      , id        , inputs                                  )                {
-  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, note: "" };
+  if (id === "new:open") flow = { step: "form", draft: EMPTY, made: null, added: null, note: "" };
   else if (id === "new:cancel") flow = { step: "closed" };
   else if (id === "new:folder" && flow.step === "form") flow = { ...flow, note: (await chooseFolder(host))?.text ?? "" };
-  else if (id === "new:git" && flow.step === "created") {
-    const refusal = await makeCommit(host, flow.id);
-    flow = { ...flow, note: refusal === null ? "" : problem("Couldn't make the first commit.", refusal) };
-  } else if (id === "new:create" && flow.step === "form") flow = await create(host, drafted(inputs), flow.made);
+  else if (id === "new:create" && flow.step === "form") {
+    const { made, added } = flow;
+    flow = { step: "creating" };
+    flow = await create(host, drafted(inputs), made, added);
+  }
 }
 return { creating, createPage, createAct };
 })();
@@ -2576,25 +2669,323 @@ async function existingAct(host      , id        )                {
 return { adding, existingPage, existingAct };
 })();
 
-const { list } = __m1;
-const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
-const { createAct, createPage, creating } = __m12;
-const { adding, existingAct, existingPage } = __m13;
-const { runAct, runsSection } = __m11;
+const __m14 = (() => {
+const { call, decodeU64, encodeU64 } = __m0;
+function encodeNewQuestion(value             )       {
+  return {
+    project: value.project,
+    key: value.key,
+    run: encodeU64(value.run),
+    workflow: value.workflow,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+  };
+}
 
-const KINDS = ["projects.ProjectsChanged"];
-const RUN_KINDS = [
-  "workflow.WorkflowRunStarted",
-  "workflow.WorkflowBlockStarted",
-  "workflow.WorkflowStepped",
-  "workflow.WorkflowRunEnded",
+function decodeNewQuestion(value      )              {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_new_question");
+  }
+  const record = value                                    ;
+  return {
+    project: record.project          ,
+    key: record.key          ,
+    run: decodeU64(record.run),
+    workflow: record.workflow          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+  };
+}
+
+function encodeQuestion(value          )       {
+  return {
+    id: encodeU64(value.id),
+    project: value.project,
+    asker: value.asker,
+    question: value.question,
+    kind: value.kind,
+    options: value.options,
+    recommended: value.recommended,
+    context: value.context,
+    status: value.status,
+    version: encodeU64(value.version),
+    answer: value.answer,
+    created: encodeU64(value.created),
+    settled: value.settled === null ? null : encodeU64(value.settled),
+    closed_by: value.closed_by,
+  };
+}
+
+function decodeQuestion(value      )           {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    asker: record.asker          ,
+    question: record.question          ,
+    kind: record.kind                ,
+    options: record.options                     ,
+    recommended: record.recommended                 ,
+    context: record.context                 ,
+    status: record.status                  ,
+    version: decodeU64(record.version),
+    answer: record.answer                 ,
+    created: decodeU64(record.created),
+    settled: record.settled === null ? null : decodeU64(record.settled),
+    closed_by: record.closed_by                   ,
+  };
+}
+
+function encodeQuestionPage(value              )       {
+  return {
+    items: value.items.map(encodeQuestion),
+    next: value.next === null ? null : encodeU64(value.next),
+  };
+}
+
+function decodeQuestionPage(value      )               {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_page");
+  }
+  const record = value                                    ;
+  return {
+    items: (record.items                   ).map(decodeQuestion),
+    next: record.next === null ? null : decodeU64(record.next),
+  };
+}
+
+function encodeRead(value      )       {
+  return {
+    id: encodeU64(value.id),
+    version: encodeU64(value.version),
+  };
+}
+
+function decodeRead(value      )       {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_read");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    version: decodeU64(record.version),
+  };
+}
+
+function encodeRefused(value         )       {
+  return {
+    id: encodeU64(value.id),
+    code: value.code,
+  };
+}
+
+function decodeRefused(value      )          {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_refused");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    code: record.code          ,
+  };
+}
+
+function encodeDismissed(value           )       {
+  return {
+    settled: value.settled.map(encodeU64),
+    stale: value.stale.map(encodeU64),
+    refused: value.refused.map(encodeRefused),
+  };
+}
+
+function decodeDismissed(value      )            {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_dismissed");
+  }
+  const record = value                                    ;
+  return {
+    settled: (record.settled                   ).map(decodeU64),
+    stale: (record.stale                   ).map(decodeU64),
+    refused: (record.refused                   ).map(decodeRefused),
+  };
+}
+
+const ASK             = {
+  name: "questions.ask",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function ask(host      , question             )                          {
+  return call(host, ASK, { question: encodeNewQuestion(question) }, decodeU64);
+}
+
+const WITHDRAW             = {
+  name: "questions.withdraw",
+  tier: "kernel",
+  needs: "questions.ask",
+};
+
+function withdraw(host      , id        , version        )                              {
+  return call(
+    host,
+    WITHDRAW,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const LIST             = {
+  name: "questions.list",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function list(
+  host      ,
+  project        ,
+  after               ,
+)                                {
+  return call(
+    host,
+    LIST,
+    {
+      project,
+      after: after === null ? null : encodeU64(after),
+    },
+    decodeQuestionPage,
+  );
+}
+
+const COUNTS             = {
+  name: "questions.counts",
+  tier: "kernel",
+  needs: "questions.read",
+};
+
+function counts(host      , after               )                             {
+  return call(host, COUNTS, { after }, (value) => value             );
+}
+
+const ANSWER             = {
+  name: "questions.answer",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function answer(
+  host      ,
+  id        ,
+  version        ,
+  picks                   ,
+  comment               ,
+)                              {
+  return call(
+    host,
+    ANSWER,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+      picks,
+      comment,
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS             = {
+  name: "questions.dismiss",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismiss(host      , id        , version        )                              {
+  return call(
+    host,
+    DISMISS,
+    {
+      id: encodeU64(id),
+      version: encodeU64(version),
+    },
+    (value) => value              ,
+  );
+}
+
+const DISMISS_MANY             = {
+  name: "questions.dismiss_many",
+  tier: "kernel",
+  needs: "questions.answer",
+};
+
+function dismissMany(host      , items                 )                             {
+  return call(host, DISMISS_MANY, { items: items.map(encodeRead) }, decodeDismissed);
+}
+
+function decodeQuestionAsked(value      )                {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_asked");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+  };
+}
+
+function decodeQuestionSettled(value      )                  {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new TypeError("sdk_wire_question_settled");
+  }
+  const record = value                                    ;
+  return {
+    id: decodeU64(record.id),
+    project: record.project          ,
+    status: record.status                  ,
+  };
+}
+
+const QUESTIONS_EVENT_KINDS = ["QuestionAsked", "QuestionSettled"]         ;
+
+function decodeQuestionsEvent(kind        , body      )                        {
+  switch (kind) {
+    case "QuestionAsked":
+      return { kind: "QuestionAsked", body: decodeQuestionAsked(body) };
+    case "QuestionSettled":
+      return { kind: "QuestionSettled", body: decodeQuestionSettled(body) };
+    default:
+      return null;
+  }
+}
+return { encodeNewQuestion, decodeNewQuestion, encodeQuestion, decodeQuestion, encodeQuestionPage, decodeQuestionPage, encodeRead, decodeRead, encodeRefused, decodeRefused, encodeDismissed, decodeDismissed, ASK, ask, WITHDRAW, withdraw, LIST, list, COUNTS, counts, ANSWER, answer, DISMISS, dismiss, DISMISS_MANY, dismissMany, decodeQuestionAsked, decodeQuestionSettled, QUESTIONS_EVENT_KINDS, decodeQuestionsEvent };
+})();
+
+const __m15 = (() => {
+const { counts: running } = __m3;
+const { list } = __m1;
+const { counts: waiting } = __m14;
+const { actionable, clean, el, stack, text } = __m2;
+const NAV_KINDS = [
+  "projects.ProjectsChanged",
+  "agent_desk.AgentsChanged",
+  "questions.QuestionAsked",
+  "questions.QuestionSettled",
 ];
 
 const CARDS_PER_PAGE = 32;
 const NAV_PAGES = 2;
-const COLUMNS = 3;
-
-let after                = null;
+const COUNT_PAGES = 4;
 
 function isCard(value      )                {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -2615,35 +3006,7 @@ async function read(host      , from               , limit        )             
 
 const opens = (id        )         => `go:project:overview:${id}`;
 
-function card(project      )       {
-  const name = clean(project.name);
-  const action = actionable(project.id) ? { id: opens(project.id) } : null;
-  return el({ kind: "card", action }, heading(name), text("Open project", "muted"));
-}
-
-function failed()       {
-  return stack(el({ kind: "load_error", text: "Couldn't load your projects." }), button("Try again", "retry"));
-}
-
-async function grid(host      )                {
-  const page = await read(host, after, CARDS_PER_PAGE);
-  if (page === null) return failed();
-  const create = row(button("New project", "new:open"), button("Add an existing folder", "existing:open"));
-  if (page.cards.length === 0 && after === null) {
-    return stack(
-      el({ kind: "empty", text: "No projects yet" }),
-      text("Create a project, or add a folder from your projects folder.", "muted"),
-      create,
-    );
-  }
-  const last = page.cards.at(-1)?.id;
-  const pager         = [];
-  if (after !== null) pager.push(button("First projects", "first"));
-  if (page.more && last !== undefined && actionable(last)) pager.push(button("More projects", `more:${last}`));
-  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...page.cards.map(card)), row(...pager));
-}
-
-async function sidebar(host      )                        {
+async function listed(host      )                        {
   const cards         = [];
   let from                = null;
   for (let at = 0; at < NAV_PAGES; at += 1) {
@@ -2657,25 +3020,150 @@ async function sidebar(host      )                        {
   return { cards, more: true };
 }
 
-async function nav(host      )                {
-  const page = await sidebar(host);
+async function agentsRunning(host      )                         {
+  const found = await running(host);
+  return found.ok ? new Map(found.value.items.map((item) => [item.project, item.running])) : null;
+}
+
+async function questionsWaiting(host      )                  {
+  const found = new Map                ();
+  let after                = null;
+  for (let page = 0; page < COUNT_PAGES; page += 1) {
+    const read                                      = await waiting(host, after);
+    if (!read.ok) break;
+    for (const item of read.value.counts) found.set(item.project, item.pending);
+    after = read.value.next;
+    if (after === null) break;
+  }
+  return found;
+}
+
+function liveParts(working        , asked        )         {
+  return [
+    ...counted(working, "success", working === 1 ? "agent working" : "agents working"),
+    ...counted(asked, "warning", asked === 1 ? "question" : "questions"),
+  ];
+}
+
+function counted(count        , tone                       , words        )         {
+  return count > 0 ? [el({ kind: "status_chip", tone, text: `${count}` }), text(words, "muted")] : [];
+}
+
+async function navPage(host      )                {
+  const page = await listed(host);
   if (page === null) return text("Projects unavailable", "muted");
-  const rows = page.cards.map((project) => el(
-    { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null },
-    text(clean(project.name)),
-  ));
+  const agents = await agentsRunning(host);
+  const questions = await questionsWaiting(host);
+  const rows = page.cards.map((project) => {
+    return el(
+      { kind: "list_row", action: actionable(project.id) ? { id: opens(project.id) } : null, icon: "folder" },
+      text(clean(project.name)),
+      ...liveParts(agents?.get(project.id) ?? 0, questions.get(project.id) ?? 0),
+    );
+  });
   return stack(
     text("Projects", "muted"),
     el({ kind: "list", selectable: false }, ...rows),
     ...(page.more ? [text("More projects are on Home", "muted")] : []),
   );
 }
+return { NAV_KINDS, CARDS_PER_PAGE, read, opens, agentsRunning, questionsWaiting, liveParts, navPage };
+})();
+
+const { found, home } = __m1;
+const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
+const { createAct, createPage, creating } = __m12;
+const { adding, existingAct, existingPage } = __m13;
+const { agentsRunning, CARDS_PER_PAGE, liveParts, NAV_KINDS, navPage, opens, questionsWaiting, read } = __m15;
+const { runAct, runsSection } = __m11;
+
+const KINDS = ["projects.ProjectsChanged"];
+const RUN_KINDS = [
+  "workflow.WorkflowRunStarted",
+  "workflow.WorkflowBlockStarted",
+  "workflow.WorkflowStepped",
+  "workflow.WorkflowRunEnded",
+];
+
+const HOME_KINDS = [...NAV_KINDS, "window.Focused"];
+
+const COLUMNS = 3;
+const FOLDERS_PAGE = 64;
+const FOLDER_PAGES = 8;
+const FOLDERS_LISTED_MAX = 512;
+
+let after                = null;
+
+async function folderless(host      , cards                 )                               {
+  const folders = new Set        ();
+  let from                = null;
+  let more = true;
+  for (let page = 0; more && page < FOLDER_PAGES; page += 1) {
+    const listed                                    = await found(host, from, FOLDERS_PAGE);
+    if (!listed.ok || !listed.value.readable) return new Set();
+    for (const folder of listed.value.folders) folders.add(folder);
+    from = listed.value.folders.at(-1) ?? null;
+    more = listed.value.more && from !== null;
+  }
+  if (more || folders.size >= FOLDERS_LISTED_MAX) return new Set();
+  const absent = cards.filter((card) => !folders.has(card.name)).map((card) => card.name);
+  if (absent.length === 0) return new Set();
+  const saved = await home(host);
+  return new Set(saved.ok && saved.value.set && !saved.value.unfinished ? absent : []);
+}
+
+function card(project      , agents               , asked        , gone         )       {
+  const action = actionable(project.id) ? { id: opens(project.id) } : null;
+  const working = agents?.get(project.id) ?? 0;
+  const lost = gone
+    ? [el({ kind: "status_chip", tone: "warning", text: "Folder missing" }), text("Its folder can't be found.", "warning")]
+    : [];
+  const live = liveParts(working, asked);
+  return el(
+    { kind: "card", action },
+    heading(clean(project.name)),
+    ...lost,
+    ...(agents !== null && working === 0 ? [text("No agents working", "muted")] : []),
+    ...(live.length > 0 ? [row(...live)] : []),
+    text("Open project", "muted"),
+  );
+}
+
+function failed()       {
+  return stack(el({ kind: "load_error", text: "Couldn't load your projects." }), button("Try again", "retry"));
+}
+
+async function grid(host      )                {
+  const page = await read(host, after, CARDS_PER_PAGE);
+  if (page === null) return failed();
+  const create = row(button("New project", "new:open", [], { look: "primary" }), button("Add an existing folder", "existing:open"));
+  if (page.cards.length === 0 && after === null) {
+    return stack(
+      el({ kind: "empty", text: "No projects yet" }),
+      text("Create a project, or add a folder from your projects folder.", "muted"),
+      create,
+    );
+  }
+  const last = page.cards.at(-1)?.id;
+  const pager         = [];
+  if (after !== null) pager.push(button("First projects", "first"));
+  if (page.more && last !== undefined && actionable(last)) pager.push(button("More projects", `more:${last}`));
+  const agents = await agentsRunning(host);
+  const questions = await questionsWaiting(host);
+  const gone = await folderless(host, page.cards);
+  const cards = page.cards.map((project) => card(project, agents, questions.get(project.id) ?? 0, gone.has(project.name)));
+  return stack(heading("Projects"), create, el({ kind: "grid", columns: COLUMNS }, ...cards), row(...pager));
+}
 
 async function render(host      , input             )                       {
-  if (input.page === "nav") return reply(await nav(host), KINDS);
+  if (input.page === "nav") return reply(await navPage(host), NAV_KINDS);
   if (input.page === "runs") return reply(input.target.kind === "project" ? await runsSection(host, input.target.id) : stack(), RUN_KINDS);
-  if (creating()) return reply(await createPage(host), [...KINDS, ...RUN_KINDS]);
-  return reply(adding() ? existingPage() : await grid(host), KINDS);
+  if (creating()) {
+    const { tree, go } = await createPage(host);
+    return reply(tree, KINDS, go === null ? {} : { go });
+  }
+  if (adding()) return reply(existingPage(), KINDS);
+  return reply(await grid(host), HOME_KINDS);
 }
 
 async function act(host      , action                                                                             )                {

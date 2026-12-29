@@ -9,7 +9,7 @@ function within(node, root) {
  * button is down, for at most POINTER_MS_MAX, and one press made while the page's plugin draws
  * waits for that draw, then is sent once if the page still offers the same control. Inputs: the
  * document, the timers, plugins, which lists the open ones, and show, which draws a state.
- * Output: late, wait, hold, send and drop. */
+ * Output: began, late, wait, hold, send and drop. */
 export function createPresses({ document, timers, plugins, show }) {
   const waiting = new Map();
   const held = new Map();
@@ -51,7 +51,16 @@ export function createPresses({ document, timers, plugins, show }) {
     if (event.isTrusted === true && down?.over === true) down = null;
   }, true);
 
+  /** Notes the press whose act just started. Inputs: the plugin, the address it was made at
+   * and when it was made. */
+  function began(plugin, from, at) {
+    plugin.pressed = from;
+    plugin.press = { route: from, handle: plugin.handle, at };
+  }
+
   return Object.freeze({
+    began,
+
     /** Whether the pointer was held so long that its page was drawn under it. Output: a boolean. */
     late: () => down !== null && down.late,
 
@@ -67,7 +76,7 @@ export function createPresses({ document, timers, plugins, show }) {
 
     /** Takes a press of a plugin that has a draw running or put off. The first press is kept.
      * One made after the owner's own act, before its result shows, is dropped. Inputs: the
-     * plugin and the press, with id, inputs, offered and from. Output: whether it was taken. */
+     * plugin and the press, with id, inputs, offered, from and at. Output: whether it was taken. */
     hold(plugin, press) {
       if (plugin.last?.kind !== "drawn") return false;
       if (!waiting.has(plugin) && plugin.handle?.running() !== "render") return false;
@@ -83,7 +92,7 @@ export function createPresses({ document, timers, plugins, show }) {
       const offered = press.offered();
       if (offered && plugin.handle?.running() === "render") return;
       held.delete(plugin);
-      if (offered && plugin.handle?.act(press.id, press.inputs)) plugin.pressed = press.from;
+      if (offered && plugin.handle?.act(press.id, press.inputs)) began(plugin, press.from, press.at);
     },
 
     /** Forgets what is kept for a plugin. Input: the plugin. */

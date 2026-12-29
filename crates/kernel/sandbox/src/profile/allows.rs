@@ -555,6 +555,10 @@ impl ProjectSandbox {
             ));
         }
         text.push_str("(deny file-clone (vnode-type DIRECTORY))\n");
+        let built = format!(
+            "^{}/(.*/)?(node_modules|target|venv)/",
+            seatbelt_pattern(root)
+        );
         for folder in self
             .shared_writes
             .iter()
@@ -563,6 +567,10 @@ impl ProjectSandbox {
             text.push_str(&format!(
                 "(deny file-write-unlink\n  (require-all\n    (subpath \"{}\")\n    (vnode-type DIRECTORY)))\n",
                 folder.display()
+            ));
+            let hidden = format!("^{}/(.*/)?\\.[^/]*", seatbelt_pattern(folder));
+            text.push_str(&format!(
+                "(deny file-write*\n  (require-all\n    (require-any\n      (regex #\"{hidden}/\")\n      (require-all\n        (regex #\"{hidden}$\")\n        (require-any (vnode-type DIRECTORY) (vnode-type SYMLINK))))\n    (require-not (regex #\"{built}\"))))\n"
             ));
         }
         text.push_str(&format!(
@@ -645,7 +653,7 @@ impl ProjectSandbox {
             .writable_roots()
             .chain(self.read_roots.iter())
             .any(|root| path.starts_with(root) && path != root.as_path());
-        if !clean_absolute(path) || !inside {
+        if !named_absolute(path) || !inside {
             return Err(invalid(
                 "a path kept out must be a clean absolute path inside a granted root",
             ));
@@ -654,11 +662,11 @@ impl ProjectSandbox {
         Ok(self)
     }
 
-    /// Whether [`Self::keep_out`] takes the form of `path`, a clean absolute path, so a
+    /// Whether [`Self::keep_out`] takes the form of `path` ([`named_absolute`]), so a
     /// caller can check every path before it makes anything. Input: the path. Output: the
     /// answer; a path kept out must still lie inside a granted root.
     pub fn keepable(path: &Path) -> bool {
-        clean_absolute(path)
+        named_absolute(path)
     }
 
     /// Lets a native-mode lead run its own tmux server: an exact socket grant, as

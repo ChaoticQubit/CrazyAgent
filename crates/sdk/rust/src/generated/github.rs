@@ -225,7 +225,7 @@ pub const STATUS: Capability = Capability {
 pub const SIGN_IN: Capability = Capability {
     name: "github.sign_in",
     tier: Tier::T2,
-    needs: "github.write",
+    needs: "github.account",
     access: Access::Write,
     emits: &["GithubChanged"],
 };
@@ -234,7 +234,7 @@ pub const SIGN_IN: Capability = Capability {
 pub const CANCEL_SIGN_IN: Capability = Capability {
     name: "github.cancel_sign_in",
     tier: Tier::T2,
-    needs: "github.write",
+    needs: "github.account",
     access: Access::Write,
     emits: &["GithubChanged"],
 };
@@ -252,7 +252,7 @@ pub const USE_CLI: Capability = Capability {
 pub const SAVE_TOKEN: Capability = Capability {
     name: "github.save_token",
     tier: Tier::T2,
-    needs: "github.write",
+    needs: "github.account",
     access: Access::Write,
     emits: &["GithubChanged"],
 };
@@ -261,7 +261,7 @@ pub const SAVE_TOKEN: Capability = Capability {
 pub const SIGN_OUT: Capability = Capability {
     name: "github.sign_out",
     tier: Tier::T2,
-    needs: "github.write",
+    needs: "github.account",
     access: Access::Write,
     emits: &["GithubChanged"],
 };

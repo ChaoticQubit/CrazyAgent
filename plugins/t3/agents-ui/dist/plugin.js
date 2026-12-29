@@ -388,8 +388,13 @@ const ACCEPT             = {
   needs: "agent_desk.write",
 };
 
-function accept(host      , id        , tree        )                            {
-  return call(host, ACCEPT, { id, tree }, (value) => value            );
+function accept(
+  host      ,
+  id        ,
+  tree        ,
+  message        ,
+)                            {
+  return call(host, ACCEPT, { id, tree, message }, (value) => value            );
 }
 
 const DISCARD             = {
@@ -398,8 +403,8 @@ const DISCARD             = {
   needs: "agent_desk.confirm",
 };
 
-function discard(host      , id        )                        {
-  return call(host, DISCARD, { id }, () => null);
+function discard(host      , id        , tree        )                        {
+  return call(host, DISCARD, { id, tree }, () => null);
 }
 
 const RESTORE             = {
@@ -712,6 +717,12 @@ const WORDS                                      = {
   agents_program_unreadable: "The harness program couldn't be read. Check it in Settings, Harnesses.",
   sandbox_full_unavailable_windows: "Full access isn't available on Windows in this version.",
   agents_sandbox_refused: "The agent sandbox couldn't start, so the agent didn't.",
+  shared_folders_missing: "A folder chosen for agents is no longer in the project folder under that name, so nothing started. Choose the shared folders again.",
+  shared_folders_link: "A folder chosen for agents is now a link, so nothing started. Make it a real folder or choose the shared folders again.",
+  shared_folders_unlisted: "Git couldn't list the project's local folders, so nothing started. Check the repository, or share all folders read-only.",
+  shared_folders_too_many: "This project has too many local files and folders to keep apart, so nothing started. Share all folders read-only, or tidy the project folder.",
+  shared_folders_refused: "The sandbox couldn't apply the shared folders choice, so nothing started.",
+  shared_folders_need_macos: "Only all folders, read-only, can start on this system. Change the shared folders choice.",
   agents_project_missing: "The project folder is missing.",
   agents_project_unknown: "This project is no longer listed.",
   agents_head_detached: "Your project is not on a branch. Check one out and try again.",
@@ -1750,7 +1761,7 @@ async function blocker(host      , project        , agents                  )   
 return { blocker };
 })();
 
-const { finished, interrupt, leftovers, list, remove, removeLeftover, restart, send, start, stop } = __m1;
+const { finished, interrupt, leftovers, list, open, remove, removeLeftover, restart, send, start, stop } = __m1;
 const { gitStep, makeCommit } = __m3;
 const { actionable, button, clean, el, heading, reply, row, stack, text } = __m2;
 const { save, settingsPage } = __m5;
@@ -1773,6 +1784,7 @@ const STATES                                                                    
 const page = {
   project: "",
   open: null                 ,
+  screen: null                 ,
   given: null                 ,
   problem: "",
   poolless: false,
@@ -1812,6 +1824,9 @@ function buttons(agent       )         {
   const output = button(open ? "Hide output" : "Show output", open ? "hide" : `show:${id}`);
   const given = page.given === id
     ? button("Hide instructions", "hide-given") : button("Show instructions", `given:${id}`);
+  if (agent.state === "running" && agent.terminal) {
+    return [...(page.desktop ? [button("Show terminal", `screen:${id}`)] : []), given, button("Stop", `stop:${id}`)];
+  }
   if (agent.state === "running") return [output, given, button("Interrupt", `interrupt:${id}`), button("Stop", `stop:${id}`)];
   const kept = page.read.has(id) ? [output, given] : [given];
   if (agent.state === "accepted") return [...kept, button("Remove copy", `remove:${id}`)];
@@ -1885,6 +1900,7 @@ async function agentsPage(host      , project        )                {
   const open = all.value.items.filter((agent) => agent.state === "running" || agent.state === "stopped");
   const closed = done.ok ? done.value.items : [];
   const empty = open.length + closed.length === 0;
+  const shown = all.value.items.find((agent) => agent.id === page.screen && agent.state === "running" && agent.terminal);
   const git = await gitStep(host, project, "git");
   const block = git.length > 0 ? null : await blocker(host, project, open);
   page.boxed = page.desktop && git.length === 0 && block === null;
@@ -1897,8 +1913,8 @@ async function agentsPage(host      , project        )                {
     ...(page.problem === "" ? [] : [el({ kind: "notice", text: page.problem, tone: "danger" })]),
     ...(page.problem === "" || !page.poolless || page.blocked ? [] : [row(button("Open pools", "go:settings:pools"),
       ...(actionable(project) ? [button("Open project settings", `go:project:settings:${project}`)] : []))]),
-    ...(git.length > 0 ? git : [block
-      ?? el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: "session" }), startForm()]),
+    ...(git.length > 0 ? git : [shown === undefined && block !== null ? block
+      : el({ kind: "desktop_only", feature: "terminal", title: "Terminal", handle: shown?.id ?? "session" }), startForm()]),
     ...(empty ? [el({ kind: "empty", text: "No agents yet" })] : []),
     ...await section(host, "Agents", open),
     ...pager("open", all.value.more && open.length === LIST_PAGE),
@@ -1915,6 +1931,7 @@ async function render(host      , input             )                       {
   if (input.target.id !== page.project) {
     page.project = input.target.id;
     page.open = null;
+    page.screen = null;
     page.problem = "";
     page.read.clear();
     page.skip = { open: 0, done: 0, left: 0 };
@@ -1947,10 +1964,12 @@ async function startAgent(host      , inputs                                   )
     page.problem = "Write what the agent should do.";
     return;
   }
-  const started = await start(host, page.project, harness, task);
+  const onScreen = page.desktop;
+  const started = await (onScreen ? open : start)(host, page.project, harness, task);
   if (settled(started, harness) && started.ok) {
     page.turn += 1;
-    page.open = started.value.id;
+    if (onScreen) page.screen = started.value.id;
+    else page.open = started.value.id;
   }
 }
 
@@ -1963,6 +1982,7 @@ async function act(
     const [which = "", at = ""] = parts;
     if (which === "open" || which === "done" || which === "left") page.skip[which] = Number(at) || 0;
   } else if (verb === "show") page.open = id;
+  else if (verb === "screen") page.screen = id;
   else if (verb === "hide") page.open = null;
   else if (verb === "given") page.given = id;
   else if (verb === "hide-given") page.given = null;

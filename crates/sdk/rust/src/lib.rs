@@ -11,6 +11,7 @@ pub mod generated;
 pub mod fixture_served;
 /// JSON for plugins: bounded reading, typed access, and a writer for request bodies.
 pub mod json;
+pub mod launch;
 pub mod wire;
 pub use generated::CAPABILITIES;
 pub use generated::host::Host;

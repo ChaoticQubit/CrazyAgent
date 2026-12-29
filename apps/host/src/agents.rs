@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crazyagent_plugin_harnesses::launch::Account;
 use crazyagent_plugin_harnesses::spec::harness as known_harness;
@@ -27,11 +27,13 @@ use crate::layout::HostLayout;
 use crate::project_policy::LaunchPaths;
 use crate::sdk_exec::{ExecCaps, Leaves, torn_down};
 use crate::workflow_graphs::WORKFLOW_PLUGIN;
+use kernel_sandbox::policy::AgentPolicy;
 
 mod account_home;
 mod began;
 mod brief;
 mod briefed;
+mod bundle;
 #[cfg(unix)]
 mod channel;
 #[cfg(not(unix))]
@@ -43,6 +45,7 @@ mod diff;
 mod finished;
 mod git;
 pub(crate) mod host;
+mod kept;
 mod land;
 mod landing_choice;
 #[cfg(all(test, unix))]
@@ -56,9 +59,11 @@ mod relay;
 mod repository;
 mod session;
 mod sign_in;
+pub(crate) use sign_in::{Browser, system_browser};
 pub(crate) mod terminal;
 #[cfg(test)]
 pub(crate) mod tests;
+mod typing;
 mod usage;
 pub(crate) mod watch;
 
@@ -173,6 +178,8 @@ struct Live {
     channel: Option<Channel>,
     leaves: Leaves,
     _installed: InstalledSandbox,
+    /// Whose conversation the home holds, until it is kept; none without a terminal.
+    memory: Option<kept::Kind>,
     /// The access level the run started with.
     began: Began,
     /// When its terminal was last read, or when it started.
@@ -204,6 +211,8 @@ pub struct AgentCaps {
     accounts: Arc<dyn Accounts>,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
+    /// How long a started harness has to show its input box before its task stays untyped.
+    ready_within: Duration,
 }
 
 impl AgentCaps {
@@ -216,6 +225,7 @@ impl AgentCaps {
         accounts: Box<dyn Accounts>,
     ) -> io::Result<Self> {
         let records = Records::open(&layout.state_root().join(RECORDS_FOLDER))?;
+        kept::sweep(layout.state_root(), &records);
         Ok(Self {
             exec: ExecCaps::new(layout.clone(), places),
             layout,
@@ -223,6 +233,7 @@ impl AgentCaps {
             projects,
             accounts: accounts.into(),
             desk: None,
+            ready_within: typing::READY_WITHIN,
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),
@@ -393,6 +404,13 @@ impl AgentCaps {
             .filter_map(|(id, live)| Some((id.clone(), self.ended(live)?)))
             .collect();
         for (id, state) in ended {
+            let memory = held.live.get_mut(&id).and_then(|live| {
+                let kind = live.memory.take()?;
+                Some((kind, live.leaves.home.clone()))
+            });
+            if let Some((kind, home)) = memory {
+                self.keep_conversation(held, &id, kind, &home);
+            }
             if let Some(live) = held.live.get_mut(&id) {
                 live.credential = None;
                 live.channel = None;
@@ -510,6 +528,9 @@ impl AgentCaps {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
+            if let Some(kind) = live.memory {
+                self.keep_conversation(held, id, kind, &live.leaves.home);
+            }
             drop(live.credential);
             if ended.is_ok() {
                 torn_down(&live.leaves.folder, &live.leaves.profile);
@@ -556,15 +577,22 @@ impl agents::Provide for AgentCaps {
         harness: String,
         task: String,
     ) -> Result<Agent, Refusal> {
-        let started = self.start_new(project, harness, task);
+        let started = self.start_new(project, harness, task, None);
         match caller {
             WORKFLOW_PLUGIN => started,
             _ => started.inspect_err(|refusal| start_refused("agent", refusal)),
         }
     }
 
-    fn open(&self, _: &'static str, _: String, _: String, _: String) -> Result<Agent, Refusal> {
-        Err(rejected("agents_terminal_unserved"))
+    fn open(
+        &self,
+        _: &'static str,
+        project: String,
+        harness: String,
+        task: String,
+    ) -> Result<Agent, Refusal> {
+        self.start_new(project, harness, task, Some(typing::SIZE))
+            .inspect_err(|refusal| start_refused("agent", refusal))
     }
 
     fn counts(&self, _: &'static str) -> Result<AgentCounts, Refusal> {
@@ -690,12 +718,19 @@ impl agents::Provide for AgentCaps {
         self.diffed(&self.held(), &id, after)
     }
 
-    fn accept(&self, _: &'static str, id: String, tree: String) -> Result<Accepted, Refusal> {
-        self.accepted(&mut self.held(), &id, &tree)
+    fn accept(
+        &self,
+        _: &'static str,
+        id: String,
+        tree: String,
+        message: String,
+    ) -> Result<Accepted, Refusal> {
+        land::may_commit(&message)?;
+        self.accepted(&mut self.held(), &id, &tree, &message)
     }
 
-    fn discard(&self, _: &'static str, id: String) -> Result<(), Refusal> {
-        self.discarded(&mut self.held(), &id)
+    fn discard(&self, _: &'static str, id: String, tree: String) -> Result<(), Refusal> {
+        self.discarded(&mut self.held(), &id, &tree)
     }
 
     fn restore(&self, _: &'static str, id: String) -> Result<(), Refusal> {
@@ -767,7 +802,9 @@ impl agents::Provide for AgentCaps {
             return Err(rejected("agents_still_open"));
         }
         self.remove_copy(&record).map_err(failed)?;
+        kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
+        let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));
         Ok(())
     }
 
@@ -853,14 +890,16 @@ struct Asked {
 
 impl AgentCaps {
     /// Stops every running agent and project shell that started with a wider level or
-    /// network, or a toolchain, its project no longer allows, or whose project's saved access no longer launches. A process a
+    /// network, or a toolchain, its project no longer allows, or whose project's saved access
+    /// no longer launches, and every agent holding a shared folder or secret its project has
+    /// since taken away or made read-only. A process a
     /// Full access agent started outside its terminal is not reached.
     pub(crate) fn enforce_access(&self) {
         let mut held = self.held();
-        let over = |project: &str, began: &Began| {
+        let over = |project: &str, began: &Began, reads: fn(&AgentPolicy, &Path) -> Began| {
             let now = self.projects.launch_paths(project);
             match (now, self.projects.root(project)) {
-                (Ok(paths), Some(root)) => began.wider_than(&Began::under(paths.policy(), &root)),
+                (Ok(paths), Some(root)) => began.wider_than(&reads(paths.policy(), &root)),
                 _ => true,
             }
         };
@@ -868,7 +907,8 @@ impl AgentCaps {
             .live
             .iter()
             .filter(|(id, live)| {
-                Self::record(&held, id).is_ok_and(|record| over(&record.project, &live.began))
+                Self::record(&held, id)
+                    .is_ok_and(|record| over(&record.project, &live.began, Began::under))
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -880,7 +920,7 @@ impl AgentCaps {
         let shells: Vec<String> = held
             .shells
             .iter()
-            .filter(|(_, shell)| over(&shell.project, &shell.began))
+            .filter(|(_, shell)| over(&shell.project, &shell.began, Began::shell))
             .map(|(id, _)| id.clone())
             .collect();
         for id in shells {
@@ -893,8 +933,15 @@ impl AgentCaps {
     }
 
     /// Starts a new agent on an account of the project's pool. Inputs: the project, the
-    /// harness and the task. Output: the agent, or the refusal, with nothing left behind.
-    fn start_new(&self, project: String, harness: String, task: String) -> Result<Agent, Refusal> {
+    /// harness, the task and, for a run on a terminal, its size. Output: the agent, or the
+    /// refusal, with nothing left behind.
+    fn start_new(
+        &self,
+        project: String,
+        harness: String,
+        task: String,
+        screen: Option<Size>,
+    ) -> Result<Agent, Refusal> {
         if task.trim().is_empty() || task.len() > TASK_BYTES_MAX || task.contains('\0') {
             return Err(rejected("agents_task_invalid"));
         }
@@ -915,7 +962,7 @@ impl AgentCaps {
                 task,
             },
             &picked,
-            None,
+            screen,
         );
         if started.is_err() {
             self.accounts.release(picked.id);
@@ -1038,7 +1085,8 @@ impl Drop for AgentCaps {
         for shell in std::mem::take(&mut held.shells).into_values() {
             let _ = self.runs.stop(shell.run.0, shell.run.1);
         }
-        for (_, live) in held.live.drain() {
+        let live: Vec<(String, Live)> = held.live.drain().collect();
+        for (id, live) in live {
             if let Some(usage) = &live.usage {
                 usage.collect();
             }
@@ -1047,6 +1095,9 @@ impl Drop for AgentCaps {
             if let Some(usage) = live.usage {
                 usage.collect();
                 usage.finish();
+            }
+            if let Some(kind) = live.memory {
+                self.keep_conversation(&mut held, &id, kind, &live.leaves.home);
             }
             drop(live.credential);
             torn_down(&live.leaves.folder, &live.leaves.profile);

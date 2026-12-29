@@ -2,7 +2,7 @@ plugin = "github"
 tier = "t2"
 kind = "connector"
 version = 1
-permissions = ["net.request", "secrets.find", "secrets.forget", "storage.read", "storage.write"]
+permissions = ["net.request", "secrets.find", "secrets.forget", "secrets.put", "storage.read", "storage.write"]
 capabilities = ["github"]
 [net]
 hosts = ["api.github.com", "github.com"]

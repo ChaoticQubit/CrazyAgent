@@ -21,6 +21,8 @@ use crate::agents::host::{HostAccounts, HostProjects};
 #[cfg(unix)]
 use crate::agents::watch;
 use crate::gateway;
+use crate::git_remote;
+use crate::github_worker;
 use crate::layout::{self, HostLayout};
 #[cfg(unix)]
 use crate::limits;
@@ -218,7 +220,10 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             Some(agents) => dispatch.with_agents(Arc::clone(agents)),
             None => dispatch,
         };
+        let left = dispatch::LeftKeys::read(layout.state_root());
+        std::thread::spawn(move || left.clear());
         let installs = dispatch.installs();
+        let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();
         let asked = Mutex::new(Some(asked));
         let requests =
@@ -250,7 +255,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             resumed,
             Arc::clone(&running),
         ));
-        let jobs = match drain_job(layout, &running, installs) {
+        let jobs = match drain_job(layout, &running, Arc::clone(&installs)) {
             Ok(job) => jobs.with(job),
             Err(error) => {
                 unlink(&root, &created);
@@ -270,6 +275,12 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
             agents.and_then(|agents| workflow_agents::spawn(layout.state_root(), agents, &running));
         #[cfg(unix)]
         let polling = limits::spawn(layout.state_root(), &running);
+        github_worker::start(
+            layout.state_root(),
+            &running,
+            security,
+            Arc::clone(&installs),
+        );
         serving(&endpoint);
         if background && let Err(error) = background::detach(layout.state_root()) {
             eprintln!("host_log_unavailable {error}");
@@ -285,6 +296,7 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         let served = until(Some(stopped_by_owner), until(parent, serve)).await;
         running.stop();
         let _ = ticking.await;
+        git_remote::drain(&installs);
         #[cfg(unix)]
         if let Some(working) = working {
             let _ = working.await;

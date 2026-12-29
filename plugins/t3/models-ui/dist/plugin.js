@@ -974,8 +974,31 @@ return { encodeWindowUse, decodeWindowUse, encodeAccount, decodeAccount, encodeA
 })();
 
 const __m5 = (() => {
+const ELSEWHERE = "This changed elsewhere, so your pick wasn't saved. What's saved now is shown.";
+
+const UNWRITTEN = "Your pick wasn't saved because CrazyAgent couldn't write it.";
+
+function picks() {
+  const saved = new Map                ();
+  return {
+    drawn(key        , stored        )       {
+      if (saved.get(key) !== stored) saved.delete(key);
+    },
+    older(key        , seen                    , stored        )          {
+      return seen !== stored && saved.get(key) !== stored;
+    },
+    wrote(key        , value        )       {
+      saved.set(key, value);
+    },
+  };
+}
+return { ELSEWHERE, UNWRITTEN, picks };
+})();
+
+const __m6 = (() => {
 const { accounts } = __m4;
 const { button, clean, el, stack, text } = __m0;
+const { UNWRITTEN } = __m5;
 const PAGE_SIZE = 32;
 const PAGES_MAX = 2;
 
@@ -991,6 +1014,9 @@ const WORDS                                      = {
   account_check_unsupported: "This account can't be checked.",
   account_key_missing: "This account has no saved key.",
   account_not_found: "This account is gone.",
+  account_busy: "This account is already being saved.",
+  account_key_unsaved: "Couldn't save the key in the keychain, so no account was added.",
+  account_key_kept: "The keychain didn't remove its key, so the account is kept.",
   account_plan_invalid: "That rank or reserve isn't valid.",
   pool_members_invalid: "A pool can hold up to 15 accounts. Remove one to add another.",
   pool_not_found: "This pool is gone.",
@@ -1008,6 +1034,11 @@ const WORDS                                      = {
 function why(refusal         )         {
   const code = "code" in refusal ? refusal.code : refusal.kind;
   return Object.hasOwn(WORDS, code) ? WORDS[code]           : `It didn't work (${clean(code)}).`;
+}
+
+function pickRefused(refusal         )         {
+  const code = "code" in refusal ? refusal.code : refusal.kind;
+  return Object.hasOwn(WORDS, code) ? `Your pick wasn't saved. ${WORDS[code]          }` : UNWRITTEN;
 }
 
 async function allAccounts(
@@ -1047,21 +1078,22 @@ function picker(
   label        ,
   offered                   ,
   value        ,
+  change         ,
 )       {
   const choices = offered.map((choice) => ({ value: choice.value, label: choice.label }));
   const selected = Math.max(0, choices.findIndex((choice) => choice.value === value));
-  return el({ kind, id, label, choices, selected });
+  return el({ kind, id, label, choices, selected, ...(change === undefined ? {} : { change: { id: change, inputs: [id] } }) });
 }
 
 const form = (id        , label        , action        , inputs                   , ...kids                 )       =>
   el({ kind: "form", id, label, submit: { id: action, inputs } }, ...kids);
-return { why, allAccounts, andList, note, failed, field, hint, picker, form };
+return { why, pickRefused, allAccounts, andList, note, failed, field, hint, picker, form };
 })();
 
-const __m6 = (() => {
+const __m7 = (() => {
 const { signIn, signInCancel, signInCode, signInStatus } = __m3;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { field, form, hint, note, why } = __m5;
+const { field, form, hint, note, why } = __m6;
 const MAKERS                                                                                        = {
   chatgpt: { harness: "codex", maker: "ChatGPT" },
   claude: { harness: "claude-code", maker: "Claude" },
@@ -1180,12 +1212,12 @@ async function signInAct(
 return { subscriptionProvider, harnessOf, openPanel, waitsOnSignIn, forgetWait, starts, readSignIn, signInPanel, signInAct };
 })();
 
-const __m7 = (() => {
+const __m8 = (() => {
 const { add, catalog, check, localModels, pools, remove, savePool } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
 const { signInStatus } = __m3;
-const { allAccounts, failed, field, form, hint, note, picker, why } = __m5;
-const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m6;
+const { allAccounts, failed, field, form, hint, note, picker, why } = __m6;
+const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, starts, subscriptionProvider } = __m7;
 const MODELS_MAX = 64;
 const MEMBERS_MAX = 15;
 
@@ -1463,10 +1495,10 @@ async function addAct(host      , id        , inputs        )                {
 return { adding, addPage, addAct };
 })();
 
-const __m8 = (() => {
+const __m9 = (() => {
 const { list } = __m3;
 const { button, clean, heading, row, stack, text } = __m0;
-const { harnessOf, subscriptionProvider } = __m6;
+const { harnessOf, subscriptionProvider } = __m7;
 const blocker = (words        , ...fix                 )       =>
   fix.length === 0 ? text(words, "warning") : row(text(words, "warning"), ...fix);
 
@@ -1505,14 +1537,14 @@ async function readyPart(
 return { readyPart };
 })();
 
-const __m9 = (() => {
+const __m10 = (() => {
 const { signOut } = __m3;
 const { check, pools, profile, remove, rename } = __m4;
 const { button, clean, el, heading, row, stack, text } = __m0;
-const { adding, addAct, addPage } = __m7;
-const { readyPart } = __m8;
-const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, subscriptionProvider } = __m6;
-const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m5;
+const { adding, addAct, addPage } = __m8;
+const { readyPart } = __m9;
+const { harnessOf, openPanel, readSignIn, signInAct, signInPanel, subscriptionProvider } = __m7;
+const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m6;
 let after                = null;
 let opened                = null;
 let confirming = false;
@@ -1787,10 +1819,11 @@ async function accountsAct(host      , id        , inputs                       
 return { accountsPage, accountsAct };
 })();
 
-const __m10 = (() => {
-const { setLiveMaster, setPlan, setStrategy } = __m4;
+const __m11 = (() => {
+const { schedule, setLiveMaster, setPlan, setStrategy } = __m4;
 const { el, heading, stack } = __m0;
-const { field, form, hint, picker, why } = __m5;
+const { ELSEWHERE, picks } = __m5;
+const { field, form, hint, picker, pickRefused, why } = __m6;
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const STRATEGIES = [
@@ -1809,6 +1842,8 @@ const PINS = [
   { value: "use_last", label: "Use last" },
   { value: "never_use", label: "Never use" },
 ];
+
+const made = picks();
 
 const strategyLabel = (word        )         =>
   STRATEGIES.find((item) => item.value === word)?.label ?? word;
@@ -1843,14 +1878,16 @@ function heldLine(held      , reserve        )         {
 function appChoices(view              )       {
   const strategy = STRATEGIES.find((item) => item.value === view.strategy);
   const master = LIVE_MASTER.find((item) => item.value === view.live_master);
+  made.drawn("app-strategy", view.strategy);
+  made.drawn("live-master", view.live_master);
   return stack(
     heading("How every pool picks an account"),
-    form("form-app", "Save for every pool", "app-strategy", ["app-strategy"],
-      picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy)),
+    picker("segmented", "app-strategy", "How every pool picks an account", STRATEGIES, view.strategy,
+      `app-strategy:${view.strategy}`),
     hint(strategy?.hint ?? ""),
     heading("Live master account"),
-    form("form-master", "Save for live masters", "live-master", ["live-master"],
-      picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master)),
+    picker("segmented", "live-master", "Live master account", LIVE_MASTER, view.live_master,
+      `live-master:${view.live_master}`),
     hint(master?.hint ?? ""),
   );
 }
@@ -1859,51 +1896,71 @@ function planPanel(view              , account        , name        )       {
   const plan = planOf(view, account);
   const rank = `rank-${account}`;
   const reserve = `reserve-${account}`;
-  const pin = `pin-${account}`;
+  const pin = plan.pin ?? "none";
+  made.drawn(`pin:${account}`, pin);
   return el(
     { kind: "card", action: null },
     heading(`Schedule for ${name}`),
     hint(`${planLine(plan)}. Applies in every pool this account is in.`),
-    form("form-plan", "Save schedule", "plan-save", [rank, reserve, pin],
+    form("form-plan", "Save schedule", "plan-save", [rank, reserve],
       field(rank, "Rank", plan.rank === null ? "" : String(plan.rank)),
-      field(reserve, "Reserve %", String(plan.reserve_percent)),
-      picker("segmented", pin, `Pin for ${name}`, PINS, plan.pin ?? "none")),
+      field(reserve, "Reserve %", String(plan.reserve_percent))),
+    picker("segmented", `pin-${account}`, `Pin for ${name}`, PINS, pin, `pin:${account}:${pin}`),
   );
 }
 
-async function savePlan(host      , account        , inputs        )                                                            {
+async function savePlan(host      , account        , inputs        )                {
   const rankText = (inputs[`rank-${account}`] ?? "").trim();
   const reserveText = (inputs[`reserve-${account}`] ?? "").trim().replace(/%$/u, "").trim();
-  const pin = inputs[`pin-${account}`] ?? "none";
   if (rankText !== "" && !(/^\d{1,3}$/u.test(rankText) && Number(rankText) >= 1)) {
     return { ok: false, words: "Use a rank from 1 to 999, or leave it empty." };
   }
   if (reserveText !== "" && !/^\d{1,2}$/u.test(reserveText)) {
     return { ok: false, words: "Use a reserve from 0 to 99 percent." };
   }
+  const read = await schedule(host);
+  if (!read.ok) return { ok: false, words: why(read.refusal) };
   const saved = await setPlan(host, {
     account,
     rank: rankText === "" ? null : Number(rankText),
     reserve_percent: Number(reserveText),
-    pin: pin === "none" ? null : pin,
+    pin: planOf(read.value, account).pin,
   });
   return saved.ok ? { ok: true, words: "Schedule saved." } : { ok: false, words: why(saved.refusal) };
 }
 
-async function saveChoice(host      , id        , inputs        )                                                            {
-  const saved = id === "app-strategy"
-    ? await setStrategy(host, null, inputs["app-strategy"] ?? "")
-    : await setLiveMaster(host, inputs["live-master"] ?? "");
-  if (!saved.ok) return { ok: false, words: why(saved.refusal) };
-  return { ok: true, words: id === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved." };
+async function saveChoice(host      , id        , inputs        )                       {
+  const [verb, first, second] = id.split(":");
+  const account = verb === "pin" && /^\d+$/u.test(first ?? "") ? BigInt(first          ) : null;
+  const [key, seen, input, offered] = account !== null
+    ? [`pin:${account}`, second, `pin-${account}`, PINS]
+    : verb === "app-strategy" ? ["app-strategy", first, "app-strategy", STRATEGIES]
+    : ["live-master", first, "live-master", LIVE_MASTER]         ;
+  const value = inputs[input];
+  if (value === undefined || !offered.some((choice) => choice.value === value)) return null;
+  const read = await schedule(host);
+  if (!read.ok) return { ok: false, words: pickRefused(read.refusal) };
+  const plan = account === null ? null : planOf(read.value, account);
+  const stored = plan !== null ? plan.pin ?? "none"
+    : verb === "app-strategy" ? read.value.strategy : read.value.live_master;
+  if (value === stored) return null;
+  if (made.older(key, seen, stored)) return { ok: false, words: ELSEWHERE };
+  const saved = plan !== null ? await setPlan(host, { ...plan, pin: value === "none" ? null : value })
+    : verb === "app-strategy" ? await setStrategy(host, null, value)
+    : await setLiveMaster(host, value);
+  if (!saved.ok) return { ok: false, words: pickRefused(saved.refusal) };
+  made.wrote(key, value);
+  const done = plan !== null ? "Pin saved."
+    : verb === "app-strategy" ? "Every pool now defaults to it." : "Live master account saved.";
+  return { ok: true, words: done };
 }
-return { STRATEGIES, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
+return { STRATEGIES, made, strategyLabel, planOf, heldLine, appChoices, planPanel, savePlan, saveChoice };
 })();
 
-const __m11 = (() => {
+const __m12 = (() => {
 const { providerRetry, setProviderRetry } = __m4;
 const { el, heading, stack } = __m0;
-const { form, hint, picker, why } = __m5;
+const { form, hint, picker, why } = __m6;
 const CHOICES = [
   { value: "stop_at_once", label: "Stop at once", summary: "Runs fail with the provider's error instead of retrying, where the harness allows it." },
   { value: "retry_briefly", label: "Retry briefly", summary: "Harnesses keep their own retries, but none waits for the network without end." },
@@ -1929,12 +1986,13 @@ async function saveRetry(host      , choice        )                            
 return { retrySection, saveRetry };
 })();
 
-const __m12 = (() => {
+const __m13 = (() => {
 const { pools, ranking, removePool, savePool, schedule } = __m4;
 const { actionable, button, clean, el, heading, row, stack, text } = __m0;
-const { appChoices, heldLine, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m10;
-const { allAccounts, andList, failed, field, form, hint, note, picker, why } = __m5;
-const { retrySection, saveRetry } = __m11;
+const { appChoices, heldLine, made, planOf, planPanel, saveChoice, savePlan, STRATEGIES, strategyLabel } = __m11;
+const { allAccounts, andList, failed, field, form, hint, note, picker, pickRefused, why } = __m6;
+const { retrySection, saveRetry } = __m12;
+const { ELSEWHERE } = __m5;
 const MEMBERS_MAX = 15;
 const FULL = "A pool can hold up to 15 accounts. Remove one to add another.";
 
@@ -2054,13 +2112,14 @@ function detail(
   const name = (account        )         => known.get(account) ?? `Account ${account}`;
   const strategy = `strategy-${pool.id}`;
   const rename = `name-${pool.id}`;
+  const stored = pool.strategy ?? "default";
+  made.drawn(`order:${pool.id}`, stored);
   const none = ranked !== undefined && pool.members.length > 0 && ranked.ready.length === 0;
   const order         = view === null ? [] : [
-    form("form-order", "Save order", "order-save", [strategy],
-      picker("segmented", strategy, "Account order", [
-        { value: "default", label: `Default (${strategyLabel(view.strategy)})` },
-        ...STRATEGIES,
-      ], pool.strategy ?? "default")),
+    picker("segmented", strategy, "Account order", [
+      { value: "default", label: `Default (${strategyLabel(view.strategy)})` },
+      ...STRATEGIES,
+    ], stored, `order:${pool.id}:${stored}`),
     hint(orderLine(view, pool)),
   ];
   const scheduled = view !== null && scheduling !== null && pool.members.includes(scheduling)
@@ -2189,10 +2248,6 @@ function changed(pool      , id        , inputs        )                        
     }
     return { pool: { ...pool, name }, done: "Pool name saved." };
   }
-  if (id === "order-save") {
-    const value = inputs[`strategy-${pool.id}`] ?? "default";
-    return { pool: { ...pool, strategy: value === "default" ? null : value }, done: "Account order saved." };
-  }
   if (word === undefined || !/^\d+$/u.test(word)) return null;
   const account = BigInt(word);
   if (verb === "up" || verb === "down") {
@@ -2212,6 +2267,34 @@ async function destroy(host      , id        )                {
   const removed = await removePool(host, id);
   said(removed.ok ? { ok: true, words: `${clean(pool.name)} deleted.` } : { ok: false, words: why(removed.refusal) });
   if (removed.ok) selected = null;
+}
+
+async function pickOrder(host      , id        , seen                    , inputs        )                {
+  const value = inputs[`strategy-${id}`];
+  if (value !== "default" && !STRATEGIES.some((choice) => choice.value === value)) return;
+  const read = await pools(host);
+  if (!read.ok) {
+    problem = pickRefused(read.refusal);
+    return;
+  }
+  const pool = read.value.pools.find((each) => each.id === id);
+  if (pool === undefined) {
+    problem = pickRefused({ kind: "rejected", code: "pool_not_found" });
+    return;
+  }
+  const stored = pool.strategy ?? "default";
+  if (value === stored) return;
+  if (made.older(`order:${id}`, seen, stored)) {
+    problem = ELSEWHERE;
+    return;
+  }
+  const saved = await savePool(host, { ...pool, strategy: value === "default" ? null : value });
+  if (!saved.ok) {
+    problem = pickRefused(saved.refusal);
+    return;
+  }
+  made.wrote(`order:${id}`, value);
+  message = "Account order saved.";
 }
 
 async function onPool(host      , id        , inputs        )                {
@@ -2246,7 +2329,13 @@ async function poolsAct(host      , id        , inputs        )                {
     scheduling = scheduling === account ? null : account;
   } else if (id === "plan-save") {
     if (scheduling !== null) said(await savePlan(host, scheduling, inputs));
-  } else if (id === "app-strategy" || id === "live-master") said(await saveChoice(host, id, inputs));
+  } else if (id.startsWith("order:")) {
+    const [, pool = "", seen] = id.split(":");
+    await pickOrder(host, pool, seen, inputs);
+  } else if (/^(app-strategy|live-master|pin):/u.test(id)) {
+    const outcome = await saveChoice(host, id, inputs);
+    if (outcome !== null) said(outcome);
+  }
   else if (id === "retry-save") said(await saveRetry(host, inputs["provider-retry"] ?? ""));
   else if (id !== "retry" && id !== "delete-no") await onPool(host, id, inputs);
 }
@@ -2255,9 +2344,9 @@ return { poolsPage, poolsAct };
 
 const { reply } = __m0;
 const { TICK } = __m1;
-const { accountsAct, accountsPage } = __m9;
-const { poolsAct, poolsPage } = __m12;
-const { forgetWait, waitsOnSignIn } = __m6;
+const { accountsAct, accountsPage } = __m10;
+const { poolsAct, poolsPage } = __m13;
+const { forgetWait, waitsOnSignIn } = __m7;
 
 const KINDS = ["model.ModelChanged"];
 

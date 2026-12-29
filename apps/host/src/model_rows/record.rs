@@ -84,8 +84,8 @@ pub fn record_output(
 }
 
 /// Counts the token use and cost that the lines of Claude Code's transcripts report for one
-/// agent run, each message once per account however often and in whichever file its lines
-/// appear. Only `assistant` lines are read. A trailing part line is left out. Inputs: the
+/// agent run, each message once however often, under whichever account and in whichever
+/// file its lines appear. Only `assistant` lines are read. A trailing part line is left out. Inputs: the
 /// store's writer, the time now in milliseconds, the run and whole lines.
 ///
 /// # Errors
@@ -162,6 +162,7 @@ fn write(
         model: source.model.and_then(model_name).unwrap_or_default(),
         usage_records: false,
     };
+    let mut elsewhere = false;
     for line in whole.split(|byte| *byte == b'\n') {
         if line.len() > LINE_BYTES_MAX {
             continue;
@@ -174,9 +175,9 @@ fn write(
             Shape::Transcript => (claude_message(&value), Vec::new()),
         };
         for report in reports {
-            count(db, now_ms, account, source.project, &report)?;
+            elsewhere = count(db, now_ms, account, source.project, &report)?;
         }
-        for reading in readings {
+        for reading in readings.into_iter().filter(|_| !elsewhere) {
             observe(db, account, &reading)?;
         }
     }
@@ -184,33 +185,34 @@ fn write(
 }
 
 /// Adds what a report grew by to the hour of now. Inputs: the writer, the time, the
-/// account, the project and the report.
+/// account, the project and the report. Output: whether only other accounts have counted
+/// this report, so that what was read beside it is theirs.
 fn count(
     db: &Connection,
     now_ms: u64,
     account: i64,
     project: &str,
     report: &Report,
-) -> Result<(), StorageError> {
-    let held: Counts = db
+) -> Result<bool, StorageError> {
+    let (held, elsewhere): (Counts, bool) = db
         .query_row(
-            "SELECT input, output, cache_read, cache_write, cost_nanos FROM model_usage_seen
-             WHERE account=?1 AND session=?2 AND item=?3",
-            params![account, report.session, report.item],
+            "SELECT max(input), max(output), max(cache_read), max(cache_write), max(cost_nanos),
+                    count(*) > 0 AND max(account=?3) = 0
+             FROM model_usage_seen WHERE session=?1 AND item=?2",
+            params![report.session, report.item, account],
             |row| {
                 let mut held = [0; 5];
                 for (at, count) in held.iter_mut().enumerate() {
-                    *count = super::unsigned(row.get(at)?);
+                    *count = super::unsigned(row.get::<_, Option<i64>>(at)?.unwrap_or(0));
                 }
-                Ok(held)
+                let others = row.get::<_, Option<bool>>(5)?;
+                Ok((held, others.unwrap_or(false)))
             },
         )
-        .optional()
-        .map_err(failed)?
-        .unwrap_or_default();
+        .map_err(failed)?;
     let grown: Counts = std::array::from_fn(|at| report.counts[at].saturating_sub(held[at]));
     if grown == Counts::default() {
-        return Ok(());
+        return Ok(elsewhere);
     }
     let kept: Counts = std::array::from_fn(|at| report.counts[at].max(held[at]));
     let [input, output, read, wrote, cost] = kept.map(|count| count as i64);
@@ -250,7 +252,7 @@ fn count(
         ],
     )
     .map_err(failed)?;
-    Ok(())
+    Ok(false)
 }
 
 /// Stores a window reading. A reading of an earlier window than the stored one is left out,

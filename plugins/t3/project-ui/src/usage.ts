@@ -10,7 +10,10 @@ const ACCOUNT_READS = 4;
 const ROWS_MAX = 64;
 const DAYS_BEFORE = 6;
 const DAY_MS = 86_400_000;
-const COMPACT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const COMPACT = typeof Intl === "undefined"
+  ? null
+  : new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+const compact = (value: bigint): string => COMPACT?.format(value) ?? `${value}`;
 
 const tokens = (row: ModelUsage | undefined): bigint => (row === undefined ? 0n : row.input_tokens + row.output_tokens);
 const cents = (row: ModelUsage | undefined): bigint => row?.cents ?? 0n;
@@ -48,7 +51,7 @@ function table(today: readonly ModelUsage[], week: readonly ModelUsage[], all: r
     .map((id) => ({ day: now.get(id), week: long.get(id), of: (long.get(id) ?? now.get(id)) as ModelUsage }))
     .sort((a, b) => desc(tokens(a.week), tokens(b.week)) || desc(cents(a.week), cents(b.week)))
     .slice(0, ROWS_MAX);
-  const span = (row: ModelUsage | undefined): string[] => [COMPACT.format(tokens(row)), ...(priced ? [costText(row)] : [])];
+  const span = (row: ModelUsage | undefined): string[] => [compact(tokens(row)), ...(priced ? [costText(row)] : [])];
   const columns = ["Account", "Model", "Tokens today", ...(priced ? ["Cost today"] : []), "Tokens, 7 days", ...(priced ? ["Cost, 7 days"] : [])];
   return el({
     kind: "table",
@@ -84,7 +87,7 @@ export async function usageCard(host: Host, project: string): Promise<Tree> {
   const left = priced ? week.value.rows.reduce((total, row) => total + row.unpriced_tokens, 0n) : 0n;
   return card(
     table(today.value.rows, week.value.rows, all, priced),
-    ...(left > 0n ? [text(`${COMPACT.format(left)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
+    ...(left > 0n ? [text(`${compact(left)} tokens have no price, so they are left out of the dollars.`, "muted")] : []),
     ...(cut ? [text("There are more rows than this card shows, so it is partial.", "muted")] : []),
   );
 }

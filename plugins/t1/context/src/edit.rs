@@ -2,7 +2,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use sdk::Refusal;
-use sdk::generated::context::{ItemHead, ItemPage, Source};
+use sdk::generated::context::{ItemHead, ItemPage, ItemText, Source};
 use sdk::generated::storage;
 
 use crate::sources::{ITEM_FOLDER, item_keys, read_item};
@@ -14,8 +14,14 @@ pub const ITEM_ID: &str = "context_item_id";
 /// The refusal for an added item past `ITEMS_PER_PROJECT_MAX` items in one project.
 pub const ITEMS_FULL: &str = "context_items_full";
 
+/// The refusal for an item this project does not hold.
+pub const ITEM_MISSING: &str = "context_item_missing";
+
 /// The most bytes of an item id, so the longest key stays under the namespace key bound.
 pub const ITEM_ID_BYTES_MAX: usize = 57;
+
+/// The most bytes of one item a read answers: twice what `context.add_item` takes.
+pub const ITEM_READ_BYTES_MAX: usize = 2 * sdk::TEXT_BYTES_MAX;
 
 /// The most items the owner's additions may bring one project to.
 pub const ITEMS_PER_PROJECT_MAX: usize = 256;
@@ -101,6 +107,29 @@ pub fn items(
         });
     }
     Ok(ItemPage { items: found, more })
+}
+
+/// Reads one item of a project. Inputs: the host, the project, the plugin that added it
+/// and the item id. Output: at most `ITEM_READ_BYTES_MAX` bytes of its text in chunks, `cut`
+/// when more follows, `PROJECT_INVALID`, `ITEM_ID`, `ITEM_MISSING` or the refusal.
+pub fn item(
+    host: &dyn sdk::Host,
+    project: &str,
+    from: &str,
+    id: &str,
+) -> Result<ItemText, Refusal> {
+    crate::project_id(project)?;
+    key_part(from, ITEM_ID_BYTES_MAX + 7)?;
+    key_part(id, ITEM_ID_BYTES_MAX)?;
+    let Some(value) = storage::get(host, crate::item_key(project, from, id))? else {
+        return Err(rejected(ITEM_MISSING));
+    };
+    let (_, text) = read_item(&value)?;
+    let end = text.floor_char_boundary(ITEM_READ_BYTES_MAX);
+    Ok(ItemText {
+        chunks: crate::chunks(&text[..end]),
+        cut: end < text.len(),
+    })
 }
 
 /// A rejection with a code. Input: the code. Output: the refusal.

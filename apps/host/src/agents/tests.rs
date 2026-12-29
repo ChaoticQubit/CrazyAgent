@@ -43,6 +43,7 @@ pub(crate) mod detached;
 #[cfg(target_os = "macos")]
 mod installed;
 mod keyed;
+mod message;
 pub(in crate::agents) mod policy;
 mod repository;
 mod sign_in;
@@ -495,21 +496,6 @@ fn an_agent_says_when_it_started_and_is_counted_only_while_it_runs() {
 }
 
 #[test]
-fn a_start_on_a_terminal_is_not_served_yet_and_starts_nothing() {
-    let case = Case::new();
-    assert_eq!(
-        case.caps
-            .open(PLUGIN, "p1".into(), "claude-code".into(), "t".into())
-            .expect_err("refused"),
-        Refusal::Rejected {
-            code: "agents_terminal_unserved".into()
-        }
-    );
-    assert!(case.accounts.0.lock().expect("log").is_empty());
-    assert_eq!(case.caps.running().expect("none"), 0);
-}
-
-#[test]
 fn stop_interrupt_and_restart_hold_one_account_at_a_time() {
     let case = Case::new();
     let agent = case.start().expect("started");
@@ -640,7 +626,12 @@ fn accept_lands_the_changes_and_keeps_the_owners_own_and_undo_takes_them_off() {
     let before = head(&case);
     let accepted = case
         .caps
-        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+        .accept(
+            PLUGIN,
+            agent.id.clone(),
+            shown(&case, &agent),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert_eq!(head(&case), accepted.commit);
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
@@ -664,7 +655,12 @@ fn accept_refuses_to_overwrite_an_owner_file() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+            .accept(
+                PLUGIN,
+                agent.id.clone(),
+                shown(&case, &agent),
+                "agent: work".into()
+            )
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_your_files_in_the_way".into()
@@ -697,7 +693,12 @@ fn owner_commit_update_and_accept_merge_both_sides() {
     case.caps.update(PLUGIN, agent.id.clone()).expect("updated");
     assert_eq!(read(case.worktree(&agent).join("mine.txt")), "mine\n");
     case.caps
-        .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+        .accept(
+            PLUGIN,
+            agent.id.clone(),
+            shown(&case, &agent),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert_eq!(read(case.project.join("kept.txt")), "changed\n");
     assert_eq!(read(case.project.join("mine.txt")), "mine\n");
@@ -710,11 +711,32 @@ fn owner_commit_update_and_accept_merge_both_sides() {
 }
 
 #[test]
+fn a_file_written_after_the_diff_was_read_survives_a_discard() {
+    let case = Case::new();
+    let agent = finished(&case);
+    let stale = shown(&case, &agent);
+    let later = case.worktree(&agent).join("later.txt");
+    fs::write(&later, "later\n").expect("a later file");
+    let refused = case.caps.discard(PLUGIN, agent.id.clone(), stale);
+    assert_eq!(read(later), "later\n");
+    assert_eq!(
+        refused.expect_err("refused"),
+        Refusal::Failed {
+            code: "agents_changes_moved".into()
+        }
+    );
+    case.caps
+        .discard(PLUGIN, agent.id.clone(), shown(&case, &agent))
+        .expect("discarded");
+    assert!(!case.worktree(&agent).exists());
+}
+
+#[test]
 fn discard_removes_the_copy_and_restore_brings_the_changes_back() {
     let case = Case::new();
     let agent = finished(&case);
     case.caps
-        .discard(PLUGIN, agent.id.clone())
+        .discard(PLUGIN, agent.id.clone(), shown(&case, &agent))
         .expect("discarded");
     assert!(!case.worktree(&agent).exists());
     assert_eq!(read(case.project.join("kept.txt")), "first\n");
@@ -733,7 +755,12 @@ fn accept_waits_for_the_owners_own_git() {
     let before = head(&case);
     assert_eq!(
         case.caps
-            .accept(PLUGIN, agent.id.clone(), shown(&case, &agent))
+            .accept(
+                PLUGIN,
+                agent.id.clone(),
+                shown(&case, &agent),
+                "agent: work".into()
+            )
             .expect_err("refused"),
         Refusal::Failed {
             code: "agents_index_locked".into()
@@ -772,7 +799,12 @@ fn a_finished_agents_copy_goes_when_the_cleanup_choice_says() {
         )
         .expect("saved");
     case.caps
-        .accept(PLUGIN, kept.id.clone(), shown(&case, &kept))
+        .accept(
+            PLUGIN,
+            kept.id.clone(),
+            shown(&case, &kept),
+            "agent: work".into(),
+        )
         .expect("accepted");
     assert!(!case.worktree(&kept).exists());
     let done = case

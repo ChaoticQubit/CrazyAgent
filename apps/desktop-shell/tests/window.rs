@@ -374,8 +374,11 @@ fn no_page_script_imports_or_loads_a_plugin_bundle() {
             || name == "terminals.js"
         {
             &[]
+        } else if name == "answers.js" {
+            &["./ask.js"]
         } else if name == "frame.js" {
             &[
+                "./answers.js",
                 "./ask.js",
                 "./go.js",
                 "./goto.js",

@@ -14,14 +14,17 @@ use kernel_sandbox::model_proxy::ModelProxy;
 use kernel_sandbox::policy::AgentAccess;
 use kernel_sandbox::profile::installed::InstalledSandbox;
 use sdk::Refusal;
+use sdk::launch::{Asked, Role};
 
 use super::account_home::{self, Credential, Handoff, sign_in_home};
 use super::began::Began;
 use super::briefed::Given;
+use super::bundle;
 use super::channel::{self, Channel};
+use super::kept::{self, Restored};
 use super::records::Record;
 use super::{AgentCaps, Driver, Held, Live, Picked, RUNNING_MAX, SEQ, SavedKey, failed, rejected};
-use super::{codex, reach, relay, sign_in, terminal, usage};
+use super::{codex, reach, relay, sign_in, terminal, typing, usage};
 use crate::layout::{Checkout, agent_sandbox_running};
 use crate::sdk_exec::{Leaves, run_key, torn_down};
 
@@ -45,10 +48,16 @@ struct Spawned {
     given: Option<Given>,
     /// The harness's way to ask the owner.
     channel: Option<Channel>,
+    /// Whose conversation a terminal run keeps, and why it did not get the kept one.
+    memory: Option<(kept::Kind, Option<&'static str>)>,
+    /// Whether a terminal run continues the kept conversation.
+    continued: bool,
 }
 
 impl AgentCaps {
-    /// Starts the harness of an agent in its sandbox and sends it its task.
+    /// Starts the harness of an agent in its sandbox and sends it its task. On a terminal the
+    /// task is typed once the screen takes it, unless the stored record says the last run had
+    /// no terminal or this one continues a conversation.
     pub(super) fn launch(
         &self,
         held: &mut Held,
@@ -95,7 +104,12 @@ impl AgentCaps {
                 relay,
                 given,
                 channel,
+                memory,
+                continued,
             }) => {
+                if let Some((_, Some(lost))) = memory {
+                    held.records.note_conversation(&record.id, Some(lost));
+                }
                 let records = match (record.harness == "codex", screen) {
                     (true, _) => usage::Records::Rollouts(leaves.home.clone()),
                     (false, Some(_)) => usage::Records::Transcripts(leaves.home.clone()),
@@ -121,6 +135,28 @@ impl AgentCaps {
                         return Err(failed(code));
                     }
                 };
+                let note = typing::note_file(self.layout.state_root(), &record.id);
+                let _ = fs::remove_file(&note);
+                let last_had_one = held
+                    .records
+                    .get(&record.id)
+                    .is_some_and(|last| last.terminal);
+                let typed = screen.is_some()
+                    && !continued
+                    && last_had_one
+                    && record.task != terminal::SESSION_TASK;
+                if let Some(keys) = typed.then(|| typing::paste(&record.task)).flatten() {
+                    typing::Typing {
+                        runs: Arc::clone(&self.runs),
+                        owner,
+                        run,
+                        codex: record.harness == "codex",
+                        keys,
+                        note,
+                        within: self.ready_within,
+                    }
+                    .begin();
+                }
                 held.live.insert(
                     record.id.clone(),
                     Live {
@@ -138,6 +174,7 @@ impl AgentCaps {
                         read_at: Instant::now(),
                         _proxy: proxy,
                         _relay: relay,
+                        memory: memory.map(|(kind, _)| kind),
                     },
                 );
                 Ok(())
@@ -219,26 +256,45 @@ impl AgentCaps {
             .transpose()
             .map_err(|_| failed("agents_channel_unavailable"))?;
         let asking = channel.as_ref().map_or("", |_| channel::tool::ASK_RULE);
-        let given = self
+        let mut given = self
             .desk
             .as_deref()
-            .map(|desk| Given::read(desk, &record.project, &record.root, access, asking))
+            .map(|desk| Given::read(desk, &record.project, &record.root, paths.policy(), asking))
             .transpose()?;
+        let asked = Asked {
+            project: &record.project,
+            harness: &record.harness,
+            role: Role::Agent,
+        };
+        let added = self
+            .desk
+            .as_deref()
+            .map(|desk| desk.bundle(&asked))
+            .transpose()?
+            .unwrap_or_default();
+        let servers = bundle::Servers::of(channel.as_ref().map(Channel::server), &added.servers);
         let mut argv = built.argv;
-        if let Some(channel) = &channel {
-            channel
-                .name_server(codex, &mut argv)
-                .map_err(|()| failed("agents_channel_unnamed"))?;
-        }
         let paths = match &channel {
             Some(channel) => paths.reaching(channel.socket()),
             None => paths,
         };
-        if let Some(given) = &given {
+        let unwritten = |_| failed("agents_given_unwritten");
+        if let Some(given) = &mut given {
+            given.add(&added.sections, servers.listed());
             given
                 .hand_over(codex, &leaves.home, &mut argv)
-                .and_then(|()| given.keep(self.layout.state_root(), &record.id))
-                .map_err(|_| failed("agents_given_unwritten"))?;
+                .map_err(unwritten)?;
+        }
+        servers
+            .apply(codex, &leaves.home, &mut argv)
+            .map_err(|unapplied| match unapplied {
+                bundle::Unapplied::Unnamed => failed("agents_channel_unnamed"),
+                bundle::Unapplied::Unwritten => failed("agents_given_unwritten"),
+            })?;
+        if let Some(given) = &given {
+            given
+                .keep(self.layout.state_root(), &record.id)
+                .map_err(unwritten)?;
         }
         let (program, words) = argv.split_first().expect("a launch has a program");
         let installed = agent_sandbox_running(
@@ -258,13 +314,23 @@ impl AgentCaps {
         )
         .map_err(|error| {
             eprintln!("agents_sandbox_refused {error}");
-            failed("agents_sandbox_refused")
+            failed(crate::project_policy::refusal(&error).unwrap_or("agents_sandbox_refused"))
         })?;
         let credential = self.signed_in(record, picked, codex, &leaves.home, leaves.owner)?;
+        let memory = screen.map(|_| {
+            let kind = kept::Kind::of(codex, &account);
+            let state = self.layout.state_root();
+            (kind, kept::restore(state, &record.id, kind, &leaves.home))
+        });
+        let resume = matches!(memory, Some((_, Restored::Resume)));
+        let memory = memory.map(|(kind, restored)| match restored {
+            Restored::Lost(code) => (kind, Some(code)),
+            Restored::Resume | Restored::Fresh => (kind, None),
+        });
         let mut command = match screen {
             Some(_) => {
                 let mut command = terminal::shimmed(program);
-                command.args(terminal::interactive(codex, words));
+                command.args(terminal::interactive(codex, words, resume));
                 command
             }
             None => {
@@ -317,6 +383,8 @@ impl AgentCaps {
                 credential,
                 installed,
                 proxy,
+                memory,
+                continued: resume,
             });
         }
         let run = kernel_exec_cap::start(&self.runs, leaves.owner, confined).map_err(failed)?;
@@ -331,6 +399,8 @@ impl AgentCaps {
                 credential,
                 installed,
                 proxy: reach.proxy,
+                memory,
+                continued: resume,
             }),
             Err(code) => {
                 let _ = self.runs.stop(leaves.owner, run);

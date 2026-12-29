@@ -78,12 +78,12 @@ capability agents.diff(id: text, after: u32) -> Diff
   needs: agents.read
   access: read
   words: "Read which files your agents changed"
-capability agents.accept(id: text, tree: text) -> Accepted
+capability agents.accept(id: text, tree: text, message: text) -> Accepted
   tier: kernel
   needs: agents.manage
   access: write
   words: "Put an agent's changes on your branch"
-capability agents.discard(id: text) -> unit
+capability agents.discard(id: text, tree: text) -> unit
   tier: kernel
   needs: agents.manage
   access: write

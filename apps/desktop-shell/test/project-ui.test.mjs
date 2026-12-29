@@ -22,17 +22,22 @@ const open = (fixtures = {}) => loadPlugin("project-ui", {
     spend_confirm: "confirm_each", all_limited: "notice", resets_source: "off",
   }),
   "model.accounts": ok({ items: [], more: false }),
+  "agent_desk.list": ok({ items: [], more: false }),
+  "agent_desk.counts": ok({ items: [], more: false }),
+  "questions.counts": ok({ counts: [], next: null }),
+  "project_policy.choices": ok({ access: "sandboxed", network: "open", levels: [], toolchains: [] }),
+  "model.pools": ok({ pools: [] }),
   "model.project_usage": ok({ rows: [], more: false }),
   "projects.list": LIST, "projects.setup": SETUP, "projects.overview": overviewOf({}), "projects.roadmap": roadmapOf(), ...fixtures,
 });
 const markdown = (page) => page.nodes.filter((node) => node.component.kind === "markdown").map((node) => node.component.text);
 const field = (page) => page.nodes.map((node) => node.component).find((component) => component.kind === "field");
 
-test("overview reads the routed project and draws its name, about and facts", async () => {
+test("overview reads the routed project and draws its about and facts, leaving the name to the head", async () => {
   const plugin = await open({ "projects.overview": overviewOf({ quick_info: tab("quick_info", { text: wireBytes("# Héllo"), version: "3" }) }) });
   const { desktop } = await plugin.renderBoth(AT);
   assert.ok(plugin.calls.some(([name, input]) => name === "projects.overview" && input.project === "p1"));
-  assert.ok(texts(desktop.page).includes("Alpha"));
+  assert.ok(!texts(desktop.page).includes("Alpha"));
   assert.deepEqual(markdown(desktop.page), ["A shop.", "# Héllo"]);
   assert.ok(texts(desktop.page).includes("Rust, React"));
   assert.ok(texts(desktop.page).includes("Website, CLI"));
@@ -103,7 +108,7 @@ test("settings draws the setup, the Overview settings, the folders and remove", 
   const plugin = await settings();
   const { desktop } = await plugin.renderBoth(SETTINGS);
   const shown = texts(desktop.page);
-  for (const line of ["Alpha", "General", "Overview", "Agent access", "/srv/docs", "No hidden folders.", "Remove project"]) {
+  for (const line of ["General", "Overview", "Agent access", "/srv/docs", "No hidden folders.", "Remove project"]) {
     assert.ok(shown.includes(line), line);
   }
 });
@@ -121,11 +126,65 @@ test("saving the setup keeps the research and pool the page does not show", asyn
   }]);
 });
 
-test("saving the Overview settings keeps the roadmap choice", async () => {
-  const plugin = await settings({ "projects.save_refresh": ok(null) });
+const found = (page, id) => page.nodes.map((node) => node.component).find((component) => component.id === id);
+
+function refreshWorld(extra = {}) {
+  const state = { refresh: { overview: "after_landing", apply: "always_ask", roadmap: "off" } };
+  const overview = overviewOf({}).ok;
+  return {
+    state,
+    fixtures: {
+      "projects.overview": () => ok({ ...overview, refresh: { ...state.refresh } }),
+      "projects.save_refresh": ({ settings: saved }) => { state.refresh = saved; return ok(null); },
+      ...extra,
+    },
+  };
+}
+
+test("the Overview choices save when picked, without a Save button", async () => {
+  const { fixtures } = refreshWorld();
+  const plugin = await settings(fixtures);
+  const { desktop, tui } = await plugin.renderBoth(SETTINGS);
+  for (const page of [desktop.page, tui.page]) {
+    assert.deepEqual(found(page, "written").change, { id: "overview:written:after_landing", inputs: ["written"] });
+    assert.deepEqual(found(page, "applied").change, { id: "overview:applied:always_ask", inputs: ["applied"] });
+    assert.ok(!page.nodes.some((node) => node.component.action?.id === "save-refresh"));
+  }
+});
+
+test("one Overview pick is one save that keeps the other settings, and two quick picks end on the last", async () => {
+  const { state, fixtures } = refreshWorld();
+  const plugin = await settings(fixtures);
   await plugin.render(SETTINGS);
-  await plugin.act("save-refresh", { written: "off", applied: "when_unedited" });
-  assert.deepEqual(sent(plugin, "projects.save_refresh"), [{ project: "p1", settings: { overview: "off", apply: "when_unedited", roadmap: "off" } }]);
+  await plugin.act("overview:written:after_landing", { written: "off" });
+  assert.deepEqual(sent(plugin, "projects.save_refresh"), [{ project: "p1", settings: { overview: "off", apply: "always_ask", roadmap: "off" } }]);
+  await plugin.render(SETTINGS);
+  await plugin.act("overview:written:after_landing", { written: "refresh_only" });
+  await plugin.act("overview:applied:always_ask", { applied: "when_unedited" });
+  assert.deepEqual(state.refresh, { overview: "refresh_only", apply: "when_unedited", roadmap: "off" });
+});
+
+test("an Overview pick on a value changed elsewhere, refused or never offered keeps what is stored and says why", async () => {
+  const elsewhere = refreshWorld();
+  const plugin = await settings(elsewhere.fixtures);
+  await plugin.render(SETTINGS);
+  elsewhere.state.refresh = { ...elsewhere.state.refresh, overview: "refresh_only" };
+  await plugin.act("overview:written:after_landing", { written: "off" });
+  await plugin.act("overview:written:after_landing", { written: "nonsense" });
+  assert.deepEqual(sent(plugin, "projects.save_refresh"), []);
+  const drawn = (await plugin.render(SETTINGS)).page;
+  assert.ok(!texts(drawn).includes("nonsense"));
+  assert.equal(found(drawn, "written").selected, 1);
+  await plugin.act("overview:written:after_landing", { written: "off" });
+  assert.ok(texts((await plugin.render(SETTINGS)).page).includes("This changed elsewhere, so your pick wasn't saved. What's saved now is shown."));
+
+  const full = refreshWorld({ "projects.save_refresh": refused("disk_full") });
+  const broken = await settings(full.fixtures);
+  await broken.render(SETTINGS);
+  await broken.act("overview:applied:always_ask", { applied: "when_unedited" });
+  const page = (await broken.render(SETTINGS)).page;
+  assert.ok(texts(page).includes("Your pick wasn't saved because CrazyAgent couldn't write it."));
+  assert.equal(found(page, "applied").selected, 0);
 });
 
 test("a folder save sends the shown version and leaves the policy and the other list", async () => {
@@ -235,7 +294,7 @@ test("the project name is found past the first page of the host's page limit", a
       return ok({ items: all.slice(from, from + limit), more: from + limit < all.length });
     },
   });
-  assert.ok(texts((await plugin.render(AT)).page).includes("Alpha"));
+  assert.ok(texts((await plugin.render({ ...AT, page: "head" })).page).includes("Alpha"));
 });
 
 const pool = (id, name, projects = []) => ({ id, name, members: ["1"], projects, strategy: null, fallback_allowed: false });

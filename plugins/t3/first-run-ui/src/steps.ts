@@ -30,20 +30,24 @@ export async function firstAccounts(host: Host): Promise<readonly Account[] | nu
   return found;
 }
 
-/** Where the first run stands. It is over once a harness is installed and no account is known
+/** Where the first run stands. The harness step is done once every harness is installed, or
+ * one the app installed has landed. It is over once a harness is installed and no account is known
  * to be missing, or every readable step is done or skipped. Inputs: the harnesses, the first
- * page of accounts and the tools, each null when its read is refused, and the skipped step
- * ids. Output: which steps are done, and the step to show, or null when it is over. */
+ * page of accounts and the tools, each null when its read is refused, the skipped step ids and
+ * whether the picked harness installs are done. Output: which steps are done, and the step to show, or null when it is over. */
 export function firstRun(
   harnesses: readonly HarnessRow[] | null,
   owned: readonly Account[] | null,
   tools: readonly Tool[] | null,
   skipped: readonly string[],
+  picked = false,
 ): FirstRun {
   const signedIn = owned === null ? null : owned.some((account) => account.signed_in);
   const done: Record<StepId, boolean | null> = {
     tools: tools === null ? null : !tools.some((one) => one.installable && one.path === null),
-    harnesses: harnesses === null ? null : harnesses.every((one) => one.path !== null),
+    harnesses: harnesses === null
+      ? null
+      : harnesses.every((one) => one.path !== null) || picked,
     accounts: signedIn,
   };
   const over = harnesses === null || (signedIn !== false && harnesses.some((one) => one.path !== null));

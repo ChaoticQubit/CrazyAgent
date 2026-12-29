@@ -42,6 +42,19 @@ pub(super) fn subject(task: &str) -> String {
     format!("agent: {}", &line[..end])
 }
 
+/// Whether an owner's message may be committed as typed: not blank, at most the bytes git
+/// is given, with no hidden character, and not starting with a dash, which the git argument
+/// guard refuses.
+pub(super) fn may_commit(message: &str) -> Result<(), Refusal> {
+    let refused = landing::write::message(message).is_err()
+        || ui::hidden_text(message)
+        || message.starts_with('-');
+    if refused {
+        return Err(rejected("agents_commit_message_invalid"));
+    }
+    Ok(())
+}
+
 impl AgentCaps {
     /// Keeps every agent as it is while the caller holds the answer, so project folders can
     /// move. Output: the hold, or none while an agent's work is neither accepted nor
@@ -267,13 +280,14 @@ impl AgentCaps {
     }
 
     /// Stops an agent and puts its changes on the project's chosen branch, else the one it
-    /// started from, as the chosen kind of commit, refused unless they are the tree `shown`,
-    /// the one the owner's diff was read at.
+    /// started from, as the chosen kind of commit with `message` as typed, refused unless
+    /// they are the tree `shown`, the one the owner's diff was read at.
     pub(super) fn accepted(
         &self,
         held: &mut Held,
         id: &str,
         shown: &str,
+        message: &str,
     ) -> Result<Accepted, Refusal> {
         open(&Self::record(held, id)?)?;
         self.halt(held, id)?;
@@ -319,7 +333,7 @@ impl AgentCaps {
                 tree,
                 parents,
                 identity: git.owner_identity().map_err(failed)?,
-                message: subject(&record.task),
+                message: message.to_owned(),
             })
             .map_err(failed)?;
         Self::place(&git, &target, &old, &new, Why::Accept, id).map_err(failed)?;
@@ -331,6 +345,7 @@ impl AgentCaps {
         Self::put(held, record.clone())?;
         if Self::cleanup_settings(held).mode == CleanupMode::OnceLanded {
             self.remove_copy(&record).map_err(failed)?;
+            super::kept::forget(self.layout.state_root(), &record.id);
         }
         Ok(Accepted { commit: new })
     }
@@ -371,13 +386,17 @@ impl AgentCaps {
         Self::put(held, record)
     }
 
-    /// Stops an agent, keeps its changes under a ref of its own and removes its copy.
-    pub(super) fn discarded(&self, held: &mut Held, id: &str) -> Result<(), Refusal> {
+    /// Stops an agent, keeps its changes under a ref of its own and removes its copy,
+    /// refused unless they are the tree `shown`, the one the caller's diff was read at.
+    pub(super) fn discarded(&self, held: &mut Held, id: &str, shown: &str) -> Result<(), Refusal> {
         open(&Self::record(held, id)?)?;
         self.halt(held, id)?;
         let mut record = Self::record(held, id)?;
         let git = self.git(&record.root);
-        let (snapshot, _) = Self::agent_snapshot(&git, &record).map_err(failed)?;
+        let (snapshot, tree) = Self::agent_snapshot(&git, &record).map_err(failed)?;
+        if tree != shown {
+            return Err(failed("agents_changes_moved"));
+        }
         git.output(&Verb::KeepRef {
             kind: RefKind::Discarded,
             id: change_id(id),

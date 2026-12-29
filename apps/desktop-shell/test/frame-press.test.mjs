@@ -308,7 +308,7 @@ test("a press that waits behind a pick is dropped when the pick got no answer", 
 });
 
 test("a waiting press that asks for the owner's word opens one sheet", async () => {
-  const ASK = { ticket: 1, kind: "confirm", plugin: "Alpha", capability: "a.b", words: "Do it.", detail: "{}" };
+  const ASK = { ticket: 1, kind: "confirm", plugin: "Alpha", capability: "a.b", action: "Do it", words: "Do it.", rows: [], detail: "" };
   const session = {
     answer: async () => ({ reply: { refused: {} }, uncertain: false, ask: ASK }),
     settle: async () => ({ reply: { ok: 1 }, uncertain: false }),
@@ -324,4 +324,24 @@ test("a waiting press that asks for the owner's word opens one sheet", async () 
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(where(root, (node) => node.className.split(" ").includes("ask-panel")).length, 1);
   assert.equal(sent().length, 1);
+});
+
+test("a waiting press on a folder button opens the system's folder dialog once it is sent", async () => {
+  const ASK = { ticket: 1, kind: "folder", plugin: "Alpha", capability: "a.b", action: "Choose a folder", words: "", rows: [], detail: "", review: false };
+  const chosen = [];
+  const session = {
+    answer: async () => ({ reply: { refused: {} }, uncertain: false, ask: ASK }),
+    choose: async (ticket) => { chosen.push(ticket); return { path: "/Users/o/projects" }; },
+    settle: async () => ({ reply: { ok: 1 }, uncertain: false }),
+    close: async () => undefined,
+  };
+  const { worker, click, redraw } = drawn(reply(go()), { session });
+  redraw();
+  click("Go");
+  assert.deepEqual(chosen, []);
+  worker.reply(reply(go()));
+  const { call } = actsOf(worker)[0];
+  worker.onmessage({ data: { type: "host_call", id: 1, call, capability: "a.b", input: {} } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(chosen, [1]);
 });

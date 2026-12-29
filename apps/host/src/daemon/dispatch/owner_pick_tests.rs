@@ -214,7 +214,14 @@ fn a_planned_move_does_not_run_once_an_agent_has_work_of_its_own() {
     assert_eq!(call(&input)["refusal"]["code"], "home_move_agents_open",);
     assert!(rig.base.join("home/app").is_dir());
     assert_eq!(rig.saved(), Some(rig.base.join("home")));
-    rig.agents.discard(PLUGIN, agent.id).expect("discarded");
+    let tree = rig
+        .agents
+        .diff(PLUGIN, agent.id.clone(), 0)
+        .expect("a diff")
+        .tree;
+    rig.agents
+        .discard(PLUGIN, agent.id, tree)
+        .expect("discarded");
     assert_eq!(call(&input)["output"]["folders"], 1);
     assert!(rig.base.join("next/app").is_dir());
 }

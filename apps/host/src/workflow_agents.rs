@@ -87,7 +87,8 @@ impl<T: agents::Provide + Send + Sync> Agents for T {
 
     fn end(&self, agent: &str) -> Result<(), Refusal> {
         self.stop(WORKFLOW_PLUGIN, agent.to_owned())?;
-        self.discard(WORKFLOW_PLUGIN, agent.to_owned())
+        let tree = self.diff(WORKFLOW_PLUGIN, agent.to_owned(), 0)?.tree;
+        self.discard(WORKFLOW_PLUGIN, agent.to_owned(), tree)
     }
 }
 
