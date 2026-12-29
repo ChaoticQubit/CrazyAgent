@@ -1170,7 +1170,7 @@ async function printed(host      , agent       , place       , read             
   read.set(agent.id, held);
   await follow(host, agent.id, held);
   if (!actionable(agent.id)) return [shown(held)];
-  const field = `message.${place.turn}`;
+  const field = `message.${agent.id}.${place.turn}`;
   return [shown(held), el(
     { kind: "form", id: "send", label: "Send", submit: { id: `send:${agent.id}`, inputs: [field] } },
     el({ kind: "field", id: field, label: "Message to the agent", value: "", multiline: true }),
@@ -2214,6 +2214,7 @@ const page = {
   given: null                 ,
   problem: "",
   turn: 0,
+  sent: new Map                (),
   skip: { open: 0, done: 0, left: 0 },
   unserved: new Set        (),
   typed: []            ,
@@ -2292,13 +2293,15 @@ async function agentsPage(host      , project        )                       {
   const full = isFull(running);
   const block = git.length > 0 ? stack(...git) : await blocker(host, project);
   if (page.poolless && block !== null) page.problem = "";
+  const stopped = new Set([...all.items, ...ended].filter((agent) => agent.state !== "running").map((agent) => agent.id));
+  page.typed = page.typed.filter((id) => !stopped.has(id));
   const shown = page.agent ?? (page.desktop ? session : undefined);
   const drawn        = { shown: shown?.id ?? null, desktop: page.desktop, full, unserved: page.unserved };
   const own = page.agent === undefined;
   const stops = block ?? (full && session?.state !== "running" ? limitPlace() : null);
   const inPlace = page.desktop && shown?.state !== "running" && (own || shown?.terminal === true);
   const place = shown === undefined && !page.desktop ? [] : [await placeOf(host, {
-    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.turn,
+    agent: shown, session: own, block: own ? stops : block, desktop: page.desktop, full, unserved: page.unserved, turn: page.sent.get(shown?.id ?? "") ?? 0,
   }, page.read, now)];
 
   const work = sorted(all.items.filter((agent) => agent.id !== session?.id && (agent.state === "running" || agent.state === "stopped")));
@@ -2398,8 +2401,9 @@ async function act(
   else if (verb === "start") await startAgent(host, action.inputs ?? {});
   else if (verb === "git") await commitFirst(host);
   else if (verb === "send") {
-    const message = action.inputs?.[`message.${page.turn}`] ?? "";
-    if (message.trim() !== "" && settled(await send(host, id, message))) page.turn += 1;
+    const turn = page.sent.get(id) ?? 0;
+    const message = action.inputs?.[`message.${id}.${turn}`] ?? "";
+    if (message.trim() !== "" && settled(await send(host, id, message))) page.sent.set(id, turn + 1);
   } else if (verb === "stop") settled(await stop(host, id));
   else if (verb === "interrupt") settled(await interrupt(host, id));
   else if (verb === "restart") {
