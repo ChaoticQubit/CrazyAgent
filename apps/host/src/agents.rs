@@ -45,6 +45,7 @@ mod codex;
 mod codex_folder;
 pub(crate) mod desk;
 mod diff;
+mod discarded_git;
 mod finished;
 mod git;
 pub(crate) mod host;
@@ -957,6 +958,7 @@ impl agents::Provide for AgentCaps {
             return Err(rejected("agents_still_open"));
         }
         self.remove_copy(&record).map_err(failed)?;
+        discarded_git::forget(&record).map_err(failed)?;
         kept::forget(self.layout.state_root(), &record.id);
         let _ = std::fs::remove_file(briefed::kept_file(self.layout.state_root(), &record.id));
         let _ = std::fs::remove_file(typing::note_file(self.layout.state_root(), &record.id));

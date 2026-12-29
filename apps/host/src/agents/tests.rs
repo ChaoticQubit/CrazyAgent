@@ -48,6 +48,7 @@ pub(in crate::agents) mod policy;
 #[cfg(target_os = "macos")]
 mod raise;
 mod repository;
+mod restore;
 mod sign_in;
 mod terminal;
 mod usage;
