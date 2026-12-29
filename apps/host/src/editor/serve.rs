@@ -50,6 +50,15 @@ impl EditorHost {
         )
     }
 
+    /// The editor whose servers are each given a bridge to these agents. Each launch gets a
+    /// one-time capability, after the shipped extension alone was put in its place.
+    pub(crate) fn bridged(state: &Path, agents: Arc<AgentCaps>) -> Self {
+        let mut host = Self::new(state);
+        let servers = Servers::new(state, &HOST_HOOKS, Timing::default());
+        host.servers = Arc::new(servers.with_bridge(agents));
+        host
+    }
+
     fn with(state: &Path, pin: Result<Pin, &'static str>, timing: Timing) -> Self {
         Self {
             state: state.to_path_buf(),

@@ -202,8 +202,10 @@ impl Dispatch {
     /// running agents. Without it `agents` answers its absent refusal.
     #[cfg(unix)]
     pub(crate) fn with_agents(self, agents: impl Into<Arc<AgentCaps>>) -> Self {
+        let agents = agents.into();
         Self {
-            agents: Some(agents.into()),
+            editor: Arc::new(EditorHost::bridged(&self.state_root, Arc::clone(&agents))),
+            agents: Some(agents),
             ..self
         }
     }
