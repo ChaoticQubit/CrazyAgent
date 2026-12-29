@@ -142,6 +142,7 @@ pub(crate) fn read_patch(
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
+            "--ignore-submodules=none",
             "--end-of-options",
             from,
             to,

@@ -206,6 +206,12 @@ pub enum Verb {
         from: String,
         to: String,
     },
+    /// Whether a switch of files would be refused, with no file and no index written.
+    MaySwitch {
+        lease: Lease,
+        from: String,
+        to: String,
+    },
     StagedSame {
         commit: String,
     },
@@ -534,6 +540,7 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
                 "--no-ext-diff",
                 "--no-textconv",
                 "--no-color",
+                "--ignore-submodules=none",
             ]);
             tail.extend([
                 format!("--output={}", text_path(file)?),
@@ -550,7 +557,14 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
             renames,
             file,
         } => {
-            let mut tail = fixed(&["diff-tree", "-r", "-z", "--raw", "--no-abbrev"]);
+            let mut tail = fixed(&[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--raw",
+                "--no-abbrev",
+                "--ignore-submodules=none",
+            ]);
             tail.extend(fixed(&[if *renames { "-M" } else { "--no-renames" }]));
             tail.extend([
                 format!("--output={}", text_path(file)?),
@@ -579,6 +593,7 @@ pub fn argv(prefix: &Prefix, verb: &Verb) -> Result<Vec<OsString>, &'static str>
                 "--raw",
                 "--no-abbrev",
                 "--no-renames",
+                "--ignore-submodules=none",
                 "--diff-filter=d",
                 "--end-of-options",
             ]);
@@ -726,6 +741,14 @@ fn values<'a>(prefix: &'a Prefix, verb: &'a Verb) -> Vec<&'a [u8]> {
             }
             all.extend([from.as_bytes(), to.as_bytes()]);
         }
+        Verb::MaySwitch {
+            lease: held,
+            from,
+            to,
+        } => {
+            all.extend(lease(held));
+            all.extend([from.as_bytes(), to.as_bytes()]);
+        }
         Verb::StagedSame { commit }
         | Verb::StagedNames { commit }
         | Verb::Subject { commit }
@@ -839,6 +862,16 @@ fn write_tail(verb: &Verb) -> Result<(Option<&Lease>, Vec<String>), &'static str
         } => {
             lease = held.as_ref();
             let mut tail = fixed(&["read-tree", "-u", "-m", "--end-of-options"]);
+            tail.extend([object(from)?.to_owned(), object(to)?.to_owned()]);
+            tail
+        }
+        Verb::MaySwitch {
+            lease: held,
+            from,
+            to,
+        } => {
+            lease = Some(held);
+            let mut tail = fixed(&["read-tree", "-n", "-u", "-m", "--end-of-options"]);
             tail.extend([object(from)?.to_owned(), object(to)?.to_owned()]);
             tail
         }
