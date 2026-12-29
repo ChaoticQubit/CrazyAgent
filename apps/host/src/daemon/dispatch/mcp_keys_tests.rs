@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use kernel_security::secret::SecretString;
 use kernel_security::secrets::OwnerEntry;
@@ -7,6 +8,8 @@ use serde_json::{Value, json};
 use super::tests::{MemoryStore, over};
 use super::{Dispatch, Phase};
 use crate::gateway::bundled_grants;
+use crate::poll_support::poll_until;
+use crate::projects_served_tests::owner_confirmed;
 use crate::serving::Serving;
 
 const KEY: &str = "pasted-canary-4711";
@@ -142,4 +145,37 @@ fn forgetting_a_key_dropping_its_name_or_removing_its_server_deletes_the_value()
     assert_eq!(rig.items().len(), 1);
     rig.done("mcp.remove", &json!({ "id": "docs" }));
     assert!(rig.items().is_empty(), "removed");
+}
+
+#[test]
+fn a_check_answers_at_once_and_records_why_the_server_could_not_start() {
+    let rig = Rig::new();
+    let input = json!({ "id": "docs", "runs": ["/bin/docs", "serve"], "url": null, "keys": ["API_KEY"], "project": null, "version": "1" });
+    let input = input.to_string();
+    let approved = rig.dispatch.call(
+        "mcp-ui",
+        Phase::Act,
+        "mcp.approve",
+        input.as_bytes(),
+        Some(owner_confirmed("mcp.approve")),
+    );
+    let approved: Value = serde_json::from_slice(&approved).unwrap();
+    assert!(approved.get("output").is_some(), "{approved}");
+    rig.done("mcp.check", &json!({ "id": "docs" }));
+    let check =
+        || rig.call("mcp.servers", &json!({ "project": null }))["output"][0]["check"].clone();
+    let until = Instant::now() + Duration::from_secs(10);
+    assert!(
+        poll_until(until, || check()["running"] == false),
+        "{}",
+        check()
+    );
+    assert_eq!(check()["problem"], "a key it needs is not saved");
+}
+
+#[test]
+fn a_check_the_last_host_left_running_ends_when_the_next_one_starts() {
+    let rig = Rig::new();
+    rig.dispatch.abandon_checks();
+    assert!(rig.call("mcp.servers", &json!({ "project": null }))["output"][0]["check"].is_null());
 }

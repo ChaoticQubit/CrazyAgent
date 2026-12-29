@@ -228,6 +228,8 @@ fn stopped(service_root: Option<&Path>, stop_with_stdin: bool, background: bool)
         };
         let left = dispatch::LeftKeys::read(layout.state_root());
         std::thread::spawn(move || left.clear());
+        #[cfg(unix)]
+        dispatch.abandon_checks();
         let installs = dispatch.installs();
         let security = dispatch.security();
         let (asked, stop_asked) = oneshot::channel();

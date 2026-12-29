@@ -51,6 +51,7 @@ use crate::workflow_graphs::WORKFLOW_PLUGIN;
 
 use super::requests::refused;
 
+mod mcp_check;
 mod mcp_keys;
 #[cfg(test)]
 mod mcp_keys_tests;
@@ -278,6 +279,9 @@ impl Dispatch {
             (true, Phase::Render) => return refused(CALL_IN_RENDER),
             (true, Phase::Act) if model_keys::KEYED_CALLS.contains(&capability) => {
                 self.keyed(plugin, capability, input, confirmed, turn)
+            }
+            (true, Phase::Act) if capability == mcp_check::CHECK => {
+                self.check_server(plugin, capability, input, confirmed, turn)
             }
             (true, Phase::Act) if capability == mcp_keys::SAVE => {
                 self.save_server_key(plugin, capability, input, confirmed, turn)
