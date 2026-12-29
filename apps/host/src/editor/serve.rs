@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use kernel_sandbox::policy::AgentPolicy;
 use sdk::Refusal;
-use sdk::generated::agents::Provide as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::bridge::Agents;
 use super::build::{self, Builds, Pin, State};
 use super::server::{Answer, Launch, Policy, Progress, Servers, Timing, said};
 use super::workspace::Section;
@@ -18,20 +19,32 @@ use crate::store;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
-/// The caller name the host reads its agents under.
-const HOST: &str = "host";
-
 /// One thing the owner does with a project's editor. The shell sends it over the owner's
 /// own request; no capability and no plugin reaches it.
 #[derive(Debug, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
 enum Action {
-    State { project: String },
+    State {
+        project: String,
+    },
     Fetch {},
-    Open { project: String },
-    Progress { project: String },
-    Touch { project: String },
-    Stop { project: String },
+    Open {
+        project: String,
+    },
+    Progress {
+        project: String,
+    },
+    Touch {
+        project: String,
+    },
+    Stop {
+        project: String,
+    },
+    Keeps {
+        project: String,
+        policy: Option<String>,
+    },
+    Seats {},
 }
 
 /// The editor of one host: its build and its servers.
@@ -130,6 +143,22 @@ impl EditorHost {
                 let running = self.held(&project, true)?;
                 Ok(json!({ "running": running, "unsaved": self.servers.unsaved(&project) }))
             }
+            Action::Seats {} => {
+                let open = self.servers.running().into_iter().map(|project| {
+                    let name = named(&self.state, &project).unwrap_or_else(|| project.clone());
+                    json!({ "project": project, "name": name })
+                });
+                Ok(json!({ "open": open.collect::<Vec<_>>() }))
+            }
+            Action::Keeps { project, policy } => {
+                let keeps = saved(&self.state, &project)
+                    .ok()
+                    .zip(editor_policy(policy.as_deref()))
+                    .is_some_and(|((_, root), policy)| {
+                        self.servers.would_keep(&project, policy, &root)
+                    });
+                Ok(json!({ "keeps": keeps }))
+            }
             Action::Stop { project } => {
                 self.servers.stop(&project)?;
                 Ok(json!({ "running": false }))
@@ -194,6 +223,14 @@ impl Drop for EditorHost {
     }
 }
 
+/// The name of a project's folder, none when the records do not say it.
+fn named(state: &Path, project: &str) -> Option<String> {
+    let mut db = store::reader(state).ok()?;
+    let tx = db.transaction().ok()?;
+    let log = HostLog::reading(&tx);
+    project_policy::project_name(&StorageCaps::new(&log, 0), project).ok()
+}
+
 /// A project's folder and editor policy as the host's records say them now.
 fn saved(state: &Path, project: &str) -> Result<(Policy, PathBuf), String> {
     let code = |refusal: Refusal| match refusal {
@@ -206,14 +243,26 @@ fn saved(state: &Path, project: &str) -> Result<(Policy, PathBuf), String> {
     let storage = StorageCaps::new(&log, 0);
     let paths = project_policy::launch_paths(&storage, project).map_err(code)?;
     let root = project_policy::project_folder(&storage, &tx, project).map_err(code)?;
-    let saved = paths.policy();
-    let policy = Policy {
+    Ok((run_under(paths.policy()), root))
+}
+
+/// What an editor runs under, of a project's whole policy.
+fn run_under(saved: &AgentPolicy) -> Policy {
+    Policy {
         access: saved.access,
         network: saved.network,
         hooks: saved.ide_git_hooks,
         agent_files: saved.ide_agent_files,
+    }
+}
+
+/// What an editor would run under if this text were saved, none for one that does not read.
+fn editor_policy(text: Option<&str>) -> Option<Policy> {
+    let saved = match text {
+        None => AgentPolicy::default(),
+        Some(text) => serde_json::from_str(text).ok()?,
     };
-    Ok((policy, root))
+    Some(run_under(&saved))
 }
 
 /// The build this app ships for this computer, or why there is none. Input: whether an editor
@@ -239,12 +288,10 @@ fn account_home() -> Option<PathBuf> {
     home.is_absolute().then_some(home)
 }
 
-/// The project's agents as workspace folders, newest first.
-fn sections(agents: &AgentCaps, project: &str, root: &Path) -> Vec<Section> {
-    let mut listed = agents
-        .list(HOST, project.to_owned(), 0)
-        .map_or_else(|_| Vec::new(), |list| list.items);
-    listed.sort_by_key(|agent| std::cmp::Reverse(agent.started_ms));
+/// The project's agents as workspace folders: those that run, then the rest, newest first.
+fn sections(agents: &dyn Agents, project: &str, root: &Path) -> Vec<Section> {
+    let mut listed = agents.listed(project).unwrap_or_default();
+    listed.sort_by_key(|agent| std::cmp::Reverse((agent.state == "running", agent.started_ms)));
     let worktrees = root
         .join(kernel_common::names::CRAZYAGENT_DIRECTORY)
         .join("worktrees");

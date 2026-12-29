@@ -76,6 +76,8 @@ test("a message goes to its agent and says it went", async (t) => {
   assert.equal(validateInput("  "), "Type a message.");
   assert.equal(validateInput("é".repeat(8193)), "The message is too long.");
   assert.equal(validateInput("é".repeat(8192)), undefined);
+  assert.equal(validateInput("a\n".repeat(257)), "The message has too many lines.");
+  assert.equal(validateInput("a\n".repeat(256)), undefined);
 });
 
 test("a message that was refused or unconfirmed says which in plain words", async (t) => {
@@ -87,6 +89,8 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
   const [row] = agents.rows(agents.rows()[0].node);
   const send = () => stand.commands.get("crazyagent.agents.message")(row.node);
   await send();
+  answer = { kind: "rejected", code: "agents_terminal_draft" };
+  await send();
   answer = { kind: "rejected", code: "ide_messages_too_many" };
   await send();
   answer = { kind: "rejected", code: "agents_message_unconfirmed" };
@@ -96,6 +100,7 @@ test("a message that was refused or unconfirmed says which in plain words", asyn
   const unsure = "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again.";
   assert.deepEqual(stand.said, [
     ["warning", "Not sent. The agent is waiting for a choice in its terminal. Answer that first."],
+    ["warning", "Not sent. The input box in the agent's terminal holds text, yours or a suggestion of the agent's. Send or clear yours first, or type this message there."],
     ["warning", "Not sent. That was many messages in a short time, and each can cost a turn. Wait half a minute and send it again."],
     ["warning", unsure],
     ["warning", unsure],
@@ -174,8 +179,18 @@ test("a report the host did not take is sent again", async (t) => {
   answer = { kind: "ok", data: null };
   t.mock.timers.tick(5_000);
   await reaches(2);
-  t.mock.timers.tick(5_000);
-  await reaches(2);
+});
+
+test("whether files are unsaved is told again every five seconds, though nothing changed", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const peer = await host(t, (call) => (call.name === "ide.unsaved" ? { kind: "ok", data: null } : listing([])(call)));
+  const told = () => peer.calls.filter((call) => call.name === "ide.unsaved").map((call) => call.args.unsaved);
+  await started(t, editor(), peer.env);
+  for (const count of [1, 2, 3]) {
+    await turns(told, count);
+    assert.equal(told().length, count);
+    t.mock.timers.tick(5_000);
+  }
 });
 
 test("a worktree inside a folder of the workspace is shown in the Explorer", async (t) => {

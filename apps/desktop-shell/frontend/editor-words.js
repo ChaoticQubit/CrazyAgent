@@ -23,7 +23,7 @@ const SENTENCES = Object.freeze({
   editor_folder_unsafe: "A folder the editor uses belongs to someone else or is a link, so it was not started.",
   editor_sandbox_invalid: "The editor could not be confined, so it was not started.",
   editor_not_contained: "The editor could not be kept under control, so it was not started.",
-  editor_servers_full: "Too many editors are open. Go to the IDE tab of another project and press Close editor there.",
+  editor_servers_full: "Too many editors are open. Close one of them to open this one.",
   editor_closed: "CrazyAgent is shutting its editors down.",
   editor_server_start_failed: "The editor could not start.",
   editor_server_start_timeout: "The editor took too long to start.",

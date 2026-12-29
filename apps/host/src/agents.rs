@@ -49,6 +49,7 @@ mod editor_message;
 mod finished;
 mod git;
 pub(crate) mod host;
+mod input_gate;
 mod kept;
 mod land;
 mod landing_choice;
@@ -233,6 +234,7 @@ pub struct AgentCaps {
     accounts: Arc<dyn Accounts>,
     desk: Option<Arc<dyn Desk>>,
     held: Mutex<Held>,
+    inputs: input_gate::Gates,
     /// How long a started harness has to show its input box before its task stays untyped.
     ready_within: Duration,
 }
@@ -256,6 +258,7 @@ impl AgentCaps {
             accounts: accounts.into(),
             desk: None,
             ready_within: typing::READY_WITHIN,
+            inputs: input_gate::Gates::default(),
             held: Mutex::new(Held {
                 records,
                 live: HashMap::new(),

@@ -39,6 +39,7 @@ const panel_js_1 = require("./panel.js");
 const words_js_1 = require("./words.js");
 const POLL_MS = 5_000;
 const TEXT_BYTES_MAX = 16 * 1024;
+const LINES_MAX = 256;
 const UNREACHABLE = "CrazyAgent is not reachable.";
 const UNCONFIRMED = "CrazyAgent could not confirm the agent got this message. Check its terminal before you send it again.";
 const NOT_LISTED = "This agent's folder is not in the editor yet. Go to another tab of the project and come back to add it.";
@@ -77,13 +78,12 @@ async function list(call) {
         return { nodes: [], message: UNREACHABLE };
     }
 }
-function problem(text) {
-    if (text.trim().length === 0)
-        return "Type a message.";
-    if (Buffer.byteLength(text) > TEXT_BYTES_MAX)
-        return "The message is too long.";
-    return undefined;
-}
+const LIMITS = [
+    [(text) => text.trim() !== "", "Type a message."],
+    [(text) => Buffer.byteLength(text) <= TEXT_BYTES_MAX, "The message is too long."],
+    [(text) => text.replace(/\r?\n$/, "").split("\n").length <= LINES_MAX, "The message has too many lines."],
+];
+const problem = (text) => LIMITS.find(([holds]) => !holds(text))?.[1];
 async function delivered(call, agent, text) {
     let answer;
     try {

@@ -45,6 +45,9 @@ const POLL: Duration = Duration::from_millis(50);
 const LISTED_MAX: usize = 128;
 const PAGES_MAX: u32 = 16;
 const NAME_CHARS_MAX: usize = 60;
+/// How long one report of unsaved files is believed. The editor's side repeats it every five
+/// seconds, so an older one comes from a side that is gone.
+const UNSAVED_KEPT: Duration = Duration::from_secs(15);
 const CALLER: &str = "editor";
 const SESSION: &str = "ide.session";
 
@@ -155,7 +158,7 @@ struct Served {
     sending: Mutex<()>,
     /// Whether the editor holds unsaved files, as its own side last said. It decides only
     /// what the owner is asked before the editor closes.
-    unsaved: Mutex<Option<bool>>,
+    unsaved: Mutex<Option<(bool, Instant)>>,
 }
 
 /// The editor's way to the host for one launch of one project: a socket in the server's temp
@@ -247,9 +250,16 @@ impl Bridge {
         &self.socket
     }
 
-    /// Whether the editor says it holds unsaved files. Output: none while it has said nothing.
+    /// Whether the editor says it holds unsaved files. Output: none while it has said nothing,
+    /// and once what it last said is too old.
     pub fn unsaved(&self) -> Option<bool> {
-        *locked(&self.served.unsaved)
+        self.unsaved_at(Instant::now())
+    }
+
+    /// [`Self::unsaved`] as of this time.
+    fn unsaved_at(&self, now: Instant) -> Option<bool> {
+        let (unsaved, said) = (*locked(&self.served.unsaved))?;
+        (now.saturating_duration_since(said) < UNSAVED_KEPT).then_some(unsaved)
     }
 
     /// The file the capability is read from, gone after its first use.
@@ -414,7 +424,7 @@ impl Served {
             "ide.agent_message" => self.message(read(call.args)?),
             "ide.unsaved" => {
                 let Unsaved { unsaved } = read(call.args)?;
-                *locked(&self.unsaved) = Some(unsaved);
+                *locked(&self.unsaved) = Some((unsaved, Instant::now()));
                 Ok(Value::Null)
             }
             _ => Err(INVALID.to_owned()),

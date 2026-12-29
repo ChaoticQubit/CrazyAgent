@@ -10,6 +10,8 @@ pub(crate) fn start_in(program: &Path, base: &Path) -> (Option<Sidecar>, Link) {
     let mut command = Command::new(program);
     command.arg("--background").envs(fixture_env(base));
     let sidecar = Sidecar::launch(command).unwrap();
+    #[cfg(unix)]
+    crate::sidecar::tests::ends_with_the_test(&sidecar);
     let link = Link::Serving(sidecar.endpoint().to_path_buf());
     (Some(sidecar), link)
 }

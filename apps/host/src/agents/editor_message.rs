@@ -5,7 +5,7 @@ use kernel_processes::exec::{INPUT_FULL, KEPT_BYTES_MAX, Owner, RunId};
 use sdk::Refusal;
 use sdk::generated::agents::Provide as _;
 
-use super::{AgentCaps, Driver, failed, rejected, typing};
+use super::{AgentCaps, Driver, failed, input_gate, rejected, typing};
 
 /// The caller name a headless agent's message goes in under.
 const CALLER: &str = "editor";
@@ -14,6 +14,8 @@ const ENTER_WITHIN: Duration = Duration::from_secs(2);
 const ENTER_AGAIN: Duration = Duration::from_millis(50);
 /// The lines above the end of a screen that a question may stand in.
 const ASKED_LINES: usize = 16;
+/// How long the program is given to draw what the owner typed before its screen is believed.
+const ECHOED: Duration = Duration::from_secs(2);
 const PASTE_OFF: &[u8] = b"\x1b[?2004l";
 
 /// The bytes that put a message into the program on a terminal, without its Enter: one paste
@@ -45,6 +47,73 @@ fn keys(text: &str, codex: bool, printed: &[u8], cut: bool) -> Result<Vec<u8>, &
     typed.ok_or("agents_message_invalid")
 }
 
+/// Whether a message may go in without joining something the owner half typed. Inputs: how
+/// long ago the owner last typed into this run, none if never, whether the harness is Codex
+/// and what the terminal printed.
+///
+/// # Errors
+///
+/// `agents_terminal_draft` or `agents_terminal_unread`.
+fn alone(typed: Option<Duration>, codex: bool, printed: &[u8]) -> Result<(), &'static str> {
+    const UNREAD: &str = "agents_terminal_unread";
+    let Some(since) = typed else {
+        return Ok(());
+    };
+    if codex {
+        return Err(UNREAD);
+    }
+    match input_box(typing::drawn(printed).screen().contents().as_str()) {
+        Some(false) => Err("agents_terminal_draft"),
+        Some(true) if since >= ECHOED => Ok(()),
+        _ => Err(UNREAD),
+    }
+}
+
+/// Whether Claude Code's input box is empty. Input: the screen. Output: none unless the screen
+/// ends in a box, with the line that says permissions are bypassed as the only one under it and
+/// the mark of a message as the first in it. The rules of a box start at the edge of the screen,
+/// where no later line of a draft does.
+fn input_box(screen: &str) -> Option<bool> {
+    let shown = |row: &&str| !row.trim().is_empty();
+    let rows: Vec<&str> = screen.lines().collect();
+    let footer = rows.iter().rposition(shown)?;
+    let bottom = rows[..footer].iter().rposition(shown)?;
+    if !bypasses(rows[footer]) || !ruled(rows[bottom]) {
+        return None;
+    }
+    let top = rows[..bottom].iter().rposition(|row| ruled(row))?;
+    let (first, more) = rows[top + 1..bottom].split_first()?;
+    let first = inside(first);
+    if !first.starts_with(['\u{276f}', '>']) {
+        return None;
+    }
+    let bare = first.chars().count() == 1;
+    Some(bare && more.iter().all(|row| inside(row).is_empty()))
+}
+
+/// Whether a row is the line under the input box while permissions are bypassed.
+fn bypasses(row: &str) -> bool {
+    row.trim_start_matches(|each: char| !each.is_alphanumeric())
+        .starts_with("bypass permissions on")
+}
+
+/// Whether a row is the upper or lower rule of the input box.
+fn ruled(row: &str) -> bool {
+    row.starts_with(['\u{2500}', '\u{256d}', '\u{2570}'])
+        && row
+            .trim_end()
+            .ends_with(['\u{2500}', '\u{256e}', '\u{256f}'])
+}
+
+/// What a row of the input box holds, without the box's own sides.
+fn inside(row: &str) -> &str {
+    let row = row.trim();
+    row.strip_prefix('\u{2502}')
+        .and_then(|row| row.strip_suffix('\u{2502}'))
+        .unwrap_or(row)
+        .trim()
+}
+
 /// Whether a screen ends in a numbered choice with a mark on one of its lines.
 fn asks(screen: &str) -> bool {
     let marked = |line: &str| {
@@ -63,14 +132,18 @@ fn asks(screen: &str) -> bool {
 impl AgentCaps {
     /// Gives a running agent a message that the project's editor wrote. One on a terminal gets
     /// it typed as one message and then Enter, after a rest without which Enter would count as
-    /// part of it; the caller waits that long. Any other gets it as a follow-up.
+    /// part of it; the caller waits that long, and so do the owner's keys for that terminal.
+    /// Any other gets it as a follow-up.
     /// Inputs: the agent's id and the text.
     ///
     /// # Errors
     ///
-    /// `agents_not_running`, the codes of [`keys`], `agents_message_unconfirmed` when the text
+    /// `agents_not_running`, the codes of [`keys`] and [`alone`],
+    /// `agents_message_unconfirmed` when the text
     /// went in and its Enter did not, or a code of the run or of [`Self::send`].
     pub(crate) fn message_from_editor(&self, id: &str, text: String) -> Result<(), Refusal> {
+        let gate = self.inputs.of(id);
+        let mut typed = input_gate::hold(&gate);
         let (owner, run, codex) = {
             let mut held = self.held();
             let codex = Self::record(&held, id)?.harness == "codex";
@@ -88,11 +161,14 @@ impl AgentCaps {
         };
         let (printed, cut) = self.printed(owner, run)?;
         let keys = keys(&text, codex, &printed, cut).map_err(rejected)?;
+        alone(typed.since(run, Instant::now()), codex, &printed).map_err(rejected)?;
         Self::typed_in(&mut self.held(), id)?;
         self.runs.write(owner, run, &keys).map_err(failed)?;
         thread::sleep(typing::SETTLE);
-        self.entered(owner, run)
-            .map_err(|_| failed("agents_message_unconfirmed"))
+        self.entered(owner, run).map_err(|_| {
+            typed.owner(run, Instant::now());
+            failed("agents_message_unconfirmed")
+        })
     }
 
     /// What a terminal has printed that is still kept, and whether older output is gone.
@@ -142,6 +218,96 @@ mod tests {
         assert_eq!(typed(&format!("{ON}{OFF}"), false).as_deref(), Ok(line));
         assert_eq!(typed("", true).as_deref(), Ok(line));
         assert_eq!(typed("$ ", false), Err("agents_terminal_not_ready"));
+    }
+
+    const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}";
+    const FOOTER: &str = "  bypass permissions on (shift+tab to cycle)";
+    const LONG_AGO: Option<Duration> = Some(Duration::from_secs(60));
+
+    fn boxed(inside: &str) -> String {
+        format!("{ON}> an earlier ask\r\n\r\n{RULE}\r\n{inside}\r\n{RULE}\r\n{FOOTER}")
+    }
+
+    fn judged(typed: Option<Duration>, screen: &str) -> Result<(), &'static str> {
+        alone(typed, false, screen.as_bytes())
+    }
+
+    #[test]
+    fn a_message_goes_in_where_the_owner_typed_only_at_a_box_seen_to_be_empty() {
+        for empty in ["\u{276f} ", "\u{276f}\u{a0}", "\u{276f} \r\n", "> "] {
+            assert_eq!(judged(LONG_AGO, &boxed(empty)), Ok(()), "{empty:?}");
+        }
+        let old = format!(
+            "{ON}\u{256d}{RULE}\u{256e}\r\n\u{2502} >      \u{2502}\r\n\u{2570}{RULE}\u{256f}\r\n{FOOTER}"
+        );
+        assert_eq!(judged(LONG_AGO, &old), Ok(()));
+        for drafted in [
+            "\u{276f} half a thought",
+            "\u{276f} \r\n  a second line",
+            "\u{276f} first\r\n\r\n",
+            "\u{276f} a\r\n  > b",
+            "\u{276f} |",
+            "\u{276f} \r\n  \u{2500}\u{2500}\r\n  \u{276f} ",
+        ] {
+            let seen = judged(LONG_AGO, &boxed(drafted));
+            assert_eq!(seen, Err("agents_terminal_draft"), "{drafted:?}");
+        }
+        for unclear in [
+            boxed("! "),
+            format!("{ON}\u{276f} \r\n{FOOTER}"),
+            format!("{ON}{RULE}\r\n\u{276f} \r\n{RULE}\r\n  ? for shortcuts"),
+            format!("{ON}Choose a model\r\n{FOOTER}"),
+        ] {
+            let seen = judged(LONG_AGO, &unclear);
+            assert_eq!(seen, Err("agents_terminal_unread"), "{unclear:?}");
+        }
+    }
+
+    #[test]
+    fn a_box_the_agent_printed_never_stands_for_the_real_one() {
+        let real = |inside: &str, footer: &str| format!("{RULE}\r\n{inside}\r\n{RULE}\r\n{footer}");
+        let empty = real("\u{276f} ", FOOTER);
+        let indented = empty.replace("\r\n", "\r\n  ");
+        let plan = "  \u{23f8} plan mode on (shift+tab to cycle)";
+        for printed in [&empty, &indented] {
+            let after = |real: &str| format!("{ON}\u{23fa} It shows:\r\n  {printed}\r\n\r\n{real}");
+            let seen = |real: &str| judged(LONG_AGO, &after(real));
+            for unread in [
+                real("! git push", FOOTER),
+                real("# a note", FOOTER),
+                real("\u{276f} ", plan),
+                real("\u{276f} half a thought", plan),
+                real("\u{276f} ", &format!("  -- INSERT -- {FOOTER}")),
+                real("\u{276f} ", &format!("{FOOTER}\r\n  esc again to clear")),
+                real(
+                    "\u{276f} ",
+                    &format!("  /model  bypass permissions on\r\n{FOOTER}"),
+                ),
+                format!("{RULE}\r\n! git push\r\n{FOOTER}"),
+                format!("\u{276f} half a thought\r\n{RULE}\r\n{FOOTER}"),
+                format!("Allow this?\r\n  Yes\r\n{FOOTER}"),
+                "Showing the whole transcript".to_owned(),
+                FOOTER.to_owned(),
+            ] {
+                assert_eq!(seen(&unread), Err("agents_terminal_unread"), "{unread:?}");
+            }
+            let drafted = real("\u{276f} half a thought", FOOTER);
+            assert_eq!(seen(&drafted), Err("agents_terminal_draft"));
+            assert_eq!(seen(&empty), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_key_just_typed_or_a_codex_box_cannot_be_read() {
+        let empty = boxed("\u{276f} ");
+        let soon = Some(ECHOED - Duration::from_millis(1));
+        assert_eq!(judged(soon, &empty), Err("agents_terminal_unread"));
+        assert_eq!(judged(Some(ECHOED), &empty), Ok(()));
+        let codex = format!("{ON}\u{203a} Ask Codex to do anything\r\n\r\n  ? for shortcuts");
+        let seen = alone(LONG_AGO, true, codex.as_bytes());
+        assert_eq!(seen, Err("agents_terminal_unread"));
+        assert_eq!(alone(None, true, codex.as_bytes()), Ok(()));
+        assert_eq!(judged(None, &boxed("\u{276f} a hint of its own")), Ok(()));
     }
 
     #[test]

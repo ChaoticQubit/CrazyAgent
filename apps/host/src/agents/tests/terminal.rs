@@ -10,7 +10,7 @@ use sdk::generated::agents::{Agent, Provide};
 
 use super::usage::{account, counted, counts};
 use super::{Case, PLUGIN, git, signed_in_as};
-use crate::agents::terminal::{Action, Answer, interactive, serve};
+use crate::agents::terminal::{Action, Answer, interactive, only_wheel, serve};
 use crate::agents::{Accounts, Picked, Projects};
 use crate::poll_support::poll_until;
 use crate::project_policy::LaunchPaths;
@@ -70,6 +70,31 @@ pub(super) fn typed(case: &Case, id: &str, text: &str) {
         data_hex,
     });
     assert_eq!(answer.expect("typed"), Answer::Done);
+}
+
+#[test]
+fn only_whole_reports_of_the_wheel_are_a_turn_of_it() {
+    for turn in ["\x1b[<64;10;5M", "\x1b[<65;1;1M\x1b[<65;1;1M"] {
+        assert!(only_wheel(turn.as_bytes()), "{turn:?}");
+    }
+    for keys in [
+        "",
+        "\r",
+        "\x1b[A",
+        "\x1bOB",
+        "\x1b[<0;10;5M",
+        "\x1b[<64;10;5m",
+        "\x1b[<64;;5M",
+        "\x1b[<64;1;5",
+        "\x1b[<64;1;5;5M",
+        "\x1b[<64;1;5Mx",
+        "x\x1b[<64;1;5M",
+        "\x1b[<64;1;5M\r\x1b[<64;1;5M",
+        "\x1b[<64;1;5MM\x1b[<64;1;5M",
+    ] {
+        assert!(!only_wheel(keys.as_bytes()), "{keys:?}");
+    }
+    assert!(!only_wheel(b"\x1b[<64;1;\xffM"));
 }
 
 /// Opens a new session of a harness, types into it, resizes it and closes it. Output: what
@@ -1007,7 +1032,7 @@ exec cat > typed
 const HELD: &str = r#"#!/bin/sh
 stty raw -echo
 printf '\033[?2004h'
-while [ ! -f release ]; do sleep 0.05; done
+n=0; while [ ! -f release ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done
 printf 'bypass permissions on\r\n'
 exec cat > typed
 "#;

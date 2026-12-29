@@ -8,8 +8,8 @@ import { waitUntil } from "./wait.mjs";
 
 /** Opens a project's IDE tab in the real app over a stand-in editor, so nothing is downloaded:
  * progress, then the editor in the window, typing, a sheet over it, leaving and returning, a
- * second project beside it, the questions before an end, its web process killed, and a failed
- * start with its way on:
+ * second project beside it, the questions before an end, its web process killed, a failed start
+ * with its way on, and a project kept because of its unsaved text:
  * `node apps/desktop-shell/test/live/editor.mjs [folder for pictures]`. */
 const shots = process.argv[2] === undefined ? null : resolve(process.argv[2]);
 const ROOT = resolve(fileURLToPath(new URL("../../../..", import.meta.url)));
@@ -249,6 +249,22 @@ try {
   await appears("the editor after Try again", START_MS);
   await until("the editor on its box", matches);
   await typed("");
+
+  assert.equal(await app.send("editortype", "kept"), true);
+  await typed("kept");
+  answer("Keep working");
+  const questions = asked().length;
+  await go(`#/project/${project}/settings-remove`);
+  await press("Remove from dashboard (keep files)", ".frame-main", "Remove a project from CrazyAgent");
+  await until("the sheet's button", () => page(`return document.querySelector(".ask-panel .btn.primary:not(:disabled)") !== null`));
+  await app.tap("Confirm", ".ask-panel");
+  await until("the question before a project goes", () => asked().length === questions + 1);
+  assert.match(asked().at(-1), /the editor of \u{201c}Test\u{201d}, which has files that are not saved/u);
+  await until("the sheet to close", () => page(`return document.querySelector(".ask-panel") === null`));
+  await go(tab);
+  await appears("the editor of the project the owner kept");
+  await typed("kept");
+  answer("Close anyway");
 
   for (const name of ["build/.download", "build-state.json"]) {
     assert.ok(!existsSync(join(editor.ide, name)), `nothing was fetched: ${name}`);

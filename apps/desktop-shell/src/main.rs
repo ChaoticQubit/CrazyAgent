@@ -53,8 +53,8 @@ async fn engine_start(updates: tauri::State<'_, Updates>) -> Result<(), String> 
 /// Output: `reply` and `uncertain`, as [`Session::call`].
 #[tauri::command]
 async fn host_call(
+    app: tauri::AppHandle,
     session: tauri::State<'_, Session>,
-    updates: tauri::State<'_, Updates>,
     plugin: String,
     phase: String,
     capability: String,
@@ -66,7 +66,9 @@ async fn host_call(
         return Err("page_closed".to_owned());
     }
     let answer = session.call(&plugin, phase, &capability, &input).await;
-    Ok(updates.answered(&capability, &input, answer))
+    let editor = app.state::<editor_commands::Editor>();
+    let answer = editor.asked(&capability, &input, answer, &session);
+    Ok(app.state::<Updates>().answered(&capability, &input, answer))
 }
 
 /// Answers the owner's sheet for one held call, as [`Session::settle`].
@@ -74,13 +76,18 @@ async fn host_call(
 async fn owner_answer(
     session: tauri::State<'_, Session>,
     updates: tauri::State<'_, Updates>,
+    editor: tauri::State<'_, editor_commands::Editor>,
     ticket: u64,
     approve: bool,
     key: Option<String>,
 ) -> Result<Value, String> {
     let key = key.map(zeroize::Zeroizing::new);
-    let answer = session.settle(ticket, approve, key).await;
-    Ok(updates.settled(ticket, approve, answer))
+    let (session, updates) = (&session, &updates);
+    let settle = |approve| async move {
+        let answer = session.settle(ticket, approve, key).await;
+        updates.settled(ticket, approve, answer)
+    };
+    Ok(editor.settle(ticket, approve, settle).await)
 }
 
 /// Shows the folder dialog for one held call, as [`Session::choose`].

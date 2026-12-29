@@ -13,6 +13,8 @@ pub const FILE: &str = "crazyagent.code-workspace";
 /// The most agent folders the workspace lists.
 pub const AGENTS_MAX: usize = 12;
 
+const _: () = assert!(AGENTS_MAX >= crate::agents::RUNNING_MAX);
+
 const NAME_CHARS_MAX: usize = 60;
 
 /// One folder the workspace shows.
@@ -27,7 +29,8 @@ pub struct Section {
 /// Writes the project's workspace file: the project, then its agents' worktrees, read only
 /// until the owner unlocks a file, with the settings that hold over any folder's own. An
 /// agent folder that is gone or lies outside the project's worktrees is left out. Inputs: the
-/// project's editor folder, the project's canonical folder and the agents, newest first.
+/// project's editor folder, the project's canonical folder and the agents, those
+/// that matter most first.
 ///
 /// # Errors
 ///

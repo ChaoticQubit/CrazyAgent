@@ -629,6 +629,17 @@ impl Servers {
         }
     }
 
+    /// Whether a project's running editor would go on under this policy and folder.
+    pub fn would_keep(&self, project: &str, policy: Policy, root: &Path) -> bool {
+        let Some(slot) = self.known(project) else {
+            return false;
+        };
+        match &mut *locked(&slot.stage) {
+            Stage::Running(running) => running.honours(policy, root),
+            _ => false,
+        }
+    }
+
     /// Stops a project's editor with everything it started, a starting one too.
     ///
     /// # Errors

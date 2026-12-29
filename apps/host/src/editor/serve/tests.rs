@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use kernel_storage::fs_home::home;
 
+use kernel_sandbox::policy::{AgentAccess, AgentPolicy};
+
 use crate::agents::tests::Case;
 use crate::daemon::dispatch::{Dispatch, Phase};
 use crate::editor::{hide, proxy};
@@ -421,4 +423,95 @@ fn a_project_removed_during_a_start_leaves_no_server() {
     fs::remove_file(hold).unwrap();
     assert_eq!(ended, json!({"refused": "project_unknown"}));
     assert!(!rig.folder().join("token").exists());
+}
+
+/// Agents as the host lists them, a page at a time already put together.
+struct Listed(Vec<sdk::generated::agents::Agent>);
+
+impl crate::editor::bridge::Agents for Listed {
+    fn listed(&self, _: &str) -> Result<Vec<sdk::generated::agents::Agent>, String> {
+        Ok(self.0.clone())
+    }
+
+    fn sent(&self, _: &str, _: String) -> Result<(), String> {
+        unreachable!("a list sends nothing")
+    }
+}
+
+#[test]
+fn an_agent_that_runs_is_in_the_explorer_however_long_ago_it_started() {
+    let agent = |id: String, state: &str, started_ms| sdk::generated::agents::Agent {
+        id,
+        project: "p1".into(),
+        harness: "claude".into(),
+        task: String::new(),
+        state: state.into(),
+        branch: String::new(),
+        base: String::new(),
+        target: String::new(),
+        terminal: true,
+        started_ms,
+        session: true,
+    };
+    let mut all: Vec<_> = (1..=200)
+        .map(|at| agent(format!("done-{at}"), "exited", at + 10))
+        .collect();
+    all.push(agent("old".into(), "running", 1));
+    let shown = sections(&Listed(all), "p1", Path::new("/w"));
+    let first: Vec<&str> = shown
+        .iter()
+        .take(crate::editor::workspace::AGENTS_MAX)
+        .map(|section| section.name.as_str())
+        .collect();
+    assert_eq!(first[..3], ["old", "done-200", "done-199"]);
+}
+
+#[test]
+fn a_saved_policy_is_told_apart_by_whether_the_running_editor_would_be_kept() {
+    let rig = rig();
+    let keeps = |policy: Option<String>| {
+        let action = json!({"do": "keeps", "project": rig.project, "policy": policy});
+        let reply: Value = serde_json::from_slice(&rig.dispatch.editor(action)).unwrap();
+        reply["keeps"].clone()
+    };
+    let level = |access: &str, more: &str| {
+        Some(format!(r#"{{"access":"{access}","toolchains":[]{more}}}"#))
+    };
+    assert_eq!(keeps(level("sandboxed", "")), false, "no editor runs");
+    rig.install();
+    rig.save("sandboxed", "1");
+    rig.opened();
+    assert_eq!(keeps(level("sandboxed", "")), true);
+    assert_eq!(
+        keeps(level("sandboxed", r#","tool_cache":"per_agent""#)),
+        true
+    );
+    assert_eq!(keeps(level("own_branch", "")), false);
+    assert_eq!(keeps(level("full", "")), false);
+    assert_eq!(keeps(level("sandboxed", r#","ide_git_hooks":true"#)), false);
+    assert_eq!(
+        keeps(None),
+        AgentPolicy::default().access == AgentAccess::Sandboxed
+    );
+    assert_eq!(keeps(Some("not json".into())), false);
+    assert_eq!(rig.ask("stop"), json!({"running": false}));
+}
+
+#[test]
+fn the_open_editors_are_listed_with_their_projects_names() {
+    let rig = rig();
+    let seats = || {
+        let reply = rig.dispatch.editor(json!({"do": "seats"}));
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    assert_eq!(seats(), json!({"open": []}));
+    rig.install();
+    rig.save("sandboxed", "1");
+    rig.opened();
+    assert_eq!(
+        seats(),
+        json!({"open": [{"project": rig.project, "name": "alpha"}]})
+    );
+    assert_eq!(rig.ask("stop"), json!({"running": false}));
+    assert_eq!(seats(), json!({"open": []}));
 }

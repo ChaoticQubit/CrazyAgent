@@ -13,7 +13,8 @@ function anyUnsaved(): boolean {
 
 /**
  * Keeps the host told whether this editor holds unsaved files, so that CrazyAgent can ask
- * before it closes it. Each change is sent once, and one the host did not take is sent again.
+ * before it closes it. Each change is sent at once, and what holds is sent again every five
+ * seconds, since the host stops believing a report that is not repeated.
  * Input: the way to the host, if there is one. Output: what to dispose.
  */
 export function reportUnsaved(call: Call | undefined): vscode.Disposable[] {
@@ -35,7 +36,10 @@ export function reportUnsaved(call: Call | undefined): vscode.Disposable[] {
       sending = false;
     }
   };
-  const again = setInterval(report, AGAIN_MS);
+  const again = setInterval(() => {
+    taken = undefined;
+    void report();
+  }, AGAIN_MS);
   void report();
   const { tabGroups } = vscode.window;
   const { onDidChangeTextDocument, onDidSaveTextDocument, onDidCloseTextDocument } = vscode.workspace;
