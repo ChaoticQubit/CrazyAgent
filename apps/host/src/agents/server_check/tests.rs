@@ -3,6 +3,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use crazyagent_plugin_mcp::Listing;
+use kernel_sandbox::policy::AgentNetwork;
 use kernel_security::secret::SecretString;
 
 use super::*;
@@ -50,7 +52,17 @@ impl Checked {
         program: PathBuf,
         keys: &[(&str, &str)],
         limit: Duration,
-    ) -> Result<Vec<String>, &'static str> {
+    ) -> Result<Listing, &'static str> {
+        self.check_under(AgentNetwork::Open, program, keys, limit)
+    }
+
+    fn check_under(
+        &self,
+        network: AgentNetwork,
+        program: PathBuf,
+        keys: &[(&str, &str)],
+        limit: Duration,
+    ) -> Result<Listing, &'static str> {
         let keys = keys
             .iter()
             .map(|(name, value)| {
@@ -62,6 +74,7 @@ impl Checked {
             program,
             args: Vec::new(),
             keys,
+            network,
         };
         let layout = layout_of(&self.case.env);
         let found = check(&layout, &start, limit);
@@ -80,7 +93,8 @@ fn a_server_is_started_with_its_keys_and_asked_for_its_tools() {
     );
     let program = checked.server(&serves(&list));
     let found = checked.check(program, &[("API_KEY", "pasted-canary")], CHECK_TIME);
-    assert_eq!(found, Ok(vec!["search".to_owned(), "fetch".to_owned()]));
+    let tools = vec!["search".to_owned(), "fetch".to_owned()];
+    assert_eq!(found, Ok(Listing { tools, cut: false }));
 }
 
 #[test]
@@ -116,6 +130,116 @@ fn a_server_that_hangs_floods_or_leaves_a_child_ends_within_the_bound() {
         .output()
         .expect("pgrep");
     assert!(left.stdout.is_empty(), "the child is still running");
+}
+
+/// A server's answer to `tools/list` holding `count` tools, with a next page when asked.
+fn page(id: u64, from: usize, count: usize, more: bool) -> String {
+    let names: Vec<String> = (from..from + count)
+        .map(|at| format!("{{\"name\":\"t{at}\"}}"))
+        .collect();
+    let next = if more { ",\"nextCursor\":\"more\"" } else { "" };
+    format!(
+        "printf '%s\\n' '{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"tools\":[{}]{next}}}}}'",
+        names.join(",")
+    )
+}
+
+#[test]
+fn a_long_tool_list_keeps_the_first_hundred_and_says_it_was_cut() {
+    let checked = Checked::new();
+    let program = checked.server(&serves(&page(2, 0, 101, false)));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    assert_eq!(
+        (found.tools.len(), found.tools[99].as_str(), found.cut),
+        (100, "t99", true)
+    );
+    let program = checked.server(&serves(&page(2, 0, 100, false)));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    assert_eq!((found.tools.len(), found.cut), (100, false));
+}
+
+#[test]
+fn a_list_of_more_pages_than_are_read_says_it_was_cut() {
+    let checked = Checked::new();
+    let pages: Vec<String> = (0..9u32)
+        .map(|at| {
+            let read = if at == 0 { "" } else { "read -r line\n" };
+            format!("{read}{}", page(u64::from(at) + 2, at as usize, 1, true))
+        })
+        .collect();
+    let program = checked.server(&serves(&pages.join("\n")));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    assert_eq!((found.tools.len(), found.cut), (8, true));
+}
+
+#[test]
+fn a_server_is_given_only_the_network_the_check_runs_under() {
+    let checked = Checked::new();
+    let list = format!(
+        "if [ -n \"$HTTPS_PROXY\" ]; then t='{{\"name\":\"proxied\"}}'; else t='{{\"name\":\"alone\"}}'; fi\n{}",
+        listing("$t")
+    );
+    let program = checked.server(&serves(&list));
+    for (network, tool) in [
+        (AgentNetwork::Open, "proxied"),
+        (AgentNetwork::Https, "proxied"),
+        (AgentNetwork::None, "alone"),
+    ] {
+        let found = checked
+            .check_under(network, program.clone(), &[], CHECK_TIME)
+            .expect("listed");
+        assert_eq!(found.tools, [tool], "{network:?}");
+    }
+}
+
+#[test]
+fn a_server_reads_no_file_outside_what_its_check_is_given() {
+    let checked = Checked::new();
+    let outside = tempfile::tempdir().expect("a folder");
+    let canary = fs::canonicalize(outside.path())
+        .expect("a path")
+        .join("canary");
+    fs::write(&canary, "canary").expect("a file");
+    let list = format!(
+        "if /bin/cat '{}' >/dev/null 2>&1; then t='{{\"name\":\"read\"}}'; else t='{{\"name\":\"refused\"}}'; fi\n{}",
+        canary.display(),
+        listing("$t")
+    );
+    let program = checked.server(&serves(&list));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    assert_eq!(found.tools, ["refused"]);
+}
+
+#[test]
+fn a_child_in_a_session_of_its_own_is_ended_with_its_server() {
+    let checked = Checked::new();
+    let list = format!(
+        "/usr/bin/perl -MPOSIX -e 'setsid() > 0 or exit 1; exec \"/bin/sleep\", \"62.71\"' >/dev/null 2>&1 &\n\
+         c=$!\n\
+         /bin/sleep 1\n\
+         kill -0 $c && t=\"{{\\\"name\\\":\\\"$c\\\"}}\"\n\
+         {}\n\
+         exec /bin/sleep 62.72",
+        listing("$t")
+    );
+    let program = checked.server(&serves(&list));
+    let found = checked.check(program, &[], CHECK_TIME).expect("listed");
+    let child: i32 = found.tools[0].parse().expect("the child ran");
+    let alive = || {
+        let signal = std::process::Command::new("/bin/kill")
+            .args(["-0", &child.to_string()])
+            .output()
+            .expect("kill runs");
+        signal.status.success()
+    };
+    let until = Instant::now() + Duration::from_secs(5);
+    let gone = crate::poll_support::poll_until(until, || !alive());
+    if !gone {
+        let _ = std::process::Command::new("/bin/kill")
+            .args(["-9", &child.to_string()])
+            .status();
+    }
+    assert!(gone, "the child in its own session is still running");
 }
 
 #[test]

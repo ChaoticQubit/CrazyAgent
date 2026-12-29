@@ -1,15 +1,17 @@
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use sdk::Refusal;
 
-use crate::Taken;
 use crate::rules::refused;
+use crate::secrets::number;
 use crate::servers::{Checked, Store, approved, record, records, save};
+use crate::{Listing, Taken};
 
 /// The most tools one check keeps.
 const TOOLS_MAX: usize = 100;
 const PROBLEM_BYTES_MAX: usize = 200;
+/// Where the number of the next check is stored.
+const NEXT: &str = "next-check";
 
 /// Marks an approved command server as being checked. Inputs: the plugin's store and the
 /// server. Output: Ok, or the refusal of a server that waits for approval, is reached by URL
@@ -26,18 +28,26 @@ pub(crate) fn begin(store: &mut dyn Store, id: &str) -> Result<(), Refusal> {
     if check.running {
         return Err(refused("mcp_check_running"));
     }
+    check.number = number(store, NEXT, "mcp_check_limit")?;
     check.running = true;
     check.problem = None;
     save(store, id, &record)
 }
 
 /// What to start for a server marked by [`begin`]. Inputs: the store and the server. Output:
-/// it, or none when no check of the server as it is now is waiting.
-pub(crate) fn taken(store: &dyn Store, id: &str) -> Option<Taken> {
-    let record = record(store, id).ok()?;
-    let running = record.check.as_ref().is_some_and(|check| check.running);
-    if !running || !approved(&record) {
-        return None;
+/// it, none when no check of the server as it is now is waiting, or the store's refusal.
+pub(crate) fn taken(store: &dyn Store, id: &str) -> Result<Option<Taken>, Refusal> {
+    let record = match record(store, id) {
+        Ok(record) => record,
+        Err(Refusal::Rejected { .. }) => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    let running = record.check.as_ref().filter(|check| check.running);
+    let Some(check) = running.map(|check| check.number) else {
+        return Ok(None);
+    };
+    if !approved(&record) {
+        return Ok(None);
     }
     let keys = record
         .form
@@ -45,36 +55,41 @@ pub(crate) fn taken(store: &dyn Store, id: &str) -> Option<Taken> {
         .iter()
         .map(|name| (name.clone(), record.kept(name)))
         .collect();
-    Some(Taken {
-        runs: record.form.runs?,
+    let project = record.project;
+    Ok(record.form.runs.map(|runs| Taken {
+        runs,
         keys,
-        version: record.version,
-    })
+        check,
+        project,
+    }))
 }
 
-/// Records what a check found, unless the server changed or went while it ran. Inputs: the
-/// store, the server, the version that was started and the tools or the reason it could not
-/// start.
+/// Records what one check found, unless the server changed or went while it ran. Inputs: the
+/// store, the server, the check's number and the tools or the reason the check failed.
 pub(crate) fn finish(
     store: &mut dyn Store,
     id: &str,
-    version: u64,
-    found: Result<Vec<String>, String>,
+    number: u64,
+    found: Result<Listing, String>,
 ) -> Result<(), Refusal> {
-    let Ok(mut record) = record(store, id) else {
-        return Ok(());
+    let mut record = match record(store, id) {
+        Ok(record) => record,
+        Err(Refusal::Rejected { .. }) => return Ok(()),
+        Err(refusal) => return Err(refusal),
     };
-    let running = record.check.as_ref().is_some_and(|check| check.running);
-    if !running || record.version != version {
+    let check = record.check.as_ref();
+    if !check.is_some_and(|check| check.running && check.number == number) {
         return Ok(());
     }
     record.check = Some(match found {
-        Ok(mut tools) => {
+        Ok(Listing { mut tools, cut }) => {
+            let cut = cut || tools.len() > TOOLS_MAX;
             tools.truncate(TOOLS_MAX);
             Checked {
-                running: false,
-                problem: None,
+                number,
+                cut,
                 tools,
+                ..Checked::default()
             }
         }
         Err(mut problem) => {
@@ -84,9 +99,9 @@ pub(crate) fn finish(
             }
             problem.truncate(end);
             Checked {
-                running: false,
+                number,
                 problem: Some(problem),
-                tools: Vec::new(),
+                ..Checked::default()
             }
         }
     });

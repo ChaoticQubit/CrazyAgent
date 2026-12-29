@@ -223,7 +223,7 @@ test("Settings names the project a server is for", async () => {
 });
 
 test("a key shows whether its value is saved, and is saved and forgotten from the card", async () => {
-  const keys = [{ name: "API_KEY", saved: false }, { name: "other-key", saved: true }];
+  const keys = [{ name: "API_KEY", saved: false, cleared: false }, { name: "other-key", saved: true, cleared: false }];
   const plugin = await served([command({ keys })], { "mcp.save_secret": ok(null), "mcp.forget_secret": ok(null) });
   const { desktop, tui } = await plugin.renderBoth(settings);
   for (const reply of [desktop, tui]) {
@@ -246,7 +246,7 @@ test("an approved command server can be checked, and the card shows what was fou
   const found = [
     [null, []],
     [{ running: true, problem: null, tools: [] }, ["Checking: starting the server."]],
-    [{ running: false, problem: "it did not answer in time", tools: [] }, ["Couldn't start: it did not answer in time."]],
+    [{ running: false, problem: "it did not answer in time", tools: [] }, ["Check failed: it did not answer in time."]],
     [{ running: false, problem: null, tools: ["search", "fetch"] }, ["Tools (2): search, fetch"]],
   ];
   for (const [check, words] of found) {
@@ -287,5 +287,31 @@ test("each tool has a switch, app-wide or for the project looked at, and a way b
       ["mcp.switch_tool", { server: "crazyagent-team", project: scope, tool: "ask", state: "off" }],
       ["mcp.restore_tools", { server: "docs", project: scope }],
     ]);
+  }
+});
+
+test("a key dropped by a changed command is asked for again, with why", async () => {
+  const keys = [{ name: "API_KEY", saved: false, cleared: true }, { name: "other", saved: false, cleared: false }];
+  const plugin = await served([command({ state: "approved", keys })]);
+  const words = texts((await plugin.render(settings)).page);
+  assert.ok(words.includes("Type API_KEY again. The command changed, and a saved key is only given to the command it was typed for."));
+});
+
+test("switches that can't be read say so and offer the defaults back", async () => {
+  const rows = [{ server: "docs", name: "", on: true, here: null }];
+  const plugin = await served([command({ state: "approved" })], { "mcp.tools": () => ok(rows), "mcp.restore_tools": ok(null) });
+  const reply = await plugin.render(settings);
+  assert.ok(texts(reply.page).some((words) => words.startsWith("Couldn't read which tools are switched off")));
+  assert.ok(actions(reply.page).includes("restore:docs"));
+  assert.ok(!kinds(reply).some((part) => part.kind === "switch" && part.id.startsWith("tool.")));
+});
+
+test("a cut tool list says the others can't be switched off, with or without switches", async () => {
+  const check = { running: false, problem: null, tools: ["search"], cut: true };
+  const rows = [{ server: "docs", name: "search", on: true, here: null }];
+  for (const tools of [[], rows]) {
+    const plugin = await served([command({ state: "approved", check })], { "mcp.tools": () => ok(tools) });
+    const words = texts((await plugin.render(settings)).page);
+    assert.ok(words.includes("It has more tools than the first 1, which are the ones listed here. The others can't be switched off."));
   }
 });

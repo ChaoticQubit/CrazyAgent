@@ -32,6 +32,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   mcp_url_keys: "A server by URL can't be given keys yet.",
   mcp_tool_limit: "You can switch up to 256 tools. Restore some defaults first.",
   mcp_tool_invalid: "That tool can't be switched.",
+  mcp_switches_unreadable: "The saved tool switches of this server can't be read. Restore defaults first.",
   mcp_check_running: "This server is being checked.",
   mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",

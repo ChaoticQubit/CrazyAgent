@@ -1,10 +1,10 @@
 events "Follow your MCP servers"
 enum ServerState { needs_approval, approved }
 type Draft { runs: option<list<text>>, url: option<text>, keys: list<text> }
-type ServerKey { name: text, saved: bool }
+type ServerKey { name: text, saved: bool, cleared: bool }
 enum ToolState { on, off, inherit }
 type Tool { server: text, name: text, on: bool, here: option<bool> }
-type ServerCheck { running: bool, problem: option<text>, tools: list<text> }
+type ServerCheck { running: bool, problem: option<text>, tools: list<text>, cut: bool }
 type Server { id: text, project: option<text>, runs: option<list<text>>, url: option<text>, keys: list<ServerKey>, on: bool, on_here: bool, state: ServerState, version: u64, check: option<ServerCheck> }
 capability mcp.servers(project: option<text>) -> list<Server>
   tier: t2

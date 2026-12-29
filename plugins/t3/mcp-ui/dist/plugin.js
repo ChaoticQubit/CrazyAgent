@@ -942,7 +942,9 @@ function toggle(server        , here               )                  {
 
 function keys(server        , owned         )                  {
   if (server.keys.length === 0) return [];
+  const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
   return [
+    ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The command changed, and a saved key is only given to the command it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
       el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
@@ -958,10 +960,12 @@ function checked(server        , switched         )                  {
   const check = server.check;
   if (check === null) return [];
   if (check.running) return [text("Checking: starting the server.", "muted")];
-  if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
-  if (switched) return [];
-  if (check.tools.length === 0) return [text("It started and has no tools.", "muted")];
-  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted")];
+  if (check.problem !== null) return [el({ kind: "notice", text: `Check failed: ${whole(check.problem)}.`, tone: "danger" })];
+  const more = check.cut
+    ? [el({ kind: "notice", text: `It has more tools than the first ${check.tools.length}, which are the ones listed here. The others can't be switched off.`, tone: "accent" })] : [];
+  if (switched) return more;
+  if (check.tools.length === 0 && !check.cut) return [text("It started and has no tools.", "muted")];
+  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted"), ...more];
 }
 
 function card(server        , here               , name         , tools                  = [])       {
@@ -1013,10 +1017,14 @@ function toggle(tool      , project         )       {
 function switches(tools                 , server        , project         )                  {
   const own = tools.filter((tool) => tool.server === server);
   if (own.length === 0) return [];
+  const restore = row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }));
+  if (own.some((tool) => tool.name === "")) {
+    return [el({ kind: "notice", text: "Couldn't read which tools are switched off, so agents can't start. Restore defaults turns every tool of this server on again.", tone: "danger" }), restore];
+  }
   const set = own.some((tool) => (project ? tool.here !== null : !tool.on));
   return [
     ...own.map((tool) => toggle(tool, project)),
-    ...(set ? [row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }))] : []),
+    ...(set ? [restore] : []),
   ];
 }
 
@@ -1061,6 +1069,7 @@ const SENTENCES                                   = {
   mcp_url_keys: "A server by URL can't be given keys yet.",
   mcp_tool_limit: "You can switch up to 256 tools. Restore some defaults first.",
   mcp_tool_invalid: "That tool can't be switched.",
+  mcp_switches_unreadable: "The saved tool switches of this server can't be read. Restore defaults first.",
   mcp_check_running: "This server is being checked.",
   mcp_check_command_only: "Only a server started by a command can be checked.",
   mcp_key_missing: "This key was removed.",

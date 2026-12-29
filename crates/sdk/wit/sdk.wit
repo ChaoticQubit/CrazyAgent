@@ -1504,6 +1504,7 @@ interface mcp-types {
   record server-key {
     name: string,
     saved: bool,
+    cleared: bool,
   }
 
   record tool {
@@ -1517,6 +1518,7 @@ interface mcp-types {
     running: bool,
     problem: option<string>,
     tools: list<string>,
+    cut: bool,
   }
 
   record server {

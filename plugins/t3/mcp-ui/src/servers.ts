@@ -40,7 +40,9 @@ function toggle(server: Server, here: string | null): readonly Tree[] {
  * can do with it. */
 function keys(server: Server, owned: boolean): readonly Tree[] {
   if (server.keys.length === 0) return [];
+  const cleared = server.keys.filter((key) => key.cleared).map((key) => clean(key.name));
   return [
+    ...(cleared.length === 0 ? [] : [el({ kind: "notice", text: `Type ${cleared.join(", ")} again. The command changed, and a saved key is only given to the command it was typed for.`, tone: "accent" })]),
     ...server.keys.map((key) => row(
       text(clean(key.name), "normal"),
       el({ kind: "status_chip", text: key.saved ? "Key saved" : "Not saved", tone: key.saved ? "success" : "warning" }),
@@ -57,10 +59,12 @@ function checked(server: Server, switched: boolean): readonly Tree[] {
   const check = server.check;
   if (check === null) return [];
   if (check.running) return [text("Checking: starting the server.", "muted")];
-  if (check.problem !== null) return [el({ kind: "notice", text: `Couldn't start: ${whole(check.problem)}.`, tone: "danger" })];
-  if (switched) return [];
-  if (check.tools.length === 0) return [text("It started and has no tools.", "muted")];
-  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted")];
+  if (check.problem !== null) return [el({ kind: "notice", text: `Check failed: ${whole(check.problem)}.`, tone: "danger" })];
+  const more = check.cut
+    ? [el({ kind: "notice", text: `It has more tools than the first ${check.tools.length}, which are the ones listed here. The others can't be switched off.`, tone: "accent" })] : [];
+  if (switched) return more;
+  if (check.tools.length === 0 && !check.cut) return [text("It started and has no tools.", "muted")];
+  return [text(`Tools (${check.tools.length}): ${whole(check.tools.join(", "))}`, "muted"), ...more];
 }
 
 /** One server's card: what it runs or where it is, whether agents get it, and what the owner

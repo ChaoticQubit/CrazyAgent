@@ -23,10 +23,14 @@ function toggle(tool: Tool, project: boolean): Tree {
 export function switches(tools: readonly Tool[], server: string, project: boolean): readonly Tree[] {
   const own = tools.filter((tool) => tool.server === server);
   if (own.length === 0) return [];
+  const restore = row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }));
+  if (own.some((tool) => tool.name === "")) {
+    return [el({ kind: "notice", text: "Couldn't read which tools are switched off, so agents can't start. Restore defaults turns every tool of this server on again.", tone: "danger" }), restore];
+  }
   const set = own.some((tool) => (project ? tool.here !== null : !tool.on));
   return [
     ...own.map((tool) => toggle(tool, project)),
-    ...(set ? [row(button("Restore defaults", `restore:${server}`, [], { look: "quiet" }))] : []),
+    ...(set ? [restore] : []),
   ];
 }
 

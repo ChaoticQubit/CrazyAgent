@@ -57,6 +57,10 @@ impl Held {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Checked {
     pub(crate) running: bool,
+    /// The number this check alone has.
+    pub(crate) number: u64,
+    /// Whether the server has more tools than the ones kept.
+    pub(crate) cut: bool,
     pub(crate) problem: Option<String>,
     pub(crate) tools: Vec<String>,
 }
@@ -65,7 +69,7 @@ pub(crate) struct Checked {
 #[derive(Debug, Clone)]
 pub(crate) struct Record {
     /// The one project it is for, none for every project.
-    project: Option<String>,
+    pub(crate) project: Option<String>,
     pub(crate) form: Form,
     on: bool,
     off_in: Vec<String>,
@@ -73,6 +77,8 @@ pub(crate) struct Record {
     approved: Option<Form>,
     pub(crate) version: u64,
     pub(crate) held: Vec<Held>,
+    /// The keys whose saved value was dropped because what runs changed.
+    pub(crate) cleared: Vec<String>,
     /// The last check of the server as it is now.
     pub(crate) check: Option<Checked>,
 }
@@ -128,6 +134,8 @@ fn form_json(form: &Form) -> Json {
 fn check_json(check: &Checked) -> Json {
     Json::object([
         ("running", Json::bool(check.running)),
+        ("number", number(check.number)),
+        ("cut", Json::bool(check.cut)),
         ("problem", optional(check.problem.as_deref())),
         (
             "tools",
@@ -153,6 +161,10 @@ fn written(record: &Record) -> Vec<u8> {
         (
             "check",
             record.check.as_ref().map_or_else(Json::null, check_json),
+        ),
+        (
+            "cleared",
+            Json::list(record.cleared.iter().map(|name| Json::text(name))),
         ),
         (
             "held",
@@ -205,6 +217,8 @@ fn held_of(value: &Json) -> Option<Held> {
 fn check_of(value: &Json) -> Option<Checked> {
     Some(Checked {
         running: value.field("running")?.as_bool()?,
+        number: value.field("number").map_or(Some(0), Json::as_unsigned)?,
+        cut: value.field("cut").map_or(Some(false), Json::as_bool)?,
         problem: text_or_none(value.field("problem")?)?,
         tools: texts(value.field("tools")?)?,
     })
@@ -226,6 +240,7 @@ fn read(bytes: &[u8]) -> Option<Record> {
         held: value.field("held").map_or(Some(Vec::new()), |held| {
             held.items()?.map(held_of).collect()
         })?,
+        cleared: value.field("cleared").map_or(Some(Vec::new()), texts)?,
         check: value.field("check").and_then(check_of),
     })
 }
@@ -291,17 +306,22 @@ pub(crate) fn list(store: &dyn Store, project: Option<&str>) -> Result<Vec<Serve
                 running: check.running,
                 problem: check.problem,
                 tools: check.tools,
+                cut: check.cut,
             }),
             keys: record
                 .form
                 .keys
                 .into_iter()
-                .map(|name| ServerKey {
-                    saved: record
+                .map(|name| {
+                    let saved = record
                         .held
                         .iter()
-                        .any(|held| held.saved && held.name == name),
-                    name,
+                        .any(|held| held.saved && held.name == name);
+                    ServerKey {
+                        cleared: !saved && record.cleared.contains(&name),
+                        saved,
+                        name,
+                    }
                 })
                 .collect(),
         })
@@ -336,6 +356,7 @@ pub(crate) fn add(
             keys: draft.keys,
         },
         held: Vec::new(),
+        cleared: Vec::new(),
         check: None,
         on: true,
         off_in: Vec::new(),
@@ -345,7 +366,8 @@ pub(crate) fn add(
     save(store, id, &record)
 }
 
-/// Changes what a server runs; a different form drops the approval.
+/// Changes what a server runs; a different form drops the approval, and a different command
+/// or address also drops every saved key value.
 pub(crate) fn change(
     store: &mut dyn Store,
     id: &str,
@@ -366,7 +388,12 @@ pub(crate) fn change(
     if form == record.form {
         return Ok(());
     }
+    if form.runs != record.form.runs || form.url != record.form.url {
+        let saved = record.held.drain(..).filter(|held| held.saved);
+        record.cleared.extend(saved.map(|held| held.name));
+    }
     record.held.retain(|held| form.keys.contains(&held.name));
+    record.cleared.retain(|name| form.keys.contains(name));
     record.form = form;
     record.approved = None;
     record.check = None;
