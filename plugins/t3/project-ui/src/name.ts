@@ -6,7 +6,7 @@ import { codeOf, projectName } from "./common.ts";
 
 const FIELD = "project-name";
 
-let note = "";
+let note = { project: "", words: "" };
 
 /** The Name part of General: the name the project is shown by, which the owner can change.
  * Nothing when the project's name can't be read. Inputs: the host and the project id. Output:
@@ -16,7 +16,7 @@ export async function nameSection(host: Host, project: string): Promise<Tree> {
   if (name === null) return stack();
   return stack(
     heading("Name"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(note.project !== project || note.words === "" ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
     el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),
     text("The project's folder keeps its name.", "muted"),
     row(button("Rename", "rename", [FIELD])),
@@ -27,7 +27,8 @@ export async function nameSection(host: Host, project: string): Promise<Tree> {
 export async function renameAct(host: Host, project: string, inputs: { readonly [key: string]: string }): Promise<void> {
   const done = await rename(host, project, (inputs[FIELD] ?? "").trim());
   const code = done.ok ? "" : codeOf(done.refusal);
-  note = done.ok ? "" : code === "projects_name_invalid"
+  const words = done.ok ? "" : code === "projects_name_invalid"
     ? "A name is 1 to 100 characters on one line."
     : `The name wasn't changed (${clean(code)}).`;
+  note = { project, words };
 }

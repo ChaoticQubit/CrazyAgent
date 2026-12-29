@@ -56,3 +56,15 @@ test("a copy that goes on says so", async () => {
   await plugin.act("copy-project");
   assert.ok(texts(await page(plugin)).includes("Still copying. The project switches to the copy once it has been checked."));
 });
+
+test("what a move said stays with its project, and a done one is no warning", async () => {
+  const plugin = await open({
+    "projects.list": ok({ items: [{ id: "p1", name: "Alpha", repository_count: 1 }, { id: "p2", name: "Beta", repository_count: 1 }], more: false }),
+  });
+  await page(plugin);
+  await plugin.act("move-project");
+  const said = "Moved into your projects folder.";
+  assert.match(JSON.stringify(await page(plugin)), /"text":"Moved into your projects folder\.","tone":"success"/u);
+  const other = (await plugin.renderBoth({ page: "settings", target: { kind: "project", id: "p2" } })).desktop.page;
+  assert.ok(!texts(other).includes(said));
+});

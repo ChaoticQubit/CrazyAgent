@@ -3624,15 +3624,16 @@ const HOLDING                                   = {
   projects_move_link: "This folder is a link, so it stays where it is.",
 };
 
-let note = "";
+let note                                                                                                    = null;
 
 async function moveSection(host      , project        )                {
   const placed = await placedOutside(host, project);
   const outside = placed.ok && placed.value;
-  if (!outside && note === "") return stack();
+  const said = note?.project === project && note.words !== "" ? note : null;
+  if (!outside && said === null) return stack();
   return stack(
     heading("Move into your projects folder"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(said === null ? [] : [el({ kind: "notice", text: said.words, tone: said.tone })]),
     ...(outside
       ? [
           text("This project's folder is outside your projects folder. Copy leaves it where it is.", "muted"),
@@ -3648,13 +3649,14 @@ async function moveAct(host      , project        , id        )                {
   if ("ok" in answer) {
     const done = answer.ok                                         ;
     note = done?.copying === true
-      ? "Still copying. The project switches to the copy once it has been checked."
-      : copy ? "Copied into your projects folder." : "Moved into your projects folder.";
+      ? { project, tone: "warning", words: "Still copying. The project switches to the copy once it has been checked." }
+      : { project, tone: "success", words: copy ? "Copied into your projects folder." : "Moved into your projects folder." };
     return;
   }
   const code = codeOf(answer.refused);
-  note = code === "owner_declined" ? ""
+  const words = code === "owner_declined" ? ""
     : Object.hasOwn(HOLDING, code) ? HOLDING[code]  : `The folder wasn't moved (${clean(code)}).`;
+  note = { project, tone: "warning", words };
 }
 return { moveSection, moveAct };
 })();
@@ -3665,14 +3667,14 @@ const { button, clean, el, heading, row, stack, text } = __m0;
 const { codeOf, projectName } = __m8;
 const FIELD = "project-name";
 
-let note = "";
+let note = { project: "", words: "" };
 
 async function nameSection(host      , project        )                {
   const name = await projectName(host, project);
   if (name === null) return stack();
   return stack(
     heading("Name"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(note.project !== project || note.words === "" ? [] : [el({ kind: "notice", text: note.words, tone: "warning" })]),
     el({ kind: "field", id: FIELD, label: "Project name", value: clean(name), multiline: false }),
     text("The project's folder keeps its name.", "muted"),
     row(button("Rename", "rename", [FIELD])),
@@ -3682,9 +3684,10 @@ async function nameSection(host      , project        )                {
 async function renameAct(host      , project        , inputs                                    )                {
   const done = await rename(host, project, (inputs[FIELD] ?? "").trim());
   const code = done.ok ? "" : codeOf(done.refusal);
-  note = done.ok ? "" : code === "projects_name_invalid"
+  const words = done.ok ? "" : code === "projects_name_invalid"
     ? "A name is 1 to 100 characters on one line."
     : `The name wasn't changed (${clean(code)}).`;
+  note = { project, words };
 }
 return { nameSection, renameAct };
 })();

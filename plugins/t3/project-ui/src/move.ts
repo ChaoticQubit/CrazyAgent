@@ -18,17 +18,18 @@ const HOLDING: Readonly<Record<string, string>> = {
   projects_move_link: "This folder is a link, so it stays where it is.",
 };
 
-let note = "";
+let note: { readonly project: string; readonly words: string; readonly tone: "success" | "warning" } | null = null;
 
 /** The Move into your projects folder part of General, drawn only for a project whose folder
  * is outside it. Inputs: the host and the project id. Output: the part's tree. */
 export async function moveSection(host: Host, project: string): Promise<Tree> {
   const placed = await placedOutside(host, project);
   const outside = placed.ok && placed.value;
-  if (!outside && note === "") return stack();
+  const said = note?.project === project && note.words !== "" ? note : null;
+  if (!outside && said === null) return stack();
   return stack(
     heading("Move into your projects folder"),
-    ...(note === "" ? [] : [el({ kind: "notice", text: note, tone: "warning" })]),
+    ...(said === null ? [] : [el({ kind: "notice", text: said.words, tone: said.tone })]),
     ...(outside
       ? [
           text("This project's folder is outside your projects folder. Copy leaves it where it is.", "muted"),
@@ -46,11 +47,12 @@ export async function moveAct(host: Host, project: string, id: string): Promise<
   if ("ok" in answer) {
     const done = answer.ok as { readonly copying?: boolean } | null;
     note = done?.copying === true
-      ? "Still copying. The project switches to the copy once it has been checked."
-      : copy ? "Copied into your projects folder." : "Moved into your projects folder.";
+      ? { project, tone: "warning", words: "Still copying. The project switches to the copy once it has been checked." }
+      : { project, tone: "success", words: copy ? "Copied into your projects folder." : "Moved into your projects folder." };
     return;
   }
   const code = codeOf(answer.refused);
-  note = code === "owner_declined" ? ""
+  const words = code === "owner_declined" ? ""
     : Object.hasOwn(HOLDING, code) ? HOLDING[code]! : `The folder wasn't moved (${clean(code)}).`;
+  note = { project, tone: "warning", words };
 }
